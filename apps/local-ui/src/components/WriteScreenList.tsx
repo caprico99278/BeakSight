@@ -4,15 +4,20 @@ import { useServerFn } from '@tanstack/react-start';
 import { formatInteger } from '../../../../src/presentation/format.js';
 import { LOCAL_UI_WRITE_SCREENS_TEXT } from '../../../../src/presentation/messages.js';
 import { writeScreenRowResultLinesOf, type WriteScreenResultLine } from '../display/write-screen-values';
+import { closedListRejection, settleServerFunction } from '../display/server-function-outcome';
 import { Notice } from './Notice';
 import {
   saveWriteScreenCheckFn,
   type WriteScreenCheckRejection,
+  type WriteScreenCheckResultView,
   type WriteScreenRowView,
   type WriteScreensView,
 } from '../server/write-screen-functions';
 
 const text = LOCAL_UI_WRITE_SCREENS_TEXT;
+
+/** チェックの保存を拒んだ理由（閉じた一覧。鍵は文言のカタログと同じ）。読み方は共通の部品（`settleServerFunction`。D-03）。 */
+const isCheckRejection = closedListRejection(text.rejections);
 
 /** 行の結果の 1 行の種類の、テストの目印。 */
 const RESULT_LINE_TEST_IDS: Readonly<Record<WriteScreenResultLine['kind'], string>> = Object.freeze({
@@ -50,12 +55,18 @@ function WriteScreenRow({ profileId, row, unnamedPosition, onSaved }: Readonly<{
           onChange={(event) => {
             const next = event.target.checked;
             setBusy(true);
-            void save({ data: { profileId, rowKey: row.rowKey, checked: next, mayNotifyShown: checkable && row.mayNotify } })
-              .then((result) => {
-                setRejection(result.ok ? null : result.reason);
+            void settleServerFunction<Extract<WriteScreenCheckResultView, { ok: true }>, { readonly reason: WriteScreenCheckRejection }>(
+              save({ data: { profileId, rowKey: row.rowKey, checked: next, mayNotifyShown: checkable && row.mayNotify } }),
+              isCheckRejection,
+            )
+              .then((outcome) => {
+                if (outcome.kind === 'REQUEST_FAILED') {
+                  setRejection('REQUEST_FAILED');
+                  return;
+                }
+                setRejection(outcome.kind === 'REJECTED' ? outcome.rejection.reason : null);
                 onSaved();
               })
-              .catch(() => setRejection('REQUEST_FAILED'))
               .finally(() => setBusy(false));
           }}
         />

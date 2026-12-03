@@ -19,7 +19,7 @@ import type {
   ProfileDisplaySettingsRejectionReason,
   ProfileDisplaySettingsSaveResult,
 } from '../../../../src/control/store/profile-store.js';
-import { closedListReason, settleServerFunction, type ServerFunctionOutcome } from '../display/server-function-outcome';
+import { closedListRejection, settleServerFunction, type ServerFunctionOutcome } from '../display/server-function-outcome';
 import { saveProfileDisplaySettingsFn } from '../server/display-settings-functions';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Notice } from './Notice';
@@ -27,13 +27,13 @@ import { Notice } from './Notice';
 const text = LOCAL_UI_DISPLAY_SETTINGS_TEXT;
 
 /** FM-3: 保存の応答の読み方（DEF-146 で共通の部品 `server-function-outcome.ts` にまとめた）。 */
-type SaveOutcome = ServerFunctionOutcome<Extract<ProfileDisplaySettingsSaveResult, { ok: true }>, ProfileDisplaySettingsRejectionReason>;
+type SaveOutcome = ServerFunctionOutcome<Extract<ProfileDisplaySettingsSaveResult, { ok: true }>, { readonly reason: ProfileDisplaySettingsRejectionReason }>;
 
 /** FM-3: 保存できなかった理由（拒まれた理由か、Server Function が例外を投げた・結果の形でない値で終わったこと）。 */
 type SaveFailure = Exclude<SaveOutcome, { readonly kind: 'ACCEPTED' }>;
 
 /** 拒む理由の閉じた一覧の値か（一覧はカタログの鍵と同じ。網羅は `catalog-coverage.ts`）。 */
-const isRejectionReason = closedListReason(text.reasons);
+const isRejection = closedListRejection(text.reasons);
 
 /** FM-3: 保存できた結果は、保存した設定を持つ（持たない値は、例外と同じく `REQUEST_FAILED`）。 */
 const hasSettings = (value: Readonly<Record<string, unknown>>): boolean => 'settings' in value;
@@ -76,9 +76,9 @@ export function DisplaySettingsPanel({ profileId, settings, editable }: Readonly
     setFailure(null);
     focusAfterSaveRef.current = toggled;
     // 入力の検証の誤りと通信の誤り（Server Function の呼び出しが例外を投げた）は、共通の読み方で `REQUEST_FAILED` になる。
-    void settleServerFunction<Extract<ProfileDisplaySettingsSaveResult, { ok: true }>, ProfileDisplaySettingsRejectionReason>(
+    void settleServerFunction<Extract<ProfileDisplaySettingsSaveResult, { ok: true }>, { readonly reason: ProfileDisplaySettingsRejectionReason }>(
       save({ data: { profileId, showJobBrowser: next.showJobBrowser, auditSendPolicy: next.auditSendPolicy } }),
-      isRejectionReason,
+      isRejection,
       hasSettings,
     )
       .then((outcome: SaveOutcome) => {
@@ -163,9 +163,9 @@ export function DisplaySettingsPanel({ profileId, settings, editable }: Readonly
       {failure === null ? null : (
         <Notice kind="caution">
           {failure.kind === 'REJECTED' ? (
-            <div data-testid="profile-display-settings-rejection" data-reason={failure.reason}>
+            <div data-testid="profile-display-settings-rejection" data-reason={failure.rejection.reason}>
               <p>{text.rejected}</p>
-              <p className="muted">{text.reasons[failure.reason]}</p>
+              <p className="muted">{text.reasons[failure.rejection.reason]}</p>
             </div>
           ) : (
             <div data-testid="profile-display-settings-request-failed">

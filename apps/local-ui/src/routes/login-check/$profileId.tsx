@@ -18,8 +18,10 @@ import { AdvancedSettings } from '../../components/AdvancedSettings';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { Notice } from '../../components/Notice';
 import { PageFrame, siteTrail } from '../../components/PageFrame';
+import { RequestFailedNotice } from '../../components/RequestFailedNotice';
 import { automatedLoginResultDisplay } from '../../display/labels';
 import { closedSearchValueOf, isClosedSearchValue } from '../../display/search-values';
+import { closedListRejection, settleServerFunction } from '../../display/server-function-outcome';
 import { auditStartSummaryFn } from '../../server/audit-job-functions';
 import { clearAutoLoginHoldFn, type CredentialHoldClearView } from '../../server/credential-functions';
 
@@ -27,6 +29,10 @@ import { clearAutoLoginHoldFn, type CredentialHoldClearView } from '../../server
 const HOLD_NOTICES = Object.freeze(['cleared', 'notHeld'] as const);
 type HoldNotice = (typeof HOLD_NOTICES)[number];
 const isHoldNotice = (value: unknown): value is HoldNotice => isClosedSearchValue(HOLD_NOTICES, value);
+
+/** 自動ログインの停止を解くのを拒んだ結果。読み方は共通の部品（`settleServerFunction`。D-03）。 */
+type HoldClearRejection = Extract<CredentialHoldClearView, { ok: false }>;
+const isHoldClearRejection = closedListRejection<HoldClearRejection['reason'], HoldClearRejection>(CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS);
 
 export const Route = createFileRoute('/login-check/$profileId')({
   validateSearch: (search: Record<string, unknown>): { hold?: HoldNotice } => (isHoldNotice(search['hold']) ? { hold: search['hold'] } : {}),
@@ -69,7 +75,8 @@ function LoginCheckPage() {
   const router = useRouter();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [clearing, setClearing] = useState(false);
-  const [clearRejection, setClearRejection] = useState<Extract<CredentialHoldClearView, { ok: false }> | null>(null);
+  const [clearRejection, setClearRejection] = useState<HoldClearRejection | null>(null);
+  const [clearRequestFailed, setClearRequestFailed] = useState(false);
   const { autoLogin } = summary;
   const hold = autoLogin?.hold ?? null;
   const state = autoLogin === null ? 'notAutomated' : hold === null ? 'notHeld' : 'held';
@@ -111,6 +118,7 @@ function LoginCheckPage() {
                 </p>
               </Notice>
             )}
+            {clearRequestFailed ? <RequestFailedNotice testId="login-check-clear-hold-request-failed" /> : null}
             <div className="button-row">
               <button type="button" className="button button--primary" data-testid="login-check-clear-hold" onClick={() => setDialogOpen(true)}>
                 {text.hold.clear}
@@ -127,18 +135,21 @@ function LoginCheckPage() {
               onCancel={() => setDialogOpen(false)}
               onConfirm={() => {
                 setClearing(true);
-                void clearHold({ data: { profileId: summary.profileId } })
-                  .then((result) => {
+                void settleServerFunction<Extract<CredentialHoldClearView, { ok: true }>, HoldClearRejection>(
+                  clearHold({ data: { profileId: summary.profileId } }),
+                  isHoldClearRejection,
+                )
+                  .then((outcome) => {
                     setDialogOpen(false);
-                    if (!result.ok) {
-                      setClearRejection(result);
+                    setClearRejection(outcome.kind === 'REJECTED' ? outcome.rejection : null);
+                    setClearRequestFailed(outcome.kind === 'REQUEST_FAILED');
+                    if (outcome.kind !== 'ACCEPTED') {
                       return undefined;
                     }
-                    setClearRejection(null);
                     return router.invalidate().then(() => navigate({
                       to: '/login-check/$profileId',
                       params: { profileId: summary.profileId },
-                      search: { hold: result.cleared ? 'cleared' : 'notHeld' },
+                      search: { hold: outcome.result.cleared ? 'cleared' : 'notHeld' },
                       replace: true,
                     }));
                   })

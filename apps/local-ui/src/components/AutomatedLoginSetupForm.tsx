@@ -1,7 +1,7 @@
 /**
  * FM2e（手を減らす段 2 の設計書 3A.4）: 1 回の操作で自動ログインの設定を終える欄（資格情報の画面の、手動のログインのプロファイルの形）。
  * - 「自動ログインにする」で確認のダイアログを開き、変えるもの（方式・回数の上限・資格情報）、改訂が進むこと、承認が外れるシナリオの数を出す。
- *   確定で 1 回だけ保存の要求を送る（順はサーバの `setUpAutomatedLogin`）。送った後は、成否にかかわらず資格情報の入力をすぐに空にする。
+ *   確定で 1 回だけ保存の要求を送る（順はサーバの `setUpAutomatedLogin`）。送った後は、資格情報の入力をすぐに空にする（D-03: 要求が届かなかったときだけ戻す）。
  * - 値（ユーザー名とパスワード）は画面の状態の中だけに置き、表示しない（`CredentialValueField`）。文言はカタログだけ（`LOCAL_UI_AUTOMATED_LOGIN_SETUP_TEXT`）。
  * - PL-S（設計書 `doc/design/2026-10-26-beaksight-plain-ui-design.md` 7 章・9 章の 2）: 確認のダイアログに、CSS セレクタを出さない（変えるものの表は、方式・回数の
  *   上限・資格情報）。代わりに、パスワードを入れる先（手でログインしたときと同じログインの画面の、ホストだけ。Origin の表記や path は出さない）、テスト用の
@@ -26,6 +26,7 @@ import {
   LOCAL_UI_TEXT,
 } from '../../../../src/presentation/messages.js';
 import { authStrategyDisplay } from '../display/labels';
+import { settleServerFunction, type ServerFunctionOutcome } from '../display/server-function-outcome';
 import {
   setUpAutomatedLoginFn,
   type AutomatedLoginSetupResultView,
@@ -86,7 +87,7 @@ const proposedSelectorsOf = (setup: AutomatedLoginSetupView): ProposedSelectors 
     : { usernameSelector: username.value, passwordSelector: password.value, submitSelector: submit.value };
 };
 
-/** 資格情報の入力の値（画面の入力のまま。送った後に、すぐに空にする）。 */
+/** 資格情報の入力の値（画面の入力のまま。送った後に、すぐに空にする。要求が届かなかったときだけ戻す）。 */
 interface ValueState {
   readonly username: string;
   readonly password: string;
@@ -94,49 +95,41 @@ interface ValueState {
 }
 const EMPTY_VALUES: ValueState = Object.freeze({ username: '', password: '', passwordConfirmation: '' });
 
-/** 拒否の結果（要求が届かなかったときは `REQUEST_FAILED`）。 */
-type Failure = Exclude<AutomatedLoginSetupResultView, { ok: true }> | 'REQUEST_FAILED';
+type Rejection = Exclude<AutomatedLoginSetupResultView, { ok: true }>;
 
-/** 結果の形を読む（形でなければ、要求が届かなかった）。 */
-const resultOf = (value: unknown): AutomatedLoginSetupResultView | 'REQUEST_FAILED' => {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return 'REQUEST_FAILED';
-  }
-  const record = value as Readonly<Record<string, unknown>>;
-  if (record['ok'] === true) {
-    return value as AutomatedLoginSetupResultView;
-  }
-  if (record['ok'] === false && typeof record['reason'] === 'string'
-    && (record['kind'] === 'CREDENTIAL' ? Object.hasOwn(CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS, record['reason'])
-      : record['kind'] === 'SETUP' && Object.hasOwn(text.rejections, record['reason']))) {
-    return value as AutomatedLoginSetupResultView;
-  }
-  return 'REQUEST_FAILED';
-};
+/** 拒否の結果か、要求が届かなかった（読み方は共通の部品 `settleServerFunction`。D-03）。 */
+type Failure = Exclude<ServerFunctionOutcome<Extract<AutomatedLoginSetupResultView, { ok: true }>, Rejection>, { readonly kind: 'ACCEPTED' }>;
+
+/** 拒否の値か（種類ごとの閉じた一覧の理由。資格情報の拒否はその理由のカタログ、設定の拒否はこの欄のカタログ）。 */
+const isRejection = (value: Readonly<Record<string, unknown>>): value is Readonly<Record<string, unknown>> & Rejection =>
+  typeof value['reason'] === 'string'
+  && (value['kind'] === 'CREDENTIAL' ? Object.hasOwn(CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS, value['reason'])
+    : value['kind'] === 'SETUP' && Object.hasOwn(text.rejections, value['reason']));
 
 /**
  * 拒否の知らせ（説明と、することと、資格情報のファイルの戻し）。PL-4: セレクタの欄を出さないので、認証の設定の誤り（`SETUP` の `errors`）は、項目の名前つきの
  * 文で、ここに並べる（開始の画面と同じ文の部品 `authSetupErrorSummaryText`）。
  */
 function FailureNotice({ failure }: Readonly<{ failure: Failure }>) {
-  if (failure === 'REQUEST_FAILED') {
+  if (failure.kind === 'REQUEST_FAILED') {
     return (
       <Notice kind="critical" heading={text.rejectedHeading}>
         <p data-testid="automated-login-setup-request-failed">{text.requestFailed}</p>
       </Notice>
     );
   }
-  const description = failure.kind === 'CREDENTIAL' ? CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS[failure.reason] : text.rejections[failure.reason];
-  const setupErrors = failure.kind === 'SETUP' ? [...new Set(failure.errors.map(authSetupErrorSummaryText))] : [];
+  const { rejection } = failure;
+  const description = rejection.kind === 'CREDENTIAL' ? CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS[rejection.reason] : text.rejections[rejection.reason];
+  const setupErrors = rejection.kind === 'SETUP' ? [...new Set(rejection.errors.map(authSetupErrorSummaryText))] : [];
   return (
     <Notice kind="critical" heading={text.rejectedHeading}>
-      <p data-testid="automated-login-setup-rejection" data-kind={failure.kind} data-reason={failure.reason}
-        data-rollback={failure.kind === 'SETUP' ? failure.rollback : 'NOT_NEEDED'}>
+      <p data-testid="automated-login-setup-rejection" data-kind={rejection.kind} data-reason={rejection.reason}
+        data-rollback={rejection.kind === 'SETUP' ? rejection.rollback : 'NOT_NEEDED'}>
         {description.description}
       </p>
       {setupErrors.map((error) => <p key={error} data-testid="automated-login-setup-error">{error}</p>)}
       <p>{description.action}</p>
-      <p data-testid="automated-login-setup-rollback">{text.rollbacks[failure.kind === 'SETUP' ? failure.rollback : 'NOT_NEEDED']}</p>
+      <p data-testid="automated-login-setup-rollback">{text.rollbacks[rejection.kind === 'SETUP' ? rejection.rollback : 'NOT_NEEDED']}</p>
     </Notice>
   );
 }
@@ -161,8 +154,8 @@ export function AutomatedLoginSetupForm({ page, setup, onSaved }: Readonly<{
     setFailure(null);
   };
   const credentialErrors = (field: 'username' | 'password'): readonly string[] =>
-    failure !== null && failure !== 'REQUEST_FAILED' && failure.kind === 'CREDENTIAL' && failure.field === field
-      ? [CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS[failure.reason].description]
+    failure?.kind === 'REJECTED' && failure.rejection.kind === 'CREDENTIAL' && failure.rejection.field === field
+      ? [CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS[failure.rejection.reason].description]
       : [];
 
   // PL-4: 観察の案がそろわないときは、欄もボタンも出さない（人に CSS を書かせない）。
@@ -188,6 +181,7 @@ export function AutomatedLoginSetupForm({ page, setup, onSaved }: Readonly<{
   const save = (): void => {
     setSaving(true);
     setFailure(null);
+    const sent = values;
     const sending = send({
       data: {
         profileId: profile.profileId,
@@ -198,16 +192,18 @@ export function AutomatedLoginSetupForm({ page, setup, onSaved }: Readonly<{
         passwordConfirmation: values.passwordConfirmation,
       },
     });
-    // 送った後は、成否にかかわらず、資格情報の入力をすぐに空にする。
+    // 送った後は、資格情報の入力をすぐに空にする。要求が届かなかったときだけ、入れた値を戻す（待つ間に人が入れ直していれば、その値のまま）。
     setValues(EMPTY_VALUES);
-    void sending
-      .then(resultOf, (): 'REQUEST_FAILED' => 'REQUEST_FAILED')
-      .then((result) => {
+    void settleServerFunction<Extract<AutomatedLoginSetupResultView, { ok: true }>, Rejection>(sending, isRejection)
+      .then((outcome) => {
         setDialogOpen(false);
-        if (result !== 'REQUEST_FAILED' && result.ok) {
+        if (outcome.kind === 'ACCEPTED') {
           onSaved();
-        } else {
-          setFailure(result);
+          return;
+        }
+        setFailure(outcome);
+        if (outcome.kind === 'REQUEST_FAILED') {
+          setValues((current) => (current === EMPTY_VALUES ? sent : current));
         }
       })
       .finally(() => setSaving(false));

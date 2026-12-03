@@ -9,12 +9,14 @@
  *   始め方（続きから・新しく）の選択は、前回の点検が最後まで終わらなかったときだけ、詳しい内容に出す（既定は続きから）。まだ点検していないときは出さない。
  *   主のボタンの数と axe の違反 0 を確かめる。
  * - 監査の間、fixture のサイトに届く要求の間隔が、設定の間隔以上（画面のポーリングで変わらない）。届いた要求は GET と HEAD だけ。
+ * - 開始の画面の「点検を始める」の要求（と、その前の読まないパスの保存）が例外で終わったとき（通信の誤り、本物の画面のサーバの 400・403）は、失敗の
+ *   1 行を出し、ボタンをもう一度押せる。開始の画面に残り、ジョブは始めない（読まないパスの保存が失敗したら、開始の要求は送らない）。
  * - すべての画面で、CSP の違反と console の誤りが 0 件、外部への要求が 0 件。node と Chromium の process が残らない。
  * 管理データ、ターゲット設定、出力先は、一時の root の中だけ。スクリーンショットは、環境変数 `T24F_SCREENSHOT_DIR` があれば、そこに保存する。
  */
 import { AUDIT_JOB_POLL_INTERVAL_MS } from '../src/display/job-polling';
 import { readFileSync } from 'node:fs';
-import type { Browser, BrowserContext, Locator, Page } from 'playwright';
+import type { Browser, BrowserContext, Locator, Page, Route } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { AUDIT_JOB_STATE_CATALOG, RUN_EXECUTION_END_REASON_CATALOG, RUN_STATUS_CATALOG } from '../../../src/presentation/catalog.js';
 import { formatCount } from '../../../src/presentation/format.js';
@@ -30,10 +32,12 @@ import {
   LOCAL_UI_TEXT,
   LOCAL_UI_JOB_SUMMARY_TEXT,
 } from '../../../src/presentation/messages.js';
+import { FORM_NAVIGATION_SETUP_ITEMS } from '../../../tests/helpers/auth-setup-samples.js';
 import { BROWSER_DEFAULT_FAVICON_PATH, launchHeadlessChromium } from '../../../tests/helpers/chromium.js';
 import { READ_METHODS } from '../../../tests/helpers/leak-places.js';
 import { descendantsOf, listProcesses, waitUntilExited, type ProcessIdentity } from '../../../tests/helpers/process-tree.js';
 import {
+  START_PATH,
   outputDirectoryOf,
   publicProfileDocument,
   startTimedSite,
@@ -53,7 +57,18 @@ import {
   type StartedServer,
   type TemporaryUiRoot,
 } from './helpers/local-server.ts';
-import { callServerFunction, readServerFunctionIds } from './helpers/server-functions.ts';
+import { writeAuthTargetConfig } from './helpers/auth-worker.ts';
+import { saveAuthSetupRequestInStore } from './helpers/profile-store-setup.ts';
+import {
+  LOAD_FAILURE_PATTERN,
+  REQUEST_FAILURE_STATUS,
+  abortRequest,
+  continueAsCrossSite,
+  continueWithInvalidInput,
+  expectRequestFailedLine,
+  responseStatusOf,
+} from './helpers/request-failure.ts';
+import { callServerFunction, isServerFunctionUrlOf, readServerFunctionIds } from './helpers/server-functions.ts';
 import { createUiPageKit } from './helpers/ui-page.ts';
 import { openAdvancedSettings } from './helpers/advanced-settings.ts';
 import { axeViolationsOf, expectAtMostOnePrimaryButton, primaryButtonLabelsInMain } from './helpers/screen-shape.ts';
@@ -103,7 +118,7 @@ const started = (): StartedServer => {
 };
 
 /** 記録つきのページ（CSP の違反、console の誤り、外部への要求）、Tab だけのフォーカスの移動、スクリーンショット（CCX-16 の共通の補助）。 */
-const { records, openPage, tabTo, screenshot, expectCleanPages, expectCleanAndClosePages } = createUiPageKit({
+const { records, openPage, tabTo, screenshot, expectCleanPages, expectCleanAndClosePages, takeConsoleErrors } = createUiPageKit({
   contextOf: () => context,
   originOf: () => started().origin,
   maxTabPresses: MAX_TAB_PRESSES,
@@ -378,4 +393,159 @@ describe('local UI: audit from the screen', () => {
     expect(runJson.executions.length).toBeGreaterThanOrEqual(2);
   }, SCENARIO_TIMEOUT_MS);
 
+});
+
+/**
+ * 開始の画面の「点検を始める」の Server Function の呼び出しが例外で終わったとき（共通の読み方 `settleServerFunction` の `REQUEST_FAILED`）。
+ * - 失敗の 1 行（`start-request-failed`）を出し、ボタンをもう一度押せる。開始の画面に残り（ジョブの画面へ移らない）、開始の拒否の表示は出さない。ジョブは始めない。
+ * - 失敗は、画面が送る要求をテストだけの操作（`page.route`）で止める・差し替えて起こす（400・403 は本物の画面のサーバの拒否）。
+ * - 読まないパスを変えて押したときは、開始の前に認証の設定を保存する。その保存が例外で終わったときも同じ 1 行を出し、開始の要求は送らない。
+ * 束: どの場面もジョブを始めず、管理データ（ジョブ、認証の設定）を変えない。この describe 用のプロファイルだけを作る。
+ */
+describe('local UI: a start request that ends with an error on the start screen', () => {
+  /** 公開の点検だけを始めるプロファイル（主のボタンは `startAuditJobFn`）。 */
+  const PUBLIC_FAILURE_PROFILE = 'start-request-failure';
+  /** 手動のログインの、認証の設定のあるプロファイル（読まないパスの欄がある。主のボタンはまとめて実行）。 */
+  const EXCLUDED_FAILURE_PROFILE = 'start-excluded-failure';
+  const FIRST_REVISION = 1;
+  /** 失敗の 1 行の印。 */
+  const START_REQUEST_FAILED_TEST_ID = 'start-request-failed';
+
+  const ids = (): ReadonlyMap<string, string> => readServerFunctionIds(BUILT_SERVER_ENTRY);
+  const valueOf = async <T>(name: string, method: 'GET' | 'POST', data?: unknown): Promise<T> => {
+    const result = await callServerFunction({ port: started().port, origin: started().origin, cookie, ids: ids() }, name, method, data);
+    expect(result.response.status, `${name} ${result.response.body.slice(0, 200)}`).toBe(200);
+    return result.value as T;
+  };
+  const jobCount = async (): Promise<number> => (await valueOf<readonly unknown[]>('listAuditJobsFn', 'GET')).length;
+
+  /** 画面が送る、点検だけを始める要求か。 */
+  const isAuditStartRequest = (url: URL): boolean => isServerFunctionUrlOf(ids(), 'startAuditJobFn', url);
+  /** 画面が送る、始める要求か（点検だけ・まとめて実行のどちらも）。 */
+  const isAnyStartRequest = (url: URL): boolean =>
+    isAuditStartRequest(url) || isServerFunctionUrlOf(ids(), 'startStageChainFn', url);
+  /** 画面が送る、読まないパスの保存の要求か。 */
+  const isExcludedSaveRequest = (url: URL): boolean => isServerFunctionUrlOf(ids(), 'saveExcludedPathsFn', url);
+
+  /** 開始の画面を開き、主のボタン（始めるものの種類を確かめる）を返す。 */
+  const openStartPage = async (profileId: string, kind: 'AUDIT_ONLY' | 'STAGE_CHAIN'): Promise<{ page: Page; submit: Locator }> => {
+    const page = await openPage(`/start/${profileId}`);
+    const submit = page.getByTestId('start-submit');
+    await submit.waitFor({ timeout: UI_TIMEOUT_MS });
+    expect(await submit.getAttribute('data-kind')).toBe(kind);
+    return { page, submit };
+  };
+
+  /** 失敗の 1 行が出て、もう一度押せる。開始の画面に残り、開始の拒否の表示は出さない。 */
+  const expectStartRequestFailed = async (page: Page, submit: Locator, profileId: string, name: string): Promise<void> => {
+    await expectRequestFailedLine(page, START_REQUEST_FAILED_TEST_ID, UI_TIMEOUT_MS, name);
+    await expect.poll(async () => submit.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+    expect(await submit.textContent(), name).toBe(text.start.submit);
+    expect(new URL(page.url()).pathname, name).toBe(`/start/${profileId}`);
+    // 開始の拒否（ジョブの管理が拒んだ理由）の表示ではない。
+    expect(await page.getByText(text.start.rejectedHeading).count(), name).toBe(0);
+    expect(await page.getByTestId('start-reason').count(), name).toBe(0);
+  };
+
+  beforeAll(async () => {
+    if (root === undefined || site === undefined) {
+      throw new Error('準備ができていない');
+    }
+    writeAuditTargetConfig(root.root, PUBLIC_FAILURE_PROFILE, site.origin, { minNavigationIntervalMs: SLOW_INTERVAL_MS, screenshots: false });
+    await createProfile(PUBLIC_FAILURE_PROFILE);
+    // 手動のログインのプロファイルと、その認証の設定（読まないパスは空）。テストの準備は、ほかの画面のテストと同じ形。
+    expect(await valueOf('createProfileFn', 'POST', {
+      profile: {
+        schemaVersion: 'beaksight-profile/1',
+        profileId: EXCLUDED_FAILURE_PROFILE,
+        revision: FIRST_REVISION,
+        targetConfigPath: writeAuthTargetConfig(root.root, EXCLUDED_FAILURE_PROFILE, site.origin, START_PATH, 1, SLOW_INTERVAL_MS),
+        environment: 'TEST',
+        mode: 'TEST_AUTH_PASSIVE',
+        auth: 'MANUAL_SESSION',
+        approvedTestOrigins: [site.origin],
+        environmentEvidenceRef: 'start-excluded-failure-evidence',
+      },
+    })).toMatchObject({ ok: true });
+    expect(await saveAuthSetupRequestInStore(root, {
+      setup: {
+        ...FORM_NAVIGATION_SETUP_ITEMS,
+        profileId: EXCLUDED_FAILURE_PROFILE,
+        profileRevision: FIRST_REVISION,
+        loginStartUrl: `${site.origin}/excluded-login`,
+        loginPostEndpoints: [{ origin: site.origin, path: '/excluded-session' }],
+        successCondition: { pathPrefix: '/excluded-home', selector: null },
+        sessionLostCondition: { pathPrefix: null },
+        excludedPaths: [],
+        auditPathPrefixes: ['/excluded-home'],
+        maxLoginAttempts: 1,
+        allowedIdpOrigins: [],
+        automatedLogin: null,
+      },
+    })).toMatchObject({ ok: true });
+  }, SCENARIO_TIMEOUT_MS);
+
+  it('shows the request error and starts nothing when the start call throws (communication, input check 400, cross-site 403)', async () => {
+    const failures: readonly { readonly name: string; readonly fail: (route: Route) => Promise<void>; readonly status: number | null }[] = [
+      // テストだけの操作: 要求を通信の誤りで終える。
+      { name: 'communication', fail: abortRequest, status: null },
+      // テストだけの操作: 本文を、入力の検証で拒まれる形（改訂が文字列）に差し替える（本物の画面のサーバが 400 を返す）。
+      {
+        name: 'input check',
+        fail: continueWithInvalidInput({ profileId: PUBLIC_FAILURE_PROFILE, expectedRevision: String(FIRST_REVISION), startNew: true }),
+        status: REQUEST_FAILURE_STATUS.BAD_REQUEST,
+      },
+      // テストだけの操作: 別のサイトからの要求に見せる（本物の画面のサーバが CSRF の確かめで 403 を返す）。
+      { name: 'cross-site', fail: continueAsCrossSite, status: REQUEST_FAILURE_STATUS.FORBIDDEN },
+    ];
+    for (const { name, fail, status } of failures) {
+      const jobsBefore = await jobCount();
+      // 場面ごとに新しいページで開く。
+      const { page, submit } = await openStartPage(PUBLIC_FAILURE_PROFILE, 'AUDIT_ONLY');
+      await page.route(isAuditStartRequest, fail);
+      const responded = status === null ? null : responseStatusOf(page, isAuditStartRequest, UI_TIMEOUT_MS);
+      await submit.click();
+      if (responded !== null) {
+        expect(await responded, name).toBe(status);
+      }
+      await expectStartRequestFailed(page, submit, PUBLIC_FAILURE_PROFILE, name);
+      await page.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す。
+      expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length, name).toBeGreaterThan(0);
+      expect(await jobCount(), name).toBe(jobsBefore);
+    }
+  }, SCENARIO_TIMEOUT_MS);
+
+  it('shows the request error and does not send the start when saving the changed excluded paths throws', async () => {
+    type StoredView = { stored: { setup: { excludedPaths: readonly string[] } } | null };
+    const jobsBefore = await jobCount();
+    const { page, submit } = await openStartPage(EXCLUDED_FAILURE_PROFILE, 'STAGE_CHAIN');
+    // 読まないパスの欄は、たたんだ詳しい内容の中。変えると、始める前に認証の設定を保存する。
+    await openAdvancedSettings(page, 'start-advanced-settings', UI_TIMEOUT_MS);
+    const field = page.getByTestId('start-excluded-paths');
+    expect(await field.inputValue()).toBe('');
+    await field.fill('/excluded-home/logout');
+    let startRequests = 0;
+    await page.route(isAnyStartRequest, async (route) => {
+      startRequests += 1;
+      await route.continue();
+    });
+    let saveRequests = 0;
+    // テストだけの操作: 読まないパスの保存の要求を、通信の誤りで終える。
+    await page.route(isExcludedSaveRequest, async (route) => {
+      saveRequests += 1;
+      await abortRequest(route);
+    });
+    await submit.click();
+    await expectStartRequestFailed(page, submit, EXCLUDED_FAILURE_PROFILE, 'excluded paths save');
+    expect(saveRequests).toBe(1);
+    expect(startRequests).toBe(0);
+    // 保存の拒否（保存の部品が拒んだ理由）の表示ではない。入れた値は欄に残る。
+    expect(await page.getByTestId('start-excluded-paths-not-saved').count()).toBe(0);
+    expect(await field.inputValue()).toBe('/excluded-home/logout');
+    await page.close();
+    expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    expect(await jobCount()).toBe(jobsBefore);
+    expect((await valueOf<StoredView>('getAuthSetupFn', 'GET', { profileId: EXCLUDED_FAILURE_PROFILE })).stored?.setup.excludedPaths).toEqual([]);
+  }, SCENARIO_TIMEOUT_MS);
 });

@@ -65,8 +65,9 @@ import { descendantsOf, listProcesses, waitUntilExited, type ProcessIdentity } f
 import { NO_JS_BINDING, sampleAction, sampleButton, sampleField, sampleForm } from '../../../tests/unit/discovery-candidate-samples.js';
 import { writeScreenNotCheckableKindOf } from '../src/display/write-screen-values';
 import { isolationUnverifiedEvidenceRefOf } from '../src/server/isolation-evidence-ref';
-import { READ_CHECK_ADVANCED_SETTINGS } from './helpers/advanced-settings.ts';
+import { READ_CHECK_ADVANCED_SETTINGS, openAdvancedSettings } from './helpers/advanced-settings.ts';
 import { TEST_WORKER_ENTRY, rawRequest } from './helpers/local-server.ts';
+import { LOAD_FAILURE_PATTERN, abortRequest, expectRequestFailedLine } from './helpers/request-failure.ts';
 import { encodeServerFunctionPayload, isServerFunctionUrlOf } from './helpers/server-functions.ts';
 import { createProfileInStore, saveAuthSetupRequestInStore } from './helpers/profile-store-setup.ts';
 import { axeViolationsOf, expectAtMostOnePrimaryButton, primaryButtonLabelsInMain } from './helpers/screen-shape.ts';
@@ -129,7 +130,7 @@ describe('discovery-functions: the candidates, the READ checks and their screens
   const WORKER_ENTRY = TEST_WORKER_ENTRY;
 
   /** サーバの準備と Server Function の呼び出し（束の 1 つのサーバ。`helpers/ui-server.ts`）。 */
-  const { started, rootOf, contextOf, cookieOf, valueOf, setUp, tearDown } = sharedUiServerKitOf(serverKit);
+  const { started, rootOf, contextOf, cookieOf, valueOf, setUp, tearDown, idsOf } = sharedUiServerKitOf(serverKit);
 
   // -------------------------------------------------------------------------------------------------------------
   // 候補と成果物（分類と指紋は本物の部品で求める）
@@ -259,7 +260,7 @@ describe('discovery-functions: the candidates, the READ checks and their screens
   });
 
   /** 記録つきのページ（CSP の違反、console の誤り、外部への要求。CCX-16 の共通の補助）。 */
-  const { openPage, screenshot, expectCleanAndClosePages } = createUiPageKit({
+  const { openPage, screenshot, expectCleanAndClosePages, takeConsoleErrors } = createUiPageKit({
     contextOf,
     originOf: () => started().origin,
     screenshotDirectory: SCREENSHOT_DIRECTORY,
@@ -501,6 +502,94 @@ describe('discovery-functions: the candidates, the READ checks and their screens
       expect(await edit.getByTestId('read-check-rejection').getAttribute('data-reason')).toBe('READ_CHECK_REVISION_CONFLICT');
       await screenshot(edit, 'f05-read-check-conflict');
     });
+
+    // 定義の画面の保存の要求が届かない（通信の誤り）ときも、何も出さずに消えず、要求の誤りの 1 行を出す（共通の読み方の REQUEST_FAILED）。
+    // 保存のボタンはもう一度押せ、入れた値はフォームに残り、拒否の表示は出さない。定義は保存されない。
+    it('shows the request error on the READ check form when the save request fails, and keeps the entered values', async () => {
+      const UNSAVED_VALUE = 'unsaved-value';
+      const before = await valueOf<{ definitions: readonly { readCheckId: string; revision: number; definition: unknown }[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      const [current] = before.definitions;
+      if (current === undefined) {
+        throw new Error('the READ check definition was not found');
+      }
+      const editPath = `/read-checks/${PROFILE_ID}/${current.readCheckId}`;
+      const edit = await openPage(editPath);
+      await edit.getByTestId('read-check-form').waitFor({ timeout: UI_TIMEOUT_MS });
+      const query = edit.getByTestId('read-check-parameters').getByLabel('q', { exact: true });
+      await query.fill(UNSAVED_VALUE);
+      // テストだけの操作: 画面が送る保存の要求を、通信の誤りで終える（Server Function の呼び出しが例外を投げる）。
+      await edit.route((url) => isServerFunctionUrlOf(idsOf(), 'updateReadCheckFn', url), abortRequest);
+      const save = edit.getByTestId('read-check-save');
+      await save.click();
+      await expectRequestFailedLine(edit, 'read-check-form-request-failed', UI_TIMEOUT_MS, 'save');
+      await expect.poll(async () => save.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await query.inputValue()).toBe(UNSAVED_VALUE);
+      expect(await edit.getByTestId('read-check-rejection').count()).toBe(0);
+      expect(new URL(edit.url()).pathname).toBe(editPath);
+      // 保存されていない（版も中身も、開いたときのまま）。
+      const after = await valueOf<{ definitions: readonly { readCheckId: string; revision: number; definition: unknown }[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      expect(after.definitions.find(({ readCheckId }) => readCheckId === current.readCheckId))
+        .toEqual(expect.objectContaining({ revision: current.revision, definition: current.definition }));
+      await screenshot(edit, 'f06-read-check-save-request-failed');
+      await edit.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。
+      expect(takeConsoleErrors(edit, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    });
+
+    // 定義の画面の削除（確かめのダイアログの後）の要求が届かない（通信の誤り）ときも、ダイアログを閉じて、要求の誤りの 1 行を出す。
+    // 定義の画面に残り、削除の拒否の表示は出さない。定義は削除されない。
+    it('shows the request error and closes the dialog when the remove request of a READ check fails, and keeps the definition', async () => {
+      const before = await valueOf<{ definitions: readonly { readCheckId: string; revision: number }[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      const [current] = before.definitions;
+      if (current === undefined) {
+        throw new Error('the READ check definition was not found');
+      }
+      const editPath = `/read-checks/${PROFILE_ID}/${current.readCheckId}`;
+      const edit = await openPage(editPath);
+      await edit.getByTestId('read-check-form').waitFor({ timeout: UI_TIMEOUT_MS });
+      await openAdvancedSettings(edit, READ_CHECK_ADVANCED_SETTINGS, UI_TIMEOUT_MS);
+      // テストだけの操作: 画面が送る削除の要求を、通信の誤りで終える（Server Function の呼び出しが例外を投げる）。
+      await edit.route((url) => isServerFunctionUrlOf(idsOf(), 'cancelReadCheckFn', url), abortRequest);
+      await edit.getByTestId('read-check-remove').click();
+      const dialog = edit.getByRole('dialog', { name: LOCAL_UI_READ_CHECK_TEXT.removeDialog.title });
+      await dialog.waitFor({ timeout: UI_TIMEOUT_MS });
+      await dialog.getByRole('button', { name: LOCAL_UI_READ_CHECK_TEXT.removeDialog.confirm, exact: true }).click();
+      await expectRequestFailedLine(edit, 'read-check-remove-request-failed', UI_TIMEOUT_MS, 'remove');
+      await expect.poll(async () => dialog.isVisible(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await edit.getByTestId('read-check-remove-rejection').count()).toBe(0);
+      expect(new URL(edit.url()).pathname).toBe(editPath);
+      // 削除されていない（定義は同じ版のまま一覧にある）。
+      const after = await valueOf<{ definitions: readonly { readCheckId: string; revision: number }[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      expect(after.definitions.find(({ readCheckId }) => readCheckId === current.readCheckId)).toEqual(expect.objectContaining({ revision: current.revision }));
+      await screenshot(edit, 'f07-read-check-remove-request-failed');
+      await edit.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。
+      expect(takeConsoleErrors(edit, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    });
+
+    // READ の確かめの画面の「確かめる」の要求が届かない（通信の誤り）ときも、何も出さずに消えず、要求の誤りの 1 行を出す。作業の画面へ移らず、ボタンは
+    // もう一度押せ、開始の拒否の表示は出さない。作業は始まらない（定義は上の場面で作ってあり、開始の Server Function は受け付ける状態）。
+    it('shows the request error on the READ check screen when the start request fails, and starts nothing', async () => {
+      const before = await valueOf<{ results: readonly unknown[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      const path = `/read-checks/${PROFILE_ID}`;
+      const page = await openPage(path);
+      const start = page.getByTestId('read-check-start');
+      await start.waitFor({ timeout: UI_TIMEOUT_MS });
+      // テストだけの操作: 画面が送る開始の要求を、通信の誤りで終える（Server Function の呼び出しが例外を投げる）。
+      await page.route((url) => isServerFunctionUrlOf(idsOf(), 'startReadCheckFn', url), abortRequest);
+      await start.click();
+      await expectRequestFailedLine(page, 'read-check-start-request-failed', UI_TIMEOUT_MS, 'start');
+      await expect.poll(async () => start.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await start.textContent()).toBe(LOCAL_UI_READ_CHECK_TEXT.submit);
+      expect(await page.getByText(LOCAL_UI_READ_CHECK_TEXT.rejectedHeading, { exact: true }).count()).toBe(0);
+      expect(new URL(page.url()).pathname).toBe(path);
+      const after = await valueOf<{ results: readonly unknown[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      expect(after.results.length).toBe(before.results.length);
+      await screenshot(page, 'f08-read-check-start-request-failed');
+      await page.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。
+      expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    });
   });
 
   // T28b（Task 28 の設計書 2 章のユーザーの判断 1、4.5、10 章の 5）: 書き込みのモード（`TEST_APPROVED_WRITE`）のプロファイルでも、認証の設定・発見・READ の
@@ -609,7 +698,7 @@ describe('scenario-autodraft-ui: the scenario drafts made by one press (FM2b)', 
   const text = LOCAL_UI_AUTO_DRAFT_TEXT;
 
   /** サーバの準備と Server Function の呼び出し（束の 1 つのサーバ。`helpers/ui-server.ts`）。 */
-  const { started, rootOf, contextOf, valueOf, setUp, tearDown } = sharedUiServerKitOf(serverKit);
+  const { started, rootOf, contextOf, valueOf, setUp, tearDown, idsOf } = sharedUiServerKitOf(serverKit);
   const state = { createId: '', targetPath: '' };
   /** PL-D2: 作る前に開いておいた、もう 1 つのタブ（記録しないで開き、使う場面で記録に入れる。各テストの後に閉じないため）。 */
   let otherTab: Page | undefined;
@@ -720,7 +809,7 @@ describe('scenario-autodraft-ui: the scenario drafts made by one press (FM2b)', 
     environmentEvidenceRef: 'fm2b-evidence',
   });
 
-  const { openPage, recordPage, tabTo, screenshot, expectCleanAndClosePages } = createUiPageKit({
+  const { openPage, recordPage, tabTo, screenshot, expectCleanAndClosePages, takeConsoleErrors } = createUiPageKit({
     contextOf,
     originOf: () => started().origin,
     maxTabPresses: MAX_TAB_PRESSES,
@@ -775,6 +864,28 @@ describe('scenario-autodraft-ui: the scenario drafts made by one press (FM2b)', 
 
   describe('FM2b: the scenario drafts made by one press on the discovery screen', () => {
     // 束: 前の「registers the Server Functions and rejects the inputs that do not match the schemas」は消した（頭の注の「削った場面と別の所」）。
+
+    // 作る要求が届かない（通信の誤り）ときも、何も出さずに消えず、要求の誤りの 1 行を出す（共通の読み方の REQUEST_FAILED）。ボタンはもう一度押せ、
+    // 作れない理由（blocker）も作った結果も出さない。要求は届かないので何も作らない（次の場面の最初の確かめも、下書きが 0 件のまま）。
+    // 束: 作った後はボタンが消えるので、下書きを作る場面より前に置く。
+    it('shows the request error when the request to make the drafts fails, and the button can be pressed again', async () => {
+      const page = await openPage(`/discovery/${PROFILE_ID}`);
+      const panel = page.getByTestId('auto-draft-panel');
+      await panel.waitFor({ timeout: UI_TIMEOUT_MS });
+      // テストだけの操作: 画面が送る作る要求を、通信の誤りで終える（Server Function の呼び出しが例外を投げる）。
+      await page.route((url) => isServerFunctionUrlOf(idsOf(), 'createScenarioAutoDraftsFn', url), abortRequest);
+      const makeButton = panel.getByTestId('auto-draft-open');
+      await makeButton.click();
+      await expectRequestFailedLine(page, 'scenario-autodraft-request-failed', UI_TIMEOUT_MS, 'make drafts');
+      await expect.poll(async () => makeButton.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await page.getByTestId('auto-draft-result-blocker').count()).toBe(0);
+      expect(await page.getByTestId('auto-draft-result').count()).toBe(0);
+      expect(withControlData((database) => listScenarios(database, PROFILE_ID))).toEqual([]);
+      await screenshot(page, 'fm2b-01-request-failed');
+      await page.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。
+      expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    });
 
     // PL-U の修正の 1 回目（設計書 14.1 の判断、U3）: 確認のダイアログはなくした（1 回の押下で作る。下書きは何も送らず、書き込みの OK の前に中身を見られる）。
     // 前の「確認のダイアログに作るものを出し、やめると何も作らない」の場面は、ダイアログがないので消した。作ったものは、結果の 1 行と一覧で確かめる。

@@ -20,7 +20,7 @@ import {
 } from '../../../../src/presentation/messages.js';
 import { nextStepAfter, type ProfileAction, type ProfileNextStep } from '../display/next-steps';
 import type { AuditStartBlocker } from '../server/audit-start-check';
-import { EntryCheckRejectedNotice, useEntryCheckStart } from './EntryCheckPanel';
+import { EntryCheckRejectedNotice, EntryCheckRequestFailedNotice, useEntryCheckStart } from './EntryCheckPanel';
 
 /** サイトの画面の要点のパネルのアンカー（保存の後のリンクの行き先）。 */
 export const NEXT_STEPS_ANCHOR = 'next-steps';
@@ -74,7 +74,7 @@ export function ProfileActionLink({ action, profileId, primary }: Readonly<{ act
  * 移る。拒まれたら、開始の画面と同じ理由の部品で理由を出す。`revision` は画面が読んだサイトの改訂。
  */
 export function EntryCheckStartButton({ profileId, revision, primary }: Readonly<{ profileId: string; revision: number; primary: boolean }>) {
-  const { submitting, rejection, begin, clearRejection } = useEntryCheckStart(profileId, revision);
+  const { submitting, rejection, requestFailed, begin, clearRejection } = useEntryCheckStart(profileId, revision);
   return (
     <>
       <button
@@ -88,6 +88,7 @@ export function EntryCheckStartButton({ profileId, revision, primary }: Readonly
         {submitting ? LOCAL_UI_ENTRY_CHECK_TEXT.panel.starting : text.actions.RECHECK_ENTRY}
       </button>
       {rejection === null ? null : <EntryCheckRejectedNotice profileId={profileId} rejection={rejection} onCleared={clearRejection} />}
+      {requestFailed ? <EntryCheckRequestFailedNotice /> : null}
     </>
   );
 }

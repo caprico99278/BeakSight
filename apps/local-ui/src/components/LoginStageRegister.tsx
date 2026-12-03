@@ -12,13 +12,22 @@ import {
   loginStageRowProposalFn,
   registerLoginStageRowFn,
   type LoginStageRowProposalView,
+  type LoginStageRowRegisterView,
   type LoginStageRowRejectionReason,
 } from '../server/login-stage-registration-functions';
 import { httpMethodLabel } from '../display/labels';
+import { closedListRejection, settleServerFunction } from '../display/server-function-outcome';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Notice } from './Notice';
+import { RequestFailedNotice } from './RequestFailedNotice';
 
 const text = LOCAL_UI_LOGIN_STAGE_REGISTER_TEXT;
+
+/** 案と登録を拒んだ結果。読み方は共通の部品（`settleServerFunction`。D-03）。 */
+type ProposalRejection = Extract<LoginStageRowProposalView, { ok: false }>;
+type RegisterRejection = Extract<LoginStageRowRegisterView, { ok: false }>;
+const isProposalRejection = closedListRejection<ProposalRejection['reason'], ProposalRejection>(text.reasons);
+const isRegisterRejection = closedListRejection<RegisterRejection['reason'], RegisterRejection>(text.reasons);
 
 /** 表の 1 行の指定（どの表の何行目か）。 */
 export interface LoginStageRowTarget {
@@ -54,6 +63,7 @@ export function LoginStageRegisterButton({ target, registration }: Readonly<{ ta
   const [proposal, setProposal] = useState<Proposal | null>(null);
   const [rejection, setRejection] = useState<{ readonly reason: LoginStageRowRejectionReason; readonly codes: readonly string[] } | null>(null);
   const [savedRevision, setSavedRevision] = useState<number | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
 
   const close = (): void => {
@@ -64,12 +74,18 @@ export function LoginStageRegisterButton({ target, registration }: Readonly<{ ta
     setBusy(true);
     setRejection(null);
     setSavedRevision(null);
-    void propose({ data: target })
-      .then((result) => {
-        if (result.ok) {
-          setProposal(result);
-        } else {
-          setRejection({ reason: result.reason, codes: [] });
+    setRequestFailed(false);
+    void settleServerFunction<Proposal, ProposalRejection>(propose({ data: target }), isProposalRejection)
+      .then((outcome) => {
+        switch (outcome.kind) {
+          case 'ACCEPTED':
+            setProposal(outcome.result);
+            return;
+          case 'REJECTED':
+            setRejection({ reason: outcome.rejection.reason, codes: [] });
+            return;
+          default:
+            setRequestFailed(true);
         }
       })
       .finally(() => setBusy(false));
@@ -79,14 +95,23 @@ export function LoginStageRegisterButton({ target, registration }: Readonly<{ ta
       return;
     }
     setBusy(true);
-    void register({ data: { ...target, expectedProfileRevision: proposal.profileRevision } })
-      .then((result) => {
+    setRequestFailed(false);
+    void settleServerFunction<Extract<LoginStageRowRegisterView, { ok: true }>, RegisterRejection>(
+      register({ data: { ...target, expectedProfileRevision: proposal.profileRevision } }),
+      isRegisterRejection,
+    )
+      .then((outcome) => {
         close();
-        if (result.ok) {
-          setSavedRevision(result.profileRevision);
-          void queryClient.invalidateQueries({ queryKey: ['audit-job', target.jobId] });
-        } else {
-          setRejection({ reason: result.reason, codes: result.codes });
+        switch (outcome.kind) {
+          case 'ACCEPTED':
+            setSavedRevision(outcome.result.profileRevision);
+            void queryClient.invalidateQueries({ queryKey: ['audit-job', target.jobId] });
+            return;
+          case 'REJECTED':
+            setRejection({ reason: outcome.rejection.reason, codes: outcome.rejection.codes });
+            return;
+          default:
+            setRequestFailed(true);
         }
       })
       .finally(() => setBusy(false));
@@ -133,6 +158,7 @@ export function LoginStageRegisterButton({ target, registration }: Readonly<{ ta
           </div>
         </Notice>
       )}
+      {requestFailed ? <RequestFailedNotice testId="job-login-stage-register-request-failed" /> : null}
     </>
   );
 }

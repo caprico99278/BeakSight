@@ -70,16 +70,20 @@ import {
 } from '../display/labels';
 import { linesOf, textOfLines } from '../display/form-lines';
 import { profileDraftOf } from '../display/start-url-draft';
+import { settleServerFunction } from '../display/server-function-outcome';
 import { PROFILE_SAVE_GUARD_REJECTIONS, type ProfileSaveGuardRejection } from '../../../../src/control/auth/credential-destination.js';
 import {
   checkTargetConfigFn,
+  TARGET_CONFIG_AMBIGUOUS_REASON,
   TARGET_CONFIG_START_URL_MISMATCH_REASON,
   type ProfileChangeView,
   type ProfileCreateView,
   type ProfileTargetChoice,
+  type TargetConfigCheckView,
 } from '../server/profile-functions';
 import { FieldFrame } from './FieldFrame';
 import { Notice } from './Notice';
+import { RequestFailedNotice } from './RequestFailedNotice';
 
 /**
  * T43b: 対象の設定の選び方。MI-1: 作成の既定は `AUTO`（開始の URL から決める。同じサイトで開始の URL も同じ設定のファイルが 1 つあれば使い、同じ
@@ -382,6 +386,24 @@ const rejectionDisplayOf = (
   return { reason, text: PROFILE_STORE_REJECTION_DESCRIPTIONS[reason], fieldErrors, formErrors, candidates: [] };
 };
 
+/** 保存（作成・更新）を拒んだ結果。 */
+type ProfileSaveRejection = Extract<ProfileCreateView, { ok: false }>;
+
+/** 保存を拒んだ理由の閉じた一覧（保存の部品・画面のサーバの口・設定のファイルの作成のカタログの鍵と、設定のファイルを選んでもらう 2 つの理由）。 */
+const PROFILE_SAVE_REJECTION_CATALOGS: readonly Readonly<Record<string, unknown>>[] = Object.freeze([
+  PROFILE_STORE_REJECTION_DESCRIPTIONS,
+  PROFILE_SAVE_GUARD_REJECTION_DESCRIPTIONS,
+  TARGET_CONFIG_CREATION_FAILURE_DESCRIPTIONS,
+]);
+const TARGET_CONFIG_CHOICE_REASONS: readonly string[] = Object.freeze([TARGET_CONFIG_AMBIGUOUS_REASON, TARGET_CONFIG_START_URL_MISMATCH_REASON]);
+
+/** 保存の拒否か（理由が閉じた一覧の値。読み方は共通の部品 `settleServerFunction`。D-03）。 */
+const isProfileSaveRejection = (value: Readonly<Record<string, unknown>>): value is Readonly<Record<string, unknown>> & ProfileSaveRejection => {
+  const reason = value['reason'];
+  return typeof reason === 'string'
+    && (PROFILE_SAVE_REJECTION_CATALOGS.some((catalog) => Object.hasOwn(catalog, reason)) || TARGET_CONFIG_CHOICE_REASONS.includes(reason));
+};
+
 /** MI-F1: 画面のサーバの口の拒否の理由か。 */
 const isProfileSaveGuardRejection = (reason: string): reason is ProfileSaveGuardRejection =>
   (PROFILE_SAVE_GUARD_REJECTIONS as readonly string[]).includes(reason);
@@ -403,33 +425,52 @@ const createRejectionDisplayOf = (result: Extract<ProfileCreateView, { ok: false
     : rejectionDisplayOf(result.reason, result.errorCodes, result.configError, values, kind);
 };
 
-/** 選んだ設定のファイルの確かめ（既存の読み込みと検証の結果）。 */
+/** 設定のファイルの確かめで、ファイルを読めなかった・パスを受けなかった結果（`pathAccepted` を持つ）。 */
+type TargetConfigCheckRejection = Extract<TargetConfigCheckView, { ok: false }>;
+const isTargetConfigCheckRejection = (value: Readonly<Record<string, unknown>>): value is Readonly<Record<string, unknown>> & TargetConfigCheckRejection =>
+  typeof value['pathAccepted'] === 'boolean';
+
+/**
+ * 選んだ設定のファイルの確かめ（既存の読み込みと検証の結果）。D-03: 読み方は共通の部品（`settleServerFunction`）。要求が届かなかったときは、「確かめています」
+ * を残さず、失敗の 1 行を出す。
+ */
 function TargetConfigCheck({ path }: Readonly<{ path: string }>) {
   const check = useServerFn(checkTargetConfigFn);
   const [message, setMessage] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   useEffect(() => {
+    setRequestFailed(false);
     if (path === '') {
       setMessage(null);
       return undefined;
     }
     let cancelled = false;
     setMessage({ ok: true, text: LOCAL_UI_TEXT.profileForm.configChecking });
-    void check({ data: { targetConfigPath: path } }).then((result) => {
+    void settleServerFunction<Extract<TargetConfigCheckView, { ok: true }>, TargetConfigCheckRejection>(
+      check({ data: { targetConfigPath: path } }),
+      isTargetConfigCheckRejection,
+    ).then((outcome) => {
       if (cancelled) {
         return;
       }
-      if (result.ok) {
+      if (outcome.kind === 'REQUEST_FAILED') {
+        setMessage(null);
+        setRequestFailed(true);
+      } else if (outcome.kind === 'ACCEPTED') {
         setMessage({ ok: true, text: LOCAL_UI_TEXT.profileForm.configOk });
-      } else if (!result.pathAccepted) {
+      } else if (!outcome.rejection.pathAccepted) {
         setMessage({ ok: false, text: PROFILE_VALIDATION_ERROR_DESCRIPTIONS.PROFILE_TARGET_PATH_INVALID });
       } else {
-        setMessage({ ok: false, text: describeConfigError(result.configError) });
+        setMessage({ ok: false, text: describeConfigError(outcome.rejection.configError) });
       }
     });
     return () => {
       cancelled = true;
     };
   }, [path, check]);
+  if (requestFailed) {
+    return <RequestFailedNotice testId="profile-form-config-check-request-failed" />;
+  }
   if (message === null) {
     return null;
   }
@@ -471,15 +512,23 @@ export function ProfileForm({ kind, initialValues, targetConfigCandidates, onSav
   const text = LOCAL_UI_TEXT.profileForm;
   const creating = kind === 'create';
   const [rejection, setRejection] = useState<RejectionDisplay | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   const form = useForm({
     defaultValues: initialValues,
     onSubmit: async ({ value }) => {
       setRejection(null);
-      const result = await onSave(value);
-      if (result.ok) {
-        await onSaved(result);
-      } else {
-        setRejection(createRejectionDisplayOf(result, value, kind));
+      setRequestFailed(false);
+      // D-03: 保存の要求が届かなかったときも、何も出さずに消さない（失敗の 1 行。入れた値はフォームに残る）。
+      const outcome = await settleServerFunction<Extract<ProfileCreateView, { ok: true }>, ProfileSaveRejection>(onSave(value), isProfileSaveRejection);
+      switch (outcome.kind) {
+        case 'ACCEPTED':
+          await onSaved(outcome.result);
+          return;
+        case 'REJECTED':
+          setRejection(createRejectionDisplayOf(outcome.rejection, value, kind));
+          return;
+        default:
+          setRequestFailed(true);
       }
     },
   });
@@ -940,6 +989,7 @@ export function ProfileForm({ kind, initialValues, targetConfigCandidates, onSav
           ) : null}
         </Notice>
       )}
+      {requestFailed ? <RequestFailedNotice testId="profile-form-request-failed" /> : null}
 
       {creating ? (
         <>

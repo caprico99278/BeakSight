@@ -81,6 +81,7 @@ import { EXAMPLE_TARGET_CONFIG, findFreePort, startLauncher, stopServer, type St
 import { profileStageOf, profileSummaryActionsOf } from './helpers/next-steps.ts';
 import { chooseProfileUsage, createProfileOnScreen, openProfileAdvancedSettings, profileIdOfPage } from './helpers/profile-form.ts';
 import { createProfileInStore, readProfileInStore, saveAuthSetupInStore, saveAuthSetupRequestInStore } from './helpers/profile-store-setup.ts';
+import { abortRequest, expectRequestFailedLine, LOAD_FAILURE_PATTERN as REQUEST_LOAD_FAILURE_PATTERN } from './helpers/request-failure.ts';
 import { axeViolationsOf, backLinkCountInMain, expectAtMostOnePrimaryButton, primaryButtonLabelsInMain } from './helpers/screen-shape.ts';
 import { encodeServerFunctionPayload, isServerFunctionUrlOf } from './helpers/server-functions.ts';
 import { createUiPageKit } from './helpers/ui-page.ts';
@@ -945,12 +946,21 @@ describe('profile-screens-ui: the site screens (PL-1・PL-U・DEF-196・DEF-197)
 
   const text = LOCAL_UI_NEXT_STEP_TEXT;
 
-  const { started, rootOf, contextOf } = sharedUiServerKitOf(serverKit);
+  const { started, rootOf, contextOf, idsOf } = sharedUiServerKitOf(serverKit);
 
-  const { openPage, expectCleanAndClosePages } = createUiPageKit({
+  const { openPage, expectCleanAndClosePages, takeConsoleErrors } = createUiPageKit({
     contextOf,
     originOf: () => started().origin,
   });
+
+  /** 画面が送る、名前の Server Function の要求か（`page.route` の判定）。 */
+  const isRequestOf = (name: string) => (url: URL): boolean => isServerFunctionUrlOf(idsOf(), name, url);
+
+  /** ページを閉じ、わざと止めた要求の読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。 */
+  const closeAfterAbortedRequest = async (page: Page, name: string): Promise<void> => {
+    await page.close();
+    expect(takeConsoleErrors(page, REQUEST_LOAD_FAILURE_PATTERN).length, name).toBeGreaterThan(0);
+  };
 
   /** 管理データを開いて 1 回書く（テストだけの操作）。 */
   const withDatabase = <T>(write: (database: ReturnType<typeof openControlDatabase>) => T): T => {
@@ -1091,6 +1101,24 @@ describe('profile-screens-ui: the site screens (PL-1・PL-U・DEF-196・DEF-197)
       expect(await page.getByRole('main').getByRole('link', { name: LOCAL_UI_AUDIT_TEXT.profileList.startAudit }).count()).toBe(0);
       expect(await page.locator('main a[href*="/login-check/"]').count()).toBe(0);
       await expectScreenShape(page, PROFILES.entry);
+    });
+
+    // 要点の「入口を確かめ直す」（入口の確かめの欄と共用の始める処理）の要求が画面のサーバに届かなかったときも、何も出さずに消えず、失敗の 1 行を出して、
+    // もう一度押せる。拒否の知らせは出さず、作業の画面へも移らない。
+    it('shows the request failure line when the re-check of the entry on the site screen does not reach the server, and the button can be pressed again', async () => {
+      const page = await openProfile(PROFILES.entry);
+      const button = page.getByTestId('profile-summary').locator('[data-action="RECHECK_ENTRY"]');
+      expect(await button.isEnabled()).toBe(true);
+      // テストだけの操作: 画面が送る入口の確かめの開始の要求を、通信の誤りで終える（ジョブは作られない）。
+      await page.route(isRequestOf('startEntryCheckFn'), abortRequest);
+      await button.click();
+      await expectRequestFailedLine(page, 'entry-check-request-failed', UI_TIMEOUT_MS, 'site screen');
+      await expect.poll(() => button.isEnabled(), { timeout: UI_TIMEOUT_MS }).toBe(true);
+      expect(await button.textContent()).toBe(text.actions.RECHECK_ENTRY);
+      expect(await page.getByTestId('entry-check-rejected').count()).toBe(0);
+      expect(new URL(page.url()).pathname).toBe(`/profiles/${PROFILES.entry}`);
+      expect(await page.getByTestId('profile-summary').getAttribute('data-stage')).toBe('ENTRY_NOT_CHECKED');
+      await closeAfterAbortedRequest(page, 'site screen');
     });
 
     it('after the entry check: start the audit, and neither the automated login nor the write mode yet (4 の 1)', async () => {
@@ -1353,6 +1381,77 @@ describe('profile-screens-ui: the site screens (PL-1・PL-U・DEF-196・DEF-197)
       expect(await page.getByTestId('profile-stage').textContent()).toBe(text.stages.AUTO_LOGIN_HELD);
       expect(await page.locator('main a[href$="/login-check/pl1-held"]').count()).toBe(1);
       await expectScreenShape(page, PROFILES.held);
+    });
+  });
+
+  // サイトの画面の操作の要求が画面のサーバに届かなかったとき（通信の誤り。テストだけの操作で要求を止める）も、何も出さずに消えず、操作ごとの失敗の 1 行を
+  // 出す。止めた要求は何も変えないので、場面ごとに作ったサイトを使う（ほかの場面の状態を変えない）。
+  describe('the operations of the site screen that do not reach the screen server', () => {
+    const profileForm = LOCAL_UI_TEXT.profileForm;
+    const retireDialog = LOCAL_UI_TEXT.retireDialog;
+    const SITES = Object.freeze({ retire: 'site-request-failed-retire', edit: 'site-request-failed-edit' });
+
+    beforeAll(async () => {
+      await createTestProfile(SITES.retire, { setup: true });
+      await createTestProfile(SITES.edit, { setup: true });
+    }, SCENARIO_TIMEOUT_MS);
+
+    it('closes the retire dialog and shows the request failure line when the retire does not reach the server, and keeps the site', async () => {
+      const page = await openProfile(SITES.retire);
+      await openProfileAdvancedSettings(page, UI_TIMEOUT_MS);
+      const opener = page.getByRole('button', { name: retireDialog.open });
+      await opener.click();
+      const dialog = page.getByRole('dialog', { name: retireDialog.title });
+      await dialog.waitFor({ timeout: UI_TIMEOUT_MS });
+      // テストだけの操作: 画面が送る取り消しの要求を、通信の誤りで終える。
+      await page.route(isRequestOf('retireProfileFn'), abortRequest);
+      await dialog.getByRole('button', { name: retireDialog.confirm }).click();
+      await expectRequestFailedLine(page, 'profile-retire-request-failed', UI_TIMEOUT_MS, 'retire');
+      await expect.poll(() => dialog.isVisible(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await opener.isEnabled()).toBe(true);
+      expect(await page.getByText(retireDialog.done).count()).toBe(0);
+      expect(await page.getByTestId('profile-summary').getAttribute('data-stage')).not.toBe('SITE_RETIRED');
+      expect(readProfileInStore(rootOf(), SITES.retire)?.status).not.toBe('RETIRED');
+      expect(readProfileInStore(rootOf(), SITES.retire)?.profile.revision).toBe(FIRST_REVISION);
+      await closeAfterAbortedRequest(page, 'retire');
+    });
+
+    it('shows the request failure line when the save of the profile does not reach the server, with the save button enabled and the entered values kept', async () => {
+      const page = await openProfile(SITES.edit);
+      await openProfileAdvancedSettings(page, UI_TIMEOUT_MS);
+      const evidence = page.getByLabel(profileForm.environmentEvidenceRef);
+      await evidence.waitFor({ timeout: UI_TIMEOUT_MS });
+      const edited = `${SITES.edit}-evidence-edited`;
+      await evidence.fill(edited);
+      // テストだけの操作: 画面が送るプロファイルの保存の要求を、通信の誤りで終える。
+      await page.route(isRequestOf('updateProfileFn'), abortRequest);
+      await page.getByRole('button', { name: profileForm.save }).click();
+      await expectRequestFailedLine(page, 'profile-form-request-failed', UI_TIMEOUT_MS, 'profile save');
+      // 保存のボタンは「保存しています」のまま止まらず、もう一度押せる。入れた値は欄に残る。
+      const save = page.getByRole('button', { name: profileForm.save });
+      await expect.poll(() => save.isEnabled(), { timeout: UI_TIMEOUT_MS }).toBe(true);
+      expect(await page.getByRole('button', { name: profileForm.saving }).count()).toBe(0);
+      expect(await evidence.inputValue()).toBe(edited);
+      expect(await page.getByText(profileForm.updated).count()).toBe(0);
+      expect(readProfileInStore(rootOf(), SITES.edit)?.profile).toMatchObject({ revision: FIRST_REVISION, environmentEvidenceRef: `${SITES.edit}-evidence` });
+      await closeAfterAbortedRequest(page, 'profile save');
+    });
+
+    it('shows the request failure line, and no longer the checking text, when the check of the target configuration does not reach the server', async () => {
+      const page = await openProfile(SITES.edit);
+      await openProfileAdvancedSettings(page, UI_TIMEOUT_MS);
+      const path = page.getByLabel(profileForm.targetConfigPath, { exact: true });
+      await path.waitFor({ timeout: UI_TIMEOUT_MS });
+      const chosen = await path.inputValue();
+      expect(chosen).toBe(`config/targets/${SITES.edit}.json`);
+      // テストだけの操作: 画面が送る設定のファイルの確かめの要求を、通信の誤りで終える。選び直すと、確かめを送り直す（空を選ぶと確かめは消える）。
+      await page.route(isRequestOf('checkTargetConfigFn'), abortRequest);
+      await path.selectOption('');
+      await path.selectOption(chosen);
+      await expectRequestFailedLine(page, 'profile-form-config-check-request-failed', UI_TIMEOUT_MS, 'config check');
+      await expect.poll(() => page.getByText(profileForm.configChecking).count(), { timeout: UI_TIMEOUT_MS }).toBe(0);
+      expect(await page.getByText(profileForm.configOk).count()).toBe(0);
+      await closeAfterAbortedRequest(page, 'config check');
     });
   });
 
@@ -1666,9 +1765,9 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
   const text = LOCAL_UI_CRAWL_LIMITS_TEXT;
 
   /** サーバの準備と Server Function の呼び出し（`helpers/ui-server.ts`）。 */
-  const { started, rootOf, contextOf, call, valueOf, setUp, tearDown } = sharedUiServerKitOf(serverKit);
+  const { started, rootOf, contextOf, idsOf, call, valueOf, setUp, tearDown } = sharedUiServerKitOf(serverKit);
 
-  const { openPage, tabTo, screenshot, expectCleanAndClosePages } = createUiPageKit({
+  const { openPage, tabTo, screenshot, expectCleanAndClosePages, takeConsoleErrors } = createUiPageKit({
     contextOf,
     originOf: () => started().origin,
     maxTabPresses: MAX_TAB_PRESSES,
@@ -1834,6 +1933,26 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
     expect(await valueOf('saveCrawlLimitsFn', 'POST', request)).toEqual({ ok: false, reason: 'TARGET_CONFIG_NOT_EDITABLE', problems: [] });
   }, SCENARIO_TIMEOUT_MS);
 
+  // 「変更を確かめる」の要求が画面のサーバに届かなかったとき: この欄の失敗の文（今のまま）を出し、ダイアログを開かず、もう一度押せる。何も書かない。
+  it('shows the request failure of the panel when the review does not reach the server, and writes nothing', async () => {
+    const before = readFileSync(`${rootOf().root}/${TARGET_PATH}`, 'utf8');
+    const page = await openPage(`/profiles/${PROFILE_ID}`);
+    const panel = await panelOf(page);
+    // テストだけの操作: 画面が送る変更の確かめの要求を、通信の誤りで終える。
+    await page.route((url) => isServerFunctionUrlOf(idsOf(), 'previewCrawlLimitsFn', url), abortRequest);
+    await review(page, panel, { minNavigationIntervalMs: '3000' });
+    const failed = panel.getByTestId('crawl-limits-request-failed');
+    await failed.waitFor({ timeout: UI_TIMEOUT_MS });
+    expect(await failed.textContent()).toBe(text.requestFailed);
+    expect(await panel.getByTestId('crawl-limits-rejection').count()).toBe(0);
+    expect(await page.getByRole('dialog').count()).toBe(0);
+    await expect.poll(() => panel.getByRole('button', { name: text.review }).isEnabled(), { timeout: UI_TIMEOUT_MS }).toBe(true);
+    expect(readFileSync(`${rootOf().root}/${TARGET_PATH}`, 'utf8')).toBe(before);
+    await page.close();
+    // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す。
+    expect(takeConsoleErrors(page, REQUEST_LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+  }, SCENARIO_TIMEOUT_MS);
+
   // 束（UI-3）: 表の案は「target-crawl-limits.test.ts（速い組）に同じ確かめがあれば消す」だったが、そこは部品の関数の確かめで、HTTP の 400 と
   // PROFILE_NOT_FOUND、Server Function の口の digest の確かめがなかったので残した（ブラウザを使わない場面）。
   it('checks the input of the Server Functions, the digest the screen read, and the floor without the screen', async () => {
@@ -1893,12 +2012,21 @@ describe('credential-screens-ui: PL-4', () => {
   const USER = `pl4-user-${RUN}`;
   const PASS = `pl4-pass-${RUN}`;
 
-  const { started, rootOf, contextOf, setUp } = sharedUiServerKitOf(serverKit);
+  const { started, rootOf, contextOf, idsOf, setUp } = sharedUiServerKitOf(serverKit);
 
-  const { openPage, expectCleanAndClosePages } = createUiPageKit({
+  const { openPage, expectCleanAndClosePages, takeConsoleErrors } = createUiPageKit({
     contextOf,
     originOf: () => started().origin,
   });
+
+  /** 画面が送る、名前の Server Function の要求か（`page.route` の判定）。 */
+  const isRequestOf = (name: string) => (url: URL): boolean => isServerFunctionUrlOf(idsOf(), name, url);
+
+  /** ページを閉じ、わざと止めた要求の読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。 */
+  const closeAfterAbortedRequest = async (page: Page, name: string): Promise<void> => {
+    await page.close();
+    expect(takeConsoleErrors(page, REQUEST_LOAD_FAILURE_PATTERN).length, name).toBeGreaterThan(0);
+  };
 
   /** 管理データを開いて 1 回書く・読む（テストだけの操作）。 */
   const withDatabase = <T>(use: (database: ReturnType<typeof openControlDatabase>) => T): T => {
@@ -2066,6 +2194,40 @@ describe('credential-screens-ui: PL-4', () => {
       await expectScreenShape(page, PROFILES.public, 1);
     });
 
+    // 自動ログインにする要求が画面のサーバに届かなかったとき: 今の失敗の 1 行（この欄の文）を出し、入れた ID とパスワードは欄に残す（もう一度入れ直させない）。
+    // 拒否と成功の後に欄を空にすることは今のまま（拒否の後は `login-worker-screens-ui.test.ts` が確かめる）。要求は止めるので、資格情報の保存（DPAPI）には届かない。
+    // 切り替えの場面（次の it）より前に置く（このサイトは手でログインするまま）。
+    it('keeps the entered ID and password in the fields, with the request failure line, when the switch does not reach the server', async () => {
+      const page = await openCredentials(PROFILES.switch);
+      const form = page.getByTestId('automated-login-setup');
+      const inputs = {
+        username: form.locator('input[name="username"]'),
+        password: form.locator('input[name="password"]'),
+        passwordConfirmation: form.locator('input[name="passwordConfirmation"]'),
+      };
+      await inputs.username.fill(USER);
+      await inputs.password.fill(PASS);
+      await inputs.passwordConfirmation.fill(PASS);
+      // テストだけの操作: 画面が送る自動ログインにする要求を、通信の誤りで終える。
+      await page.route(isRequestOf('setUpAutomatedLoginFn'), abortRequest);
+      await form.getByRole('button', { name: setupText.review }).click();
+      const dialog = page.getByRole('dialog', { name: setupText.dialog.title });
+      await dialog.waitFor({ timeout: UI_TIMEOUT_MS });
+      await dialog.getByRole('button', { name: setupText.dialog.confirm }).click();
+      const failed = form.getByTestId('automated-login-setup-request-failed');
+      await failed.waitFor({ timeout: UI_TIMEOUT_MS });
+      expect(await failed.textContent()).toBe(setupText.requestFailed);
+      await expect.poll(() => dialog.isVisible(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await form.getByRole('button', { name: setupText.review }).isEnabled()).toBe(true);
+      expect(await form.getByTestId('automated-login-setup-rejection').count()).toBe(0);
+      expect([await inputs.username.inputValue(), await inputs.password.inputValue(), await inputs.passwordConfirmation.inputValue()])
+        .toEqual([USER, PASS, PASS]);
+      // 値は画面の文に出さない（欄の値として持つだけ）。
+      expect(await page.getByRole('main').innerText()).not.toContain(USER);
+      expect(readProfileInStore(rootOf(), PROFILES.switch)?.profile).toMatchObject({ auth: 'MANUAL_SESSION', revision: FIRST_REVISION });
+      await closeAfterAbortedRequest(page, 'automated login switch');
+    });
+
     it.skipIf(!IS_WINDOWS)(`confirms once with the dialog (the PL-S lines), then moves to the audit start screen (${SKIP_REASON} otherwise)`, async () => {
       const page = await openCredentials(PROFILES.switch);
       const form = page.getByTestId('automated-login-setup');
@@ -2187,6 +2349,45 @@ describe('credential-screens-ui: PL-4', () => {
       expect((await panel.getByTestId('entry-check-start').textContent())?.trim()).toBe(LOCAL_UI_NEXT_STEP_TEXT.actions.RECHECK_ENTRY);
       await expectAtMostOnePrimaryButton(page);
       expect(await axeViolationsOf(page)).toEqual([]);
+    });
+
+    // 入口の確かめの欄の「入口を確かめ直す」の要求が画面のサーバに届かなかったときも、失敗の 1 行を出して、もう一度押せる（拒否の知らせは出さない）。
+    it('shows the request failure line in the entry check panel when the start does not reach the server, and the button can be pressed again', async () => {
+      const page = await openPage(`/auth-setup/${PROFILES.noSetup}`);
+      const panel = page.getByTestId('entry-check-panel');
+      await panel.waitFor({ timeout: UI_TIMEOUT_MS });
+      const start = panel.getByTestId('entry-check-start');
+      expect(await start.isEnabled()).toBe(true);
+      // テストだけの操作: 画面が送る入口の確かめの開始の要求を、通信の誤りで終える（ジョブは作られない）。
+      await page.route(isRequestOf('startEntryCheckFn'), abortRequest);
+      await start.click();
+      await expectRequestFailedLine(panel, 'entry-check-request-failed', UI_TIMEOUT_MS, 'entry check panel');
+      await expect.poll(() => start.isEnabled(), { timeout: UI_TIMEOUT_MS }).toBe(true);
+      expect((await start.textContent())?.trim()).toBe(LOCAL_UI_NEXT_STEP_TEXT.actions.RECHECK_ENTRY);
+      expect(await page.getByTestId('entry-check-rejected').count()).toBe(0);
+      expect(new URL(page.url()).pathname).toBe(`/auth-setup/${PROFILES.noSetup}`);
+      await closeAfterAbortedRequest(page, 'entry check panel');
+    });
+
+    // ログインの設定の「保存する」の要求が画面のサーバに届かなかったときも、失敗の 1 行を出して、もう一度押せる（拒否も保存の知らせも出さない）。
+    it('shows the request failure line when the save of the login setup does not reach the server, and the save button can be pressed again', async () => {
+      const page = await openPage(`/auth-setup/${PROFILES.noProposal}`);
+      await page.getByTestId('auth-setup-summary').waitFor({ timeout: UI_TIMEOUT_MS });
+      await openAdvancedSettings(page, 'auth-setup-advanced-settings', UI_TIMEOUT_MS);
+      const form = page.getByTestId('auth-setup-form');
+      await form.waitFor({ timeout: UI_TIMEOUT_MS });
+      const before = withDatabase((database) => getAuthSetup(database, PROFILES.noProposal))?.updatedAt;
+      // テストだけの操作: 画面が送るログインの設定の保存の要求を、通信の誤りで終える（送信先の Origin を足す保存の口も同じく止める）。
+      await page.route(isRequestOf('saveAuthSetupFn'), abortRequest);
+      await page.route(isRequestOf('saveAuthSetupWithServiceOriginsFn'), abortRequest);
+      await form.getByRole('button', { name: LOCAL_UI_AUTH_TEXT.setup.save }).click();
+      await expectRequestFailedLine(page, 'auth-setup-request-failed', UI_TIMEOUT_MS, 'login setup save');
+      const save = form.getByRole('button', { name: LOCAL_UI_AUTH_TEXT.setup.save });
+      await expect.poll(() => save.isEnabled(), { timeout: UI_TIMEOUT_MS }).toBe(true);
+      expect(await page.getByTestId('auth-setup-rejection').count()).toBe(0);
+      expect(await page.getByTestId('auth-setup-saved').count()).toBe(0);
+      expect(withDatabase((database) => getAuthSetup(database, PROFILES.noProposal))?.updatedAt).toBe(before);
+      await closeAfterAbortedRequest(page, 'login setup save');
     });
 
     it('guides to the same button name in the next steps of the entry check job (READ_FAILED, NAVIGATION_FAILED)', () => {
