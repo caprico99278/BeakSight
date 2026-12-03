@@ -120,6 +120,7 @@ export const BOTH_CHROMIUM_LEAK_CHECK_FILES: readonly string[] = Object.freeze([
   'tests/integration/guard-popup-close-race.test.ts', // Context を閉じる途中と CDP の付いていないポップアップの要求が届かない
   'tests/integration/guard-worker-websocket.test.ts', // Worker の中の WebSocket の Upgrade が届かない
   'tests/integration/guard-oopif-detached-preflight.test.ts', // DEF-028: 事前確認の間に消えた OOPIF の PUT が、通した要求の記録なしに届かない（READ_ONLY では届かない）
+  'tests/integration/oopif-guard.test.ts', // C18i・CDPX（Q03）: OOPIF が読み込みで出す POST・sendBeacon・PUT・DELETE、POST のフォーム、横取りの取り付けの失敗（Network.enable）、閉じた target の止めの失敗の、どれでも書き込みがサーバに届かない
   // 発見（TEST-SLIM D2）
   'tests/integration/discovery-submission-probe.test.ts', // 凍結の probe の押下で書き込み・削除・敵対的な保存・行の編集の送信が届かない
   'tests/integration/entry-check-run.test.ts', // 許可 Origin の外へ移るログインで、外の Origin に何も届かない
@@ -268,6 +269,7 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
   'tests/integration/login-form-fields.test.ts',
   'tests/integration/login-observation-hostile.test.ts',
   'tests/integration/modal-open-state.test.ts',
+  'tests/integration/oopif-guard.test.ts',
   'tests/integration/passive-request-guard-browser.test.ts',
   'tests/integration/preflight.test.ts',
   'tests/integration/preloading-disabled.test.ts',
