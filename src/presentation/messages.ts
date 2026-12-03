@@ -1824,6 +1824,10 @@ export const LOCAL_UI_TEXT = deepFreeze({
   listeningBadge: 'このパソコンからだけ開けます',
   backToList: '一覧に戻る',
   reload: '読み込み直す',
+  // D-03: 画面の操作の Server Function の呼び出しが例外で終わった（画面のサーバが止まった後・入力の確かめの誤り・CSRF の誤り）ときの 1 行。止める操作
+  // （`stopRequestFailed`）・知らせ（`LOCAL_UI_MANUAL_LOGIN_TEXT.requestFailed`）の文と同じ組み立てで、目的語を「操作」にした。
+  requestFailed:
+    '画面のサーバとのやりとりで誤りが起きたため、操作を届けられませんでした（通信の誤りか、送った内容の確かめの誤り）。画面のサーバが動いているかを、起動したときの画面（コンソール）で確かめてから、もう一度行ってください。',
   // MI-1（設計書 `2026-10-26-beaksight-minimal-input-ux-design.md` 4.2）: たたんだ区画の部品（`components/AdvancedSettings.tsx`）の見出し。PL-3（設計書
   // `2026-10-26-beaksight-plain-ui-design.md` 3 章の 1）: 直すための欄と、調べるための情報の両方を入れるので「詳しい内容」（前は「詳しい設定」）。
   advancedSettings: {

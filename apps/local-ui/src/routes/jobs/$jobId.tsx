@@ -64,7 +64,7 @@ import { WriteResultDetails, WriteResultFacts, WriteResultWarning } from '../../
 import { bundlePartLabelOf } from '../../display/bundle-part-label';
 import { AUDIT_JOB_POLL_INTERVAL_MS } from '../../display/job-polling';
 import { finishedJobResultTextOf } from '../../display/next-steps';
-import { closedListReason, settleServerFunction, type ServerFunctionOutcome } from '../../display/server-function-outcome';
+import { closedListRejection, settleServerFunction, type ServerFunctionOutcome } from '../../display/server-function-outcome';
 import { useSiteNameOf } from '../../display/site-name';
 import {
   auditJobAuthStateDisplay,
@@ -152,20 +152,21 @@ type StopDialogKind = 'stop' | 'force';
  * DEF-146: 止められなかった理由（ジョブの管理が拒んだ理由か、止める要求が届かなかったこと）。読み方は共通の部品（`settleServerFunction`）。
  */
 type StopFailure = Exclude<
-  ServerFunctionOutcome<Extract<AuditJobStopView, { ok: true }>, Extract<AuditJobStopView, { ok: false }>['reason']>,
+  ServerFunctionOutcome<Extract<AuditJobStopView, { ok: true }>, StopRejection>,
   { readonly kind: 'ACCEPTED' }
 >;
 
 /** 止める要求を拒む理由の閉じた一覧の値か（一覧はカタログの鍵と同じ）。 */
-const isStopRejectionReason = closedListReason(AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS);
+type StopRejection = Extract<AuditJobStopView, { ok: false }>;
+const isStopRejection = closedListRejection<StopRejection['reason'], StopRejection>(AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS);
 
 /** DEF-146（の 3）: 「ログインを終えた」の結果の読み方（受け付けた・拒まれた・要求が届かなかった）。 */
 type LoginConfirmAccepted = Extract<ManualLoginConfirmView, { ok: true }>;
-type LoginConfirmRejectionReason = Extract<ManualLoginConfirmView, { ok: false }>['reason'];
-type LoginConfirmOutcome = ServerFunctionOutcome<LoginConfirmAccepted, LoginConfirmRejectionReason>;
+type LoginConfirmRejection = Extract<ManualLoginConfirmView, { ok: false }>;
+type LoginConfirmOutcome = ServerFunctionOutcome<LoginConfirmAccepted, LoginConfirmRejection>;
 
 /** DEF-146（の 3）: 「ログインを終えた」を拒む理由の閉じた一覧の値か（一覧はカタログの鍵と同じ）。 */
-const isLoginConfirmRejectionReason = closedListReason(LOCAL_UI_MANUAL_LOGIN_TEXT.rejectionReasons);
+const isLoginConfirmRejection = closedListRejection<LoginConfirmRejection['reason'], LoginConfirmRejection>(LOCAL_UI_MANUAL_LOGIN_TEXT.rejectionReasons);
 
 /** たたんだ詳しい内容の見出し（共通の部品 `AdvancedSettings` の見出し）。要点の文が、この語で案内する。 */
 const DETAILS_HEADING = LOCAL_UI_TEXT.advancedSettings.summary;
@@ -991,7 +992,7 @@ function JobDetailPage() {
   const confirmLogin = (): void => {
     setConfirmingLogin(true);
     setLoginConfirmResult(null);
-    void settleServerFunction<LoginConfirmAccepted, LoginConfirmRejectionReason>(confirm({ data: { jobId: job.jobId } }), isLoginConfirmRejectionReason)
+    void settleServerFunction<LoginConfirmAccepted, LoginConfirmRejection>(confirm({ data: { jobId: job.jobId } }), isLoginConfirmRejection)
       .then(setLoginConfirmResult)
       .finally(() => setConfirmingLogin(false));
   };
@@ -1066,9 +1067,9 @@ function JobDetailPage() {
         {stopFailure === null ? null : (
           <Notice kind="critical" heading={text.stopRejectedHeading}>
             {stopFailure.kind === 'REJECTED' ? (
-              <div data-testid="job-stop-rejection" data-reason={stopFailure.reason}>
-                <p>{AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS[stopFailure.reason].description}</p>
-                <p>{AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS[stopFailure.reason].action}</p>
+              <div data-testid="job-stop-rejection" data-reason={stopFailure.rejection.reason}>
+                <p>{AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS[stopFailure.rejection.reason].description}</p>
+                <p>{AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS[stopFailure.rejection.reason].action}</p>
               </div>
             ) : (
               // DEF-146: 止める要求が届かなかった（何も出さずに消さない）。
@@ -1084,9 +1085,9 @@ function JobDetailPage() {
             ) : (
               <Notice kind="caution">
                 {loginConfirmResult.kind === 'REJECTED' ? (
-                  <div data-testid="job-manual-login-rejection" data-reason={loginConfirmResult.reason}>
+                  <div data-testid="job-manual-login-rejection" data-reason={loginConfirmResult.rejection.reason}>
                     <p>{LOCAL_UI_MANUAL_LOGIN_TEXT.rejected}</p>
-                    <p className="muted">{LOCAL_UI_MANUAL_LOGIN_TEXT.rejectionReasons[loginConfirmResult.reason]}</p>
+                    <p className="muted">{LOCAL_UI_MANUAL_LOGIN_TEXT.rejectionReasons[loginConfirmResult.rejection.reason]}</p>
                   </div>
                 ) : (
                   // DEF-146（の 3）: 要求が届かなかった（何も出さずに消さない。ボタンはもう一度押せる）。
@@ -1129,7 +1130,7 @@ function JobDetailPage() {
               setStopping(true);
               setStopFailure(null);
               // DEF-146: 例外（通信の誤り、入力の検証の誤り）と結果の形でない値も、理由として出し、ダイアログを閉じる（もう一度押せる）。
-              void settleServerFunction(stop({ data: { jobId: job.jobId, force: dialog === 'force' } }), isStopRejectionReason)
+              void settleServerFunction(stop({ data: { jobId: job.jobId, force: dialog === 'force' } }), isStopRejection)
                 .then((outcome) => {
                   setStopFailure(outcome.kind === 'ACCEPTED' ? null : outcome);
                   setDialog(null);

@@ -26,7 +26,7 @@ import {
   TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS,
   specifiedLimitText,
 } from '../../../../src/presentation/messages.js';
-import { closedListReason, settleServerFunction } from '../display/server-function-outcome';
+import { closedListRejection, settleServerFunction, type ServerFunctionOutcome } from '../display/server-function-outcome';
 import {
   previewCrawlLimitsFn,
   saveCrawlLimitsFn,
@@ -61,11 +61,12 @@ const EMPTY_FIELD_PROBLEM: Readonly<Partial<Record<TargetCrawlLimitField, Target
 /** 値の書式（ないときは「指定なし」）。 */
 const valueTextOf = (field: TargetCrawlLimitField, limits: TargetCrawlLimits): string => specifiedLimitText(limits[field], VALUE_TEXT[field]);
 
-const isFailureReason = closedListReason(TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS);
+const isFailure = closedListRejection(TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS);
 
 type FieldValues = Readonly<Record<TargetCrawlLimitField, string>>;
 type FieldProblems = Partial<Record<TargetCrawlLimitField, TargetCrawlLimitProblemCode>>;
-type Failure = { readonly kind: 'REJECTED'; readonly reason: TargetCrawlLimitsChangeFailure } | { readonly kind: 'REQUEST_FAILED' };
+/** 拒まれた（拒否の値全体）か、要求が届かなかった（共通の読み方 `settleServerFunction`）。 */
+type Failure = Exclude<ServerFunctionOutcome<unknown, { readonly reason: TargetCrawlLimitsChangeFailure }>, { kind: 'ACCEPTED' }>;
 type Preview = Extract<CrawlLimitsPreviewView, { ok: true }>;
 
 const fieldValuesOf = (limits: TargetCrawlLimits): FieldValues => ({
@@ -149,16 +150,18 @@ export function CrawlLimitsPanel({ view }: Readonly<{ view: CrawlLimitsPanelView
       minNavigationIntervalMs: Number(values.minNavigationIntervalMs.trim()),
     };
     setBusy(true);
-    void preview(request(entered))
-      .then((result) => {
-        if (result.ok) {
+    void settleServerFunction<Preview, { readonly reason: TargetCrawlLimitsChangeFailure }>(preview(request(entered)), isFailure)
+      .then((outcome) => {
+        if (outcome.kind === 'ACCEPTED') {
           setProblems({});
-          setPending(result);
-        } else {
-          setProblems(problemsOf(result));
-          setFailure(isFailureReason(result.reason) ? { kind: 'REJECTED', reason: result.reason } : { kind: 'REQUEST_FAILED' });
+          setPending(outcome.result);
+          return;
         }
-      }, () => setFailure({ kind: 'REQUEST_FAILED' }))
+        if (outcome.kind === 'REJECTED') {
+          setProblems(problemsOf(outcome.rejection));
+        }
+        setFailure(outcome);
+      })
       .finally(() => setBusy(false));
   };
 
@@ -181,9 +184,9 @@ export function CrawlLimitsPanel({ view }: Readonly<{ view: CrawlLimitsPanelView
       {failure === null ? null : (
         <Notice kind="critical" heading={text.rejectedHeading}>
           {failure.kind === 'REJECTED' ? (
-            <div data-testid="crawl-limits-rejection" data-reason={failure.reason}>
-              <p>{TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS[failure.reason].description}</p>
-              <p>{TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS[failure.reason].action}</p>
+            <div data-testid="crawl-limits-rejection" data-reason={failure.rejection.reason}>
+              <p>{TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS[failure.rejection.reason].description}</p>
+              <p>{TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS[failure.rejection.reason].action}</p>
             </div>
           ) : <p data-testid="crawl-limits-request-failed">{text.requestFailed}</p>}
         </Notice>
@@ -234,7 +237,7 @@ export function CrawlLimitsPanel({ view }: Readonly<{ view: CrawlLimitsPanelView
             return;
           }
           setBusy(true);
-          void settleServerFunction(save(request(pending.after)), isFailureReason)
+          void settleServerFunction(save(request(pending.after)), isFailure)
             .then((outcome) => {
               setPending(null);
               if (outcome.kind === 'ACCEPTED') {

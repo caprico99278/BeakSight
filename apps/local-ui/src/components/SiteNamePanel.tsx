@@ -9,7 +9,7 @@ import { useServerFn } from '@tanstack/react-start';
 import { useState, type FormEvent } from 'react';
 import type { ProfileDisplayNameRejectionReason, ProfileDisplayNameSaveResult } from '../../../../src/control/store/profile-store.js';
 import { LOCAL_UI_DISPLAY_NAME_TEXT } from '../../../../src/presentation/messages.js';
-import { closedListReason, settleServerFunction, type ServerFunctionOutcome } from '../display/server-function-outcome';
+import { closedListRejection, settleServerFunction, type ServerFunctionOutcome } from '../display/server-function-outcome';
 import { useSiteNameOf } from '../display/site-name';
 import { saveProfileDisplayNameFn } from '../server/display-settings-functions';
 import { FieldFrame } from './FieldFrame';
@@ -18,10 +18,10 @@ import { Notice } from './Notice';
 const text = LOCAL_UI_DISPLAY_NAME_TEXT;
 
 type Accepted = Extract<ProfileDisplayNameSaveResult, { ok: true }>;
-type SaveFailure = Exclude<ServerFunctionOutcome<Accepted, ProfileDisplayNameRejectionReason>, { readonly kind: 'ACCEPTED' }>;
+type SaveFailure = Exclude<ServerFunctionOutcome<Accepted, { readonly reason: ProfileDisplayNameRejectionReason }>, { readonly kind: 'ACCEPTED' }>;
 
 /** 拒む理由の閉じた一覧の値か（一覧はカタログの鍵と同じ。網羅は `catalog-coverage.ts`）。 */
-const isRejectionReason = closedListReason(text.reasons);
+const isRejection = closedListRejection(text.reasons);
 
 /** 保存できた結果は、保存した名前を持つ（持たない値は、例外と同じく `REQUEST_FAILED`）。 */
 const hasDisplayName = (value: Readonly<Record<string, unknown>>): boolean => typeof value['displayName'] === 'string';
@@ -44,7 +44,7 @@ export function SiteNamePanel({ profileId, editable }: Readonly<{
     setBusy(true);
     setSaved(false);
     setFailure(null);
-    void settleServerFunction<Accepted, ProfileDisplayNameRejectionReason>(save({ data: { profileId, displayName: value } }), isRejectionReason, hasDisplayName)
+    void settleServerFunction<Accepted, { readonly reason: ProfileDisplayNameRejectionReason }>(save({ data: { profileId, displayName: value } }), isRejection, hasDisplayName)
       .then((outcome) => {
         if (outcome.kind === 'ACCEPTED') {
           setValue(outcome.result.displayName);
@@ -61,7 +61,7 @@ export function SiteNamePanel({ profileId, editable }: Readonly<{
     <section className="panel" data-testid="profile-display-name">
       <h2 className="panel-heading">{text.heading}</h2>
       <form onSubmit={submit} noValidate>
-        <FieldFrame label={text.label} hint={text.hint} errors={failure?.kind === 'REJECTED' ? [text.reasons[failure.reason]] : []}>
+        <FieldFrame label={text.label} hint={text.hint} errors={failure?.kind === 'REJECTED' ? [text.reasons[failure.rejection.reason]] : []}>
           {({ id, describedBy, invalid }) => (
             <input
               id={id}
@@ -88,7 +88,7 @@ export function SiteNamePanel({ profileId, editable }: Readonly<{
       {saved ? <p data-testid="profile-display-name-saved" role="status">{text.saved}</p> : null}
       {failure === null ? null : (
         <Notice kind="caution">
-          <div data-testid="profile-display-name-rejection" data-reason={failure.kind === 'REJECTED' ? failure.reason : failure.kind}>
+          <div data-testid="profile-display-name-rejection" data-reason={failure.kind === 'REJECTED' ? failure.rejection.reason : failure.kind}>
             <p>{text.rejected}</p>
             {failure.kind === 'REJECTED' ? null : <p className="muted">{text.requestFailed}</p>}
           </div>

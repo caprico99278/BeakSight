@@ -18,6 +18,7 @@ import {
 } from '../../../../../../src/presentation/messages.js';
 import { Notice } from '../../../components/Notice';
 import { PageFrame, siteTrail } from '../../../components/PageFrame';
+import { RequestFailedNotice } from '../../../components/RequestFailedNotice';
 import { AdvancedSettings } from '../../../components/AdvancedSettings';
 import { StartReasonDetails } from '../../../components/StartReasonDetails';
 import {
@@ -27,6 +28,8 @@ import {
 } from '../../../display/labels';
 import { expectationText, parametersText } from '../../../display/read-checks';
 import { closedSearchValueOf, isClosedSearchValue } from '../../../display/search-values';
+import { isAuditJobStartRejection, type AuditJobStartRejection } from '../../../display/audit-job-start-rejection';
+import { settleServerFunction } from '../../../display/server-function-outcome';
 import type { AuditJobStartView } from '../../../server/audit-job-functions';
 import {
   readCheckPageFn,
@@ -218,7 +221,8 @@ function ReadChecksPage() {
   const navigate = useNavigate();
   const router = useRouter();
   const [submitting, setSubmitting] = useState(false);
-  const [rejection, setRejection] = useState<Extract<AuditJobStartView, { ok: false }> | null>(null);
+  const [rejection, setRejection] = useState<AuditJobStartRejection | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   const { profile } = page;
   const columns = text.columns;
 
@@ -270,19 +274,21 @@ function ReadChecksPage() {
                 </div>
               </Notice>
             )}
+            {requestFailed ? <RequestFailedNotice testId="read-check-start-request-failed" /> : null}
             <form
               className="form-grid"
               onSubmit={(event) => {
                 event.preventDefault();
                 setSubmitting(true);
-                void start({ data: { profileId: profile.profileId, expectedRevision: profile.revision } })
-                  .then((started) => {
-                    if (started.ok) {
-                      setRejection(null);
-                      return navigate({ to: '/jobs/$jobId', params: { jobId: started.jobId } });
-                    }
-                    setRejection(started);
-                    return undefined;
+                setRequestFailed(false);
+                void settleServerFunction<Extract<AuditJobStartView, { ok: true }>, AuditJobStartRejection>(
+                  start({ data: { profileId: profile.profileId, expectedRevision: profile.revision } }),
+                  isAuditJobStartRejection,
+                )
+                  .then((outcome) => {
+                    setRejection(outcome.kind === 'REJECTED' ? outcome.rejection : null);
+                    setRequestFailed(outcome.kind === 'REQUEST_FAILED');
+                    return outcome.kind === 'ACCEPTED' ? navigate({ to: '/jobs/$jobId', params: { jobId: outcome.result.jobId } }) : undefined;
                   })
                   .finally(() => setSubmitting(false));
               }}

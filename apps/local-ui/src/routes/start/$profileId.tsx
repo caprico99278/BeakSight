@@ -20,6 +20,7 @@ import { arrivedFromAutomatedLoginSetUp } from '../../components/AutomatedLoginS
 import { FieldFrame } from '../../components/FieldFrame';
 import { Notice } from '../../components/Notice';
 import { PageFrame, arrivalSearchOf, siteTrail } from '../../components/PageFrame';
+import { RequestFailedNotice } from '../../components/RequestFailedNotice';
 import { StartReasonDetails } from '../../components/StartReasonDetails';
 import {
   auditJobKindDisplay,
@@ -28,6 +29,8 @@ import {
   toneClass,
 } from '../../display/labels';
 import { linesOf, textOfLines } from '../../display/form-lines';
+import { isAuditJobStartRejection, type AuditJobStartRejection } from '../../display/audit-job-start-rejection';
+import { closedListRejection, settleServerFunction, type ServerFunctionOutcome } from '../../display/server-function-outcome';
 import {
   auditStartSummaryFn,
   startAuditJobFn,
@@ -163,6 +166,10 @@ function ExcludedPathsField({ value, onChange, rejection, approvedScenarioCount 
   );
 }
 
+/** 読まないパスの保存を拒んだ結果。読み方は共通の部品（`settleServerFunction`。D-03。開始を拒んだ結果は `display/audit-job-start-rejection.ts`）。 */
+type ExcludedPathsRejection = Extract<AuthSetupSaveView, { ok: false }>;
+const isExcludedPathsRejection = closedListRejection<ExcludedPathsRejection['reason'], ExcludedPathsRejection>(AUTH_SETUP_STORE_REJECTION_DESCRIPTIONS);
+
 /** MI-3 の C: 欄の読まないパスが、今の認証の設定の読まないパスと違うか（空の行を除き、行の順も比べる）。 */
 const excludedPathsChanged = (text: string, saved: readonly string[]): boolean => {
   const lines = linesOf(text);
@@ -193,36 +200,57 @@ function StartAuditPage() {
   // WSO: 点検する画面（既定は「サイトの全部の画面」。覚えない）。
   const [checkedScreensOnly, setCheckedScreensOnly] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [rejection, setRejection] = useState<Extract<AuditJobStartView, { ok: false }> | null>(null);
+  const [rejection, setRejection] = useState<AuditJobStartRejection | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   const { authSetup, primaryStart, target, chain } = summary;
   const [excludedText, setExcludedText] = useState(textOfLines(authSetup?.excludedPaths ?? []));
-  const [excludedRejection, setExcludedRejection] = useState<Extract<AuthSetupSaveView, { ok: false }> | null>(null);
+  const [excludedRejection, setExcludedRejection] = useState<ExcludedPathsRejection | null>(null);
   const text = LOCAL_UI_AUDIT_TEXT.start;
   const authText = LOCAL_UI_AUTH_TEXT.start;
   const automated = summary.autoLogin !== null;
   const startable = primaryStart.blocker === null;
   const resumeChoiceShown = startable && summary.resumeChoiceOffered && !(checkedScreensOnly && summary.writesOnCheckedScreens);
-  /** 読まないパスを変えたときだけ、認証の設定を保存する（保存できたか。変えていなければ真）。 */
-  const saveExcludedPaths = async (): Promise<boolean> => {
+  /**
+   * 読まないパスを変えたときだけ、認証の設定を保存する（変えていなければ保存せずに受け付けた扱い）。拒まれたら欄に理由を出す。読み方は共通の部品
+   * （`settleServerFunction`。D-03: 要求が届かなかったときは、始めずに失敗の 1 行を出す）。
+   */
+  const saveExcludedPaths = async (): Promise<ServerFunctionOutcome<unknown, ExcludedPathsRejection>['kind']> => {
     if (authSetup === null || !excludedPathsChanged(excludedText, authSetup.excludedPaths)) {
-      return true;
+      return 'ACCEPTED';
     }
     // MI-F3（MI-R の Minor 5）: 読まないパスだけを送る（サーバが今の設定の読まないパスだけを替える。別のタブで保存した変更を古い値に戻さない）。
-    const saved = await saveExcluded({ data: { profileId: summary.profileId, expectedRevision: summary.revision, excludedPaths: linesOf(excludedText) } });
-    setExcludedRejection(saved.ok ? null : saved);
-    return saved.ok;
+    const outcome = await settleServerFunction<Extract<AuthSetupSaveView, { ok: true }>, ExcludedPathsRejection>(
+      saveExcluded({ data: { profileId: summary.profileId, expectedRevision: summary.revision, excludedPaths: linesOf(excludedText) } }),
+      isExcludedPathsRejection,
+    );
+    setExcludedRejection(outcome.kind === 'REJECTED' ? outcome.rejection : null);
+    return outcome.kind;
   };
-  /** 主のボタン: 変えた読まないパスを保存してから、画面のサーバが決めたもの（まとめて実行か、点検だけか）を始める。 */
-  const begin = async (): Promise<AuditJobStartView | undefined> => {
-    if (!(await saveExcludedPaths())) {
-      return undefined;
+  /**
+   * 主のボタン: 変えた読まないパスを保存してから、画面のサーバが決めたもの（まとめて実行か、点検だけか）を始める。読まないパスの保存が拒まれたときは
+   * 始めない（欄に理由を出す）。要求が届かなかったときは始めない（失敗の 1 行）。
+   */
+  const begin = async (): Promise<void> => {
+    setRequestFailed(false);
+    const excluded = await saveExcludedPaths();
+    if (excluded !== 'ACCEPTED') {
+      setRequestFailed(excluded === 'REQUEST_FAILED');
+      return;
     }
     const data = { profileId: summary.profileId, expectedRevision: summary.revision, startNew };
     // WSO: 「チェックした画面だけ」は、チェックした画面があるまとめて実行だけ（範囲を渡す）。
     const scoped = checkedScreensOnly && summary.writesOnCheckedScreens;
-    return primaryStart.kind === 'STAGE_CHAIN'
-      ? startChain({ data: scoped ? { ...data, scope: CHECKED_WRITE_SCREENS_SCOPE } : data })
-      : startAudit({ data });
+    const outcome = await settleServerFunction<Extract<AuditJobStartView, { ok: true }>, AuditJobStartRejection>(
+      primaryStart.kind === 'STAGE_CHAIN'
+        ? startChain({ data: scoped ? { ...data, scope: CHECKED_WRITE_SCREENS_SCOPE } : data })
+        : startAudit({ data }),
+      isAuditJobStartRejection,
+    );
+    setRejection(outcome.kind === 'REJECTED' ? outcome.rejection : null);
+    setRequestFailed(outcome.kind === 'REQUEST_FAILED');
+    if (outcome.kind === 'ACCEPTED') {
+      await navigate({ to: '/jobs/$jobId', params: { jobId: outcome.result.jobId } });
+    }
   };
 
   return (
@@ -270,6 +298,7 @@ function StartAuditPage() {
                 </div>
               </Notice>
             )}
+            {requestFailed ? <RequestFailedNotice testId="start-request-failed" /> : null}
             {excludedRejection === null ? null : (
               <Notice kind="critical">
                 <p data-testid="start-excluded-paths-not-saved">{authText.excludedPathsRejectedNote(LOCAL_UI_TEXT.advancedSettings.summary)}</p>
@@ -298,19 +327,7 @@ function StartAuditPage() {
                 disabled={submitting}
                 onClick={() => {
                   setSubmitting(true);
-                  void begin()
-                    .then(async (result) => {
-                      if (result === undefined) {
-                        return undefined;
-                      }
-                      if (result.ok) {
-                        setRejection(null);
-                        return navigate({ to: '/jobs/$jobId', params: { jobId: result.jobId } });
-                      }
-                      setRejection(result);
-                      return undefined;
-                    })
-                    .finally(() => setSubmitting(false));
+                  void begin().finally(() => setSubmitting(false));
                 }}
               >
                 {submitting ? text.submitting : text.submit}

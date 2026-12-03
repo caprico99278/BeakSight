@@ -128,6 +128,7 @@ import { writeAuthTargetConfig } from './helpers/auth-worker.ts';
 import { stopServer } from './helpers/local-server.ts';
 import { openProfileAdvancedSettings } from './helpers/profile-form.ts';
 import { createProfileInStore, saveAuthSetupInStore, saveAuthSetupRequestInStore, updateProfileInStore } from './helpers/profile-store-setup.ts';
+import { LOAD_FAILURE_PATTERN as REQUEST_LOAD_FAILURE_PATTERN, abortRequest, expectRequestFailedLine } from './helpers/request-failure.ts';
 import { axeViolationsOf, expectAtMostOnePrimaryButton, primaryButtonLabelsInMain } from './helpers/screen-shape.ts';
 import { encodeServerFunctionPayload, isServerFunctionUrlOf } from './helpers/server-functions.ts';
 import { createUiPageKit } from './helpers/ui-page.ts';
@@ -1760,14 +1761,18 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
 
   const text = LOCAL_UI_LOGIN_STAGE_REGISTER_TEXT;
 
-  const { started, rootOf, contextOf, call, valueOf } = sharedUiServerKitOf(serverKit);
+  const { started, rootOf, contextOf, idsOf, call, valueOf } = sharedUiServerKitOf(serverKit);
 
-  const { openPage, screenshot, expectCleanAndClosePages } = createUiPageKit({
+  const { openPage, screenshot, expectCleanAndClosePages, takeConsoleErrors } = createUiPageKit({
     contextOf,
     originOf: () => started().origin,
     maxTabPresses: MAX_TAB_PRESSES,
     screenshotDirectory: process.env['FM1_SCREENSHOT_DIR'],
   });
+
+  /** 画面が送る、案を組み立てる要求・保存する要求か（`page.route` の判定）。 */
+  const isProposalRequest = (url: URL): boolean => isServerFunctionUrlOf(idsOf(), 'loginStageRowProposalFn', url);
+  const isRegisterRequest = (url: URL): boolean => isServerFunctionUrlOf(idsOf(), 'registerLoginStageRowFn', url);
 
   interface AuthSetupPage {
     readonly profile: { readonly revision: number; readonly approvedServiceOrigins?: readonly string[] };
@@ -1845,6 +1850,50 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
   });
 
   describe('FM-1: the register button saves the row on the spot after the confirmation', () => {
+    // 案を組み立てる呼び出しが例外で終わったとき: 失敗の 1 行を出し、ボタンを押せるまま戻す。ダイアログも、行の拒否の理由も出さない。
+    // 束: 何も保存しない場面なので、保存する場面より前に置く（後の場面は改訂 1 から始まる）。
+    it('shows the request error when the proposal call fails, and opens no dialog', async () => {
+      const page = await openPage(`/jobs/${JOB_ID}`);
+      // テストだけの操作: 案を組み立てる要求を、通信の誤りで終える。
+      await page.route(isProposalRequest, abortRequest);
+      const button = rowOf(page, 0).getByTestId('job-login-stage-register');
+      await button.click();
+      await expectRequestFailedLine(page, 'job-login-stage-register-request-failed', UI_TIMEOUT_MS, 'proposal');
+      await expect.poll(() => button.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await page.getByRole('dialog', { name: text.dialogTitle }).isVisible()).toBe(false);
+      expect(await page.getByTestId('job-login-stage-register-rejection').count()).toBe(0);
+      expect(await page.getByTestId('job-login-stage-registered').count()).toBe(0);
+      await screenshot(page, 'fm1-00a-proposal-request-failed');
+      expect((await authSetupPage()).profile.revision).toBe(1);
+      await page.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す。
+      expect(takeConsoleErrors(page, REQUEST_LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    }, SCENARIO_TIMEOUT_MS);
+
+    // 保存する呼び出しが例外で終わったとき: ダイアログを閉じて失敗の 1 行を出し、ボタンを押せるまま戻す。保存した文は出さず、何も保存しない。
+    it('closes the dialog and shows the request error when the register call fails, and saves nothing', async () => {
+      const page = await openPage(`/jobs/${JOB_ID}`);
+      // テストだけの操作: 保存する要求だけを、通信の誤りで終える（案は本物のサーバが組み立てる）。
+      await page.route(isRegisterRequest, abortRequest);
+      const button = rowOf(page, 0).getByTestId('job-login-stage-register');
+      await button.click();
+      const dialog = page.getByRole('dialog', { name: text.dialogTitle });
+      await dialog.waitFor({ timeout: UI_TIMEOUT_MS });
+      await dialog.getByRole('button', { name: text.confirm, exact: true }).click();
+      await expectRequestFailedLine(page, 'job-login-stage-register-request-failed', UI_TIMEOUT_MS, 'register');
+      await expect.poll(() => dialog.isVisible(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      await expect.poll(() => button.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await page.getByTestId('job-login-stage-registered').count()).toBe(0);
+      expect(await page.getByTestId('job-login-stage-register-rejection').count()).toBe(0);
+      await screenshot(page, 'fm1-00b-register-request-failed');
+      const after = await authSetupPage();
+      expect(after.profile.revision).toBe(1);
+      expect(after.profile.approvedServiceOrigins ?? []).toEqual([]);
+      await page.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す。
+      expect(takeConsoleErrors(page, REQUEST_LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    }, SCENARIO_TIMEOUT_MS);
+
     it('saves nothing when the dialog is cancelled', async () => {
       const page = await openPage(`/jobs/${JOB_ID}`);
       await rowOf(page, 0).getByTestId('job-login-stage-register').click();

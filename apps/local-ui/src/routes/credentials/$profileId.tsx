@@ -22,8 +22,10 @@ import { CredentialValueField } from '../../components/CredentialValueField';
 import { ProfileActionLink } from '../../components/NextSteps';
 import { Notice } from '../../components/Notice';
 import { PageFrame, siteTrail } from '../../components/PageFrame';
+import { RequestFailedNotice } from '../../components/RequestFailedNotice';
 import { automatedLoginResultDisplay, credentialEnvironmentDisplay, usesAuthSetup } from '../../display/labels';
 import { closedSearchValueOf, isClosedSearchValue } from '../../display/search-values';
+import { closedListRejection, settleServerFunction } from '../../display/server-function-outcome';
 import type { CredentialRequestRejection } from '../../server/credential-errors';
 import {
   changeCredentialFn,
@@ -127,13 +129,18 @@ function CredentialSummaryLines({ page }: Readonly<{ page: CredentialPageView }>
   );
 }
 
-/** 資格情報の入力の値（画面の入力のまま。送った後に、すぐに空にする）。 */
+/** 資格情報の入力の値（画面の入力のまま。送った後に、すぐに空にする。要求が届かなかったときだけ戻す）。 */
 interface ValueState {
   readonly username: string;
   readonly password: string;
   readonly passwordConfirmation: string;
 }
 const EMPTY_VALUES: ValueState = Object.freeze({ username: '', password: '', passwordConfirmation: '' });
+
+/** 保存・削除を受け付けた結果。 */
+type CredentialAccepted = Extract<CredentialRequestView, { ok: true }>;
+/** 保存・削除を拒んだ理由の閉じた一覧（鍵は文言のカタログと同じ）。読み方は共通の部品（`settleServerFunction`。D-03）。 */
+const isCredentialRejection = closedListRejection<CredentialRequestRejection['reason'], CredentialRequestRejection>(CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS);
 
 /**
  * 資格情報の画面（Task 26 の設計書 4.2）。プロファイルの詳細から開く。値（ユーザー名を含む）は、一度も出さない。
@@ -162,9 +169,11 @@ function CredentialPage() {
   const [clearHold, setClearHold] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [rejection, setRejection] = useState<CredentialRequestRejection | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [removeRejection, setRemoveRejection] = useState<CredentialRequestRejection | null>(null);
+  const [removeRequestFailed, setRemoveRequestFailed] = useState(false);
   const { profile, credential } = page;
   const active = profile.status === ACTIVE_PROFILE_STATUS;
   const savable = page.eligible && active && page.environment === 'AVAILABLE' && page.currentLoginOrigin !== null;
@@ -177,6 +186,7 @@ function CredentialPage() {
   const setValue = (key: keyof ValueState, value: string): void => {
     setValues((current) => ({ ...current, [key]: value }));
     setRejection(null);
+    setRequestFailed(false);
   };
   const showDone = (notice: DoneNotice): void => {
     // 先に今の内容を読み直し（loader）、それから知らせを出す（知らせと内容が食い違わないように）。
@@ -191,25 +201,43 @@ function CredentialPage() {
     const search = (): never => automatedLoginSetUpSearch as never;
     void navigate({ to: '/start/$profileId', params: { profileId: profile.profileId }, search });
   };
-  /** 送る（送った後は、成否にかかわらず、入力の値をすぐに空にする）。 */
+  /**
+   * 送る（送った後は、入力の値をすぐに空にする）。D-03: 要求が届かなかった（`REQUEST_FAILED`）ときは、入れた値を戻す（待つ間に人が入れ直していれば、
+   * その値のまま）。受け付けた・拒まれたときは空のまま。
+   */
   const submit = (send: () => Promise<CredentialRequestView>, notice: DoneNotice, noticeWithHold: DoneNotice): void => {
     setSubmitting(true);
     setRejection(null);
+    setRequestFailed(false);
+    const sent = values;
     const sending = send();
     setValues(EMPTY_VALUES);
-    void sending
-      .then((result) => {
-        if (result.ok) {
-          setChangeUsername(false);
-          setChangePassword(false);
-          setClearHold(false);
-          showDone(result.holdCleared ? noticeWithHold : notice);
-        } else {
-          setRejection(result);
+    void settleServerFunction<CredentialAccepted, CredentialRequestRejection>(sending, isCredentialRejection)
+      .then((outcome) => {
+        switch (outcome.kind) {
+          case 'ACCEPTED':
+            setChangeUsername(false);
+            setChangePassword(false);
+            setClearHold(false);
+            showDone(outcome.result.holdCleared ? noticeWithHold : notice);
+            return;
+          case 'REJECTED':
+            setRejection(outcome.rejection);
+            return;
+          default:
+            setRequestFailed(true);
+            setValues((current) => (current === EMPTY_VALUES ? sent : current));
         }
       })
       .finally(() => setSubmitting(false));
   };
+  /** 送った結果の誤り（拒否か、要求が届かなかった）。登録・入れ直し・変更の欄で共通。 */
+  const submitFailure = (
+    <>
+      {rejection === null ? null : <RejectionNotice rejection={rejection} heading={text.rejectedHeading} />}
+      {requestFailed ? <RequestFailedNotice testId="credential-request-failed" /> : null}
+    </>
+  );
   const fieldErrors = (field: 'username' | 'password'): readonly string[] =>
     rejection !== null && rejection.field === field ? [CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS[rejection.reason].description] : [];
 
@@ -226,6 +254,7 @@ function CredentialPage() {
   const removeSection = credential === null && page.readError === null ? null : (
     <div data-testid="credential-remove-section">
       {removeRejection === null ? null : <RejectionNotice rejection={removeRejection} heading={text.removeRejectedHeading} />}
+      {removeRequestFailed ? <RequestFailedNotice testId="credential-remove-request-failed" /> : null}
       <div className="button-row">
         <button type="button" className="button button--danger" data-testid="credential-remove" onClick={() => setDialogOpen(true)}>
           {text.remove.open}
@@ -242,14 +271,13 @@ function CredentialPage() {
         onCancel={() => setDialogOpen(false)}
         onConfirm={() => {
           setRemoving(true);
-          void remove({ data: { profileId: profile.profileId } })
-            .then((result) => {
+          void settleServerFunction<CredentialAccepted, CredentialRequestRejection>(remove({ data: { profileId: profile.profileId } }), isCredentialRejection)
+            .then((outcome) => {
               setDialogOpen(false);
-              if (result.ok) {
-                setRemoveRejection(null);
+              setRemoveRejection(outcome.kind === 'REJECTED' ? outcome.rejection : null);
+              setRemoveRequestFailed(outcome.kind === 'REQUEST_FAILED');
+              if (outcome.kind === 'ACCEPTED') {
                 showDone('removed');
-              } else {
-                setRemoveRejection(result);
               }
             })
             .finally(() => setRemoving(false));
@@ -327,7 +355,7 @@ function CredentialPage() {
     <>
       <TestAccountOnlyNotice />
       <p>{text.register.body}</p>
-      {rejection === null ? null : <RejectionNotice rejection={rejection} heading={text.rejectedHeading} />}
+      {submitFailure}
       <form
         className="form-grid"
         noValidate
@@ -352,7 +380,7 @@ function CredentialPage() {
     <>
       <p data-testid="credential-replace-needed">{text.replace.body}</p>
       <TestAccountOnlyNotice />
-      {rejection === null ? null : <RejectionNotice rejection={rejection} heading={text.rejectedHeading} />}
+      {submitFailure}
       <form
         className="form-grid"
         noValidate
@@ -381,7 +409,7 @@ function CredentialPage() {
     <section className="panel">
       <h2 className="panel-heading">{text.change.heading}</h2>
       <TestAccountOnlyNotice />
-      {rejection === null ? null : <RejectionNotice rejection={rejection} heading={text.rejectedHeading} />}
+      {submitFailure}
       <form
         className="form-grid"
         noValidate

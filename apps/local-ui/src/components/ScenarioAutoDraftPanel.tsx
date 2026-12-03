@@ -24,9 +24,16 @@ import {
   type AutoDraftResultView,
   type AutoDraftUpdateResultView,
 } from '../server/scenario-autodraft-functions';
+import { settleServerFunction } from '../display/server-function-outcome';
 import { Notice } from './Notice';
+import { RequestFailedNotice } from './RequestFailedNotice';
 
 const text = LOCAL_UI_AUTO_DRAFT_TEXT;
+
+/** 作れなかった結果（理由は `blocker`。閉じた一覧はカタログ `text.blockers` の鍵）。 */
+type AutoDraftBlocked = Extract<AutoDraftResultView, { ok: false }>;
+const isAutoDraftBlocked = (value: Readonly<Record<string, unknown>>): value is Readonly<Record<string, unknown>> & AutoDraftBlocked =>
+  typeof value['blocker'] === 'string' && Object.hasOwn(text.blockers, value['blocker']);
 
 /** PL-6b: フォームの形の登録の、決められなかった理由（1 行ずつ）。 */
 function Gaps({ gaps }: Readonly<{ gaps: AutoDraftCreatePreviewView['gaps'] }>) {
@@ -89,14 +96,24 @@ export function ScenarioAutoDraftPanel({ profileId, preview, label, showButton }
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<AutoDraftResultView | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   const makeDrafts = (): void => {
     if (preview.discoveryJobId === null) {
       return;
     }
     setBusy(true);
-    void create({ data: { profileId, expectedRevision: preview.expectedRevision, discoveryJobId: preview.discoveryJobId } })
-      .then((made) => {
-        setResult(made);
+    setRequestFailed(false);
+    // D-03: 読み方は共通の部品（`settleServerFunction`）。作れなかった理由は `reason` でなく `blocker`（閉じた一覧）。
+    void settleServerFunction<Extract<AutoDraftResultView, { ok: true }>, AutoDraftBlocked>(
+      create({ data: { profileId, expectedRevision: preview.expectedRevision, discoveryJobId: preview.discoveryJobId } }),
+      isAutoDraftBlocked,
+    )
+      .then((outcome) => {
+        if (outcome.kind === 'REQUEST_FAILED') {
+          setRequestFailed(true);
+          return undefined;
+        }
+        setResult(outcome.kind === 'ACCEPTED' ? outcome.result : outcome.rejection);
         return router.invalidate();
       })
       .finally(() => setBusy(false));
@@ -104,6 +121,7 @@ export function ScenarioAutoDraftPanel({ profileId, preview, label, showButton }
 
   return (
     <div data-testid="auto-draft-panel">
+      {requestFailed ? <RequestFailedNotice testId="scenario-autodraft-request-failed" /> : null}
       {result === null && showButton ? (
         <div className="button-row">
           <button type="button" className="button button--primary" disabled={busy} data-testid="auto-draft-open" onClick={makeDrafts}>
