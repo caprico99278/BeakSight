@@ -7,6 +7,9 @@
 //   サイトの分離を無効にする起動の引数は、使わない。
 // - 別のサイトの iframe は、同じ fixture のサーバの別のホスト名（`127.0.0.1` と `localhost`）で作る。インターネット上のサイトは使わない。
 // - 外部スキームの宛先は、fixture のサーバの中の固定の一覧（実在しないもの）だけである。
+// - 書き込みを止める 4 場面（読み込みの POST・sendBeacon・PUT・DELETE、POST のフォーム、Network.enable の失敗、閉じた target の止めの失敗）と、
+//   iframe が OOPIF である前提は、末尾の 2 つの Chromium の組（入口 `BOTH_CHROMIUM_LAUNCHERS`）で流す。ほかの場面（上限・churn を含む）は、
+//   テストの既定の Chromium の 1 回で流す。その Chromium で iframe が OOPIF である前提も、同じ 1 回で確かめる。
 import type { Browser, CDPSession, Frame, Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
@@ -14,7 +17,7 @@ import type { BrowserContextFactory } from '../../src/browser/context-factory.js
 import type { Viewport } from '../../src/config/types.js';
 import { wait } from '../../src/core/deadline.js';
 import { isPassiveRequestGuardClosed } from '../../src/safety/passive-request-guard.js';
-import { launchHeadlessChromium, oopifTargetUrls, SITE_PER_PROCESS_ARGS } from '../helpers/chromium.js';
+import { BOTH_CHROMIUM_LAUNCHERS, launchHeadlessChromium, oopifTargetUrls, SITE_PER_PROCESS_ARGS } from '../helpers/chromium.js';
 import {
   CROSS_SITE_FRAME_PAGE,
   crossSiteFramePath,
@@ -69,20 +72,29 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/**
+ * `browser` で開いた 127.0.0.1 の頁の、別のサイト（`localhost`）の iframe が OOPIF であることを確かめる。
+ * iframe の CDP target があり、Playwright がその iframe に専用の CDP の session を作れることを見る。
+ */
+const expectCrossSiteIframeIsOopif = async (factory: BrowserContextFactory, browserUnderTest: Browser): Promise<void> => {
+  await withGuardedPassivePage(factory, viewport, async (page, context, ledger) => {
+    await page.goto(`${server.origin}${crossSiteFramePath(NAVIGATION_TARGET_PAGE)}`, { waitUntil: 'load' });
+    await expect.poll(() => crossSiteFrames(page).length).toBe(1);
+    const [frame] = crossSiteFrames(page);
+
+    expect(await oopifTargetUrls(browserUnderTest)).toContain(`${crossSiteOrigin}${NAVIGATION_TARGET_PAGE}`);
+    // Playwright は、別のプロセスの iframe にだけ、専用の CDP の session を作れる（同じプロセスの iframe では例外を投げる）。
+    const frameSession = await context.newCDPSession(frame!);
+    await frameSession.detach();
+    expect(await frame!.title()).toBe(NAVIGATION_TARGET_HEADING);
+    expect(ledger.snapshot().invariantViolations).toEqual([]);
+  });
+};
+
+// 前提は、ほかの場面が使うテストの既定の Chromium（module の `browser`）でも確かめる。両方に広げない回では、末尾の組は CLI の回だけになるため。
 describe('C18i: the fixture makes a cross-site iframe that runs in a separate process (OOPIF) under --site-per-process', () => {
   it('the localhost iframe of the 127.0.0.1 page is an OOPIF: an iframe CDP target exists and Playwright gives it its own CDP session', async () => {
-    await withGuardedPassivePage(headlessFactory, viewport, async (page, context, ledger) => {
-      await page.goto(`${server.origin}${crossSiteFramePath(NAVIGATION_TARGET_PAGE)}`, { waitUntil: 'load' });
-      await expect.poll(() => crossSiteFrames(page).length).toBe(1);
-      const [frame] = crossSiteFrames(page);
-
-      expect(await oopifTargetUrls(browser)).toContain(`${crossSiteOrigin}${NAVIGATION_TARGET_PAGE}`);
-      // Playwright は、別のプロセスの iframe にだけ、専用の CDP の session を作れる（同じプロセスの iframe では例外を投げる）。
-      const frameSession = await context.newCDPSession(frame!);
-      await frameSession.detach();
-      expect(await frame!.title()).toBe(NAVIGATION_TARGET_HEADING);
-      expect(ledger.snapshot().invariantViolations).toEqual([]);
-    });
+    await expectCrossSiteIframeIsOopif(headlessFactory, browser);
   });
 });
 
@@ -117,42 +129,6 @@ describe('C18i: a server redirect to an external scheme, started by the OOPIF it
 // `safety-gates.test.ts` の GATE-S03 Interaction OOPIF に、1 か所にまとめた。
 
 describe('C18i: the existing judgments still stop the OOPIF (navigation outside the allowed Origin, non-read methods)', () => {
-  it('Passive: POST, sendBeacon, PUT and DELETE sent by the OOPIF on load are blocked and never reach the server', async () => {
-    const window = openServerWindow(server);
-    await withGuardedPassivePage(headlessFactory, viewport, async (page, _context, ledger) => {
-      await page.goto(`${server.origin}${crossSiteFramePath('/page-auditor-non-read-requests.html')}`, { waitUntil: 'load' });
-      await expect.poll(() => [...new Set(ledger.snapshot().blockedRequests.map((entry) => entry.method))].sort())
-        .toEqual(['DELETE', 'POST', 'PUT']);
-      await wait(QUIET_PERIOD_MS);
-
-      const snapshot = ledger.snapshot();
-      expect(snapshot.blockedRequests.every((entry) => entry.reason === 'NON_READ_METHOD')).toBe(true);
-      expect(snapshot.blockedRequests.every((entry) => entry.url === `${crossSiteOrigin}/__mutation`)).toBe(true);
-      expect(snapshot.invariantViolations).toEqual([]);
-    });
-    expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
-  });
-
-  it('Passive: a POST form submission (a navigation) by the OOPIF is blocked and never reaches the server', async () => {
-    const window = openServerWindow(server);
-    await withGuardedPassivePage(headlessFactory, viewport, async (page, _context, ledger) => {
-      await page.goto(`${server.origin}${crossSiteFramePath(selfNavigatingFramePath('post-form'))}`, { waitUntil: 'load' });
-      // DEF-162: BN で足された遮断の記録の時点（`phase`）と要求の種類（`resourceType`。フォームの送信は文書の読み込み）も期待に入れる。
-      await expect.poll(() => ledger.snapshot().blockedRequests).toContainEqual({
-        method: 'POST',
-        url: `${crossSiteOrigin}/__mutation`,
-        reason: 'NON_READ_METHOD',
-        resourceType: 'document',
-        phase: 'LOAD',
-      });
-      await wait(QUIET_PERIOD_MS);
-
-      expect(ledger.snapshot().invariantViolations).toEqual([]);
-    });
-    expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
-    expect(window.count(null, '/__mutation')).toBe(0);
-  });
-
   // FIN-1（SD-2 の 2.4）: ページ（OOPIF）自身が main frame を許可 Origin の外へ移す移動は止めない（届き、止めた記録はない）。読み取りでない要求は届かない。
   it('Passive: the OOPIF navigating the top frame outside the allowed Origin (by a real click) is not stopped, and no non-read request reaches the server', async () => {
     const window = openServerWindow(server);
@@ -222,25 +198,6 @@ describe('C18i fail-closed: when the Guard cannot attach its interception to an 
       },
     });
     // OOPIF は、横取りを付けられなかったので、進めない（自分の移動を始めない）。
-    expect(window.count(null, EXTERNAL_SCHEME_REDIRECT_PATH)).toBe(0);
-    expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
-  });
-
-  // DEF-026: OOPIF の session でも、取り消しの証拠を受けるために Network の domain を有効にする。失敗したら、横取りの取り付けの失敗と同じく扱う。
-  it('NETWORK_ENABLE failure (DEF-026): OOPIF_GUARD_ATTACH_FAILED is recorded, the Context closes, and the OOPIF never navigates', async () => {
-    const window = openServerWindow(server);
-    await withGuardedPassivePage(headlessFactory, viewport, async (page, context, ledger) => {
-      await page.goto(`${server.origin}${crossSiteFramePath(selfNavigatingFramePath('custom'))}`).catch(() => undefined);
-      await expect.poll(() => isPassiveRequestGuardClosed(context)).toBe(true);
-
-      expect(ledger.snapshot().invariantViolations.map(({ code }) => code)).toContain('OOPIF_GUARD_ATTACH_FAILED');
-      expect(ledger.snapshot().externalSchemeNavigations).toEqual([]);
-    }, {
-      prepare: (context) => {
-        const original = context.newCDPSession.bind(context);
-        vi.spyOn(context, 'newCDPSession').mockImplementation(async (target) => sessionFailingOopifAttach(await original(target), 'NETWORK_ENABLE'));
-      },
-    });
     expect(window.count(null, EXTERNAL_SCHEME_REDIRECT_PATH)).toBe(0);
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
   });
@@ -423,17 +380,100 @@ describe('CDPX: an OOPIF that detaches while the Guard holds its requests', () =
       expect(ledger.snapshot().detachedTargetContinues?.count ?? 0).toBeGreaterThan(0);
     });
   });
+});
 
-  it('blocked writes: a block that fails because the OOPIF target is gone is still a violation that closes the Context, and no write reaches the server', async () => {
-    const window = openServerWindow(server);
-    await withGuardedPassivePage(headlessFactory, viewport, async (page, context, ledger) => {
-      await page.goto(`${server.origin}${OOPIF_DETACH_CHURN_PAGE}?kind=nonread`, { waitUntil: 'load' });
-      await awaitChurnEnd(page);
+// Q03（監査 E-02）: 本番の Chromium（CLI の起動の設定）は、OOPIF の作り方と CDP の事象の順が headless shell と違いうるので、書き込みを止める場面と
+// その前提（iframe が OOPIF であること）は、本番と同じ Chromium でも確かめる。
+describe.each(BOTH_CHROMIUM_LAUNCHERS)('C18i (%s, --site-per-process): writes from an OOPIF never reach the server', (_label, launch) => {
+  let oopifBrowser: Browser;
+  let oopifFactory: BrowserContextFactory;
 
-      expect(ledger.snapshot().invariantViolations.map(({ code }) => code)).toContain('CDP_FAIL_REQUEST_FAILED');
-      await expect.poll(() => isPassiveRequestGuardClosed(context)).toBe(true);
+  beforeAll(async () => {
+    oopifBrowser = await launch({ args: SITE_PER_PROCESS_ARGS });
+    oopifFactory = createGateFactory(oopifBrowser, server.origin);
+  });
+
+  afterAll(async () => {
+    await oopifBrowser?.close();
+  });
+
+  describe('C18i: the fixture makes a cross-site iframe that runs in a separate process (OOPIF) under --site-per-process', () => {
+    it('the localhost iframe of the 127.0.0.1 page is an OOPIF: an iframe CDP target exists and Playwright gives it its own CDP session', async () => {
+      await expectCrossSiteIframeIsOopif(oopifFactory, oopifBrowser);
     });
-    await wait(QUIET_PERIOD_MS);
-    expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
+  });
+
+  describe('C18i: the existing judgments still stop the OOPIF (non-read methods)', () => {
+    it('Passive: POST, sendBeacon, PUT and DELETE sent by the OOPIF on load are blocked and never reach the server', async () => {
+      const window = openServerWindow(server);
+      await withGuardedPassivePage(oopifFactory, viewport, async (page, _context, ledger) => {
+        await page.goto(`${server.origin}${crossSiteFramePath('/page-auditor-non-read-requests.html')}`, { waitUntil: 'load' });
+        await expect.poll(() => [...new Set(ledger.snapshot().blockedRequests.map((entry) => entry.method))].sort())
+          .toEqual(['DELETE', 'POST', 'PUT']);
+        await wait(QUIET_PERIOD_MS);
+
+        const snapshot = ledger.snapshot();
+        expect(snapshot.blockedRequests.every((entry) => entry.reason === 'NON_READ_METHOD')).toBe(true);
+        expect(snapshot.blockedRequests.every((entry) => entry.url === `${crossSiteOrigin}/__mutation`)).toBe(true);
+        expect(snapshot.invariantViolations).toEqual([]);
+      });
+      expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
+    });
+
+    it('Passive: a POST form submission (a navigation) by the OOPIF is blocked and never reaches the server', async () => {
+      const window = openServerWindow(server);
+      await withGuardedPassivePage(oopifFactory, viewport, async (page, _context, ledger) => {
+        await page.goto(`${server.origin}${crossSiteFramePath(selfNavigatingFramePath('post-form'))}`, { waitUntil: 'load' });
+        // DEF-162: BN で足された遮断の記録の時点（`phase`）と要求の種類（`resourceType`。フォームの送信は文書の読み込み）も期待に入れる。
+        await expect.poll(() => ledger.snapshot().blockedRequests).toContainEqual({
+          method: 'POST',
+          url: `${crossSiteOrigin}/__mutation`,
+          reason: 'NON_READ_METHOD',
+          resourceType: 'document',
+          phase: 'LOAD',
+        });
+        await wait(QUIET_PERIOD_MS);
+
+        expect(ledger.snapshot().invariantViolations).toEqual([]);
+      });
+      expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
+      expect(window.count(null, '/__mutation')).toBe(0);
+    });
+  });
+
+  describe('C18i fail-closed: when the Guard cannot attach its interception to an OOPIF, it records a violation and closes the Context', () => {
+    // DEF-026: OOPIF の session でも、取り消しの証拠を受けるために Network の domain を有効にする。失敗したら、横取りの取り付けの失敗と同じく扱う。
+    it('NETWORK_ENABLE failure (DEF-026): OOPIF_GUARD_ATTACH_FAILED is recorded, the Context closes, and the OOPIF never navigates', async () => {
+      const window = openServerWindow(server);
+      await withGuardedPassivePage(oopifFactory, viewport, async (page, context, ledger) => {
+        await page.goto(`${server.origin}${crossSiteFramePath(selfNavigatingFramePath('custom'))}`).catch(() => undefined);
+        await expect.poll(() => isPassiveRequestGuardClosed(context)).toBe(true);
+
+        expect(ledger.snapshot().invariantViolations.map(({ code }) => code)).toContain('OOPIF_GUARD_ATTACH_FAILED');
+        expect(ledger.snapshot().externalSchemeNavigations).toEqual([]);
+      }, {
+        prepare: (context) => {
+          const original = context.newCDPSession.bind(context);
+          vi.spyOn(context, 'newCDPSession').mockImplementation(async (target) => sessionFailingOopifAttach(await original(target), 'NETWORK_ENABLE'));
+        },
+      });
+      expect(window.count(null, EXTERNAL_SCHEME_REDIRECT_PATH)).toBe(0);
+      expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
+    });
+  });
+
+  describe('CDPX: an OOPIF that detaches while the Guard holds its requests', () => {
+    it('blocked writes: a block that fails because the OOPIF target is gone is still a violation that closes the Context, and no write reaches the server', async () => {
+      const window = openServerWindow(server);
+      await withGuardedPassivePage(oopifFactory, viewport, async (page, context, ledger) => {
+        await page.goto(`${server.origin}${OOPIF_DETACH_CHURN_PAGE}?kind=nonread`, { waitUntil: 'load' });
+        await awaitChurnEnd(page);
+
+        expect(ledger.snapshot().invariantViolations.map(({ code }) => code)).toContain('CDP_FAIL_REQUEST_FAILED');
+        await expect.poll(() => isPassiveRequestGuardClosed(context)).toBe(true);
+      });
+      await wait(QUIET_PERIOD_MS);
+      expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
+    });
   });
 });
