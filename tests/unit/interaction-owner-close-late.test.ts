@@ -14,32 +14,41 @@ const CANDIDATE: InteractionCandidate = {
 };
 const TARGET = 'http://127.0.0.1:1/';
 
+/** 最初の期限（`cleanupTimeoutMs` の半分）の後、後片付けの期限の前に、最初の close が閉じ終わる時間。 */
+const LATE_CLOSE_MS = 150;
+
 /**
- * 偽の持ち主。最初の close は決着しない。後片付けのやり直し（2 回目の close。最初の期限の後にだけ呼ばれる）で `onRetry` を呼び、`closesOnRetry` なら閉じる。
+ * 偽の持ち主。本物の factory の `closePassiveContext` を写す（DEF-423）: 最初の close は `closesLate` なら最初の期限の後に閉じて Context を手放し
+ * （手放す直前に `beforeRelease` を呼ぶ）、そうでなければ決着しない。その途中で呼ばれた 2 回目の close は、Context が手放された後に投げる。
  * 読み込みは失敗させ、押さずに後片付けへ進む。
  */
-const ownerOf = (ledger: SafetyLedger, options: { readonly closesOnRetry: boolean; readonly onRetry?: () => void }): InteractionAuditSession => {
+const ownerOf = (ledger: SafetyLedger, options: { readonly closesLate: boolean; readonly beforeRelease?: () => void }) => {
   let closed = false;
-  let calls = 0;
-  let finish!: () => void;
-  const closing = new Promise<void>((resolve) => { finish = resolve; });
-  return {
-    page: { context: () => ({}), url: () => TARGET, goto: async (): Promise<never> => { throw new Error('load failed'); } } as unknown as Page,
-    ledger,
-    activateInteractionFreeze: async () => undefined,
-    isClosed: () => closed,
-    close: () => {
-      calls += 1;
-      if (calls === 2) {
-        options.onRetry?.();
-        if (options.closesOnRetry) {
-          closed = true;
-          finish();
+  let first: Promise<void> | null = null;
+  const owner = {
+    closeCalls: 0,
+    session: {
+      page: { context: () => ({}), url: () => TARGET, goto: async (): Promise<never> => { throw new Error('load failed'); } } as unknown as Page,
+      ledger,
+      activateInteractionFreeze: async () => undefined,
+      isClosed: () => closed,
+      close: () => {
+        owner.closeCalls += 1;
+        if (first !== null) {
+          return first.then(() => { throw new Error('BrowserContext is not owned by this factory or is no longer active'); });
         }
-      }
-      return closing;
-    },
+        first = options.closesLate
+          ? new Promise<void>((resolve) => setTimeout(() => {
+            options.beforeRelease?.();
+            closed = true;
+            resolve();
+          }, LATE_CLOSE_MS))
+          : new Promise<void>(() => undefined);
+        return first;
+      },
+    } satisfies InteractionAuditSession,
   };
+  return owner;
 };
 
 const auditWith = (session: InteractionAuditSession) => auditInteraction({
@@ -53,7 +62,10 @@ describe('DEF-417: an owner close that misses its deadline', () => {
     const ledger = new SafetyLedger();
     // 期限の前に通した要求（押す前の送信の扱い）は、期限の後の事実に数えない。
     ledger.recordPassedAuditSendRequest({ method: 'POST', url: `${TARGET}before` });
-    const result = await auditWith(ownerOf(ledger, { closesOnRetry: true }));
+    const owner = ownerOf(ledger, { closesLate: true });
+    const result = await auditWith(owner.session);
+    // DEF-423: やり直しは close を呼び直さず、最初の close を待ち直す（呼び直すと、手放した Context で投げて違反になる）。
+    expect(owner.closeCalls).toBe(1);
     expect(result.safety.invariantViolationCount).toBe(0);
     expect(result.safety.ownerCleanupAnomalies?.events.map(({ code }) => code))
       .toEqual(['INTERACTION_OWNER_CLOSE_TIMED_OUT', 'INTERACTION_OWNER_CLOSED_LATE']);
@@ -62,7 +74,7 @@ describe('DEF-417: an owner close that misses its deadline', () => {
   });
 
   it('is not a violation when it never closes (the Context is left unused)', async () => {
-    const error = await auditWith(ownerOf(new SafetyLedger(), { closesOnRetry: false })).catch((caught: unknown) => caught);
+    const error = await auditWith(ownerOf(new SafetyLedger(), { closesLate: false }).session).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(InteractionOwnerCleanupError);
     const { safety } = error as InteractionOwnerCleanupError;
     expect(safety.invariantViolationCount).toBe(0);
@@ -72,9 +84,9 @@ describe('DEF-417: an owner close that misses its deadline', () => {
   it('is a violation when a non-read request passed after the deadline', async () => {
     const ledger = new SafetyLedger();
     const result = await auditWith(ownerOf(ledger, {
-      closesOnRetry: true,
-      onRetry: () => ledger.recordPassedAuditSendRequest({ method: 'POST', url: `${TARGET}after` }),
-    }));
+      closesLate: true,
+      beforeRelease: () => ledger.recordPassedAuditSendRequest({ method: 'POST', url: `${TARGET}after` }),
+    }).session);
     expect(result.safety.invariantViolations.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLOSE_TIMED_OUT');
   });
 });

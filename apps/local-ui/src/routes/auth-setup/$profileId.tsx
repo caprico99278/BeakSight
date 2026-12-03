@@ -176,7 +176,16 @@ function AuthSetupPage() {
           </Notice>
         ) : null}
         {/* T43a（Task 43 の設計書 4.1）: 保存の後に、次の手順（自動ログインなら資格情報、手動のログインなら監査の開始）と「次にすること」へのリンク。 */}
-        {showNextSteps ? <NextStepLinks profileId={profile.profileId} after="AUTH_SETUP" mode={profile.mode} auth={profile.auth} /> : null}
+        {/* DEF-424: 自動ログインでも、ID とパスワードが保存済みで今のログインの画面と合うなら、資格情報の手順を飛ばす（理由はサーバの開始の確かめ）。 */}
+        {showNextSteps ? (
+          <NextStepLinks
+            profileId={profile.profileId}
+            after="AUTH_SETUP"
+            mode={profile.mode}
+            auth={profile.auth}
+            auditStartBlocker={page.auditStartBlocker}
+          />
+        ) : null}
         {/* T43c・PL-4: 設定がまだないときだけ、入口の確かめ（開始のアドレスを 1 回読み、この画面の案を作る。設定があるときは、確かめ直しても上書きしない）。 */}
         {showEntryCheck && !showNextSteps ? <EntryCheckPanel summary={page.entryCheck} /> : null}
       </section>

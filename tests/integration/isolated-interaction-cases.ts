@@ -4136,7 +4136,8 @@ describe('isolated fail-closed interaction audit', () => {
         expect(Object.isFrozen(cleanupError.cleanup)).toBe(true);
         expect(cleanupError.cleanup.deadlineAtMs).toBeGreaterThanOrEqual(readyAt + 80);
         expect(Date.now() - readyAt).toBeLessThan(240);
-        expect(auditCloseCalls).toBe(2);
+        // DEF-423: やり直しは close を呼び直さず、最初の close を待ち直す。
+        expect(auditCloseCalls).toBe(1);
         expect(rawCloseCalls).toBe(1);
         expect(cleanupError.safety.ownerCleanupAnomalies?.events).toContainEqual({ code: 'INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED' });
       } finally {
@@ -4241,8 +4242,8 @@ describe('isolated fail-closed interaction audit', () => {
         activateInteractionFreeze: async () => undefined,
         close: () => {
           closeCalls += 1;
-          // Q4: 1回目の前半の期限切れの後（2回目の呼び出しの後）にだけ reject するので、順序が入れ替わらない。
-          if (closeCalls === 2) setTimeout(() => rejectClose(undefined), 0);
+          // 前半の期限（200ms）の後、後片付けの期限（400ms）の前に reject する。DEF-423: やり直しは、この同じ約束を待ち直して reject を見る。
+          setTimeout(() => rejectClose(undefined), 300);
           return closePromise;
         },
         isClosed: () => false,
@@ -4262,7 +4263,7 @@ describe('isolated fail-closed interaction audit', () => {
       }
 
       expect(unhandled).toEqual([]);
-      expect(closeCalls).toBe(2);
+      expect(closeCalls).toBe(1);
       // 前半の期限切れ（TIMED_OUT）の後の reject（CLOSE_FAILED）が最新の異常になる。DEF-417: 期限切れとやり直しの使い切りは違反でない記録（reject は今どおり違反）。
       expect(cleanupError.safety.invariantViolations.map(({ code }) => code)).toEqual(['INTERACTION_OWNER_CLOSE_FAILED']);
       expect(cleanupError.safety.ownerCleanupAnomalies?.events.map(({ code }) => code)).toEqual([

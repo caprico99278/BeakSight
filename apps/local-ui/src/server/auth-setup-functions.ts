@@ -6,6 +6,8 @@
  * - ターゲット設定は、保存してあるプロファイルが指すパスだけを、`isAcceptedTargetConfigPath` を通してから読む（`loadTargetContext`）。
  * - 返す値は、表示に要るものだけ。検証の誤りは、コードと項目と行だけ（英語の詳細を返さない。`authSetupErrorViewsOf`）。
  * - 認証の設定は秘密を含まない文書（設計書 3 章）。この画面には、秘密（パスワード、Cookie の値）を受ける入力も、返す値もない。
+ * - DEF-424: 保存の後の次の手順のために、点検を始められない理由を、サイトの画面と同じ読み方（`readProfileStart` → `auditStartCheckOf`）で返す（理由の値だけ。
+ *   資格情報の中身は返さない）。
  */
 import { createServerFn } from '@tanstack/react-start';
 import { startUrlPathOf } from '../../../../src/config/target-config-draft.js';
@@ -33,6 +35,7 @@ import { saveProfileAndAuthSetup } from '../../../../src/control/store/profile-a
 import type { ProfileStatus } from '../../../../src/control/store/profile-records.js';
 import { getProfile, type ProfileStoreRejectionReason } from '../../../../src/control/store/profile-store.js';
 import { usesAuthSetup } from '../display/labels';
+import { auditStartCheckOf, type AuditStartBlocker } from './audit-start-check';
 import { authSetupErrorViewsOf, type AuthSetupErrorView } from './auth-setup-errors';
 import { localUiStore } from './control-store';
 import { latestEntryCheckProposalOf } from './entry-check-functions';
@@ -44,6 +47,7 @@ import {
   type LoginStageRowRequestRejection,
 } from './login-stage-registration-functions';
 import { requestOf } from './request-validation';
+import { readProfileStart } from './start-check-inputs';
 import { loadTargetContext } from './target-config';
 import { isoTimestampOf } from './timestamps';
 
@@ -86,6 +90,10 @@ export interface AuthSetupPageView {
    * 対象の設定を読めないときは `null`。
    */
   readonly startUrlPath: string | null;
+  /**
+   * DEF-424: 点検を始められない理由（サイトの画面と同じ確かめ。始められるなら `null`）。保存の後の次の手順（ID とパスワードの手順へ進むか）に使う。
+   */
+  readonly auditStartBlocker: AuditStartBlocker | null;
 }
 
 /** 保存の結果。拒否のときは、理由と、検証の誤り（ないときは空）。 */
@@ -134,10 +142,12 @@ export const getAuthSetupFn = createServerFn({ method: 'GET' })
   .validator(requestOf<ProfileKeyRequest>('ui-profile-key'))
   .handler(async ({ data }): Promise<AuthSetupPageView | null> => {
     const database = localUiStore();
-    const stored = getProfile(database, data.profileId);
-    if (stored === null) {
+    // DEF-424: サイトの画面と同じ読み方（`profile-onboarding-functions.ts` の `profileStageReadingOf`）で、点検を始められない理由も読む。
+    const reading = await readProfileStart(data.profileId);
+    if (reading === null) {
       return null;
     }
+    const { stored } = reading;
     const { profile } = stored;
     const setup = getAuthSetup(database, profile.profileId);
     // T43b: 新しい認証の設定のときだけ、プロファイルが指す対象の設定（今の `loadTargetContext`）から開始の URL の path を読む。
@@ -155,6 +165,7 @@ export const getAuthSetupFn = createServerFn({ method: 'GET' })
       eligible: usesAuthSetup(profile.mode, profile.auth),
       stored: setup === null ? null : storedViewOf(setup),
       startUrlPath: startUrl === undefined ? null : (startUrlPathOf(startUrl) ?? null),
+      auditStartBlocker: auditStartCheckOf(reading.checkInput).blocker,
     };
   });
 

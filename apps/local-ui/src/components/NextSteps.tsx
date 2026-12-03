@@ -19,6 +19,7 @@ import {
   LOCAL_UI_NEXT_STEP_TEXT,
 } from '../../../../src/presentation/messages.js';
 import { nextStepAfter, type ProfileAction, type ProfileNextStep } from '../display/next-steps';
+import type { AuditStartBlocker } from '../server/audit-start-check';
 import { EntryCheckRejectedNotice, useEntryCheckStart } from './EntryCheckPanel';
 
 /** サイトの画面の要点のパネルのアンカー（保存の後のリンクの行き先）。 */
@@ -123,14 +124,19 @@ export function AuthSetupProposalNote({ profileId, state }: Readonly<{ profileId
 }
 
 /** 保存の後（と、ログインの確かめの成功の後）の、次の手順のリンク。 */
-export function NextStepLinks({ profileId, after, mode, auth }: Readonly<{
+export function NextStepLinks({ profileId, after, mode, auth, auditStartBlocker }: Readonly<{
   profileId: string;
   /** 済ませた手順。 */
   after: ProfileNextStep;
   mode: AuditMode;
   auth: AuthStrategy;
+  /**
+   * DEF-424: 開始の確かめの理由（始められるなら `null`）。渡したときは、ID とパスワードがないか合わないときだけ、ID とパスワードの手順へ進む（省けば今どおり。
+   * 決め方は `nextStepAfter`）。
+   */
+  auditStartBlocker?: AuditStartBlocker | null;
 }>) {
-  const next = nextStepAfter(after, mode, auth);
+  const next = nextStepAfter(after, mode, auth, auditStartBlocker);
   return (
     <section className="panel" data-testid="next-step-links">
       <h2 className="panel-heading">{text.after.heading}</h2>

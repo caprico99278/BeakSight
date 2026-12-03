@@ -2430,16 +2430,19 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
       cleanup,
     });
   };
+  // DEF-423: 決着していない close があれば、やり直しは close を呼び直さず、その約束を残りの期限まで待ち直す（呼び直すと factory の閉じる手順が 2 本並び、
+  // 先の手順が手放した Context で後の手順が投げて、違反 `INTERACTION_OWNER_CLOSE_FAILED` になる）。
+  let pendingClose: Promise<CloseSettlement> | null = null;
   for (let attempt = 0; attempt < INTERACTION_OWNER_CLOSE_ATTEMPT_LIMIT; attempt += 1) {
     lastCloseRejected = false;
     lastCloseError = undefined;
     attemptsStarted += 1;
     const attemptDeadlineAtMs = attempt === 0 ? firstAttemptDeadlineAtMs : cleanupDeadlineAtMs;
     const startedClose = attempt === 0 ? watchEndClose : null;
-    const closeSettlement = await observeCloseUntil(
-      startedClose === null ? containedCloseSettlement(session) : settlementOf(startedClose),
-      attemptDeadlineAtMs,
-    );
+    const settlement: Promise<CloseSettlement> = pendingClose
+      ?? (startedClose === null ? containedCloseSettlement(session) : settlementOf(startedClose));
+    const closeSettlement = await observeCloseUntil(settlement, attemptDeadlineAtMs);
+    pendingClose = closeSettlement.status === 'TIMED_OUT' ? settlement : null;
     if (closeSettlement.status === 'REJECTED') {
       lastCloseRejected = true;
       lastCloseError = closeSettlement.error;

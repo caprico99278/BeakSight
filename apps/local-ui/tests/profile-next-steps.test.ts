@@ -215,6 +215,10 @@ describe('PL-1: the next step after saving (the login check is out of the flow)'
     // 手順の値は、ほかの画面の保存の後のリンク（`NextStepLinks`）が使う。ログインの確かめはどのプロファイルでも使わない手順になった。
     expect(PROFILE_NEXT_STEPS).toEqual(['AUTH_SETUP', 'CREDENTIAL', 'LOGIN_CHECK', 'AUDIT_START']);
     expect(nextStepAfter('AUTH_SETUP', 'TEST_AUTH_PASSIVE', 'AUTOMATED_LOGIN')).toBe('CREDENTIAL');
+    // DEF-424: 開始の確かめの理由を渡したときは、ID とパスワードがないか合わないときだけ、ID とパスワードの手順へ進む。
+    expect(nextStepAfter('AUTH_SETUP', 'TEST_AUTH_PASSIVE', 'AUTOMATED_LOGIN', null)).toBe('AUDIT_START');
+    expect(nextStepAfter('AUTH_SETUP', 'TEST_AUTH_PASSIVE', 'AUTOMATED_LOGIN', 'CREDENTIAL_MISSING')).toBe('CREDENTIAL');
+    expect(nextStepAfter('AUTH_SETUP', 'TEST_AUTH_PASSIVE', 'AUTOMATED_LOGIN', 'CREDENTIAL_STALE')).toBe('CREDENTIAL');
     expect(nextStepAfter('AUTH_SETUP', 'TEST_AUTH_PASSIVE', 'MANUAL_SESSION')).toBe('AUDIT_START');
     expect(nextStepAfter('AUTH_SETUP', 'TEST_APPROVED_WRITE', 'MANUAL_SESSION')).toBe('AUDIT_START');
     expect(nextStepAfter('CREDENTIAL', 'TEST_AUTH_PASSIVE', 'AUTOMATED_LOGIN')).toBe('AUDIT_START');
