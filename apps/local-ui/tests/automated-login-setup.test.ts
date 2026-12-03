@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../../../tests/helpers/auth-setup-samples.js';
+import { loginStageSummaryBeforeCredentialReason, updateJobRow } from '../../../tests/helpers/control-store-schema.js';
 import {AUTOMATED_LOGIN_MAX_LOGIN_ATTEMPTS, type AuthSetup } from '../../../src/control/auth/auth-setup-contracts.js';
 import { MIN_PROFILE_REVISION } from '../../../src/control/contracts.js';
 import { CredentialStoreError, type CredentialStore } from '../../../src/control/credentials/credential-store.js';
@@ -222,6 +223,19 @@ describe('FM2e: the page values of the one screen of the automated login', () =>
     const registered = await credentialPageOf(deps(), PROFILE_ID);
     expect(registered?.automatedLoginSetup?.proposalJobId).toBe('job-newest');
     expect(registered?.automatedLoginSetup?.proposals.submit?.value).toBe(FIELDS.submit);
+  });
+
+  // Q07: 最後の手動のログインのジョブのまとめが前の版の形（今の版の IPC の確かめに合わない。一覧では「不明」）でも、画面の値は止まらず、古いジョブの案に
+  // 戻らずに「案なし」（FM2R の Minor 6 と同じ）。
+  it('has no proposals, never an older one, when the summary of the last manual login job is stored by a former version', async () => {
+    recordManualLoginJob('job-old', FIELDS, 10);
+    recordManualLoginJob('job-new', FIELDS, 5);
+    updateJobRow(resolveControlDatabasePath(root), 'job-new', { login_stage_summary: loginStageSummaryBeforeCredentialReason() });
+    const page = await credentialPageOf(deps(), PROFILE_ID);
+    responses.push(page);
+    expect(page?.automatedLoginSetup?.proposals).toEqual({ username: null, password: null, submit: null });
+    expect(page?.automatedLoginSetup?.proposalJobId).toBeNull();
+    expect(page?.automatedLoginSetup?.proposalSource).toBeNull();
   });
 
   it('has no screen for an automated login profile and for a profile without an auth setup, and no proposals without a manual login observation', async () => {

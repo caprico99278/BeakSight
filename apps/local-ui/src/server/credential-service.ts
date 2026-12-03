@@ -37,7 +37,7 @@ import {
   type CredentialWriteAssumption,
 } from '../../../../src/control/auth/automated-login-switch.js';
 import { AUTOMATED_LOGIN_AUTH_STRATEGY, type AuditMode, type AuthStrategy, type SiteProfile } from '../../../../src/control/contracts.js';
-import { readAllJobs } from '../../../../src/control/job/job-store.js';
+import { readAllJobs, type AuditJobUnreadableField } from '../../../../src/control/job/job-store.js';
 import { loginFieldDraftsOf, type LoginFieldDrafts } from '../../../../src/control/login-observation-draft.js';
 import type { WorkerLoginFieldProposals } from '../../../../src/control/worker-protocol.js';
 import { type ProfileValidationContext } from '../../../../src/control/profile-policy.js';
@@ -589,10 +589,14 @@ const credentialSideRejection = (rejection: CredentialRequestRejection): Automat
 /** 自動ログインに進める対象か（有効な、手動のログインのプロファイル。判定は表示の部品 `offersAutomatedLogin`）。 */
 const offersSetUp = (stored: StoredProfile): boolean => offersAutomatedLoginSwitch(stored);
 
+/** Q07: 一覧の読み取りで「不明」にした、ログインの段のまとめの項目の名前。 */
+const UNREADABLE_LOGIN_STAGE = 'loginStage' satisfies AuditJobUnreadableField;
+
 /**
  * 最後の手動のログインのジョブの観察から作った、欄の案と、そのジョブ（なければ `null`）。FM2R の Minor 6:
  * - 最後の手動のログインのジョブ（そのプロファイルの、ログインの段のまとめがあり、自動ログインの試しでないジョブのうち、いちばん新しいもの）の案だけを使う。
- *   そのジョブに案がなければ、古いジョブの案に戻らず `null`（案なし）。
+ *   そのジョブに案がなければ、古いジョブの案に戻らず `null`（案なし）。Q07: まとめが前の版の形で読めない（「不明」）ジョブも最後のジョブとして選び、
+ *   案なしにする（`null` になったまとめを「まとめがない」と読んで、古いジョブの案に戻らない）。
  * - 案のもとのジョブの改訂が、今のプロファイルの改訂と違えば使わない。ジョブの改訂は、そのジョブからの自動の登録が保存したときは保存した改訂（手動の
  *   ログインの後の「次から自動でログインする」の形）、ほかはジョブを始めた改訂。
  */
@@ -602,7 +606,9 @@ const latestLoginFieldDraftsOf = (
   currentRevision: number,
 ): { readonly jobId: string; readonly drafts: LoginFieldDrafts } | null => {
   const job = readAllJobs(database).find((candidate) =>
-    candidate.profileId === profileId && candidate.loginStage !== null && candidate.autoLoginAttempt === null);
+    candidate.profileId === profileId
+    && (candidate.loginStage !== null || candidate.unreadableFields.includes(UNREADABLE_LOGIN_STAGE))
+    && candidate.autoLoginAttempt === null);
   if (job === undefined) {
     return null;
   }
