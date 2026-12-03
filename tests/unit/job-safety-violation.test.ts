@@ -9,7 +9,6 @@ import { summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
 import { pointsToExternalScheme } from '../../src/interaction/submission-probe.js';
 import {
   JOB_SAFETY_VIOLATION_STAGES,
-  probeViolationContinuationOf,
   jobSafetyViolationOf,
 } from '../../src/safety/job-safety-violation.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
@@ -104,42 +103,6 @@ describe('DEF-144: the safety violation of a discovery or READ check job (jobSaf
       runStatus: 'ABORTED_BY_SAFETY', endReason: 'SAFETY_VIOLATION', checks: [], searchChecks: [], safetyViolation: violation,
     });
     expect(readEvidence.ok ? [] : readEvidence.errors).toEqual([]);
-  });
-
-  // DEF-144 の後半（設計書 `2026-10-20-beaksight-probe-external-scheme-design.md` 2.2）: 発見を続けてよい違反は、probe の段の、外部スキームへの移動
-  // （と、あわせて記録される frame の判定の失敗）だけ。
-  // DEF-145（設計書 `2026-10-21-beaksight-probe-navigation-and-dialog-design.md` 2.1）: 押下で始まった読み取り（GET・HEAD）の main frame の移動の配送の失敗
-  // （`HTTP_MAIN_FRAME_DELIVERY_FAILED`）も続ける。method が分からないものと、GET・HEAD でないものは止める。
-  it('continues the discovery only for the external scheme and the canceled read navigation in the submission probe', () => {
-    type Entry = string | { readonly code: string; readonly method: string };
-    const violationOf = (entries: readonly Entry[], stage: 'SUBMISSION_PROBE' | 'PAGE_LOAD' = 'SUBMISSION_PROBE') => {
-      const ledger = new SafetyLedger();
-      for (const entry of entries) {
-        ledger.recordInvariantViolation(typeof entry === 'string'
-          ? { code: entry, message: 'm' }
-          : { code: entry.code, message: 'net::ERR_ABORTED', request: { method: entry.method, url: `${ORIGIN}/admin/edit?token=${MARKER}` } });
-      }
-      return jobSafetyViolationOf({ url: `${ORIGIN}/a`, snapshot: ledger.snapshot(), stage, press: null });
-    };
-    const continuationOf = (entries: readonly Entry[], stage?: 'SUBMISSION_PROBE' | 'PAGE_LOAD') => probeViolationContinuationOf(violationOf(entries, stage));
-    const DELIVERY = 'HTTP_MAIN_FRAME_DELIVERY_FAILED';
-    expect(continuationOf(['EXTERNAL_SCHEME_NAVIGATION_ATTEMPTED'])).toBe('EXTERNAL_SCHEME');
-    expect(continuationOf(['EXTERNAL_SCHEME_NAVIGATION_ATTEMPTED', 'FRAME_CLASSIFICATION_FAILED'])).toBe('EXTERNAL_SCHEME');
-    expect(continuationOf(['FRAME_CLASSIFICATION_FAILED'])).toBeNull();
-    expect(continuationOf(['EXTERNAL_SCHEME_NAVIGATION_ATTEMPTED', 'SHARED_WORKER_OBSERVED'])).toBeNull();
-    expect(continuationOf(['SHARED_WORKER_OBSERVED'])).toBeNull();
-    expect(continuationOf(['EXTERNAL_SCHEME_NAVIGATION_ATTEMPTED'], 'PAGE_LOAD')).toBeNull();
-    // LZ-3a: 一覧の数の上限（前は 16）はないので、前の上限を超える数の違反も一覧に載り、続けてよいかを判定できる。
-    expect(continuationOf(Array.from({ length: 17 }, () => 'EXTERNAL_SCHEME_NAVIGATION_ATTEMPTED'))).toBe('EXTERNAL_SCHEME');
-    // DEF-145: 読み取りの main frame の移動の配送の失敗。
-    expect(continuationOf([{ code: DELIVERY, method: 'GET' }])).toBe('READ_NAVIGATION_CANCELED');
-    expect(continuationOf([{ code: DELIVERY, method: 'head' }])).toBe('READ_NAVIGATION_CANCELED');
-    expect(continuationOf([{ code: DELIVERY, method: 'POST' }])).toBeNull();
-    expect(continuationOf([{ code: DELIVERY, method: 'GET' }, { code: DELIVERY, method: 'POST' }])).toBeNull();
-    expect(continuationOf([DELIVERY])).toBeNull();
-    expect(continuationOf([{ code: DELIVERY, method: 'GET' }], 'PAGE_LOAD')).toBeNull();
-    expect(continuationOf([{ code: DELIVERY, method: 'GET' }, 'SHARED_WORKER_OBSERVED'])).toBeNull();
-    expect(JSON.stringify(violationOf([{ code: DELIVERY, method: 'GET' }])).includes(MARKER)).toBe(false);
   });
 
   // DEF-144 の後半（設計書 2.1）: 押す前の見分け（送信ボタンと祖先の `<a>`・`<area>` の `href`、`formaction`、form の `action`）。Guard の判定

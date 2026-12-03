@@ -202,6 +202,16 @@ describe('the kinds of Safety events (design 6.1.10)', () => {
     expect(description).toContain('止め');
   });
 
+  // SAFE-2 の 4 の後: ページによる外部スキームへの移動は違反でなく記録で、main frame の移動ならそのページの点検をやめ、Run は止めない
+  // （`passive-request-guard.ts` の記録、`auditDocumentLeftCause`）。説明は、違反として Run を止めるという前の振る舞いを書かない。
+  it('describes the external scheme navigation as a record that ends the page but not the run', () => {
+    const { description } = SAFETY_EVENT_KIND_CATALOG.externalSchemeNavigations;
+    expect(description).not.toContain('違反として記録し');
+    expect(description).not.toContain('Run を止めます');
+    expect(description).toContain('Run は止めません');
+    expect(description).toMatch(/ページの(?:点検|読み取り)を[^。]*やめ/);
+  });
+
   // M3（NPR2。設計書 `2026-10-08-beaksight-def-044-046-review-fixes-design.md` 7）: 中継の記録には、ページの通信だけでなく、Chromium 自身の
   // 通信（例: Google への接続）も含まれうることを、操作中に遮断したリクエストの説明で示す。
   it('tells that the records of the egress proxy may include the own traffic of Chromium', () => {

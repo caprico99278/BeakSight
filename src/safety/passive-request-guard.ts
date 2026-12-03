@@ -281,8 +281,8 @@ export interface GuardResourceDelivery {
  * Guard の取り付けの指定（省略できる）。
  * - `resourceDelivery`: 許可した、ナビゲーションでない要求の届け方を尋ねる部品（サイトへの負荷の制御の設計書 4.7）。省略した場合は、
  *   今のまま、許可した要求をすべてネットワークに送る。
- * Guard は、headed かどうかを受け取らない（中断した Run の再開の設計書 4.10）。外部スキームへの移動は、headed と headless を問わず、
- * 不変条件の違反として Context を閉じるためである。
+ * Guard は、headed かどうかを受け取らない（中断した Run の再開の設計書 4.10）。外部スキームへの移動は、headed と headless を問わず
+ * 同じ扱い（SAFE-2 の 4: 記録だけを残し、違反にせず、Context も閉じない）だからである。
  */
 export interface PassiveRequestGuardOptions {
   readonly resourceDelivery?: GuardResourceDelivery | undefined;
@@ -2016,14 +2016,6 @@ const WRITE_STAGE_CHARSET_WORLD_NAME = '__beaksight_write_stage_charset__';
 const DOCUMENT_CHARSET_EXPRESSION = 'document.characterSet';
 // L12b: 文書の文字コードを読む CDP の命令の全体の期限（前は 2 秒）は撤廃した（今は L0 の反応なしの長さで見放す。下の送り手の側）。定数は LZ-1 で消した。
 
-/** DEF-144: 外部スキームへの移動の試みの違反のコード（Guard の記録と、probe の段で発見を続ける判定 `isProbeExternalSchemeViolation` が共有する）。 */
-export const EXTERNAL_SCHEME_NAVIGATION_VIOLATION_CODE = 'EXTERNAL_SCHEME_NAVIGATION_ATTEMPTED';
-/**
- * 外部スキームへの移動の試みの違反の文（英語。記録の唯一の作り方）。EL-F（EL-R の M5）: 本番の Chromium は一時のプロファイルの設定で移動を止め、外部の
- * アプリへ渡さない（起動の部品の自己検査で、効いていることを確かめてから始める）ので、「起動したかもしれない」から、今の守りに合う文にした。
- */
-export const externalSchemeNavigationViolationMessage = (scheme: string): string =>
-  `The page tried to navigate to the external scheme ${scheme}; the browser blocked it and did not pass it to an external application`;
 /**
  * Guard の page の文書の横取りの session が、持ち主の閉じ方（`closePassiveGuardedPage`・Context の閉じ）を通らずに外れたときの違反（`CDP_SESSION_DETACHED`）の文。
  * L10（Guard の持ち主の調べ）: 前の文「page remained active」は、ブラウザが page を自分で閉じた場合（印のない閉じ。DEF-038 のとおり漏れの疑い）と合わない
@@ -2031,11 +2023,9 @@ export const externalSchemeNavigationViolationMessage = (scheme: string): string
  */
 export const CDP_SESSION_DETACHED_MESSAGE =
   'Document interception session detached without the owner closing the page (an unmarked page close or a detach while the page was open)';
-/** DEF-144: frame の判定の失敗の違反のコード（`window.open` の外部スキームの移動で、あわせて記録される）。 */
-export const FRAME_CLASSIFICATION_FAILED_VIOLATION_CODE = 'FRAME_CLASSIFICATION_FAILED';
 /**
- * DEF-145: Guard が通した main frame の要求が、届いたか分からないまま失敗した違反のコード（Guard の記録と、probe の段の読み取りの移動の取り消しで発見を
- * 続ける判定が共有する）。違反は失敗した要求（`request`）を持つ。
+ * DEF-145: Guard が通した main frame の要求が、届いたか分からないまま失敗した違反のコード。違反は失敗した要求（`request`）を持つ。読み取り（GET・HEAD）の
+ * 移動の失敗は違反でなく Safety の記録（`readNavigationFailures`）に残し、このコードは読み取りでない要求の失敗にだけ使う。
  */
 export const HTTP_MAIN_FRAME_DELIVERY_FAILED_VIOLATION_CODE = 'HTTP_MAIN_FRAME_DELIVERY_FAILED';
 
@@ -2158,9 +2148,6 @@ export function externalNavigationFactsOf(
 
 /** EL-12: 外部スキームの移動の検出に使う CDP の事象の名前（page の session と OOPIF の session の両方で聞く）。 */
 export const EXTERNAL_NAVIGATION_CDP_EVENTS = Object.freeze(['Page.frameStartedNavigating', 'Page.windowOpen', 'Page.frameNavigated'] as const);
-
-/** EL-12: `Page.windowOpen` の外部スキームの移動で、frame の種類が分からないことの違反の文（`FRAME_CLASSIFICATION_FAILED`。今の形を保つ）。 */
-export const WINDOW_OPEN_FRAME_UNAVAILABLE_MESSAGE = 'Frame for this window.open navigation is not available before the popup is created';
 
 interface ExpectedCdpFailure {
   readonly method: string;
@@ -6552,7 +6539,7 @@ export async function installPassiveRequestGuard(
     source: ExternalNavigationSource,
     url: string,
     frame: () => 'MAIN' | 'SUB' | undefined,
-    frameFailureMessage: string | null,
+    recordsUnclassifiedFrame: boolean,
   ): void => {
     const phase = guardState.phase;
     if (phase === 'CLOSED') {
@@ -6560,8 +6547,8 @@ export async function installPassiveRequestGuard(
     }
     try {
       const scheme = externalNavigationScheme(url);
-      // EL-F（EL-R の M5）: 同じ移動の同一視は URL だけで行う。別の移動が同じ URL で同一視されても、最初の 1 件（違反と Context を閉じること）は必ず
-      // 残るので、安全の確かめは弱まらない。
+      // EL-F（EL-R の M5）: 同じ移動の同一視は URL だけで行う。別の移動が同じ URL で同一視されても、最初の 1 件の記録は必ず残るので、
+      // 安全の確かめは弱まらない。
       if (scheme === null || !externalNavigationDetections.admit(source, url, Date.now())) {
         return;
       }
@@ -6579,7 +6566,7 @@ export async function installPassiveRequestGuard(
           phase: recordedPhase,
           reason: 'EXTERNAL_SCHEME_NAVIGATION',
         });
-      } else if (frameFailureMessage !== null) {
+      } else if (recordsUnclassifiedFrame) {
         ledger.recordFrameClassificationFailure({ url, phase: recordedPhase });
       }
     } catch (error) {
@@ -6590,7 +6577,7 @@ export async function installPassiveRequestGuard(
   /**
    * EL-12: page か OOPIF の session（`channel`）の CDP の事象（`EXTERNAL_NAVIGATION_CDP_EVENTS`）を、外部スキームの移動の検出に渡す。`mainFrameId` は
    * page の session の root frame の ID（OOPIF の session は `null`。OOPIF の frame は、どれも sub frame）。外部スキームの `CDP_STARTED`・`CDP_UNREACHABLE` の
-   * 後は、`Page.stopLoading` を送る（ブロックのエラーの頁を確かにしない。送れなくても、Context は閉じる）。
+   * 後は、`Page.stopLoading` を送る（ブロックのエラーの頁を確かにしない。送れなくても、記録は残す）。
    */
   const onExternalNavigationCdpEvent = (channel: GuardCdpChannel, mainFrameId: string | null, method: string, params: unknown): void => {
     if (guardState.phase === 'CLOSED') {
@@ -6623,14 +6610,14 @@ export async function installPassiveRequestGuard(
       facts.source,
       facts.url,
       () => (frameId === null ? undefined : frameId === mainFrameId ? 'MAIN' : 'SUB'),
-      WINDOW_OPEN_FRAME_UNAVAILABLE_MESSAGE,
+      true,
     );
   };
   /**
    * EL-F2（EL-R2 の N1）: CDP の session を付けた時点で、すでに確かになっていた外部スキームへの移動を拾う。`w = window.open('about:blank');
    * w.location.href = '<外部スキーム>'` を待たずに続けると、opener の `Page.windowOpen` は `about:blank` で、ポップアップの移動はその session の
    * `Page.enable` の前に、Chromium の設定が止めたエラーの頁として終わる。`Page.getFrameTree` の frame と子の frame の `unreachableUrl`（root の frame に
-   * なければ、`Page.getNavigationHistory` の今の項目）を外部スキームの判定に通し、当たれば今と同じ形で記録して Context を閉じる（出どころは
+   * なければ、`Page.getNavigationHistory` の今の項目）を外部スキームの判定に通し、当たれば同じ形で記録する（違反にせず、Context も閉じない。出どころは
    * `CDP_UNREACHABLE`。1 回だけ記録の仕組みを通る）。`channel` は page の session（root の frame は main frame）。
    */
   const recordSettledExternalNavigations = async (channel: GuardCdpChannel): Promise<void> => {
@@ -6657,7 +6644,7 @@ export async function installPassiveRequestGuard(
       if (isIgnoredCdpNavigationUrl(url) || (frame === 'SUB' && isChromiumPdfViewerFrameUrl(url))) {
         continue;
       }
-      recordExternalSchemeNavigationAttempt('CDP_UNREACHABLE', url, () => frame, null);
+      recordExternalSchemeNavigationAttempt('CDP_UNREACHABLE', url, () => frame, false);
     }
   };
   const pageGuards = new WeakMap<Page, PageGuardRecord>();
@@ -8988,7 +8975,7 @@ export async function installPassiveRequestGuard(
   // 事象は、ページのスクリプトによる移動の経路（main frame・subframe、凍結の前後）で来るので、ここで検出して記録する。止めることはできない。
   // サーバのリダイレクト（3xx の `Location` が外部スキーム）は、この事象が来ないので、Document の応答の段階で、たどる前に止める（C18g）。
   // 中断した Run の再開の設計書 4.10（R7d）: CLI の Chromium は、headless でも通常の Chromium の本体を使うので、headed と headless を
-  // 問わず、外部のアプリが起動したかもしれない。そのため、不変条件の違反として記録し、Context を閉じる（起きた可能性を隠さずに止める）。
+  // 問わず同じ扱いにする。SAFE-2 の 4: ブラウザの設定が移動を止め、外へは何も渡らないので、記録だけを残し、違反にせず、Context も閉じない。
   // 検出の処理が例外を投げた場合は、違反を記録して Context を閉じる（fail-closed）。
   // EL-12: 本番の Chromium（一時のプロファイルの設定あり）では、この事象は外部スキームの移動で来ない（Chromium が移動を止め、OS へ渡さない）。
   // 検出は CDP の事象（`onExternalNavigationCdpEvent`）で行い、この事象（テストの既定の headless shell では両方来る）とは 1 回だけ記録する
@@ -9007,7 +8994,7 @@ export async function installPassiveRequestGuard(
       recordExternalSchemeNavigationAttempt('REQUEST', url, () => {
         const isMainFrame = classifyMainFrame(request, () => recordFrameClassificationFailureOf(request));
         return isMainFrame === undefined ? undefined : isMainFrame ? 'MAIN' : 'SUB';
-      }, null);
+      }, false);
     } catch (error) {
       ledger.recordInvariantViolation({ code: 'EXTERNAL_SCHEME_DETECTION_FAILED', message: errorMessage(error) });
       initiateInvalidation(context, ledger);
