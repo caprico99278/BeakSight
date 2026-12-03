@@ -6,8 +6,9 @@
 // 行うこと:
 //   1. Node の版が `package.json` の `engines.node` を満たすかを確かめる。満たさなければ、必要な版と今の版を出して止まる（終了コード 1）。
 //      読めない書き方なら、確かめを飛ばして注意を 1 行出す。
-//   2. 依存の用意: `node_modules` がないか、前に入れたときと `package-lock.json` の SHA-256 か Node の版が違えば、`npm ci --ignore-scripts` で
-//      入れ直し、記録（`local/runtime/dependencies.json`）を書く。失敗したら、手で入れる方法を出して止まる（終了コード 1）。
+//   2. 依存の用意: `node_modules` がないか、前に入れたときと `package-lock.json` の SHA-256、Node の版、npm の引数のどれかが違えば、
+//      `npm ci --ignore-scripts --include=dev` で入れ直し、記録（`local/runtime/dependencies.json`）を書く。失敗したら、手で入れる方法を出して
+//      止まる（終了コード 1）。
 //   3. Chromium の用意: BeakSight が使う Chromium（`channel: 'chromium'`）の実行ファイルが、今の Playwright の版のものとして置いてなければ、
 //      `node_modules` の Playwright の CLI で `install chromium` を動かす（`npx` を使わない。`install-deps` は動かさない）。失敗したら、手で入れる
 //      方法を出して止まる（終了コード 1）。
@@ -37,8 +38,11 @@ export const LAUNCHER_EXIT_FAILURE = 1;
 /** 依存を入れたときの記録（root からのパス。`local/` は Git の外）。 */
 export const INSTALL_RECORD_PATH = path.join('local', 'runtime', 'dependencies.json');
 
-/** 依存を入れるコマンド（README の「必要なもの」と同じ。入れるときのスクリプトは動かさない）。 */
-const INSTALL_ARGUMENTS = Object.freeze(['ci', '--ignore-scripts']);
+/**
+ * 依存を入れるコマンド。入れるときのスクリプトは動かさない。起動のときの build（`npm run ui`）は devDependencies の道具（typescript・vite など）を
+ * 使うので、環境の設定（`NODE_ENV=production`・`omit=dev`）に左右されずに devDependencies も入れる（`--include=dev` は omit より優先される）。
+ */
+const INSTALL_ARGUMENTS = Object.freeze(['ci', '--ignore-scripts', '--include=dev']);
 
 /** 利用者向けの文（日本語で短く）。 */
 export const LAUNCHER_TEXT = Object.freeze({
@@ -121,17 +125,23 @@ export function parseInstallRecord(text) {
     return null;
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const { lockfileSha256, nodeVersion } = value;
+  const { lockfileSha256, nodeVersion, installArguments } = value;
   if (typeof lockfileSha256 !== 'string' || typeof nodeVersion !== 'string') return null;
-  return { lockfileSha256, nodeVersion };
+  // 入れたときの npm の引数を持たない記録（前の形）は読まない。devDependencies を除いて入れたかもしれないので、入れ直す。
+  if (!Array.isArray(installArguments) || !installArguments.every((argument) => typeof argument === 'string')) return null;
+  return { lockfileSha256, nodeVersion, installArguments };
 }
 
+/** 2 つの npm の引数の並びが、順も含めて同じか。 */
+const sameArguments = (left, right) => left.length === right.length && left.every((argument, index) => argument === right[index]);
+
 /** 依存を入れ直すか（理由。入れ直さなければ `null`）。 */
-export function dependencyInstallReason({ nodeModulesPresent, record, lockfileSha256, nodeVersion }) {
+export function dependencyInstallReason({ nodeModulesPresent, record, lockfileSha256, nodeVersion, installArguments }) {
   if (!nodeModulesPresent) return 'MISSING';
   if (record === null) return 'NO_RECORD';
   if (record.lockfileSha256 !== lockfileSha256) return 'LOCKFILE_CHANGED';
   if (record.nodeVersion !== nodeVersion) return 'NODE_CHANGED';
+  if (!sameArguments(record.installArguments, installArguments)) return 'INSTALL_ARGUMENTS_CHANGED';
   return null;
 }
 
@@ -307,6 +317,7 @@ export async function main({
     record: await readInstallRecord(rootDirectory),
     lockfileSha256,
     nodeVersion,
+    installArguments: INSTALL_ARGUMENTS,
   });
   if (reason !== null) {
     print(LAUNCHER_TEXT.installingDependencies);
@@ -317,7 +328,7 @@ export async function main({
     }
     const recordPath = path.join(rootDirectory, INSTALL_RECORD_PATH);
     await mkdir(path.dirname(recordPath), { recursive: true });
-    await writeFile(recordPath, `${JSON.stringify({ lockfileSha256, nodeVersion }, null, 2)}\n`, 'utf8');
+    await writeFile(recordPath, `${JSON.stringify({ lockfileSha256, nodeVersion, installArguments: INSTALL_ARGUMENTS }, null, 2)}\n`, 'utf8');
   }
 
   // 3. Chromium（依存を入れ直した後は、Playwright の版が変わりうるので、いつも確かめる）。

@@ -30,7 +30,7 @@
       - なければ、nodejs.org の公式の一覧（`https://nodejs.org/dist/index.json`）から、条件を満たすいちばん新しい版を選び、公式の配布物（Windows は `win-x64` の zip、macOS・Linux は該当の tar）と `SHASUMS256.txt` を取ってくる。SHA-256 が合わなければ使わずに止める。取ってくる先は nodejs.org だけ（https）。展開して `local/runtime/node-v<版>-<環境>/` に置く。
       - 以後の処理は、その Node を PATH の先頭に置いて動かす（`npm` も同じ Node のものを使う）。PC 全体の Node と PATH の設定は変えない。
       - Windows は PowerShell のスクリプト（`tools/launcher/bootstrap.ps1`）で行い、`BeakSight.cmd` が呼ぶ。macOS・Linux は `beaksight.sh` の中で、`curl`・`tar`・`shasum`（か `sha256sum`）で行う。
-   2. **依存の用意（本体 `tools/launcher/start.mjs`）:** `node_modules` がないか、前に入れたときと `package-lock.json`（の SHA-256）か Node の版が違うときは、`npm ci` で入れ直す。入れたときの記録（lockfile の SHA-256 と Node の版）は `local/runtime/` に置く。`npm ci` が失敗したら、短い説明を出して止まる（終了コード 1）。
+   2. **依存の用意（本体 `tools/launcher/start.mjs`）:** `node_modules` がないか、前に入れたときと `package-lock.json`（の SHA-256）か Node の版か npm の引数が違うときは、`npm ci --ignore-scripts --include=dev` で入れ直す（2026-12-03 改訂。起動のときのビルドは devDependencies の typescript・vite などを使うので、`NODE_ENV=production`・`omit=dev` の環境でも devDependencies を入れる）。入れたときの記録（lockfile の SHA-256、Node の版、npm の引数）は `local/runtime/` に置く。npm の引数を持たない前の形の記録は、記録がないものとして入れ直す。`npm ci` が失敗したら、短い説明を出して止まる（終了コード 1）。
    3. `npm run ui -- <受けた引数>` を子のプロセスで動かし、標準入出力をそのまま引き継ぐ。子の終了コードを、そのまま自分の終了コードにする。Ctrl+C は子へ届き、子の止め方（`serve.ts` の決まり）に任せる。
    4. ネットワークにつながらない、取ってこられない、展開できないときは、何が足りないかと、手で入れる方法を短く出して止まる。
    5. **Playwright の Chromium の用意（本体。2026-11-08 ユーザーの依頼「Playwright の Chromium も自動で用意するようにして」）:** 依存を用意した後、BeakSight が使う Chromium（CLI と画面の監査が使う `channel: 'chromium'` のもの。テストの既定の headless shell も同じ命令で入る）が、今の `node_modules` の Playwright の版のものとして置いてあるかを確かめる。確かめ方は、Playwright の API が返す実行ファイルの path があるか。なければ、`node_modules` の Playwright の CLI で `install chromium` を動かす（`npx` で別の版を取ってこない）。Playwright の版が変わって（`npm ci` の後など）実行ファイルが見つからないときも、同じく入れる。入れる先は Playwright の既定の置き場所（利用者のフォルダの `ms-playwright`）で、PC の設定は変えない。取ってくる先は Playwright の公式の配布の場所（Playwright が決める）。失敗したら、短い説明と手で入れる命令を出して止まる。`install-deps`（OS の部品を入れる、管理者の権限が要る）は動かさない。
@@ -67,6 +67,7 @@
 | 2026-11-08 | ユーザーの依頼（自動アップデート・自動インストール）と判断（BeakSight 専用に置く） | 3 を改訂: Node が足りなければ公式の Node 24 を `local/runtime/` に取ってきて使う、依存は `npm ci` で自動で入れる | 起動の手順・文書・ネットワーク（nodejs.org と npm の登録所） |
 | 2026-11-08 | ユーザーの依頼「ブラウザを閉じたら、バッチジョブも停止するようにして」 | 3 の 2: `BeakSight.cmd` は終了コードが 0 のときは待たずに終わり、0 でないときだけキーを待つ | 起動の手順 |
 | 2026-11-08 | ユーザーの依頼「Playwright の Chromium も自動で用意するようにして」 | 3 の 5 を改訂: Chromium がなければ、node_modules の Playwright の CLI で `install chromium` | 起動の手順・ネットワーク（Playwright の配布の場所） |
+| 2026-12-03 | 監査の指摘 F-02（起動のときのビルドに使う道具が devDependencies にあり、`NODE_ENV=production`・`omit=dev` の環境では入らない） | 3 の 2 を改訂: `npm ci` に `--include=dev` を足し、記録に npm の引数を足して、引数が違う（前の形の記録を含む）ときも入れ直す。本体のビルド（`tsconfig.build.json`）の型は `node` だけにし、vitest の型に頼らない | 起動の手順（記録の形の変更で、最初の起動で 1 回入れ直す） |
 
 ## 9. 追補（2026-12-01）起動のときのビルドの省略
 - ユーザーの判断: 起動ファイルで、ビルド済みかどうかで処理を分ける（「起動ファイルのビルド判定も進めて」）。測定: ビルドは本体 2.2 秒・画面 5.5 秒。
