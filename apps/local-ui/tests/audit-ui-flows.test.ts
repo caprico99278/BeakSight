@@ -8,7 +8,8 @@
  * - PL-3（設計書 `2026-10-26-beaksight-plain-ui-design.md` 3 章の 1、4 章の 4）: 開始の画面は、要点のパネルの主のボタン「点検を始める」1 つと、詳しい内容 1 つ。
  *   始め方（続きから・新しく）の選択は、前回の点検が最後まで終わらなかったときだけ、詳しい内容に出す（既定は続きから）。まだ点検していないときは出さない。
  *   主のボタンの数と axe の違反 0 を確かめる。
- * - 監査の間、fixture のサイトに届く要求の間隔が、設定の間隔以上（画面のポーリングで変わらない）。届いた要求は GET と HEAD だけ。
+ * - 監査の間、1 つの処理が次の画面へ移る読み込みの間隔が、設定の間隔以上（DEF-338 の決まり。同じ画面の中の読み込みと、ほかの処理の読み込みは
+ *   待たない。画面のポーリングで変わらない）。届いた要求は GET と HEAD だけ。
  * - 開始の画面の「点検を始める」の要求（と、その前の読まないパスの保存）が例外で終わったとき（通信の誤り、本物の画面のサーバの 400・403）は、失敗の
  *   1 行を出し、ボタンをもう一度押せる。開始の画面に残り、ジョブは始めない（読まないパスの保存が失敗したら、開始の要求は送らない）。
  * - すべての画面で、CSP の違反と console の誤りが 0 件、外部への要求が 0 件。node と Chromium の process が残らない。
@@ -19,6 +20,7 @@ import { readFileSync } from 'node:fs';
 import type { Browser, BrowserContext, Locator, Page, Route } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { AUDIT_JOB_STATE_CATALOG, RUN_EXECUTION_END_REASON_CATALOG, RUN_STATUS_CATALOG } from '../../../src/presentation/catalog.js';
+import { RUN_LANE_CEILING } from '../../../src/core/run-lane-governor.js';
 import { formatCount } from '../../../src/presentation/format.js';
 import {
   AUDIT_JOB_FAILURE_REASON_DESCRIPTIONS,
@@ -229,15 +231,51 @@ const waitForFinishedOnJobPage = async (page: Page, jobId: string): Promise<void
   await jobState(page, 'FINISHED').waitFor({ timeout: AUDIT_TIMEOUT_MS });
 };
 
-/** 読み込みの間隔（ページの読み込みの開始で数える。ブラウザ自身のアイコンの要求は除く）。 */
+/** 監査の間に fixture のサイトに届いた要求（届いた順。ブラウザ自身のアイコンの要求は除く）。 */
 const navigationArrivals = (requests: readonly SiteRequest[], fromMs: number, untilMs: number): readonly SiteRequest[] =>
   requests.filter((request) => request.atMs >= fromMs && request.atMs <= untilMs && request.pathname !== BROWSER_DEFAULT_FAVICON_PATH);
 
+/** 始めの処理の読み込みの順（仕様 `doc/spec/site-load.md`「ページの読み込みの間隔」: robots.txt と sitemap.xml は始めの処理の読み込みで、その後に最初の画面へ移る）。 */
+const OPENING_PATHS: readonly string[] = ['/robots.txt', '/sitemap.xml', START_PATH];
+
+/** 失敗の文に付ける、到着の一覧（順番、メソッド、パス、最初の到着からの ms）。 */
+const describeArrivals = (arrivals: readonly SiteRequest[]): string => {
+  const firstAtMs = arrivals[0]?.atMs ?? 0;
+  return arrivals.map((arrival, index) => `[${index}] ${arrival.method} ${arrival.pathname} +${arrival.atMs - firstAtMs}ms`).join('; ');
+};
+
+/** 各パスの最初の到着（画面へ移る読み込み、または robots.txt・sitemap.xml）。同じパスの 2 回目からは同じ画面の中の読み込み（モバイルなど）。 */
+const screenMovesOf = (arrivals: readonly SiteRequest[]): readonly SiteRequest[] => {
+  const seen = new Set<string>();
+  return arrivals.filter((arrival) => {
+    if (seen.has(arrival.pathname)) {
+      return false;
+    }
+    seen.add(arrival.pathname);
+    return true;
+  });
+};
+
+/**
+ * DEF-338 の決まり（仕様 `doc/spec/site-load.md`「ページの読み込みの間隔」）で、読み込みの間隔を確かめる。間隔を空けるのは、1 つの処理が次の画面へ
+ * 移るときだけ。同じ画面の中の読み込みと、ほかの処理の読み込みは待たない。サーバの記録からは処理（レーン）が分からないので、次の 2 つで確かめる。
+ * - 始めの処理（robots.txt → sitemap.xml → 最初の画面）: 最初の画面を終えるまで処理は 1 つなので、隣どうしの間隔を確かめる。
+ * - 画面へ移る読み込みを時刻の順に `RUN_LANE_CEILING + 1` 個ずつとると、同じ処理の 2 つが必ず含まれる（処理の数は天井以下）。その幅を確かめる。
+ */
 const expectPacedArrivals = (arrivals: readonly SiteRequest[], intervalMs: number): void => {
-  expect(arrivals.length).toBeGreaterThan(1);
-  for (let index = 1; index < arrivals.length; index += 1) {
-    const gap = (arrivals[index]?.atMs ?? 0) - (arrivals[index - 1]?.atMs ?? 0);
-    expect(gap, `interval before request ${index} (${arrivals[index]?.pathname ?? ''})`).toBeGreaterThanOrEqual(intervalMs - ARRIVAL_JITTER_TOLERANCE_MS);
+  const listed = describeArrivals(arrivals);
+  const minimumMs = intervalMs - ARRIVAL_JITTER_TOLERANCE_MS;
+  const screenMoves = screenMovesOf(arrivals);
+  expect(screenMoves.slice(0, OPENING_PATHS.length).map((arrival) => arrival.pathname), `opening order; arrivals: ${listed}`).toEqual(OPENING_PATHS);
+  for (let index = 1; index < OPENING_PATHS.length; index += 1) {
+    const gap = (screenMoves[index]?.atMs ?? 0) - (screenMoves[index - 1]?.atMs ?? 0);
+    expect(gap, `interval before ${screenMoves[index]?.pathname ?? ''} in the opening; arrivals: ${listed}`).toBeGreaterThanOrEqual(minimumMs);
+  }
+  const windowSize = RUN_LANE_CEILING + 1;
+  expect(screenMoves.length, `screen moves for one window of ${windowSize}; arrivals: ${listed}`).toBeGreaterThanOrEqual(windowSize);
+  for (let start = 0; start + windowSize <= screenMoves.length; start += 1) {
+    const span = (screenMoves[start + windowSize - 1]?.atMs ?? 0) - (screenMoves[start]?.atMs ?? 0);
+    expect(span, `span of screen moves ${start}..${start + windowSize - 1}; arrivals: ${listed}`).toBeGreaterThanOrEqual(minimumMs);
   }
 };
 
