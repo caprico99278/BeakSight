@@ -6,8 +6,10 @@
   <style>
     /*
      * R'2 の I-1 の再現条件。body の余白は既定（8px）のまま。
-     * 最初は文書だけが余白の分（16px）スクロールでき、body はスクロールできない。
-     * 150ms 後に body の中身が伸びて、body のほうが大きくスクロールできるようになる。
+     * 最初は文書だけが余白の分スクロールでき、body はスクロールできない。
+     * 文書が最初に scroll した後（最初の測りの後に、文書を動かしたとき）に body の中身が伸びて、
+     * body のほうが大きくスクロールできるようになる。読み込みからの時間では伸ばさない（DEF-116: 時間で伸ばすと、
+     * 最初の測りより前に伸びることがある）。
      */
     html { height: 100%; overflow: hidden; }
     body { height: 100%; overflow: auto; font-family: sans-serif; }
@@ -17,11 +19,11 @@
 <body>
   <div id="late-content"></div>
   <script>
-    setTimeout(() => {
+    addEventListener('scroll', () => {
       const content = document.getElementById('late-content');
       content.style.height = '5000px';
       content.dataset.grown = 'true';
-    }, 150);
+    }, { once: true, passive: true });
   </script>
 </body>
 </html>
