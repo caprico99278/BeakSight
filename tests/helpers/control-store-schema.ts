@@ -11,6 +11,7 @@ import { afterEach, beforeEach } from 'vitest';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import { closeControlDatabase, openControlDatabase } from '../../src/control/store/control-database.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';
+import { WORKER_LOGIN_CREDENTIAL_BLOCK_REASON, WORKER_SCRIPT_LOGIN_BLOCK_REASONS } from '../../src/control/worker-protocol.js';
 import { publicProfile } from '../integration/control-profile-fixtures.js';
 
 /** 行の値（`node:sqlite` に渡せる形）。 */
@@ -62,6 +63,37 @@ export const useControlStoreWorkspace = (prefix: string): ControlStoreWorkspace 
     return connection;
   };
   return Object.freeze({ databasePath, rawConnection, latestConnection });
+};
+
+/**
+ * 前の版（T36c の前）の記録の口が書いた、ログインの段のまとめの JSON（`login_stage_summary` の値）。資格情報を含む要求を止めた数の鍵
+ * （`WORKER_LOGIN_CREDENTIAL_BLOCK_REASON`）だけがない。今の版の IPC の確かめには合わないが、SQL の CHECK（JSON の object）は通る。
+ */
+export const loginStageSummaryBeforeCredentialReason = (): string => JSON.stringify({
+  scriptLogin: {
+    tokenRequestsAllowed: 1,
+    sideRequestsAllowed: [1],
+    serviceOriginReads: 2,
+    blockedByReason: Object.fromEntries(WORKER_SCRIPT_LOGIN_BLOCK_REASONS
+      .filter((reason) => reason !== WORKER_LOGIN_CREDENTIAL_BLOCK_REASON)
+      .map((reason) => [reason, 0])),
+  },
+  blockedRequests: null,
+});
+
+/**
+ * 管理データのファイルの、ジョブの 1 行の列を生の接続で書き換える（前の版が書いた行を作る。列の名前はテストが決めた固定の名前）。画面のテスト
+ * （`apps/local-ui/tests`）は SQL の書き込みの文を持たない（Gate `control-store-boundary` の (g)）ので、ここを使う。
+ */
+export const updateJobRow = (databasePath: string, jobId: string, columns: Readonly<Record<string, SqlValue>>): void => {
+  const names = Object.keys(columns);
+  const connection = new DatabaseSync(databasePath, { timeout: RAW_TIMEOUT_MS });
+  try {
+    connection.prepare(`UPDATE jobs SET ${names.map((name) => `${name} = ?`).join(', ')} WHERE job_id = ?`)
+      .run(...names.map((name) => columns[name] ?? null), jobId);
+  } finally {
+    connection.close();
+  }
 };
 
 /** 表に 1 行を入れる（`table` と列の名前はテストが決めた固定の名前）。 */

@@ -10,7 +10,9 @@
 //   フォームの確かめの理由のコード。値を持たない）を足した。ログインの検証の成功の終わり（`recordLoginCheckFinished`）と、プロファイルの終わって
 //   いないジョブの有無（`hasActiveJobForProfile`。資格情報の変更の確かめ）も足した。
 // - 読んだ行は、名前つきの一覧と契約の部品（`validateWorkerToParentMessage`、`isRunId`、`isPortableRelativeArtifactPath`）で確かめてから、
-//   凍結した写しにする。壊れた行は `ControlStoreError`（`DATABASE_INTEGRITY_FAILED`）で止める。
+//   凍結した写しにする。壊れた行は `ControlStoreError`（`DATABASE_INTEGRITY_FAILED`）で止める。Q07: ただし一覧の読み取り（`readAllJobs`）は、
+//   今の版の IPC の確かめで決まる 5 つの値（進み、知らせ、止まったページの URL、セッションの切れの証拠、ログインの段のまとめ）が合わない行を捨てず、
+//   その値を `null` にして名前を `unreadableFields` に入れる（前の版が書いた 1 行のために、一覧の全体を落とさない）。
 import { isPortableRelativeArtifactPath } from '../../core/artifact-layout.js';
 import { FINISHED_AUDIT_JOB_STATE, WORKER_ENTRY_CHECK_JOB_KIND } from '../../core/audit-job-values.js';
 import { RUN_STATUSES, type RunId, type RunProgressReport, type RunStatus } from '../../core/contracts.js';
@@ -126,7 +128,15 @@ export interface AuditJobView {
    * 読み取りでない要求の一覧を持ったときだけ（ほかは `null`）。ローカルの画面だけに出す（Run の成果物には入れない）。
    */
   readonly loginStage: AuditJobLoginStageSummary | null;
+  /**
+   * Q07: 今の版の IPC の確かめに合わず、`null` にした項目の名前（読めた順。前の版が書いた行）。一覧の読み取り（`readAllJobs`）だけが入れる。1 件の
+   * 読み取り（`readJob`・`readJobIn`）は、そういう行をデータベースの誤りで止めるので、いつも空。値が `null` で名前がなければ「ない」、名前があれば「不明」。
+   */
+  readonly unreadableFields: readonly AuditJobUnreadableField[];
 }
+
+/** Q07: 今の版の IPC の確かめで決まり、前の版の行では読めないことがある項目（SQL の CHECK は JSON の形と空でないことまでしか守らない）。 */
+export type AuditJobUnreadableField = 'lastProgress' | 'lastNotice' | 'sessionLostUrl' | 'sessionLoss' | 'loginStage';
 
 /**
  * ジョブのログインの段のまとめ（T34e。Task 34 の設計書 3.5 と 8 章の T34e の行）。値は `AUTH_STATE` の項目の写し（URL の query・本文・値を持たない）。
@@ -414,43 +424,50 @@ const integrityError = (jobId: string, detail: string): ControlStoreError =>
 const isOneOf = <Value extends string>(values: readonly Value[], value: unknown): value is Value =>
   typeof value === 'string' && (values as readonly string[]).includes(value);
 
-/** 保存した JSON を、契約のメッセージに入れて確かめる（壊れていれば `null` ではなく誤り）。 */
-const parseStoredJson = (jobId: string, column: string, text: string): unknown => {
+/**
+ * Q07: 今の版の IPC の確かめ（`validateWorkerToParentMessage`）で決まる保存の値を読んだ結果。読めなければ、厳しく読むときの誤りの文
+ * （`DATABASE_INTEGRITY_FAILED` の詳細）。前の版が書いた値は、今の版の確かめに合わないことがある（SQL の CHECK は JSON の形までしか守らない）。
+ */
+type StoredValueRead<Value> = { readonly ok: true; readonly value: Value } | { readonly ok: false; readonly detail: string };
+
+const readValue = <Value>(value: Value): StoredValueRead<Value> => ({ ok: true, value });
+const unreadableValue = <Value>(detail: string): StoredValueRead<Value> => ({ ok: false, detail });
+
+/** 保存した JSON を、契約のメッセージに入れて確かめる（壊れていれば `null` ではなく、読めない値）。 */
+const parseStoredJson = (column: string, text: string): StoredValueRead<unknown> => {
   try {
-    return JSON.parse(text) as unknown;
+    return readValue(JSON.parse(text) as unknown);
   } catch {
-    throw integrityError(jobId, `${column} is not JSON`);
+    return unreadableValue(`${column} is not JSON`);
   }
 };
 
-const progressOf = (row: JobRow): RunProgressReport | null => {
+const progressOf = (row: JobRow): StoredValueRead<RunProgressReport | null> => {
   if (row.last_progress === null) {
-    return null;
+    return readValue(null);
   }
-  const checked = validateWorkerToParentMessage({
-    protocol: WORKER_PROTOCOL_VERSION,
-    type: 'PROGRESS',
-    report: parseStoredJson(row.job_id, 'last_progress', row.last_progress),
-  });
-  if (!checked.ok || checked.message.type !== 'PROGRESS') {
-    throw integrityError(row.job_id, 'last_progress is not a progress report');
+  const parsed = parseStoredJson('last_progress', row.last_progress);
+  if (!parsed.ok) {
+    return parsed;
   }
-  return checked.message.report;
+  const checked = validateWorkerToParentMessage({ protocol: WORKER_PROTOCOL_VERSION, type: 'PROGRESS', report: parsed.value });
+  return checked.ok && checked.message.type === 'PROGRESS'
+    ? readValue(checked.message.report)
+    : unreadableValue('last_progress is not a progress report');
 };
 
-const noticeOf = (row: JobRow): WorkerRunNotice | null => {
+const noticeOf = (row: JobRow): StoredValueRead<WorkerRunNotice | null> => {
   if (row.last_notice === null) {
-    return null;
+    return readValue(null);
   }
-  const checked = validateWorkerToParentMessage({
-    protocol: WORKER_PROTOCOL_VERSION,
-    type: 'NOTICE',
-    notice: parseStoredJson(row.job_id, 'last_notice', row.last_notice),
-  });
-  if (!checked.ok || checked.message.type !== 'NOTICE') {
-    throw integrityError(row.job_id, 'last_notice is not a notice');
+  const parsed = parseStoredJson('last_notice', row.last_notice);
+  if (!parsed.ok) {
+    return parsed;
   }
-  return checked.message.notice;
+  const checked = validateWorkerToParentMessage({ protocol: WORKER_PROTOCOL_VERSION, type: 'NOTICE', notice: parsed.value });
+  return checked.ok && checked.message.type === 'NOTICE'
+    ? readValue(checked.message.notice)
+    : unreadableValue('last_notice is not a notice');
 };
 
 /** そのジョブの自動ログインの試しの結果（試しがなければ `null`。T26d-2）。 */
@@ -533,19 +550,19 @@ const isLoginStageSummary = (value: unknown): value is AuditJobLoginStageSummary
 };
 
 /**
- * ジョブのログインの段のまとめ（なければ `null`。T34e）。閉じた形でなければ、データベースの誤り。LG-3（2026-10-24 のテストの組の設計 3.7.2）: T36c の
+ * ジョブのログインの段のまとめ（なければ `null`。T34e）。閉じた形でなければ、読めない値。LG-3（2026-10-24 のテストの組の設計 3.7.2）: T36c の
  * 前に書いた行（資格情報を含む要求を止めた数の鍵 `WORKER_LOGIN_CREDENTIAL_BLOCK_REASON` がない）を 0 として読む読み替え（T36R-fix）は捨てた。動いて
- * いる IPC と同じく、この鍵は必須（ない行は、データベースの誤り）。
+ * いる IPC と同じく、この鍵は必須（ない行は、1 件の読み取りではデータベースの誤り、一覧の読み取りでは「不明」。Q07）。
  */
-const loginStageOf = (row: JobRow): AuditJobLoginStageSummary | null => {
+const loginStageOf = (row: JobRow): StoredValueRead<AuditJobLoginStageSummary | null> => {
   if (row.login_stage_summary === null) {
-    return null;
+    return readValue(null);
   }
-  const parsed = parseStoredJson(row.job_id, 'login_stage_summary', row.login_stage_summary);
-  if (!isLoginStageSummary(parsed)) {
-    throw integrityError(row.job_id, 'login_stage_summary is not a login stage summary');
+  const parsed = parseStoredJson('login_stage_summary', row.login_stage_summary);
+  if (!parsed.ok) {
+    return parsed;
   }
-  return parsed;
+  return isLoginStageSummary(parsed.value) ? readValue(parsed.value) : unreadableValue('login_stage_summary is not a login stage summary');
 };
 
 /** DEF-138: 読み直しの確かめで、証拠の入れ物にする止まったページの URL（証拠の確かめだけに使う、書ける文字の値）。 */
@@ -560,16 +577,16 @@ const isSessionLossRecord = (value: unknown): value is SessionLossEvidence => va
   sessionLoss: value,
 }).ok;
 
-/** ジョブのセッションの切れの証拠（なければ `null`。DEF-138）。閉じた形でなければ、データベースの誤り。 */
-const sessionLossOf = (row: JobRow): SessionLossEvidence | null => {
+/** ジョブのセッションの切れの証拠（なければ `null`。DEF-138）。閉じた形でなければ、読めない値。 */
+const sessionLossOf = (row: JobRow): StoredValueRead<SessionLossEvidence | null> => {
   if (row.session_loss === null) {
-    return null;
+    return readValue(null);
   }
-  const parsed = parseStoredJson(row.job_id, 'session_loss', row.session_loss);
-  if (!isSessionLossRecord(parsed)) {
-    throw integrityError(row.job_id, 'session_loss is not a session loss evidence');
+  const parsed = parseStoredJson('session_loss', row.session_loss);
+  if (!parsed.ok) {
+    return parsed;
   }
-  return parsed;
+  return isSessionLossRecord(parsed.value) ? readValue(parsed.value) : unreadableValue('session_loss is not a session loss evidence');
 };
 
 /**
@@ -583,9 +600,32 @@ const isRecordableSessionLostUrl = (url: string): boolean => validateWorkerToPar
   sessionLostUrl: url,
 }).ok;
 
+/** ジョブの止まったページの URL（なければ `null`。T25d）。記録できる値でなければ、読めない値。 */
+const storedSessionLostUrlOf = (row: JobRow): StoredValueRead<string | null> =>
+  row.session_lost_url === null || isRecordableSessionLostUrl(row.session_lost_url)
+    ? readValue(row.session_lost_url)
+    : unreadableValue('session_lost_url is not a session lost URL');
+
+/**
+ * Q07: 今の版の IPC の確かめに合わない保存の値の扱い。1 件の読み取り（`readJob`・`readJobIn`）は、今どおりデータベースの誤りで止める（LG-3）。
+ * 一覧の読み取り（`readAllJobs`）は、行を捨てずに値を `null` にし、項目の名前を `unreadableFields` に入れる（一覧の全体を落とさない）。
+ */
+type StoredValueReading = 'STOP_AT_UNREADABLE' | 'MARK_UNREADABLE';
+
 /** 行を確かめて、画面に要る値にする。 */
-const viewOf = (row: JobRow): AuditJobView => {
+const viewOf = (row: JobRow, reading: StoredValueReading): AuditJobView => {
   const { job_id: jobId } = row;
+  const unreadableFields: AuditJobUnreadableField[] = [];
+  const storedValueOf = <Value>(field: AuditJobUnreadableField, read: StoredValueRead<Value>): Value | null => {
+    if (read.ok) {
+      return read.value;
+    }
+    if (reading === 'STOP_AT_UNREADABLE') {
+      throw integrityError(jobId, read.detail);
+    }
+    unreadableFields.push(field);
+    return null;
+  };
   if (!WORKER_JOB_ID_PATTERN.test(jobId)) {
     throw integrityError(jobId, 'job_id is not a job id');
   }
@@ -616,9 +656,7 @@ const viewOf = (row: JobRow): AuditJobView => {
   if (row.last_auth_state !== null && !isOneOf(WORKER_AUTH_STATES, row.last_auth_state)) {
     throw integrityError(jobId, 'last_auth_state is not in the closed list');
   }
-  if (row.session_lost_url !== null && !isRecordableSessionLostUrl(row.session_lost_url)) {
-    throw integrityError(jobId, 'session_lost_url is not a session lost URL');
-  }
+  const sessionLostUrl = storedValueOf('sessionLostUrl', storedSessionLostUrlOf(row));
   if (row.write_report_check !== null && !isOneOf(WRITE_REPORT_CHECKS, row.write_report_check)) {
     throw integrityError(jobId, 'write_report_check is not in the closed list');
   }
@@ -634,8 +672,8 @@ const viewOf = (row: JobRow): AuditJobView => {
     exitCode: row.exit_code,
     resultRunStatus: row.run_status,
     endKind: row.end_kind,
-    lastProgress: progressOf(row),
-    lastNotice: noticeOf(row),
+    lastProgress: storedValueOf('lastProgress', progressOf(row)),
+    lastNotice: storedValueOf('lastNotice', noticeOf(row)),
     createdAt: row.created_at,
     startedAt: row.started_at,
     finishedAt: row.finished_at,
@@ -643,11 +681,12 @@ const viewOf = (row: JobRow): AuditJobView => {
     stopRequestedAt: row.stop_requested_at,
     failureReason: row.failure_reason,
     lastAuthState: row.last_auth_state,
-    sessionLostUrl: row.session_lost_url,
-    sessionLoss: sessionLossOf(row),
+    sessionLostUrl,
+    sessionLoss: storedValueOf('sessionLoss', sessionLossOf(row)),
     autoLoginAttempt: autoLoginAttemptOf(row),
     writeReportCheck: row.write_report_check,
-    loginStage: loginStageOf(row),
+    loginStage: storedValueOf('loginStage', loginStageOf(row)),
+    unreadableFields,
   } as AuditJobView);
 };
 
@@ -921,7 +960,7 @@ export const interruptActiveJobs = (
 export const readJob = (database: ControlDatabase, jobId: string): AuditJobView | null =>
   withReadTransaction(database, (connection) => {
     const row = readRow(connection, jobId);
-    return row === undefined ? null : viewOf(row);
+    return row === undefined ? null : viewOf(row, 'STOP_AT_UNREADABLE');
   });
 
 /**
@@ -930,10 +969,9 @@ export const readJob = (database: ControlDatabase, jobId: string): AuditJobView 
  */
 export const readJobIn = (connection: SqliteConnection, jobId: string): AuditJobView | null => {
   const row = readRow(connection, jobId);
-  return row === undefined ? null : viewOf(row);
+  return row === undefined ? null : viewOf(row, 'STOP_AT_UNREADABLE');
 };
 
-/** すべてのジョブ（新しい順）。 */
 /**
  * OP-K（共通化。画面のサーバの `lastFinishedEntryCheckOf` と、ジョブの管理の自動ログインへの切り替えのセレクタの 2 か所が使う 1 か所）: プロファイルの最後の、終わった
  * （`FINISHED`）入口の確かめ（下調べ）のジョブ（Run の状態を問わない）。`jobs` は新しい順（`readAllJobs` の順）。なければ `null`。
@@ -942,6 +980,10 @@ export const lastFinishedEntryCheckJobOf = (jobs: readonly AuditJobView[], profi
   jobs.find((candidate) =>
     candidate.profileId === profileId && candidate.jobKind === WORKER_ENTRY_CHECK_JOB_KIND && candidate.state === FINISHED_AUDIT_JOB_STATE) ?? null;
 
+/**
+ * すべてのジョブ（新しい順）。Q07: 前の版が書いた行で、今の版の IPC の確かめに合わない値は、行を捨てずに `null` にし、その項目の名前を
+ * `unreadableFields` に入れる（1 行のために一覧の全体を落とさない）。ほかの列の誤りは、今どおりデータベースの誤りで止める。
+ */
 export const readAllJobs = (database: ControlDatabase): readonly AuditJobView[] =>
   withReadTransaction(database, (connection) =>
-    Object.freeze((connection.prepare(SELECT_ALL_JOBS_SQL).all() as unknown as JobRow[]).map(viewOf)));
+    Object.freeze((connection.prepare(SELECT_ALL_JOBS_SQL).all() as unknown as JobRow[]).map((row) => viewOf(row, 'MARK_UNREADABLE'))));
