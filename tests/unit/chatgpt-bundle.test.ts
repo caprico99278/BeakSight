@@ -55,6 +55,7 @@ import {
   record,
   screenshot,
 } from '../helpers/audit-run-fixture.js';
+import { ZIP_COMPRESSION_METHODS, zipCentralDirectoryEntriesOf } from '../helpers/zip-central-directory.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // 補助
@@ -430,6 +431,20 @@ describe('createChatGptBundle', () => {
     }
     // 入力（表示用モデルの元の Run）は変えない。
     expect(result).toEqual(edgeCaseAuditRun());
+  });
+
+  it('stores the screenshots without deflating them and deflates the other files (Q10)', async () => {
+    const result = edgeCaseAuditRun();
+    const zip = await bundleOf(result);
+    const methods = zipCentralDirectoryEntriesOf(zip).map(({ path, compressionMethod }) => ({ path, compressionMethod }));
+
+    expect(methods.map(({ path }) => path)).toEqual(Object.keys(unzipSync(zip)));
+    expect(methods.filter(({ compressionMethod }) => compressionMethod === ZIP_COMPRESSION_METHODS.stored).map(({ path }) => path).sort())
+      .toEqual(EDGE_RELATED_SCREENSHOT_PATHS);
+    expect(methods.filter(({ path }) => !path.endsWith('.png'))).toEqual(
+      [...LEADING_FILE_PATHS, ...EDGE_FINDING_FILE_PATHS, ...EDGE_PAGE_JSON_PATHS, ...EDGE_VISIBLE_TEXT_PATHS]
+        .map((path) => ({ path, compressionMethod: ZIP_COMPRESSION_METHODS.deflated })),
+    );
   });
 
   it('leaves out a screenshot that cannot be read and records it in the manifest', async () => {
