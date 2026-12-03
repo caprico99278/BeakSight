@@ -138,10 +138,11 @@ export const discoverSpaMemberScreens = async (
   return JSON.parse(readFileSync(join(outcome.runDirectory, 'discovery.json'), 'utf8')) as DiscoveryDocument;
 };
 
-/** 画面の保存のボタンの、probe の結果を持つ候補（まとめた後）。 */
+/** 画面の保存のボタンの、probe の結果を持つ候補（まとめた後。DEF-367: ボタンの候補がなければ、保存を包む form の候補）。 */
 export const saveButtonOf = (document: DiscoveryDocument, path: string): DiscoveryCandidate => {
-  const found = mergeDiscoveryCandidates(discoveryCandidatesOf(document)).find((candidate) =>
-    candidate.page.path === path && candidate.kind === 'BUTTON' && candidate.submitterWords.includes(SAVE_WORD) && candidate.submissionProbe !== undefined);
+  const saves = mergeDiscoveryCandidates(discoveryCandidatesOf(document)).filter((candidate) =>
+    candidate.page.path === path && candidate.submitterWords.includes(SAVE_WORD) && candidate.submissionProbe !== undefined);
+  const found = saves.find(({ kind }) => kind === 'BUTTON') ?? saves[0];
   if (found === undefined) throw new Error(`the page ${path} has no save button with a probe`);
   return found;
 };

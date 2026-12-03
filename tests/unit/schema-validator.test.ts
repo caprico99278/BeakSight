@@ -974,6 +974,21 @@ describe('validateArtifact', () => {
     await expect(validateArtifact('audit', validAudit)).resolves.toEqual({ ok: true });
   });
 
+  // SWAP-3: どの実行で読んだか（page）と、その実行の版（run）。どちらも任意。
+  it('accepts the execution index of a page and the build of an execution, and rejects other forms', async () => {
+    const runWith = (buildId: unknown) => ({ ...validRun, executions: [{ ...validRun.executions[0], buildId }] });
+    for (const schemaVersion of ['page-schema/1.1', 'page-schema/2.0']) {
+      await expect(validateArtifact('page', { ...validPage, schemaVersion, executionIndex: 1 })).resolves.toEqual({ ok: true });
+    }
+    await expect(validateArtifact('run', runWith('0f'.repeat(32)))).resolves.toEqual({ ok: true });
+    for (const executionIndex of [-1, 0.5, '0', null]) {
+      await expect(validateArtifact('page', { ...validPage, executionIndex })).resolves.toMatchObject({ ok: false });
+    }
+    for (const buildId of ['0f', 'G'.repeat(64), null]) {
+      await expect(validateArtifact('run', runWith(buildId))).resolves.toMatchObject({ ok: false });
+    }
+  });
+
   // 設計者の判断 2026-11-11: network の記録は、同じ口の成功した読み取りのくり返しをまとめた記録（`repeatedReads`）を持てる（ない記録も、今までどおり読める）。
   it('accepts the network Evidence with the repeated reads, and rejects a repeated read without its count', async () => {
     const repeated = {

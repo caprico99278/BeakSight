@@ -35,6 +35,7 @@ import {
   autoDraftDefinitionChoiceOf,
   formAutoDraftRowsOf,
   formUpdateTemplatesOf,
+  writeScreenRowKeyOf,
   type AutoDraftDefinitionChoice,
   type AutoDraftDefinitionFact,
   type FormAutoDraftRow,
@@ -465,12 +466,22 @@ const sameTableCreateOf = (update: DiscoveryCandidate, candidates: readonly Disc
  * `NEEDS_CHANGED_FIELDS`）。台帳が送る欄は、同じ表の登録の候補の送る欄（登録はまだ保存していないので、作る登録と同じ決まり `formCreateFieldNamesOf`）。
  */
 const updatePlanOf = (input: AutoDraftPlanInput, row: FormAutoDraftRow): FormAutoDraftUpdatePlan => {
-  const reason = formCandidateRejectionOf(input.profileId, row.candidate);
+  const create = sameTableCreateOf(row.candidate, input.candidates);
+  return updatePlanWith(input.profileId, row, create, () => (create === null ? null : formCreateFieldNamesOf(input.profileId, create)));
+};
+
+/** 更新の行の計画（登録の候補と、登録が送る欄を渡す）。 */
+const updatePlanWith = (
+  profileId: string,
+  row: FormAutoDraftRow,
+  create: DiscoveryCandidate | null,
+  createFieldNames: () => readonly string[] | null,
+): FormAutoDraftUpdatePlan => {
+  const reason = formCandidateRejectionOf(profileId, row.candidate);
   if (reason !== null) {
     return { status: 'REJECTED', row, reason };
   }
-  const create = sameTableCreateOf(row.candidate, input.candidates);
-  const choice = formUpdateChangedFieldOf(input.profileId, row.candidate, create, create === null ? null : formCreateFieldNamesOf(input.profileId, create));
+  const choice = formUpdateChangedFieldOf(profileId, row.candidate, create, createFieldNames());
   return choice.kind === 'CHOSEN'
     ? {
       status: 'NEW', row, changedFieldNames: choice.changedFieldNames, keepFieldNames: choice.keepFieldNames, ground: choice.ground,
@@ -480,11 +491,32 @@ const updatePlanOf = (input: AutoDraftPlanInput, row: FormAutoDraftRow): FormAut
 };
 
 /**
+ * REV-WRITE1 の I-3・M-1: 登録 1 つ（保存したフォームの形の登録のシナリオ）に結ぶ更新の行の計画。登録の ID の取り方に結び付く更新の行だけを見て、登録で送った欄は、
+ * その登録の送る欄だけにする。既にあるシナリオは見ない（呼ぶ側が、その登録に結ぶ更新と照らす）。
+ */
+export const formUpdatePlansForCreateOf = (
+  input: Omit<AutoDraftPlanInput, 'scenarios'>,
+  create: { readonly evidence: DiscoveryCandidate; readonly fieldNames: readonly string[]; readonly recordId: ScenarioVerificationRecordId | null },
+): readonly FormAutoDraftUpdatePlan[] => {
+  const stale = isAutoDraftDiscoveryStale(input.context);
+  return formAutoDraftRowsOf(input.candidates).flatMap((row): readonly FormAutoDraftUpdatePlan[] => {
+    const templates = row.kind === UPDATE_SCENARIO_KIND ? formUpdateTemplatesOf(row.candidate) : null;
+    // ID の取り方のない登録は、番号が取れず更新の対象を選べない（どの更新にも結び付くとみなされるので、別の表の更新を作らない）。
+    if (templates === null || create.recordId === null || !isUpdatePathBoundToLedger(templates.actionPathTemplate, create.recordId)) {
+      return [];
+    }
+    return [stale ? { status: 'REJECTED', row, reason: STALE_REASON } : updatePlanWith(input.profileId, row, create.evidence, () => create.fieldNames)];
+  });
+};
+
+/**
  * フォームの形の下書きの計画（作る順: 登録が先、書き換えが後）。既にある行は作らない。発見の改訂が古ければ、どの行も作らない
  * （`SCENARIO_API_DISCOVERY_PROFILE_STALE`。API の形と同じ fail-closed）。凍結。
  */
 export const formAutoDraftPlanOf = (input: AutoDraftPlanInput): FormAutoDraftPlan => {
-  const rows = formAutoDraftRowsOf(input.candidates);
+  const { onlyCreateRowKey } = input;
+  const rows = formAutoDraftRowsOf(input.candidates).filter(({ kind, candidate }) => onlyCreateRowKey === undefined
+    || (kind === CREATE_SCENARIO_KIND && writeScreenRowKeyOf(candidate.identityDigest, null) === onlyCreateRowKey));
   const stale = isAutoDraftDiscoveryStale(input.context);
   const planOf = <Plan>(kind: string, make: (row: FormAutoDraftRow) => Plan) => rows.filter((row) => row.kind === kind)
     .map((row): Plan | { readonly status: 'EXISTING'; readonly row: FormAutoDraftRow; readonly scenarioId: string } | {

@@ -4,7 +4,7 @@
  * - 起動の部品がコンソールに出す `?token=` の URL を、子の process の標準出力から読む（token はテストの中だけで使い、書き出さない）。
  * - RB-7: 一時の root（`built`）はデータの根だけ（ビルドの出力を写さない）。画面のサーバは、テストの起動の入口（`ui-test-launcher.ts`）で、リポジトリの
  *   ビルドの出力をそのまま使い、一時の root を cwd とデータの根にして起動する（管理データ・資格情報・設定・出力は、一時の root の中だけ。リポジトリの
- *   `local-data/` を作らない）。監査のワーカーの入口は、一時の root の `TEST_WORKER_ENTRY`（リポジトリの `dist/` を絶対の URL で読む）。
+ *   `local-data/` を作らない）。監査のワーカーの入口は、一時の root の `TEST_WORKER_ENTRY`（監査の本体の今の版を絶対の URL で読む）。
  *   データの場所を変える口（引数、環境変数）は、製品にない（テストの起動の入口だけが、2 つ目の入口に根を入れる）。
  * - 一時の root の `node_modules` は、リポジトリの `node_modules` への junction（ワーカーの入口が依存のパッケージを読むため）。片付けでは、junction を
  *   先に外してから（リンクの先をたどらずに）、一時のフォルダを消す。
@@ -16,6 +16,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { BUILDS_DIRECTORY_NAME, BUILD_OUTPUT_DIRECTORY_NAME, claimCurrentBuild } from '../../../../src/core/build-versions.js';
 import { TEST_CLI_CHROMIUM_LAUNCH_SOURCE } from '../../../../tests/helpers/test-chromium-args.js';
 import { TEST_WAITS_HOOK_SOURCE } from '../../../../tests/helpers/test-waits.js';
 import { TEST_WORKER_ENTRY } from './test-worker-entry.ts';
@@ -34,14 +35,26 @@ export const SERVER_STARTUP_TIMEOUT_MS = 60_000;
 /** Vite の CLI。 */
 const VITE_CLI = `${REPO_ROOT}/node_modules/vite/bin/vite.js`;
 
-/** ビルドの出力のサーバの入口（テストの前に `npm run build:ui` が要る）。 */
-export const BUILT_SERVER_ENTRY = `${REPO_ROOT}/apps/local-ui/dist/server/server.js`;
+/**
+ * SWAP-1: 今の版の出力（使用中の印を置いて取る。このテストの process が終わるまで、組み立ての片付けに消されない）。組み立てた版がなければ、ない場所。
+ */
+const builtDistOf = (buildsDirectory: string): string =>
+  `${claimCurrentBuild(buildsDirectory)?.directory ?? buildsDirectory}/${BUILD_OUTPUT_DIRECTORY_NAME}`.replaceAll('\\', '/');
 
-/** 監査の本体のビルドの出力の、監査のワーカーの入口（テストの前に `npm run build` が要る。T24f）。 */
-export const BUILT_WORKER_ENTRY = `${REPO_ROOT}/dist/worker/audit-worker.js`;
+/** ビルドした画面の出力（テストの前に `npm run build:ui` が要る）。 */
+export const BUILT_UI_DIRECTORY = builtDistOf(`${REPO_ROOT}/apps/local-ui/${BUILDS_DIRECTORY_NAME}`);
+
+/** ビルドの出力のサーバの入口。 */
+export const BUILT_SERVER_ENTRY = `${BUILT_UI_DIRECTORY}/server/server.js`;
+
+/** 監査の本体のビルドの出力（テストの前に `npm run build` が要る。T24f）。 */
+const BUILT_PRODUCT_DIRECTORY = builtDistOf(`${REPO_ROOT}/${BUILDS_DIRECTORY_NAME}`);
+
+/** 監査の本体のビルドの出力の、監査のワーカーの入口。 */
+export const BUILT_WORKER_ENTRY = `${BUILT_PRODUCT_DIRECTORY}/worker/audit-worker.js`;
 
 /** RB-7: 一時の root のワーカーの入口が、リポジトリの監査の本体のビルドの出力を読む URL（`/` で終わる。`testLoginWorkerEntrySource` の `distPrefix`）。 */
-export const BUILT_DIST_URL = pathToFileURL(`${REPO_ROOT}/dist/`).href;
+export const BUILT_DIST_URL = pathToFileURL(`${BUILT_PRODUCT_DIRECTORY}/`).href;
 
 /** RB-7: テストの起動の入口（データの根を入れてから、本番の起動の部品の本体を呼ぶ）。 */
 const UI_TEST_LAUNCHER = `${REPO_ROOT}/apps/local-ui/tests/helpers/ui-test-launcher.ts`;
@@ -75,12 +88,12 @@ const copyFromRepository = (root: string, relativePath: string, filter?: (source
 };
 
 /** 開発のサーバのために写さないもの（ビルドの出力、Vite の cache）。 */
-const isCopiedSource = (source: string): boolean => !/\/apps\/local-ui\/(?:dist|node_modules)(?:\/|$)/u.test(source.replaceAll('\\', '/'));
+const isCopiedSource = (source: string): boolean => !/\/apps\/local-ui\/(?:builds|dist|node_modules)(?:\/|$)/u.test(source.replaceAll('\\', '/'));
 
 /**
  * FM-2（設計書 `2026-10-19-beaksight-fewer-manual-steps-design.md` 2.2）: 一時の root のワーカーの入口（`TEST_WORKER_ENTRY`）を、ジョブのブラウザを
  * 表示しないテストだけの口（`runAuditWorkerProcess` の `hideJobBrowser`）で始める入口にする。画面のテストのジョブのブラウザは今どおり headless（プロファイルの
- * 表示の設定の既定は表示）。リポジトリの `dist/` は変えない。
+ * 表示の設定の既定は表示）。ビルドした版は変えない。
  */
 const hideJobBrowserOfWorker = (root: string): void => {
   mkdirSync(`${root}/${TEST_WORKER_ENTRY.slice(0, TEST_WORKER_ENTRY.lastIndexOf('/'))}`, { recursive: true });
@@ -119,7 +132,7 @@ export const createTemporaryUiRoot = (kind: TemporaryUiRootKind): TemporaryUiRoo
   try {
     mkdirSync(`${root}/config/targets`, { recursive: true });
     copyFromRepository(root, EXAMPLE_TARGET_CONFIG);
-    // 監査のワーカー（T24f）: ワーカーは一時の root を cwd にして動き、リポジトリの `dist/` を読む（RB-7。写さない）。
+    // 監査のワーカー（T24f）: ワーカーは一時の root を cwd にして動き、監査の本体の今の版を読む（RB-7。写さない）。
     hideJobBrowserOfWorker(root);
     if (kind !== 'built') {
       copyFromRepository(root, 'package.json');

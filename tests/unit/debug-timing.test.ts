@@ -39,10 +39,56 @@ describe('DBG-1: the debug timing log', () => {
     const text = await readFile(join(directory, DEBUG_TIMING_FILE_NAME), 'utf8');
     expect(text).not.toContain('secret-value');
     expect(text.trim().split('\n').map((line) => JSON.parse(line) as unknown)).toEqual([
-      { point: 'PRESS', stateId: 'sha256:aa', ms: 30 },
-      { point: 'REREAD', ms: 5 },
-      { point: 'DISCOVERY_PAGE', pageId: 'PAGE-000001', counts: { loads: 2 } },
+      { point: 'PRESS', stateId: 'sha256:aa', ms: 30, atMs: 30 },
+      { point: 'REREAD', ms: 5, atMs: 30 },
+      { point: 'DISCOVERY_PAGE', pageId: 'PAGE-000001', counts: { loads: 2 }, atMs: 30 },
     ]);
+  });
+
+  it('PERF-03 S3: writes atMs from the start and the lane, and keeps the order of overlapping flushes', async () => {
+    let nowMs = 1_000;
+    const writes: string[] = [];
+    const pending: (() => void)[] = [];
+    // 1 回目の書き込みは、2 回目より遅く終わる（並べなければ順が逆になる）。
+    const append = (_path: string, text: string): Promise<void> => new Promise<void>((resolve) => {
+      const done = (): void => { writes.push(text); resolve(); };
+      if (pending.length === 0 && writes.length === 0) pending.push(done); else done();
+    });
+    const log = createDebugTimingLog({ enabled: true, directory, now: () => nowMs, append });
+    nowMs = 1_250;
+    log.record(() => ({ point: 'PAGE_WORK', pageId: 'PAGE-000001', lane: 1, counts: { pass: 1, commitWaitMs: 40 } }));
+    const first = log.flush();
+    log.record(() => ({ point: 'PRESS', lane: -1 }));
+    const second = log.flush();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    pending.shift()?.();
+    await Promise.all([first, second]);
+    expect(writes.map((text) => JSON.parse(text) as unknown)).toEqual([
+      { point: 'PAGE_WORK', pageId: 'PAGE-000001', counts: { pass: 1, commitWaitMs: 40 }, atMs: 250, lane: 1 },
+      { point: 'PRESS', atMs: 250 },
+    ]);
+  });
+
+  it('DEF-389: writes the labels of a press, and drops a label that is not a code or a digest', async () => {
+    const writes: string[] = [];
+    const log = createDebugTimingLog({ enabled: true, directory, now: () => 0, append: async (_path, text) => { writes.push(text); } });
+    log.record(() => ({
+      point: 'AUDIT_PRESS', labels: { why: 'CHANGED_FACTS:accessibleName', result: '/list?token=secret-value', 'a name': 'x' }, pageKey: { decided: 'FACTS', place: 'ROW x=1' },
+    }));
+    await log.flush();
+    expect(JSON.parse(writes.join(''))).toEqual({ point: 'AUDIT_PRESS', labels: { why: 'CHANGED_FACTS:accessibleName' }, pageKey: { decided: 'FACTS' }, atMs: 0 });
+  });
+
+  it('DEF-393: writes the phases of a press, and drops a phase that is not a code or a number', async () => {
+    const writes: string[] = [];
+    const log = createDebugTimingLog({ enabled: true, directory, now: () => 0, append: async (_path, text) => { writes.push(text); } });
+    log.record(() => ({
+      point: 'AUDIT_PRESS', ms: 12, phases: { LOAD: 10, OTHER: 2, '/list?token=secret-value': 1, SETTLE: Number.NaN } as never,
+      // DEF-409: 読み込みの完了の待ちの要求の数えも、同じく数と符号の鍵だけ。
+      loadWait: { 'SAME:SCRIPT': 3, 'https://site/a.js': 1 },
+    }));
+    await log.flush();
+    expect(JSON.parse(writes.join(''))).toEqual({ point: 'AUDIT_PRESS', ms: 12, phases: { LOAD: 10, OTHER: 2 }, loadWait: { 'SAME:SCRIPT': 3 }, atMs: 0 });
   });
 
   it('is on only when the settings file says debugTiming is true (no file, broken JSON and false are off)', async () => {

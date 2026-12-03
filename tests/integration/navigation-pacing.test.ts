@@ -162,15 +162,15 @@ function recordingDocumentRequests(real: Browser, requests: DocumentRequest[]): 
 
 /** `pacer` の待ちを通すたびに、記録された読み込みの開始の時刻を `starts` に記録する（待ちと記録は `pacer` が行う）。 */
 function recordingPacer(pacer: NavigationPacer, starts: number[]): NavigationPacer {
-  return forwardingNavigationPacer(pacer, async () => {
-    const waitedMs = await pacer.beforeNavigation();
+  return forwardingNavigationPacer(pacer, async (lane, load) => {
+    const waitedMs = await pacer.beforeNavigation(lane, load);
     starts.push(pacer.snapshot().lastNavigationStartedAtMs ?? Number.NaN);
     return waitedMs;
   });
 }
 
-/** k 番目の要求が k 番目の開始の後に送られ、開始の間隔が `intervalMs` 以上である。 */
-function expectPacedRequests(starts: readonly number[], requests: readonly DocumentRequest[], intervalMs: number): void {
+/** k 番目の要求が k 番目の開始の後、次の開始の前に送られる。 */
+function expectPacedRequests(starts: readonly number[], requests: readonly DocumentRequest[]): void {
   expect(requests).toHaveLength(starts.length);
   for (const [index, request] of requests.entries()) {
     const start = starts[index] ?? Number.NaN;
@@ -178,9 +178,6 @@ function expectPacedRequests(starts: readonly number[], requests: readonly Docum
     const nextStart = starts[index + 1];
     if (nextStart !== undefined) {
       expect(request.atMs, `request ${index} is sent before the next start`).toBeLessThanOrEqual(nextStart);
-    }
-    if (index > 0) {
-      expect(start - (starts[index - 1] ?? Number.NaN), `pacer-side interval before navigation ${index}`).toBeGreaterThanOrEqual(intervalMs);
     }
   }
 }
@@ -426,13 +423,13 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
     expect(observed.filter(({ pathname }) => pathname === TOGGLE_PAGE)).toHaveLength(TOGGLE_PAGE_LOADS);
     expect(observed.filter(({ pathname }) => pathname === '/robots.txt')).toHaveLength(1);
     expect(observed.filter(({ pathname }) => pathname === '/sitemap.xml')).toHaveLength(1);
-    // ページの読み込みは、それぞれの開始の後に送られ、開始の間隔は設定以上である。
-    expectPacedRequests(pageStarts, requests.slice(2), PACING_INTERVAL_MS);
+    // ページの読み込みは、それぞれの開始の後に送られる。DEF-338: 間隔は、画面の最初の読み込みの前だけ（下の test がサーバの側で確かめる）。
+    expectPacedRequests(pageStarts, requests.slice(2));
     expect(result.pages.summaries().map((page) => page.status)).toEqual(['AUDITED']);
     expect(result.run.incompleteReasons.filter(({ code }) => code === 'DEADLINE_EXCEEDED')).toEqual([]);
   }, TEST_TIMEOUT_MS);
 
-  it('keeps the intervals at which robots.txt, sitemap.xml and every page document reach the server at least the interval (DEF-100)', async () => {
+  it('keeps the intervals at which robots.txt, sitemap.xml and the first document of the page reach the server at least the interval (DEF-100), and waits for none within the page (DEF-338)', async () => {
     const server = await startTimedTogglePageServer();
     const config = createTestConfig(server.origin, TOGGLE_PAGE, ARRIVAL_PACING_OVERRIDES);
     const launcher = createRunLauncher((launched) => browserDelayingNewContext(
@@ -453,7 +450,12 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
     // robots.txt と sitemap.xml（どちらも 404）、ページの読み込み（`TOGGLE_PAGE_LOADS`）の順に届く。
     const received = server.received.filter(({ pathname }) => ['/robots.txt', '/sitemap.xml', TOGGLE_PAGE].includes(pathname));
     expect(received.map(({ pathname }) => pathname)).toEqual(['/robots.txt', '/sitemap.xml', ...Array.from({ length: TOGGLE_PAGE_LOADS }, () => TOGGLE_PAGE)]);
-    expectServerArrivalIntervals(received, ARRIVAL_INTERVAL_MS);
+    expectServerArrivalIntervals(received.slice(0, 3), ARRIVAL_INTERVAL_MS);
+    // 待つのは、sitemap.xml とページの最初の読み込みの 2 回だけ（どちらも間隔以下）。
+    expect(result.run.load.pacingWaitMs).toBeGreaterThan(0);
+    expect(result.run.load.pacingWaitMs).toBeLessThan(ARRIVAL_INTERVAL_MS * 3);
+    const withinPageMs = received.slice(3).map((request, index) => request.atMs - (received[index + 2]?.atMs ?? Number.NaN));
+    expect(Math.min(...withinPageMs)).toBeLessThan(ARRIVAL_INTERVAL_MS);
     expect(result.pages.summaries().map((page) => page.status)).toEqual(['AUDITED']);
   }, TEST_TIMEOUT_MS);
 });

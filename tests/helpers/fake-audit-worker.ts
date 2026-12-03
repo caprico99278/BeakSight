@@ -245,6 +245,12 @@ export interface FakeWorkerValues {
      * （監査は終えたページの数を増やさず、READ の確かめは確かめた定義を 0 にする）。
      */
     readonly sessionLosses?: readonly number[];
+    /**
+     * PERF-06 L3: `laneLogin` の印のある `NEXT_STAGE` を受けたときの 2 本目のログインのふり。`report` があれば、その結果つきの `AUTH_STATE`（成功なら
+     * `AUTHENTICATED`、ほかは `AUTOMATED_LOGIN_FAILED`）を `RUN_STARTED` の前に送る（省略は送らない）。`firstLaneAlive` があれば、`RUN_STARTED` の後に
+     * `LANE_CHECKED` を送る（1 本目の系列の最初の作業の確かめ）。
+     */
+    readonly laneLogin?: { readonly report?: Record<string, unknown>; readonly firstLaneAlive?: boolean };
     readonly reloginRunIds?: readonly string[];
     readonly stallAfterRelogin?: boolean;
     /**
@@ -402,6 +408,11 @@ const chainRun = (kind, jobId, readChecks, searchChecks = []) => {
   // 操作さがしも同じ Run の続き。READ の確かめは新しい Run。
   const runId = attempt === 0 || kind === 'AUDIT' || kind === 'DISCOVERY' ? chain.runIds[index] : chain.reloginRunIds[chainState.reloginRunIndex++];
   send({ ...runStarted, runId, runDirectory: runId, ...(attempt > 0 && kind === 'AUDIT' ? { resumeDecision: { kind: 'RESUME', completedPages: chainState.pages } } : {}) });
+  // PERF-06 L3: 1 本目の系列の最初の作業の確かめ（chain.laneLogin.firstLaneAlive があるときだけ。段ごとに 1 回）。
+  if (chainState.laneCheck !== undefined) {
+    send({ protocol: P, type: 'LANE_CHECKED', firstLaneAlive: chainState.laneCheck });
+    chainState.laneCheck = undefined;
+  }
   if (attempt < (chain.sessionLosses?.[index] ?? 0)) {
     const stalled = attempt > 0 && chain.stallAfterRelogin === true;
     if (!stalled) {
@@ -757,6 +768,13 @@ process.on('message', (message) => {
   }
   if (message && MODE === 'chain' && message.type === 'NEXT_STAGE') {
     chainState.index += 1;
+    // PERF-06 L3: 2 本目のログインの結果を、段の Run を始める前に送る。
+    const lane = message.laneLogin === true ? VALUES.chain.laneLogin : undefined;
+    if (lane?.report !== undefined) {
+      send({ protocol: P, type: 'AUTH_STATE', state: lane.report.result === 'SUCCEEDED' ? 'AUTHENTICATED' : 'AUTOMATED_LOGIN_FAILED', sessionLostUrl: null,
+        automatedLogin: lane.report });
+    }
+    chainState.laneCheck = lane?.firstLaneAlive;
     chainRun(message.jobKind, message.jobId, message.readChecks, message.searchChecks);
     return;
   }

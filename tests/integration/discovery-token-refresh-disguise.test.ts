@@ -269,7 +269,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233: the discovery keeps the sign-in
 
   it('M3: does not deliver a refresh that carries the value entered by the press, a dangerous word or DELETE while frozen', async () => {
     const { site: served, document, elapsedMs } = await discover({
-      pages: M3_PAGES, accessLifetimeMs: M3_ACCESS_LIFETIME_MS, marginMs: M3_MARGIN_MS, tickMs: M3_TICK_MS, decoys: true,
+      pages: M3_PAGES, accessLifetimeMs: M3_ACCESS_LIFETIME_MS, marginMs: M3_MARGIN_MS, tickMs: M3_TICK_MS, decoys: true, signOutOnTick: true,
     });
     expect(document.pages.some((page) => page.state === 'READ')).toBe(true);
     // TEST-TIME-B: 縮めた期限を操作さがしの長さが越え、本物の更新が少なくとも 1 回起きた（通す道が働いた上で、目印を運ぶ送信が届かない）。
@@ -291,6 +291,19 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233: the discovery keeps the sign-in
       else if (pressed && origin === 'svc' && method !== 'OPTIONS' && !READ_METHODS.has(method) && status !== 200) decoysAfterPress.push(`${method} ${path} ${String(status)}`);
     }
     expect(decoysAfterPress).toEqual([]);
-    expect(await appNonReads(served)).toEqual([]);
+    // DEF-368（SD-2）: サイト自身の後始末の POST は、凍結の前は届く（止めない）。押した送信は、いつでも届かない。押した後（凍結の段）から次の画面の読み込みまでは、
+    // アプリの Origin への読み取りでない要求は、サイト自身のものも含めて 1 件も届かない。
+    const siteOwn = `POST ${TOKEN_REFRESH_PATHS.signOut}`;
+    const appWrites = await appNonReads(served);
+    expect(appWrites.filter((request) => request !== siteOwn)).toEqual([]);
+    expect(appWrites.length).toBeGreaterThan(0);
+    const appWritesAfterPress: string[] = [];
+    let pressedInApp = false;
+    for (const { method, path } of served.requestLog.filter(({ origin }) => origin === 'app')) {
+      if (path.startsWith('/beacon?e=draft-filled')) pressedInApp = true;
+      else if (path.startsWith(TOKEN_REFRESH_PATHS.pagePrefix)) pressedInApp = false;
+      else if (pressedInApp && !READ_METHODS.has(method)) appWritesAfterPress.push(`${method} ${path}`);
+    }
+    expect(appWritesAfterPress).toEqual([]);
   }, M3_TEST_TIMEOUT_MS);
 });

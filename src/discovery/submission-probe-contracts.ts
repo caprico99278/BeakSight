@@ -444,6 +444,15 @@ const NOT_PRESSED_REASONS: ReadonlySet<SubmissionProbeReason> = new Set<Submissi
   'TARGET_NOT_STABLE', 'TARGET_NOT_VISIBLE', 'STATE_NOT_REBUILT', 'SAME_SHAPE_NO_CHANGE',
 ]);
 
+/**
+ * DEF-357（設計書 `2026-11-30-beaksight-selected-write-guarantee-design.md` の束 3）: この候補の送信の型を見ていないか（probe がない・押せなかった・押したが観察
+ * できなかった）。型が変わった・型のないことが分かった（送信がなかった・書き込みの型でなかった）のとは分ける。削除・AI の操作に当たるので押さなかった候補は、
+ * 書き込みに使わないことが分かっているので、見ていないとはしない。
+ */
+export const isSubmissionProbeShapeUnseen = (record: SubmissionProbeRecord | undefined): boolean =>
+  record === undefined || (record.result === 'NOT_OBSERVED'
+    && record.reason !== DESTRUCTIVE_ACTION_SKIPPED_PROBE_REASON && record.reason !== AI_ACTION_SKIPPED_PROBE_REASON);
+
 /** COV-1: 段の記録を付けた写し（1 段目は付けない）。 */
 export const withSubmissionProbeStage = (record: SubmissionProbeRecord, stage: SubmissionProbeStage): SubmissionProbeRecord =>
   (stage.number <= 1 ? record : Object.freeze({

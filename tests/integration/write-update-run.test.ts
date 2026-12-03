@@ -29,7 +29,7 @@ import type { WorkerStartWrite } from '../../src/control/worker-protocol.js';
 import { ACTION_RUN_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { wait } from '../../src/core/deadline.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
+import { beforeNavigationOf, createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import { templatedIdentityDigestForRecordIdOf } from '../../src/discovery/fingerprint.js';
 import { readCandidatePage } from '../../src/discovery/read-executor.js';
@@ -227,8 +227,10 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-2: the update write job flow (%s
     const starts: number[] = [];
     let rechecks = 0;
     const inner = createNavigationPacer({ minIntervalMs: config.crawl.minNavigationIntervalMs, now: () => Date.now(), sleep: wait });
-    const pacer: NavigationPacer = forwardingNavigationPacer(inner, async () => {
-      const waited = await inner.beforeNavigation();
+    const loads: (string | undefined)[] = [];
+    const pacer: NavigationPacer = forwardingNavigationPacer(inner, async (lane, load) => {
+      const waited = await beforeNavigationOf(inner, lane, load);
+      loads.push(load);
       starts.push(Date.now());
       return waited;
     });
@@ -267,9 +269,9 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-2: the update write job flow (%s
       approvalFacts: write.approvalFacts,
     });
     expect(reports).toEqual([{ submission: document.submission, blockReason: document.blockReason }]);
-    starts.slice(1).forEach((start, index) => {
-      expect(start - (starts[index] ?? Number.NaN), `interval before navigation ${index + 1}`).toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
-    });
+    // DEF-340: 間隔は、この書き込みの最初の読み込み（別の画面からの移り）の前だけ。
+    expect(loads).toEqual(loads.map((_load, index) => (index === 0 ? 'NEXT_SCREEN' : 'WITHIN_SCREEN')));
+    expect(inner.snapshot().totalWaitMs).toBe(0);
     return { outcome, document, report, reports, rechecks, starts, memberId, priorName, newName };
   };
 

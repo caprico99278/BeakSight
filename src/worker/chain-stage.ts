@@ -25,9 +25,11 @@ import {
   type WorkerStartSearchCheck,
   type WorkerStartWrite,
 } from '../control/worker-protocol.js';
+import type { AuthenticatedStorageState } from '../browser/context-factory.js';
 import type { NavigationPacer } from '../crawl/navigation-pacer.js';
-import type { RunStageCarried, RunStageCarry } from '../orchestration/audit-stage-run.js';
+import type { LaneSeriesStates, RunStageCarried, RunStageCarry } from '../orchestration/audit-stage-run.js';
 import type { RunAuthentication } from '../orchestration/authenticated-run.js';
+import type { DiscoveryLanesDecision } from '../discovery/discovery-result.js';
 import type { DiscoveryCheckpointOptions } from './discovery-run.js';
 
 declare const VALIDATED_CHAIN_WRITE: unique symbol;
@@ -45,6 +47,26 @@ export function validatedChainWriteOf(start: WorkerStartMessage, next: WorkerNex
   }
   return next.write as ValidatedChainWrite;
 }
+
+/**
+ * PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 2 本目のログインの状態を入れる認証の系列（1 本目は系列 1 で、前の段から
+ * 受け継いだ状態から始める）。操作のさがし（L5）が factory の `seedAuthSeries` に渡す。
+ */
+export const LANE_LOGIN_AUTH_SERIES = 2;
+
+/** PERF-06 L5: 1 本目のレーンの認証の系列（前の段から受け継いだ状態から始める。factory に入れない）。 */
+export const FIRST_LANE_AUTH_SERIES = 1;
+
+/** PERF-06 L3: 2 本目のログインが成功しなかったときの操作のさがしの判断（その段は P=1。L6: 値は成果物の閉じた一覧 `DISCOVERY_LANES_DECISIONS` の 1 つ）。 */
+export const LANE_LOGIN_FAILED_DECISION = 'P1_LANE_LOGIN_FAILED' satisfies DiscoveryLanesDecision;
+
+/**
+ * PERF-06 L3: 操作のさがしの段の始めの 2 本目のログインの結果（メモリの中だけ。IPC・成果物・ログに出さない）。成功なら系列 2 の始めの状態、成功しなければ
+ * `P1_LANE_LOGIN_FAILED`（その段は P=1）。
+ */
+export type LaneLoginSeed =
+  | { readonly kind: 'SEEDED'; readonly state: AuthenticatedStorageState }
+  | { readonly kind: typeof LANE_LOGIN_FAILED_DECISION };
 
 /** まとめて実行の段 1 つ（OP-2: 書き込みの段は確かめを通った書き込みの指定を持つ）。 */
 export interface ChainStage {
@@ -68,10 +90,19 @@ export interface ChainStageSeed {
   readonly navigationPacer: NavigationPacer;
   /** 前の段のサービスの Origin への要求の 1 分の窓（最初の段は空）。 */
   readonly serviceRequestWindowMs: readonly number[];
+  /** PERF-09 G5: 前の段の最後の最小の間隔（`navigationPacer` を前の段の持ち越しから作ったときだけ。最初の段は省略）。 */
+  readonly carriedMinIntervalMs?: number | undefined;
   /** OP-J（J1）: 直前の点検の段の Run のディレクトリ（操作さがしの段だけが使う）。 */
   readonly chainedAuditRunDirectory?: string | undefined;
   /** DEF-200: 操作さがしの状態の保存と続きの指定（自動ログインの連鎖の操作さがしだけ）。 */
   readonly discoveryCheckpoint?: DiscoveryCheckpointOptions | undefined;
+  /** PERF-06 L3: 操作のさがしの段の始めの 2 本目のログインの結果（親の `laneLogin` の印のあった段だけ）。 */
+  readonly laneLogin?: LaneLoginSeed | undefined;
+  /**
+   * PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: READ の段に渡す 2 系列の状態（前の操作のさがしの段が持ち越し、親が
+   * `NEXT_STAGE.laneSeries` を付けた段だけ。メモリの中だけ）。
+   */
+  readonly laneSeries?: LaneSeriesStates | undefined;
 }
 
 /** 段の流れを始める関数（ワーカーの本番は、IPC を送る流れ）。終了コードを返す。渡されていない種類の段は `null`。 */
@@ -83,12 +114,15 @@ export interface ChainStageRunners {
   readonly discover: ((
     jobId: string, config: AuditConfig, authentication: RunAuthentication, navigationPacer: NavigationPacer, stageCarry: RunStageCarry,
     chainedAuditRunDirectory: string | undefined, checkpoint: DiscoveryCheckpointOptions | undefined, onRan: (runDirectory: string) => void,
+    laneLogin: LaneLoginSeed | undefined,
   ) => Promise<number>) | null;
   readonly readCheck: ((
     jobId: string, readChecks: readonly WorkerStartReadCheck[], config: AuditConfig, authentication: RunAuthentication,
     navigationPacer: NavigationPacer, stageCarry: RunStageCarry,
     /** RCA-7: 検索の確かめの組と、REV-RCA の I-4: ログインし直す前に戻された組の鍵（なければ undefined）。 */
     searchChecks: readonly WorkerStartSearchCheck[], bouncedSearchCheckKey: string | undefined,
+    /** PERF-07 の R5: 持ち越した 2 系列の状態（なければ undefined）。 */
+    laneSeries: LaneSeriesStates | undefined,
   ) => Promise<number>) | null;
   readonly write: ((
     stage: ChainStage & { readonly kind: WorkerChainWriteStageJobKind }, write: ValidatedChainWrite, config: AuditConfig,
@@ -121,6 +155,7 @@ export async function runChainStageOnce(input: ChainStageInput, runners: ChainSt
   let runDirectory: string | null = null;
   const stageCarry: RunStageCarry = Object.freeze({
     serviceRequestWindowMs: seed.serviceRequestWindowMs,
+    ...(seed.carriedMinIntervalMs === undefined ? {} : { carriedMinIntervalMs: seed.carriedMinIntervalMs }),
     record: (value: RunStageCarried): void => {
       carried = value;
     },
@@ -136,12 +171,12 @@ export async function runChainStageOnce(input: ChainStageInput, runners: ChainSt
         return runners.discover === null
           ? runners.unsupported(stage)
           : runners.discover(stage.jobId, input.config, seed.authentication, seed.navigationPacer, stageCarry, seed.chainedAuditRunDirectory,
-            seed.discoveryCheckpoint, onRan);
+            seed.discoveryCheckpoint, onRan, seed.laneLogin);
       case WORKER_READ_CHECK_JOB_KIND:
         return runners.readCheck === null || stage.readChecks === undefined
           ? runners.unsupported(stage)
           : runners.readCheck(stage.jobId, stage.readChecks, input.config, seed.authentication, seed.navigationPacer, stageCarry,
-            stage.searchChecks ?? [], stage.relogin === undefined ? undefined : stage.bouncedSearchCheckKey);
+            stage.searchChecks ?? [], stage.relogin === undefined ? undefined : stage.bouncedSearchCheckKey, seed.laneSeries);
       case WORKER_WRITE_CREATE_JOB_KIND:
       case WORKER_WRITE_UPDATE_JOB_KIND:
         return runners.write === null || stage.write === undefined || !isWorkerChainWriteStageJobKind(stage.kind)

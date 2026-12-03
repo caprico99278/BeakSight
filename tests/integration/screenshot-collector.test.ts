@@ -3,11 +3,13 @@ import { resolve } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
+import { FULL_PAGE_MAX_DEVICE_PX } from '../../src/core/full-page-pieces.js';
 import { createPageId } from '../../src/core/ids.js';
 import { captureScreenshots } from '../../src/evidence/screenshot-collector.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { useHeadlessChromium } from '../helpers/chromium.js';
 import { withGuardedPassivePage } from '../helpers/gate-harness.js';
+import { readPngPixels, type PngPixels } from '../helpers/png-pixels.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
 let browser: Browser;
@@ -37,6 +39,69 @@ async function withFixturePage(run: (page: Page) => Promise<void>): Promise<void
     await run(page);
   });
 }
+
+/**
+ * DEF-376: 100px ごとに色の違う帯（`heightPx / 100` 本）の画面を撮り、撮った全体の画像（と、今までの呼び方の全体の画像）を渡す。`devicePixelRatio` が 1 でない
+ * 場面は、Guard の Context の口では指定できないので、テストの Context で撮る（127.0.0.1 にも行かない、置いただけの画面）。
+ */
+async function captureBands(heightPx: number, ratio: number): Promise<{
+  readonly shots: readonly (Awaited<ReturnType<typeof captureScreenshots>>)[number][];
+  readonly images: readonly PngPixels[];
+  readonly first: Buffer;
+  readonly asBefore: Buffer;
+}> {
+  const directory = await mkdtemp(resolve(process.cwd(), '.task8-screenshot-'));
+  temporaryDirectory = directory;
+  const context = await browser.newContext({ viewport: { width: 320, height: 240 }, deviceScaleFactor: ratio });
+  try {
+    const page = await context.newPage();
+    const bands = Array.from({ length: heightPx / 100 }, (_band, index) => `<div style="height:100px;background:rgb(${index},7,9)"></div>`).join('');
+    await page.setContent(`<style>html,body{margin:0}</style>${bands}`);
+    const shots = await captureScreenshots(page, {
+      pageId: createPageId(14),
+      viewport: 'desktop',
+      viewportCapture: { outputPath: resolve(directory, 'viewport.png'), relativeArtifactPath: 'shots/viewport.png' },
+      fullPageCapture: { outputPath: resolve(directory, 'full-page.png'), relativeArtifactPath: 'shots/full-page.png' },
+    }, { parts: 'FULL_PAGE' });
+    const files = shots.map(({ relativePath }) => resolve(directory, relativePath.slice('shots/'.length)));
+    return {
+      shots,
+      images: files.map((file) => readPngPixels(file)),
+      first: await readFile(files[0] ?? ''),
+      asBefore: await page.screenshot({ type: 'png', fullPage: true }),
+    };
+  } finally {
+    await context.close();
+  }
+}
+
+describe('captureScreenshots (DEF-376: a tall page)', () => {
+  it.each([[20_000, 1], [12_000, 2]])('leaves every part of a page of %d px at the ratio %d once and at its place', async (heightPx, ratio) => {
+    const { shots, images } = await captureBands(heightPx, ratio);
+    const wrong = Array.from({ length: heightPx / 100 }, (_band, index) => index).filter((index) => {
+      const y = index * 100 + 50;
+      const owners = shots.flatMap(({ piece }, position) => {
+        const from = piece?.y ?? 0;
+        const height = piece?.height ?? heightPx;
+        return y >= from && y < from + height ? [images[position]?.rgbAt(10, (y - from) * ratio)] : [];
+      });
+      return owners.length !== 1 || owners[0]?.[0] !== index || owners[0]?.[1] !== 7;
+    });
+    expect(wrong).toEqual([]);
+    expect(shots.length).toBeGreaterThan(1);
+    shots.forEach(({ piece }, position) => {
+      expect(images[position]?.height).toBe((piece?.height ?? 0) * ratio);
+      expect(images[position]?.height).toBeLessThanOrEqual(FULL_PAGE_MAX_DEVICE_PX);
+    });
+  });
+
+  it('leaves a page inside the limit byte for byte as one image, with no piece', async () => {
+    const { shots, first, asBefore } = await captureBands(16_300, 1);
+    expect(shots.map(({ relativePath }) => relativePath)).toEqual(['shots/full-page.png']);
+    expect(shots[0]).not.toHaveProperty('piece');
+    expect(first.equals(asBefore)).toBe(true);
+  });
+});
 
 describe('captureScreenshots', () => {
   it('writes requested viewport and full-page PNGs and returns immutable relative-path evidence', async () => {

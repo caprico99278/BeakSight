@@ -253,6 +253,16 @@ export const readListPagePathOf = (createPagePath: string): string | null => {
 };
 
 /**
+ * DEF-351（設計書 `2026-11-30-beaksight-selected-write-guarantee-design.md` の束 1）: 編集の画面の path の型（`/admin/members/{id}/edit`・`/admin/members/{id}`）の、
+ * 一覧の画面の path（`{id}` の区切りの前。`/admin/members`）。型でない・`{id}` の前が根なら null（型の決まりで、前に固定の区切りが要る）。使う所: 更新の照合の
+ * 写し、下書きの確かめ、書き込みの指定の組み立て、IPC の契約。同じ判定を写さない。
+ */
+export const readListPagePathOfEditTemplate = (formPathTemplate: string): string | null =>
+  (isReadCheckPageTemplatePath(formPathTemplate)
+    ? formPathTemplate.slice(0, formPathTemplate.indexOf(`${PAGE_PATH_SEPARATOR}${PATH_TEMPLATE_ID_SEGMENT}`))
+    : null);
+
+/**
  * 保存の確かめが見る形の path（T38c）: 型なら、代わりの値を入れた path。`{`・`}` を持つが型でない path は null（正規の形でない）。ほかはそのまま。
  */
 export const checkedReadCheckPagePathOf = (path: string): string | null => {

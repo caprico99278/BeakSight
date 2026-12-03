@@ -60,6 +60,11 @@
             "required": ["structureKey", "candidateId", "ordinal"],
             "properties": {
               "structureKey": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+              "expandKey": {
+                "description": "Optional (DEF-335 REV-338): the key that tells the pressed pairs apart (without the texts that change on every load or press); the structure key then only tells the owner. Absent in the checkpoints of the earlier writers (the version stays).",
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              },
               "candidateId": { "type": "string", "minLength": 1 },
               "ordinal": { "type": "integer", "minimum": 0 }
             }
@@ -76,7 +81,12 @@
               "templateKey": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
               "pageId": { "type": "string", "pattern": "^PAGE-[0-9]{6,}$" },
               "depth": { "enum": ["FULL", "LIGHT"] },
-              "contentDigest": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" }
+              "contentDigest": { "type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$" },
+              "familyKey": {
+                "description": "Optional (DEF-403; doc/design/2026-12-02-beaksight-def-403-same-family-pages-design.md): the family key of the page (the first FULL page of a family is the page that a FAMILY page leaves the stress sweep and the focus check to). An earlier checkpoint has none.",
+                "type": "string",
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
             }
           }
         }
@@ -247,7 +257,8 @@
           ]
         },
         "environment": { "$ref": "urn:beaksight:schema:run:1.0#/properties/environment" },
-        "automaticRelogin": { "$ref": "urn:beaksight:schema:run:1.0#/properties/executions/items/properties/automaticRelogin" }
+        "automaticRelogin": { "$ref": "urn:beaksight:schema:run:1.0#/properties/executions/items/properties/automaticRelogin" },
+        "buildId": { "$ref": "urn:beaksight:schema:run:1.0#/properties/executions/items/properties/buildId" }
       }
     },
     "frontierEntry": {
@@ -326,6 +337,7 @@
         "frameClassificationFailures": { "$ref": "urn:beaksight:schema:page:1.0#/$defs/frameClassificationFailures" },
         "readNavigationFailures": { "$ref": "urn:beaksight:schema:page:1.0#/$defs/readNavigationFailures" },
         "detachedTargetContinues": { "$ref": "urn:beaksight:schema:page:1.0#/$defs/detachedTargetContinues" },
+        "ownerCleanupAnomalies": { "$ref": "urn:beaksight:schema:page:1.0#/$defs/ownerCleanupAnomalies" },
         "invariantViolations": { "$ref": "urn:beaksight:schema:run:1.0#/properties/safety/properties/invariantViolations" },
         "invariantViolationCount": {
           "$ref": "urn:beaksight:schema:run:1.0#/properties/safety/properties/invariantViolationCount"

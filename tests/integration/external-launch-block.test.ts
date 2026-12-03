@@ -10,6 +10,7 @@
 // 厳守事項: Chromium は headless だけで起動する。外部スキームの宛先は、実在しないもの（`fixtures/external-scheme-targets.ts`）だけ。守りのない Context で
 // 移動させるのは、設定ありの CLI の Chromium の、登録のない独自のスキーム（`custom`）だけ（設定なしの Chromium に `mailto:` などを流さない。EL-0 の手違い）。
 // 例外（PRN）: 印刷の画面の場面だけは、設定ありの CLI の Chromium を headed で起動する（headless では印刷がもともと何もしないため）。外部スキームへは移らない。
+// 例外（DEF-396）: 窓を並びの区画に置く場面も headed で起動する（表示なしでは窓がない）。どこへも移らない（about:blank のまま）。
 import { existsSync } from 'node:fs';
 import type { Browser, LaunchOptions, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -22,6 +23,8 @@ import {
   PRODUCTION_CHROMIUM_LAUNCH_DEPENDENCIES,
   type ChromiumLaunchDependencies,
 } from '../../src/browser/chromium-launch.js';
+import { headedWorkAreaOf, laneWindowBounds, type HeadedWindowBounds } from '../../src/browser/headed-window-placement.js';
+import { WorkContextFactory } from '../../src/browser/work-context-factory.js';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { Viewport } from '../../src/config/types.js';
 import { wait } from '../../src/core/deadline.js';
@@ -490,6 +493,40 @@ describe('PRN: the launch component opens no print dialog', () => {
     } finally {
       await browser.close();
       await site.close();
+    }
+  });
+});
+
+/** DEF-396: 窓の中心が区画の中にあるか（窓の大きさは OS が少し丸めるので、中心で見る）。 */
+const centerInside = (window: HeadedWindowBounds, quadrant: HeadedWindowBounds): boolean => {
+  const x = window.left + window.width / 2;
+  const y = window.top + window.height / 2;
+  return x >= quadrant.left && x < quadrant.left + quadrant.width && y >= quadrant.top && y < quadrant.top + quadrant.height;
+};
+
+describe('DEF-396: the headed window of a lane is placed in its quadrant', () => {
+  it('places the window of lane 2 in the top right quadrant of the work area and keeps the audit viewport (headed)', async () => {
+    const options = chromiumLaunchOptions({ headless: false });
+    const browser = await launchChromiumWith({ ...options, args: [...withTestOnlyNoInternetArgs(options.args ?? [])] });
+    const factory = new BrowserContextFactory(browser, createTestConfig('http://127.0.0.1:9', '/'), () => new SafetyLedger(), TEST_FACTORY_OPTIONS);
+    try {
+      const area = headedWorkAreaOf(browser);
+      expect(area).toBeDefined();
+      const quadrant = laneWindowBounds(area!, 1);
+      const context = await new WorkContextFactory(factory, 1).createPassiveContext(viewport);
+      const page = await factory.createPassivePage(context);
+      const session = await context.newCDPSession(page);
+      const windowBounds = async (): Promise<HeadedWindowBounds> => {
+        const { bounds } = await session.send('Browser.getWindowForTarget');
+        return { left: bounds.left ?? 0, top: bounds.top ?? 0, width: bounds.width ?? 0, height: bounds.height ?? 0 };
+      };
+      await expect.poll(async () => centerInside(await windowBounds(), quadrant)).toBe(true);
+      await session.detach();
+      expect(page.viewportSize()).toEqual(viewport);
+      await expect(page.evaluate(() => [window.innerWidth, window.innerHeight])).resolves.toEqual([viewport.width, viewport.height]);
+    } finally {
+      await factory.close();
+      await browser.close();
     }
   });
 });

@@ -10,6 +10,7 @@
 // - DEF-141: 1 分あたりの上限で次の読み込みの前に待つ、読み込みの間隔の部品の包み（`serviceRequestPacedNavigationPacer`。Run Coordinator・発見・READ の
 //   確かめが共用する）と、その知らせ（`ServiceRequestPacingNotice`）。待った回数と時間は、`authentication` と保存の数に入る。
 import type { AuditStageServiceRequests, AuthenticatedStorageState, BrowserContextFactoryOptions } from '../browser/context-factory.js';
+import type { WorkContextFactory } from '../browser/work-context-factory.js';
 import {
   SERVICE_UNAUTHORIZED_DETAIL,
   SESSION_KEY_LOST_DETAIL,
@@ -20,7 +21,7 @@ import {
   type SessionKeyLostDetail,
 } from '../core/contracts.js';
 import { saturatingAdd, saturatingIncrement } from '../core/saturating-count.js';
-import { createNavigationPacer, withAdditionalNavigationWait, type NavigationPacer } from '../crawl/navigation-pacer.js';
+import { createNavigationPacer, withAdditionalNavigationWait, wrapNavigationPacer, type LaneNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
 import { createServiceRequestBudget, type ServiceRequestBudget } from '../crawl/service-request-budget.js';
 import { readCheckAuditStageDetailOf, type ReadCheckAuditStageObservation } from '../discovery/read-check-evaluation.js';
 import { AuditStageMonitor } from '../safety/passive-request-guard.js';
@@ -93,6 +94,17 @@ export interface RunStageCarried {
   readonly serviceRequestWindowMs: readonly number[];
   /** FM2R の C-1: 読み込みの間隔の持ち越し（`RunStageNavigation`）。 */
   readonly navigation: RunStageNavigation;
+  /**
+   * PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: 操作のさがしの段が判断 `P2` で 2 系列とも切れずに終えたときだけの、
+   * 系列 1・2 の最新の状態（メモリの中だけ。ほかの段・判断では持たない）。次の READ の段が、親の印（`NEXT_STAGE.laneSeries`）のあるときだけ使う。
+   */
+  readonly laneSeries?: LaneSeriesStates;
+}
+
+/** PERF-07 の R5: 持ち越す 2 系列の状態（レーン 0 の系列 1 と、レーン 1 の系列 2。メモリの中だけ）。 */
+export interface LaneSeriesStates {
+  readonly first: AuthenticatedStorageState;
+  readonly second: AuthenticatedStorageState;
 }
 
 /**
@@ -107,29 +119,34 @@ export interface RunStageNavigation {
   readonly lastNavigationStartedAtMs: number | null;
   readonly stageEndedAtMs: number;
   readonly minIntervalMs: number;
+  /** DEF-340: その段が、間隔を上げずに終えても（読み直しだけの不調など）、Run 全体の決まりで待っていたか（省略は偽）。 */
+  readonly runWideInterval?: true;
 }
 
 /**
  * FM2R の C-1: 読み込みの間隔の部品を包み、上げた最小の間隔（`raiseMinimumInterval`）を覚える（持ち越しに写すため。pacer は今の間隔を外へ出さない）。
- * 待ち・記録・送った時刻の記録は、包んだ部品のまま。
+ * 待ち・記録・送った時刻の記録は、包んだ部品のまま（PERF-03 S6: レーンとレーンの口も、包みの共通の形 `wrapNavigationPacer` でそのまま渡す）。
  */
 export function intervalTrackingNavigationPacer(
   pacer: NavigationPacer,
   configuredMinIntervalMs: number,
-): { readonly pacer: NavigationPacer; readonly minIntervalMs: () => number } {
-  let minIntervalMs = configuredMinIntervalMs;
+  /**
+   * PERF-09 G5: 前の段の最後の最小の間隔（`RunStageCarry.carriedMinIntervalMs`。包む pacer が前の段の持ち越しから作ったもの（`nextStageNavigationPacerOf`）のときだけ
+   * 渡す）。設定より大きければ、始めから上げた間隔として覚える（減速として見え、次の段へも持ち越す）。
+   */
+  carriedMinIntervalMs?: number,
+): { readonly pacer: NavigationPacer; readonly minIntervalMs: () => number; readonly slowed: () => boolean } {
+  let minIntervalMs = Math.max(configuredMinIntervalMs, carriedMinIntervalMs ?? configuredMinIntervalMs);
   return Object.freeze({
-    pacer: Object.freeze({
-      beforeNavigation: () => pacer.beforeNavigation(),
-      waitUntilNextNavigationDue: () => pacer.waitUntilNextNavigationDue(),
-      snapshot: () => pacer.snapshot(),
+    pacer: wrapNavigationPacer(pacer, {
       raiseMinimumInterval: (raised: number): void => {
         pacer.raiseMinimumInterval(raised);
         minIntervalMs = Math.max(minIntervalMs, raised);
       },
-      recordDocumentRequestSent: (): void => pacer.recordDocumentRequestSent(),
     }),
     minIntervalMs: () => minIntervalMs,
+    // PERF-09 G4・G5: 減速の読み取り（この段か前の段で間隔を設定より上げたか。governor が読む）。
+    slowed: () => minIntervalMs > configuredMinIntervalMs,
   });
 }
 
@@ -147,6 +164,8 @@ export function nextStageNavigationPacerOf(
     minIntervalMs: Math.max(configuredMinIntervalMs, carried.minIntervalMs),
     now,
     sleep,
+    // DEF-338: 前の段で上げた間隔（減速）は、画面の中も含めて Run 全体で空ける。DEF-340: 上げる前の不調の後も同じ。
+    runWideInterval: carried.minIntervalMs > configuredMinIntervalMs || carried.runWideInterval === true,
     initial: {
       navigationCount: 0,
       totalWaitMs: 0,
@@ -163,6 +182,11 @@ export function nextStageNavigationPacerOf(
 export interface RunStageCarry {
   readonly serviceRequestWindowMs: readonly number[];
   readonly record: (carried: RunStageCarried) => void;
+  /**
+   * PERF-09 G5: 前の段の最後の最小の間隔（`RunStageNavigation.minIntervalMs`。初めの段は省略）。段の pacer は、この持ち越しから作ったもの（`nextStageNavigationPacerOf`）。
+   * 段は `intervalTrackingNavigationPacer` の始めの値にする（減速として見る）。
+   */
+  readonly carriedMinIntervalMs?: number | undefined;
 }
 
 /** FM2d: 監査の段の状態の、今の 1 分の窓の時刻（状態がなければ空）。窓の判定は上限の部品の 1 か所（`windowTimesMs`）。 */
@@ -175,15 +199,28 @@ export const serviceRequestWindowOf = (state: AuditStageRunState | null): readon
  */
 export function recordRunStageCarry(
   carry: RunStageCarry | null | undefined,
-  factory: { readonly latestAuthenticatedState: () => AuthenticatedStorageState | null } | null,
+  factory: {
+    readonly latestAuthenticatedState: () => AuthenticatedStorageState | null;
+    /** PERF-07 の R5: 系列の最新の状態（切れた・状態のない系列は `null`。本物は factory）。 */
+    readonly latestAuthenticatedStateOf?: (series: number) => AuthenticatedStorageState | null;
+  } | null,
   state: AuditStageRunState | null,
-  navigation: { readonly pacer: Pick<NavigationPacer, 'snapshot'>; readonly minIntervalMs: number; readonly now: () => number },
+  navigation: {
+    readonly pacer: Pick<NavigationPacer, 'snapshot'> & Partial<Pick<LaneNavigationPacer, 'usesRunWideInterval'>>;
+    readonly minIntervalMs: number;
+    readonly now: () => number;
+  },
+  /** PERF-07 の R5: 持ち越す 2 系列（操作のさがしの段が判断 `P2` で 2 系列とも切れずに終えたときだけ。どちらかの状態がなければ持ち越さない）。 */
+  laneSeries: readonly [number, number] | null = null,
 ): void {
   if (carry === null || carry === undefined) {
     return;
   }
   try {
+    const first = laneSeries === null ? null : factory?.latestAuthenticatedStateOf?.(laneSeries[0]) ?? null;
+    const second = laneSeries === null ? null : factory?.latestAuthenticatedStateOf?.(laneSeries[1]) ?? null;
     carry.record(Object.freeze({
+      ...(first === null || second === null ? {} : { laneSeries: Object.freeze({ first, second }) }),
       latestState: factory?.latestAuthenticatedState() ?? null,
       serviceRequestWindowMs: serviceRequestWindowOf(state),
       // FM2R の C-1: 読み込みの間隔の持ち越し（最後の読み込みの開始、段の終わり、上げた間隔）。
@@ -191,6 +228,7 @@ export function recordRunStageCarry(
         lastNavigationStartedAtMs: navigation.pacer.snapshot().lastNavigationStartedAtMs,
         stageEndedAtMs: navigation.now(),
         minIntervalMs: navigation.minIntervalMs,
+        ...(navigation.pacer.usesRunWideInterval?.() === true ? { runWideInterval: true as const } : {}),
       }),
     }));
   } catch {
@@ -342,12 +380,21 @@ export function jobContextFactoryOptions(
  * ページ（画面）を読んだ後の、ログインの状態の鍵の消失によるセッションの切れの詳しい理由（T37a。Run Coordinator・発見・READ の確かめが共有する 1 か所）。
  * 鍵が消えていなければ、状態がなければ `null`。
  */
-export const sessionKeyLostDetailOf = (state: AuditStageRunState | null | undefined): SessionKeyLostDetail | null =>
-  (state?.sessionKeyLost === true ? SESSION_KEY_LOST_DETAIL : null);
+export const sessionKeyLostDetailOf = (state: AuditStageRunState | null | undefined, work: AuditStageWorkCounts | null = null): SessionKeyLostDetail | null =>
+  (state !== null && state !== undefined && (work === null ? state.sessionKeyLost : work.sessionKeyLostCount() > 0) ? SESSION_KEY_LOST_DETAIL : null);
 
-/** DEF-233: この実行で受けた、承認したサービスの Origin からの 401 の数（読み込みの前に読み、後と比べる）。状態がなければ `null`。 */
-export const serviceUnauthorizedCountOf = (state: AuditStageRunState | null | undefined): number | null =>
-  (state === null || state === undefined ? null : state.serviceUnauthorizedResponses);
+/**
+ * PERF-06 L2（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 4 章の L2）: 1 画面の数を読む作業の帰属（`WorkContextFactory`）。渡すと、401・鍵の消失・
+ * 監査の段の数（`auditStageReadCountsOf`）を、Run の共有の数でなく、その作業の数で読む（ほかの作業の数が混ざらない）。省略・`null` は Run の数で今のまま。
+ */
+export type AuditStageWorkCounts = Pick<WorkContextFactory, 'auditStageSnapshot' | 'serviceUnauthorizedResponseCount' | 'sessionKeyLostCount'>;
+
+/**
+ * DEF-233: この実行で受けた、承認したサービスの Origin からの 401 の数（読み込みの前に読み、後と比べる）。状態がなければ `null`。PERF-06 L2: 作業の帰属 `work` があれば、
+ * その作業の数。
+ */
+export const serviceUnauthorizedCountOf = (state: AuditStageRunState | null | undefined, work: AuditStageWorkCounts | null = null): number | null =>
+  (state === null || state === undefined ? null : work === null ? state.serviceUnauthorizedResponses : work.serviceUnauthorizedResponseCount());
 
 /**
  * DEF-233（設計書 `2026-11-09-beaksight-discovery-token-refresh-design.md` 2.3）: ページ（画面・定義）を読んだ後の、承認したサービスの Origin の 401 による
@@ -356,14 +403,30 @@ export const serviceUnauthorizedCountOf = (state: AuditStageRunState | null | un
  * なら `SERVICE_UNAUTHORIZED`。ほかと、状態がなければ `null`。書き込みの段は呼ばない（今のとおり）。
  * fix round 1（設計書 2.3 の 4）: 自動でログインし直せないプロファイル（`automatedRelogin` が偽。手動のログイン）では、いつも `null`（止めずに、今のとおり
  * `SERVICE_READ_REFUSED` を付けて続ける）。
+ * PERF-06 L2: 作業の帰属 `work` があれば、前と後をその作業の数で比べる（`before` も同じ `work` で読んだ数）。
  */
 export const serviceUnauthorizedSessionLostDetailOf = (
   state: AuditStageRunState | null | undefined,
   before: number | null,
   unreadable: boolean,
   automatedRelogin: boolean,
+  work: AuditStageWorkCounts | null = null,
+): ServiceUnauthorizedDetail | null => {
+  const after = serviceUnauthorizedCountOf(state, work);
+  return serviceUnauthorizedSessionLostDetailFor(state, after === null || before === null ? null : after - before, unreadable, automatedRelogin);
+};
+
+/**
+ * PERF-03 S6: `serviceUnauthorizedSessionLostDetailOf` の判定の本体（判定はここ 1 か所）。`pageResponses` は、その画面の間に受けた 401 の数（読み込みの前と後の差か、
+ * 作業の帰属の数 `WorkContextFactory.serviceUnauthorizedResponseCount`）。状態がない・数がない（`null`）なら `null`。
+ */
+export const serviceUnauthorizedSessionLostDetailFor = (
+  state: AuditStageRunState | null | undefined,
+  pageResponses: number | null,
+  unreadable: boolean,
+  automatedRelogin: boolean,
 ): ServiceUnauthorizedDetail | null =>
-  (automatedRelogin && state !== null && state !== undefined && before !== null && unreadable && state.serviceUnauthorizedResponses > before
+  (automatedRelogin && state !== null && state !== undefined && pageResponses !== null && unreadable && pageResponses > 0
     ? SERVICE_UNAUTHORIZED_DETAIL
     : null);
 
@@ -391,11 +454,16 @@ export interface AuditStageReadCounts {
   readonly allowedOriginDataRequestsBlocked: number;
 }
 
-/** 今の監査の段の数（読み込みの前と後に読む）。 */
-export const auditStageReadCountsOf = (state: AuditStageRunState): AuditStageReadCounts => {
-  const snapshot = state.monitor.snapshot();
+/**
+ * 今の監査の段の数（読み込みの前と後に読む）。PERF-06 L2: 作業の帰属 `work` があれば、Guard が数えた数と 401 はその作業の数（上限で断った数は作業に帰属しないので
+ * Run の数のまま足す。LZ-3c からいつも 0）。
+ */
+export const auditStageReadCountsOf = (state: AuditStageRunState, work: AuditStageWorkCounts | null = null): AuditStageReadCounts => {
+  const snapshot = work === null ? state.monitor.snapshot() : work.auditStageSnapshot();
   return Object.freeze({
-    serviceReadRefusals: serviceReadRefusalCountOf(state),
+    serviceReadRefusals: work === null
+      ? serviceReadRefusalCountOf(state)
+      : saturatingAdd(state.budget.snapshot().refused, work.serviceUnauthorizedResponseCount()),
     registeredReadRequestsBlocked: saturatingAdd(snapshot.blockedByReason.READ_REQUEST_OVER_LIMIT, snapshot.blockedByReason.READ_REQUEST_NOT_SCRIPT),
     serviceOriginNonReadBlocked: snapshot.serviceOriginNonReadBlocked,
     allowedOriginDataRequestsBlocked: snapshot.allowedOriginDataRequestsBlocked,
@@ -443,6 +511,72 @@ export function auditStageCountsOf(state: AuditStageRunState): RunCheckpointAudi
 /** Run の全体で、上限で断った要求があるか（T35R-fix の I-2。1 つでもあれば、Run の理由 `SERVICE_REQUEST_LIMIT_REACHED` を残し、PARTIAL にする）。 */
 export function hasServiceRequestLimitRefusal(state: AuditStageRunState): boolean {
   return auditStageCountsOf(state).serviceRequestLimitRefused > 0;
+}
+
+/** PERF-06 の D7: 認証付きの操作のさがしのレーンごとのログイン（L3・L5）ができたか（L5 で真。親が印を付けるかは L4 の切 `discoveryLaneLogin` のまま）。 */
+const LANE_LOGIN_DISCOVERY_READY: boolean = true;
+
+/**
+ * REV-PARALLEL の M-1: 認証付きの段で生きている系列の数の上限（1 本目の系列 1 と 2 本目のログインの系列 2。`src/worker/chain-stage.ts` の `FIRST_LANE_AUTH_SERIES`・
+ * `LANE_LOGIN_AUTH_SERIES`）。認証付きの並列度はこれで頭打ちにする（3 本目のレーンが同じ系列を共有しない）。
+ */
+const AUTHENTICATED_LANE_SERIES_LIMIT = 2;
+
+/** PERF-06 の D7: 操作のさがしの並列度を決める事実（`discoveryParallelismOf`）。 */
+export interface DiscoveryParallelismFacts {
+  /** 依存の注入で求めた並列度（正の整数。利用者の口は PERF-09）。 */
+  readonly requested: number;
+  /** Run の認証の指定（ログインのないサイトの Run はセッションの切れの path が null。NL-2）。 */
+  readonly authentication: Pick<RunAuthentication, 'sessionLostPathPrefix'>;
+  /** 8-4 の印（親の `NEXT_STAGE` の `laneLogin`。L4）。 */
+  readonly laneLogin: boolean;
+  /** 利用者が読む画面の数（`maxPages`）か時間（`maxRuntimeMs`）の上限を指定したか。 */
+  readonly limited: boolean;
+}
+
+/**
+ * PERF-06 の D7（設計書 `2026-11-26-beaksight-perf-06-discovery-parallel-design.md` 3 章）: 操作のさがしの並列度の適格の条件の唯一の判定。
+ * - 上限を指定した Run は 1（読む画面の集合が取り出しの順で変わる）。
+ * - 認証付きの Run（ログインのあるサイト）は、8-4 の印（L5: 2 本目のログインの状態を系列 2 に入れられた）があり、レーンごとのログイン（設計書
+ *   `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` の L3・L5）ができたときだけ。並列度は生きている系列の数（2）で頭打ち（REV-PARALLEL の M-1）。
+ * - ほか（ログインのないサイトの Run）は求めた並列度。
+ * 作業ごとの条件（再開の作り直しの読みと確かめ直しはほかと重ねない）は、巡回の輪（`discovery-run.ts`）が持つ。
+ */
+export function discoveryParallelismOf(facts: DiscoveryParallelismFacts): number {
+  if (facts.limited) {
+    return 1;
+  }
+  if (facts.authentication.sessionLostPathPrefix !== null) {
+    return facts.laneLogin && LANE_LOGIN_DISCOVERY_READY ? Math.min(facts.requested, AUTHENTICATED_LANE_SERIES_LIMIT) : 1;
+  }
+  return facts.requested;
+}
+
+/** PERF-07 の R3a: 認証付きの READ の段の 2 系列の持ち越し（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章の R5）ができたか（R5 で真にする）。 */
+const LANE_SERIES_READ_CHECK_READY: boolean = true;
+
+/** PERF-07 の R3a: 見るだけの確かめ（READ・検索）の並列度を決める事実（`readCheckParallelismOf`）。 */
+export interface ReadCheckParallelismFacts {
+  /** 依存の注入で求めた並列度（正の整数。利用者の口は作らない）。 */
+  readonly requested: number;
+  readonly authentication: Pick<RunAuthentication, 'sessionLostPathPrefix'>;
+  /** 操作のさがしの段が 2 系列とも生きていると判断し、その状態を READ の段へ持ち越したか（6 章の R5 の印。今は渡す口がなく偽）。 */
+  readonly laneSeriesCarried: boolean;
+  /** 利用者が時間の上限（`maxRuntimeMs`）を指定したか。 */
+  readonly limited: boolean;
+}
+
+/**
+ * PERF-07 の R3a（設計書 5 章・6 章）: 見るだけの確かめの並列度の適格の条件（操作のさがしの唯一の判定 `discoveryParallelismOf` の薄い包み）。時間の上限を指定した Run は 1、
+ * 認証付きの Run は 2 系列を持ち越したとき（R5）だけ、ほか（ログインのないサイトの Run）は求めた並列度。
+ */
+export function readCheckParallelismOf(facts: ReadCheckParallelismFacts): number {
+  return discoveryParallelismOf({
+    requested: facts.requested,
+    authentication: facts.authentication,
+    laneLogin: facts.laneSeriesCarried && LANE_SERIES_READ_CHECK_READY,
+    limited: facts.limited,
+  });
 }
 
 /** `run.json` の `authentication`（Run の全体の数と、Run の全体で上限に届いたか。保存だけの数は書かない）。 */

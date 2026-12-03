@@ -447,8 +447,10 @@ export interface ResourceDeliveryInput {
    * - `serviceOrigins`: 承認したサービスの Origin（スクリプトで送るログインの監査の段の口の値。そこへの要求は、上限の部品で数えたうえで Guard が通す）。
    * - 読み取りでない要求（Guard が送信の扱いの口で通した、ページが出す送信）も送る。
    * どちらも、キャッシュにある GET はキャッシュから返す（ほかの役割と同じ）。ほかの許可 Origin の外への読み取りは、今どおり送らない。
+   * - `serviceOriginsOnly`（AUTH-B1）: 真なら、承認したサービスの Origin への要求だけを送る（認証つきの Run の Isolated Interaction Context。ほかの許可 Origin の外への
+   *   読み取りでない要求は、今どおり送らない。サービスの Origin へ何を送るかは Guard が決める）。
    */
-  readonly revisitSends?: { readonly serviceOrigins: ReadonlySet<string> } | undefined;
+  readonly revisitSends?: { readonly serviceOrigins: ReadonlySet<string>; readonly serviceOriginsOnly?: true | undefined } | undefined;
 }
 
 const NETWORK_DECISION: ResourceDeliveryDecision = Object.freeze({ kind: 'NETWORK' });
@@ -475,7 +477,7 @@ export function decideResourceDelivery(input: ResourceDeliveryInput): ResourceDe
     }
   }
   // T44b: 読み込み直しの Context でも送る要求（送信の扱い `PASS_EXCEPT_DELETE` の幅の走査の、ページが出す送信とサービスの Origin への要求）。
-  if (revisitSends !== undefined && (!isReadMethod(request.method) || hasAllowedOrigin(request.url, revisitSends.serviceOrigins))) {
+  if (revisitSends !== undefined && ((revisitSends.serviceOriginsOnly !== true && !isReadMethod(request.method)) || hasAllowedOrigin(request.url, revisitSends.serviceOrigins))) {
     return NETWORK_DECISION;
   }
   // 送らないことを選ぶのは、読み込み直しの Context（`REVISIT`）で、許可 Origin の外の要求だけである。

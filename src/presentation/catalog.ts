@@ -1406,7 +1406,7 @@ export const APPROVAL_INVALIDITY_REASON_CATALOG = deepFreeze({
     label: '送信の形を確かめられない',
     order: 10,
     tone: 'caution',
-    description: '対象の操作の送信の形の記録が、BeakSight の管理データにまだありません。「操作さがしを始める」をもう一度行ってください。',
+    description: '前回の「操作さがしを始める」で対象のボタンを押せなかったなどで、送信の形を確かめられていません。「操作さがしを始める」をもう一度行ってください。',
   },
   // T38R-fix: 鍵と欄の対応（I-1）、Origin と最新の発見の改訂（C-2）。
   CANDIDATE_FIELDS_CHANGED: {

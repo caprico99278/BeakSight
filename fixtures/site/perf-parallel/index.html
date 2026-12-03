@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>並列の点検の入口</title>
+<style>body { margin: 0; font: 16px/1.5 sans-serif; } main { padding: 16px; }</style>
+</head>
+<body>
+<!--
+  PERF-03 の S13: ページ単位の並列の点検（P=2）と直列（P=1）を比べる、専用の fixture のサイトの入口。
+  /perf-parallel/ の下のページだけにリンクする。外の Origin・フォーム・ダウンロード・読み取りでない送信を持たない。
+  同じ作り（item-NNN: 1 回目・中身の違う 2 つ目・中身の同じ 3 つ目）、幅の走査の一致（stress-css）と読み直し（stress-js）、
+  窓を開くボタン（dialogs と、どのページにもある共通の枠の「ヘルプ」）、通知の枠（notice-a・notice-b）を含む。
+  PERF-03 fix round 1: 302 で移る画面（redirect-NNN。サーバが NNN ms 待って landing-NNN.html へ移す）と、画面が自分で移る画面（self-move）を含む。
+  PERF-05 の S2: 幅の走査の帰属を確かめる、既存の 2 画面（/stress-resize-css.html・/stress-resize-js-load.html。外へのリンクを持たない）へリンクする。
+-->
+<header><nav><a href="/perf-parallel/index.html">トップ</a> <button type="button" id="help" aria-haspopup="dialog">ヘルプ</button></nav></header>
+<main>
+  <h1>並列の点検の入口</h1>
+  <ul>
+    <li><a href="/perf-parallel/item-101.html">項目 101</a></li>
+    <li><a href="/perf-parallel/item-102.html">項目 102</a></li>
+    <li><a href="/perf-parallel/item-103.html">項目 103</a></li>
+    <li><a href="/perf-parallel/stress-css.html">幅で組み替える画面</a></li>
+    <li><a href="/perf-parallel/stress-js.html">読み込みの時だけ幅を読む画面</a></li>
+    <li><a href="/perf-parallel/dialogs.html">窓の画面</a></li>
+    <li><a href="/perf-parallel/notice-a.html">お知らせのある画面 A</a></li>
+    <li><a href="/perf-parallel/notice-b.html">お知らせのある画面 B</a></li>
+    <li><a href="/perf-parallel/layout.html">はみ出す画面</a></li>
+    <li><a href="/perf-parallel/redirect-450">移る画面 1</a></li>
+    <li><a href="/perf-parallel/redirect-550">移る画面 2</a></li>
+    <li><a href="/perf-parallel/redirect-700">移る画面 3</a></li>
+    <li><a href="/perf-parallel/self-move.html">自分で移る画面</a></li>
+    <li><a href="/stress-resize-css.html">幅の走査の画面（CSS）</a></li>
+    <li><a href="/stress-resize-js-load.html">幅の走査の画面（読み込みの時の幅）</a></li>
+  </ul>
+</main>
+<div id="help-window" role="dialog" aria-modal="true" aria-label="ヘルプ" hidden style="position: fixed; left: 10%; top: 10%; width: 80%; height: 60%; background: #fff; border: 1px solid #333;"><p>ヘルプの文です。</p><button type="button" id="help-inner">わかった</button></div>
+<script src="/perf-parallel/help.js"></script>
+</body>
+</html>

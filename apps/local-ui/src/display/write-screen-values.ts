@@ -188,8 +188,12 @@ export const writeScreenNotCheckableKindOf = (reason: ScenarioDraftRejectionReas
  * OP-2 の修正の 2 回目（R1）: 更新の 1 行の状態（閉じた一覧。文言はカタログ `LOCAL_UI_WRITE_SCREENS_TEXT.update`）。`NEXT_INSPECTION`: 更新の画面がまだ見つからない
  * （作ったデータがあれば、次の点検の操作さがしで見つかる）。`NOT_DECIDABLE`: 見つかったが、更新する欄を決められない（登録だけを試す）。
  * OP-F（M-3）: `MAY_NOTIFY`: 点検の中で見つかった更新の画面が知らせを送ることがあり、チェックがそれを確かめていない（更新は自動では承認しない。もう一度チェックすると試す）。
+ * DEF-351: `NOT_VERIFIABLE`: 更新の結果を確かめる方法がない（許可が必ず拒まれるので、更新は承認せず試さない）。
+ * DEF-356: `NOT_SEEN`: 最後の操作さがしで更新を確かめられなかった（承認は残り、次に同じ中身で確かめられれば試す）。`RECHECK_NEEDED`: 更新の承認が外れている（登録だけを試す）。
  */
-export const WRITE_SCREEN_UPDATE_STATES = Object.freeze(['NEXT_INSPECTION', 'NOT_DECIDABLE', 'MAY_NOTIFY'] as const);
+export const WRITE_SCREEN_UPDATE_STATES = Object.freeze([
+  'NEXT_INSPECTION', 'NOT_DECIDABLE', 'MAY_NOTIFY', 'NOT_VERIFIABLE', 'NOT_SEEN', 'RECHECK_NEEDED',
+] as const);
 export type WriteScreenUpdateState = (typeof WRITE_SCREEN_UPDATE_STATES)[number];
 
 /**
@@ -264,9 +268,9 @@ export const writeScreenLastResultLinesOf = (
   return { notTried, confirmed: text.line(text.created, update) };
 };
 
-/** OP-H: 行の結果の 1 行の種類（`LAST_NOT_TRIED`: 送らずに締めた回、`LAST_RESULT`: 前に確かめた結果、`UPDATE_STATE`: 更新の 1 行）。 */
+/** OP-H: 行の結果の 1 行の種類（`LAST_NOT_TRIED`: 送らずに締めた回、`LAST_RESULT`: 前に確かめた結果、`CREATE_NOT_SEEN`: DEF-357 の登録の 1 行、`UPDATE_STATE`: 更新の 1 行）。 */
 export type WriteScreenResultLine =
-  | { readonly kind: 'LAST_NOT_TRIED' | 'LAST_RESULT'; readonly text: string }
+  | { readonly kind: 'LAST_NOT_TRIED' | 'LAST_RESULT' | 'CREATE_NOT_SEEN'; readonly text: string }
   | { readonly kind: 'UPDATE_STATE'; readonly text: string; readonly updateState: WriteScreenUpdateState };
 
 /** 行の結果の文を決める、行の値（チェックの状態、前の点検の結果、更新の 1 行）。 */
@@ -274,6 +278,8 @@ export interface WriteScreenResultLinesInput {
   readonly state: string;
   readonly lastResult: WriteScreenLastResultView | null;
   readonly updateState: WriteScreenUpdateState | null;
+  /** DEF-357: チェックした行の登録を、最後の操作さがしで確かめられなかったか（省略は偽）。 */
+  readonly createNotSeen?: boolean;
   /** LU-13 fix round 1（D3）: 同じ表の更新の画面が、名前のない開き手から開くものだけか（省略は偽）。真なら `NOT_DECIDABLE` の文を差し替える。 */
   readonly updateOpenerUnnamedOnly?: boolean;
 }
@@ -290,6 +296,9 @@ export const writeScreenRowResultLinesOf = (row: WriteScreenResultLinesInput): r
   }
   if (last?.confirmed != null) {
     lines.push({ kind: 'LAST_RESULT', text: last.confirmed });
+  }
+  if (row.createNotSeen === true) {
+    lines.push({ kind: 'CREATE_NOT_SEEN', text: LOCAL_UI_WRITE_SCREENS_TEXT.createNotSeen });
   }
   if (row.state !== 'NOT_CHECKABLE' && row.updateState !== null) {
     const updateText = row.updateState === 'NOT_DECIDABLE' && row.updateOpenerUnnamedOnly === true

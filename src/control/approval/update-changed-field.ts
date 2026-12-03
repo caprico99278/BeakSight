@@ -89,6 +89,12 @@ export const apiKeyFieldOf = (key: string, type: CandidateFieldType): CandidateF
   hasValue: false,
 });
 
+/** DEF-351: 規則 F で選べる欄の、選ぶ順（根拠の段の順。段の中は渡された順。重なりなし）。 */
+export const updateChangedFieldOrderOf = (facts: readonly UpdateChangedFieldFact[]): readonly string[] => {
+  const usable = facts.filter(({ usable: selectable }) => selectable);
+  return [...new Set(UPDATE_CHANGED_FIELD_GROUNDS.flatMap((ground) => usable.filter(GROUND_TESTS[ground]).map(({ name }) => name)))];
+};
+
 /** 規則 F で、変える欄を 1 つ選ぶ（選べなければ理由）。LU-11 fix round 2: 除く欄（一覧の行の更新の行を選ぶ欄）は選ばない。 */
 export const chooseUpdateChangedField = (
   facts: readonly UpdateChangedFieldFact[],

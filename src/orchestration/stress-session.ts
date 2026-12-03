@@ -1,5 +1,4 @@
 import type { BrowserContext, Page } from 'playwright';
-import type { BrowserContextFactory } from '../browser/context-factory.js';
 import type { ResourceDeliveryRole } from '../browser/resource-delivery.js';
 import type { Viewport } from '../config/types.js';
 import type { PassiveStressSession, PassiveStressSessionFactory } from '../evidence/layout-collector.js';
@@ -10,6 +9,7 @@ import {
   passiveSessionOpenDeadlineAtMs,
   resolvePassiveSessionDeadlines,
   type PassiveSessionDeadlineOptions,
+  type PassiveSessionOpenFactory,
   type PassiveSessionOpenOptions,
   type ResolvedPassiveSessionDeadlines,
 } from './passive-session-open.js';
@@ -66,7 +66,7 @@ export interface StressSessionOptions {
  * 例外を投げるのは、factory がない場合（`TypeError`）と、注入した期限が不正な場合（`RangeError`）だけである。
  */
 export function createStressSessionFactory(
-  factory: BrowserContextFactory,
+  factory: PassiveSessionOpenFactory,
   options: StressSessionOptions = {},
 ): StressSessionFactory {
   if (typeof factory !== 'object' || factory === null) {
@@ -115,7 +115,7 @@ export function createStressSessionFactory(
 }
 
 function createSessionHandle(
-  factory: BrowserContextFactory,
+  factory: PassiveSessionOpenFactory,
   context: BrowserContext,
   page: Page,
   deadlines: ResolvedPassiveSessionDeadlines,
@@ -140,7 +140,7 @@ function createSessionHandle(
 
 /** 作成の途中で失敗したセッションの Context を閉じ、元の失敗を投げる（閉じるのにも失敗したら両方をまとめる）。 */
 async function closeAfterFailure(
-  factory: BrowserContextFactory,
+  factory: PassiveSessionOpenFactory,
   context: BrowserContext,
   cause: unknown,
   deadlines: ResolvedPassiveSessionDeadlines,

@@ -101,6 +101,24 @@ export function wait(delayMs: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
+/** `delayMs` ミリ秒の後か、打ち切りの印（`cancel`）が付いた時に解決する（打ち切ったらタイマーを残さない）。 */
+export function waitUnlessCancelled(delayMs: number, cancel: AbortSignal): Promise<void> {
+  if (cancel.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    const onCancel = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      cancel.removeEventListener('abort', onCancel);
+      resolve();
+    }, delayMs);
+    cancel.addEventListener('abort', onCancel, { once: true });
+  });
+}
+
 /** マクロタスクを1回譲る。先に予約された遅延0のタイマーが実行されてから解決する。 */
 export async function yieldMacrotask(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));

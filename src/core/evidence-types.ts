@@ -2128,7 +2128,27 @@ export interface InteractionCandidateEvidence {
    * スキーマでも任意。ないときは AI の操作でない）。
    */
   readonly aiAction?: boolean;
+  /**
+   * B4（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 6）: 確定の操作（保存・公開・送信など。判定は `isCommitAction`）か。認証つきの発見だけが、
+   * いつも付ける（公開の Run と前の版の記録にはない）。真の候補は押さない（`COMMIT_ACTION_SKIPPED`）。
+   */
+  readonly commitAction?: boolean;
+  /** B4: 切り替え（`role` の `switch`・`menuitemcheckbox`、`aria-pressed`）か。付ける所は `commitAction` と同じ。真の候補は押さない（`TOGGLE_ACTION_SKIPPED`）。 */
+  readonly toggleAction?: boolean;
+  /** DEF-335: 同じ候補の ID が文書に 2 つ以上あるときの、その中の順番と数（1 つなら持たない。発見のときだけ付ける。前の版の記録にはない）。 */
+  readonly identityOccurrence?: InteractionIdentityOccurrence;
+  /**
+   * DEF-335 の I-1: 開く中身（`aria-controls` の先の文）の digest。`null` は、採番の id で中身が文書にない（押すまで分からない）。制御先のない、ほかの候補と前の版の
+   * 記録にはない。
+   */
+  readonly controlledContentDigest?: string | null;
   readonly boundingBox: InteractionBoundingBoxEvidence;
+}
+
+/** DEF-335（設計書 `2026-11-30-beaksight-def-335-stable-button-identity-design.md` 2 章）: 同じ候補の ID の中の順番（1 から。文書の順）と、その数（2 以上）。 */
+export interface InteractionIdentityOccurrence {
+  readonly position: number;
+  readonly count: number;
 }
 
 /**
@@ -2150,6 +2170,9 @@ export const INTERACTION_REJECTION_REASONS = Object.freeze([
   'DESTRUCTIVE_ACTION_SKIPPED',
   // AIW（ユーザーの判断 2026-11-20）: 名前に AI の語があるボタンなので押さない（サイトの AI の生成を起こさない）。
   'AI_ACTION_SKIPPED',
+  // B4（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 6。認証つきの Run だけ）: 確定の操作（保存・公開・送信など）と、切り替えは押さない。
+  'COMMIT_ACTION_SKIPPED',
+  'TOGGLE_ACTION_SKIPPED',
 ] as const);
 
 /** Interaction の候補を実行しない理由。`src/safety/interaction-policy.ts` の `InteractionRejectionReason` は、この型の別名。 */
@@ -2256,6 +2279,8 @@ export const INTERACTION_NOT_VERIFIABLE_REASON_CODES = Object.freeze([
   'DEADLINE_BEFORE_EXACT_NODE_CLICK',
   // DEF-294（REV-AUD2）: 押す前の hit-test で、対象がほかの表示に覆われていた（押さない）。値の追加だけで、記録の版は今のまま。
   'TARGET_COVERED_BY_OTHER',
+  // DEF-387: どこに置き直しても、対象の見える面積がなかった（押さない）。値の追加だけで、記録の版は今のまま。
+  'TARGET_OUTSIDE_VIEWPORT',
   /** click の期限切れ。詳細は、整えた click のエラーの文言（残らなければ null）。ほかの click の失敗は `CLICK_FAILED`。 */
   'CLICK_TIMED_OUT',
   // click の後の観測（SPEC-5: 書くのは `DEADLINE_DURING_POST_CONDITION_OBSERVATION`（押した後の期限切れ）・`NO_OBSERVABLE_CHANGE`・
@@ -2280,6 +2305,9 @@ export const INTERACTION_NOT_VERIFIABLE_REASON_CODES = Object.freeze([
 ] as const);
 /** NOT_VERIFIABLE の理由のコード（読めるコードの全部。前の版の記録のコードを含む）。 */
 export type InteractionNotVerifiableReasonCode = (typeof INTERACTION_NOT_VERIFIABLE_REASON_CODES)[number];
+/** DEF-374・DEF-387: 押す前に押せないと読めた理由（その時の画面の状態で変わるので、開いた状態では読み直す）。 */
+export const UNPRESSABLE_REASONS = Object.freeze(['TARGET_COVERED_BY_OTHER', 'TARGET_OUTSIDE_VIEWPORT'] as const satisfies readonly InteractionNotVerifiableReasonCode[]);
+export type UnpressableReason = (typeof UNPRESSABLE_REASONS)[number];
 
 /**
  * SPEC-5（設計書 2026-11-14 5.1）: 前の版だけが書いた NOT_VERIFIABLE の理由のコード（読むだけ）。押した後の確かめを 1 回の観察で決めるようにしたので、
@@ -2424,12 +2452,41 @@ export interface InteractionEvidence {
    * COV-4 の区切り 3: 操作の後の文書の URL（正規化していない。文書が替わらずに URL が変わったら、巡回の辺にする）。前の版の記録と、読めなかったときはない。
    */
   readonly postInteractionUrl?: string;
+  /**
+   * DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2 章の 4。REV-INTERACTION-FREEZE の I-1）: 押した後の凍結の窓で Guard が通した
+   * （サーバへ送った）読み取りの数（操作さがしの `frozenReadRequests` と同じ数え方。値と URL は持たない）。隔離した session を開いた操作だけが書く（session を
+   * 開かなかった・押さずに決めた・使い回した記録と、前の版の記録にはない）。
+   */
+  readonly frozenReadRequests?: number;
   /** COV-4 の区切り 3: 操作で開いた状態の監査（`VERIFIED` の操作だけ。前の版の記録にはない）。 */
   readonly openedState?: OpenedStateEvidence;
   /**
-   * COV-4 の区切り 3（入れ子の開いた状態）: この候補を押す前に、開いた状態まで押し直した押下の並び（候補の ID と、同じ ID の中の順番）。主の画面の候補にはない。
+   * COV-4 の区切り 3（入れ子の開いた状態）: この候補を押す前に、開いた状態まで押し直した押下の並び（候補の ID と、文書の中の候補の順番。DEF-335: 同じ ID の候補が
+   * 2 つ以上あれば、その中の順番と数も。I-1: 開く中身の digest も）。主の画面の候補にはない。
    */
-  readonly pressTrail?: readonly { readonly candidateId: string; readonly ordinal: number }[];
+  readonly pressTrail?: readonly {
+    readonly candidateId: string;
+    readonly ordinal: number;
+    readonly identityOccurrence?: InteractionIdentityOccurrence;
+    readonly controlledContentDigest?: string | null;
+  }[];
+  /** DEF-335 の I-1: 発見のときの、開く中身の digest（候補の同じ欄。使い回しの鍵に入る。`null` の記録は別の画面で使い回さない）。 */
+  readonly controlledContentDigest?: string | null;
+  /**
+   * DEF-335: 発見のときに同じ ID の候補が 2 つ以上あったときの、この候補の順番と数（使い回しの鍵に入る。1 つだけの候補と前の版の記録にはない）。結果の
+   * `evidence.before` の値は、hover の後に探し直した候補のもの。
+   */
+  readonly identityOccurrence?: InteractionIdentityOccurrence;
+  /**
+   * DEF-317: 同じ Run・同じビューポートで前の画面が確かめて結果の決まった候補を、読み込み直さずに使い回した印（最初に確かめた画面と、その `interaction` の
+   * Evidence）。結果の欄は最初の記録の写し（開いた状態と操作の後の URL は写さない）。使い回さなかった記録と前の版の記録にはない。
+   */
+  readonly reusedFrom?: { readonly pageId: PageId; readonly evidenceId: EvidenceId };
+  /**
+   * DEF-373（設計書 `2026-12-01-beaksight-def-373-interaction-roll-call-design.md`）: 専用の読み込みを使わず、同じ画面の別の候補を確かめた読み込みの点呼で決まった
+   * 印（その読み込みで確かめた候補の `interaction` の Evidence）。自分の読み込みで決まった記録と前の版の記録にはない。
+   */
+  readonly observedIn?: { readonly evidenceId: EvidenceId };
 }
 
 /**
@@ -2452,7 +2509,15 @@ export interface OpenedStateEvidence {
    * 当てなかった（同じ構造で監査しなかった・前の版の記録）ときはない。
    */
   readonly recheck?: ViewportRecheckRecord;
+  /** DEF-375: 画像を撮る設定で、押下で変わった部分を全部は読めなかった・全部は画像に残せなかったこと。全部を残した・画像を撮らない・前の版の記録にはない。 */
+  readonly changedParts?: OpenedStateChangedParts;
 }
+
+/**
+ * DEF-375: 押下で変わった部分を、全部は残せなかったときの閉じた一覧（読めずに押した物だけを対象にした、読めずに対象がない、読めたが画像に残せなかった部分がある）。
+ */
+export const OPENED_STATE_CHANGED_PARTS = Object.freeze(['PRESSED_ONLY', 'UNREAD', 'PARTIAL'] as const);
+export type OpenedStateChangedParts = (typeof OPENED_STATE_CHANGED_PARTS)[number];
 
 // ---------------------------------------------------------------------------------------------------------------
 // Screenshot
@@ -2605,6 +2670,10 @@ export const FOCUS_SEQUENTIAL_TAB_OUTCOMES = Object.freeze([
 ] as const);
 export type FocusSequentialTabOutcome = (typeof FOCUS_SEQUENTIAL_TAB_OUTCOMES)[number];
 
+/** DEF-403: フォーカスの確かめをしなかった記録の印の閉じた一覧（`DELEGATED` は同じ家族の 1 件目に任せた）。 */
+export const FOCUS_TAB_CHECKS = Object.freeze(['DELEGATED'] as const);
+export type FocusTabCheck = (typeof FOCUS_TAB_CHECKS)[number];
+
 /** AUD-4d: フォーカスの確かめの状態の閉じた一覧（`PARTIAL` は、途中で読めなくなった。それまでの要素だけ）。 */
 export const FOCUS_CHECK_STATUSES = Object.freeze(['COMPLETE', 'PARTIAL'] as const);
 export type FocusCheckStatus = (typeof FOCUS_CHECK_STATUSES)[number];
@@ -2624,6 +2693,14 @@ export interface FocusCheckEvidence {
    * 記録にはない。
    */
   readonly sequentialTabOutcome?: FocusSequentialTabOutcome;
+  /**
+   * DEF-403（設計書 `2026-12-02-beaksight-def-403-same-family-pages-design.md` の変更履歴）: `DELEGATED` なら、この記録のフォーカスの確かめ（`items`・Tab の
+   * 確かめ・スクロールの領域）はここで行わず、同じ家族のしっかり点検した 1 件目（`delegatedTo`）に任せた（`items` の空は「問題なし」ではない）。窓を開く
+   * ボタンの確かめ（`dialogFocus`）だけを持つ。確かめた記録と、この項目より前の記録にはない。
+   */
+  readonly tabCheck?: FocusTabCheck;
+  /** DEF-403: `tabCheck` が `DELEGATED` のとき、任せた 1 件目のページの ID。 */
+  readonly delegatedTo?: PageId;
   /**
    * EV-4（設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.4）: 主の読み込みの、axe の `scrollable-region-focusable` の要素ごとの、キーボードの
    * 実操作の結果（axe の静的な判定とは別の記録）。axe の要素の順。主の読み込みのほか（幅の走査・開いた状態）と、この項目より前の記録にはない。
@@ -2779,14 +2856,39 @@ export interface ScreenshotEvidence {
   readonly beforeNotificationHide?: true;
   /** AUD-4: 状態の画像（先頭へ戻して撮る viewport の画像）を撮ったときの状態の印。対象まで動かして撮った画像と、この項目より前の記録にはない。 */
   readonly stateMark?: EvidenceStateMark;
+  /**
+   * DEF-376（設計書 `2026-12-01-beaksight-def-376-tall-full-page-image-design.md` 1 章）: 縦に長いページの全体の画像を分けて撮った 1 枚なら、その位置。分けなかった
+   * 画像と、この項目より前の記録にはない。
+   */
+  readonly piece?: FullPagePieceEvidence;
+}
+
+/** DEF-376: 分けて撮った全体の画像の、1 枚の位置（CSS の px）。 */
+export interface FullPagePieceEvidence {
+  /** 何枚目か（0 から）と、分けた枚数（撮り始めの高さから決めた数。途中で終わったときは、撮れた枚数より多い）。 */
+  readonly index: number;
+  readonly count: number;
+  /** 文書の中の上端と、この 1 枚の高さ。 */
+  readonly y: number;
+  readonly height: number;
+  /** 撮り始めに読んだ文書の高さ。 */
+  readonly documentHeight: number;
+  /**
+   * 撮り始めと違う文書の高さ（撮り終えた後に読んだ高さ。元へ戻っていれば、枚の間に読んだ高さ。違う高さを読まなければない）。伸びた分は撮っていない。縮んだときは、
+   * なくなった所の画像はない。境目がずれているかもしれない。
+   */
+  readonly documentHeightAfter?: number;
 }
 
 /** EV-2: 撮った画像の範囲に、対象が入ったかの閉じた一覧（全部・一部・入らない。機械で決める）。 */
 export const TARGET_IMAGE_INCLUSIONS = Object.freeze(['INSIDE', 'PARTIAL', 'OUTSIDE'] as const);
 export type TargetImageInclusion = (typeof TARGET_IMAGE_INCLUSIONS)[number];
 
-/** EV-2: 対象まで動かして撮る所（重なり・固定の枠の覆い・フォーカス）の閉じた一覧。EV-4: 文字の見切れと、横にスクロールする領域を足した。 */
-export const REVEAL_PURPOSES = Object.freeze(['ELEMENT_OVERLAP', 'FIXED_ELEMENT_OCCLUSION', 'FOCUS', 'TEXT_CLIPPING', 'SCROLLABLE_REGION'] as const);
+/**
+ * EV-2: 対象まで動かして撮る所（重なり・固定の枠の覆い・フォーカス）の閉じた一覧。EV-4: 文字の見切れと、横にスクロールする領域を足した。DEF-375: 押下で変わった
+ * 部分（`OPENED_STATE`。指摘の対象ではない）を足した。
+ */
+export const REVEAL_PURPOSES = Object.freeze(['ELEMENT_OVERLAP', 'FIXED_ELEMENT_OCCLUSION', 'FOCUS', 'TEXT_CLIPPING', 'SCROLLABLE_REGION', 'OPENED_STATE'] as const);
 export type RevealPurpose = (typeof REVEAL_PURPOSES)[number];
 
 /**
@@ -3410,6 +3512,31 @@ export interface SafetyEventsEvidence {
    * 同じに解き放つ）。1 件でもあった Ledger の記録にだけ現れる。SAFETY の Finding にしない。
    */
   readonly detachedTargetContinues?: DetachedTargetContinuesRecord;
+  /**
+   * DEF-417（改訂 1）: 確かめの持ち主の close の後片付けの不調（期限切れ・やり直しの不調と、その後に閉じ終えた事実）。Run を止める違反にしない（違反の数に入れない）。
+   * 期限の後に読み取りでない要求が通った事実があるときは、ここではなく違反に記録する。1 件でもあった Ledger の記録にだけ現れる。SAFETY の Finding にしない。
+   */
+  readonly ownerCleanupAnomalies?: OwnerCleanupAnomaliesRecord;
+}
+
+/**
+ * DEF-417（改訂 1）: 後片付けの不調の記録のコードの閉じた一覧。前の 4 つは、前は不変条件の違反のコードだった（同じ名前を使う）。
+ * `INTERACTION_OWNER_CLOSED_LATE` は、不調の後に、同じ後片付けの中で Guard が終わりの状態になった事実。
+ */
+export const OWNER_CLEANUP_ANOMALY_CODES = Object.freeze([
+  'INTERACTION_OWNER_CLOSE_TIMED_OUT',
+  'INTERACTION_OWNER_CLOSE_NON_TERMINAL',
+  'INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED',
+  'INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED',
+  'INTERACTION_OWNER_CLOSED_LATE',
+] as const);
+
+export type OwnerCleanupAnomalyCode = (typeof OWNER_CLEANUP_ANOMALY_CODES)[number];
+
+/** DEF-417: 後片付けの不調の記録（`SafetyEventsEvidence.ownerCleanupAnomalies`。コードだけ、起きた順）。 */
+export interface OwnerCleanupAnomaliesRecord {
+  readonly count: number;
+  readonly events: readonly { readonly code: OwnerCleanupAnomalyCode }[];
 }
 
 /** CDPX: Guard が許した要求を続ける命令が、OOPIF の target が先に外れたために送れなかった数の記録（`SafetyEventsEvidence.detachedTargetContinues`。数だけ）。 */

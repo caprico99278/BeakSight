@@ -3,6 +3,7 @@ node_modules/
 
 # Build output
 dist/
+builds/
 /apps/local-ui/src/routeTree.gen.ts
 
 # Runtime audit output (may contain screenshots/data from real crawl targets)

@@ -96,6 +96,8 @@ const PURE_DISCOVERY_FILES: readonly string[] = [
   'src/discovery/search-check-results.ts',
   // DTIME: 操作さがしの 1 画面の時間の内訳（測る口と記録の形。純粋。時計は呼ぶ側が差し込む）。
   'src/discovery/page-time-breakdown.ts',
+  // PERF-06 の D2（設計書 `2026-11-26-beaksight-perf-06-discovery-parallel-design.md` 4 章）: 操作のさがしの Run で 1 つの共有の覚え（純粋。ページを操作しない）。
+  'src/discovery/discovery-run-memory.ts',
 ];
 
 /** (v): 発見のブラウザの部品（T27b）。純粋な部品の一覧には含めない。 */

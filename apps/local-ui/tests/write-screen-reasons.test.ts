@@ -60,7 +60,11 @@ describe('OP-2 fix round 2: the plain line of a row that cannot be tried', () =>
   });
 
   it('has the lines of the update', () => {
-    expect([...WRITE_SCREEN_UPDATE_STATES].sort()).toEqual(['MAY_NOTIFY', 'NEXT_INSPECTION', 'NOT_DECIDABLE']);
+    expect([...WRITE_SCREEN_UPDATE_STATES].sort()).toEqual(['MAY_NOTIFY', 'NEXT_INSPECTION', 'NOT_DECIDABLE', 'NOT_SEEN', 'NOT_VERIFIABLE', 'RECHECK_NEEDED']);
+    // DEF-357: チェックした登録を確かめられなかった行の 1 行（更新の 1 行の前）。
+    expect(writeScreenRowResultLinesOf({ state: 'CHECKED', lastResult: null, createNotSeen: true, updateState: 'NOT_SEEN' }).map(({ text: line }) => line))
+      .toEqual([text.createNotSeen, text.update.NOT_SEEN]);
+    expect(text.update.NOT_VERIFIABLE).toBe('更新の結果を確かめる方法が決められないため、登録だけを試します。');
     expect(text.update.NEXT_INSPECTION).toBe('更新は、サイトの全部の画面を点検したときに試します。');
     expect(text.update.NOT_DECIDABLE).toBe('更新する欄を決められないため、登録だけを試します。');
     // OP-F（M-3）: 点検の中で見つかった更新の画面が知らせを送ることがあり、チェックがそれを確かめていない。
@@ -68,7 +72,7 @@ describe('OP-2 fix round 2: the plain line of a row that cannot be tried', () =>
   });
 
   it('uses no technical words in the lines', () => {
-    for (const line of [...Object.values(text.notCheckable), ...Object.values(text.update), ...Object.values(text.lastResult.notSentReasons)]) {
+    for (const line of [text.createNotSeen, ...Object.values(text.notCheckable), ...Object.values(text.update), ...Object.values(text.lastResult.notSentReasons)]) {
       expect(line, line).not.toMatch(/[A-Za-z]{2,}|\//u);
     }
   });

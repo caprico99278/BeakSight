@@ -93,6 +93,13 @@ const fakePortOf = (frames: readonly FakeFrame[], options: { readonly canBeginPr
   return { dismiss, log, readAtMs, position };
 };
 
+/** 見た digest の覚えの口（初めてなら `seen` に足して真）。 */
+const claimInto = (seen: Set<string>) => (digest: string): boolean => {
+  if (seen.has(digest)) return false;
+  seen.add(digest);
+  return true;
+};
+
 const factsOf = (overlay: Awaited<ReturnType<ReturnType<typeof fakePortOf>['dismiss']>>) =>
   overlay.frames.map(({ digest, status, pressed, dismissed, hidden, hiddenReason }) => ({ digest, status, pressed, dismissed, hidden, hiddenReason }));
 
@@ -113,15 +120,30 @@ describe('RB-9: the loop that closes the notification frames', () => {
 
   it('marks a frame seen before as not first, and measures before the dismissal only for a first frame', async () => {
     const seenDigests = new Set<string>();
+    const claimSeenDigest = claimInto(seenDigests);
     const measured: string[] = [];
     const beforeFirstDismissal = async (): Promise<void> => { measured.push('layout'); };
 
-    const first = await fakePortOf([{ digest: 'corner', status: 'DISMISSIBLE' }]).dismiss({ seenDigests, beforeFirstDismissal });
-    const again = await fakePortOf([{ digest: 'corner', status: 'DISMISSIBLE' }]).dismiss({ seenDigests, beforeFirstDismissal });
+    const first = await fakePortOf([{ digest: 'corner', status: 'DISMISSIBLE' }]).dismiss({ claimSeenDigest, beforeFirstDismissal });
+    const again = await fakePortOf([{ digest: 'corner', status: 'DISMISSIBLE' }]).dismiss({ claimSeenDigest, beforeFirstDismissal });
 
     expect([first.frames[0]?.firstSeen, again.frames[0]?.firstSeen]).toEqual([true, false]);
     expect(measured).toEqual(['layout']);
     expect([...seenDigests]).toEqual(['corner']);
+  });
+
+  it('PERF-03 S7: marks a frame first in only one of two dismissals that run at the same time with one shared memory', async () => {
+    const claimSeenDigest = claimInto(new Set<string>());
+    const measured: string[] = [];
+    const beforeFirstDismissal = async (): Promise<void> => { measured.push('layout'); };
+
+    const [left, right] = await Promise.all([
+      fakePortOf([{ digest: 'corner', status: 'DISMISSIBLE' }]).dismiss({ claimSeenDigest, beforeFirstDismissal }),
+      fakePortOf([{ digest: 'corner', status: 'DISMISSIBLE' }]).dismiss({ claimSeenDigest, beforeFirstDismissal }),
+    ]);
+
+    expect([left.frames[0]?.firstSeen, right.frames[0]?.firstSeen].sort()).toEqual([false, true]);
+    expect(measured).toEqual(['layout']);
   });
 
   it('presses a full modal too, and hides a frame that stays, a large frame without a close button and a disabled close button', async () => {

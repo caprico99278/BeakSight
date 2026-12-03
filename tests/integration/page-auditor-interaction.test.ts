@@ -222,8 +222,8 @@ describe('PageAuditor Interaction stage on a page whose candidates are all exclu
     const { outcome, factory, remainingContextCount } = await auditFixture(EXCLUSIONS_PAGE);
     const { result } = outcome;
 
-    // 除外される候補も、呼び出しの前に取り除かずに、すべて auditInteraction に渡す。
-    expect(factory.interactionViewports).toHaveLength(3);
+    // 除外される候補も、取り除かずに記録する。DEF-314: どの候補も Passive の記録で決まる理由（送信・外への作用・ダウンロード）なので、読み込み直さない。
+    expect(factory.interactionViewports).toHaveLength(0);
     const interactions = evidenceOf(outcome, 'interaction', 'desktop');
     expect(interactions.map((record) => record.payload.status)).toEqual(['REJECTED_UNSAFE', 'REJECTED_UNSAFE', 'REJECTED_UNSAFE']);
     // C18n: 除外の理由は、Evidence の理由のコードにもなる（詳細はない）。Safety の記録の理由と同じ値である。
@@ -363,10 +363,11 @@ describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
     expect(result.viewports.desktop.incompleteReasons).toEqual([
       { code: 'COLLECTOR_INCOMPLETE', detail: `interaction:cleanup:remaining=${MANY_TOGGLES_CANDIDATE_COUNT - 1}` },
     ]);
-    // エラーが保持する Safety の snapshot を、Evidence と違反の集計に含める。
+    // エラーが保持する Safety の snapshot を、Evidence に含める。DEF-417: 後片付けの不調は違反の数に入れず（Run を止めない）、違反でない記録に残す。
+    const [interactionSafety] = safetyOf(outcome, 'desktop', 'INTERACTION');
     expect(safetyOf(outcome, 'desktop', 'INTERACTION')).toHaveLength(1);
-    expect(outcome.safety.invariantViolationCount).toBeGreaterThan(0);
-    expect(outcome.safety.invariantViolations.map((violation) => violation.code))
+    expect(outcome.safety.invariantViolationCount).toBe(0);
+    expect(interactionSafety?.payload.ownerCleanupAnomalies?.events.map(({ code }) => code))
       .toContain('INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED');
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
@@ -535,8 +536,9 @@ describe('PageAuditor Passive page crash during the last Interaction candidate (
 describe('PageAuditor Interaction candidate limit per page (load control design 4.3)', () => {
   it('gives no interaction:limit reason when maxInteractionsPerPage equals the count of the presses', async () => {
     // 境界の値（上限 = 押す数）。上限は、入れ子の押下（開いた状態から押し直す）も数える。この画面では、最初の画面の 4 つと、最初に開いた状態（監査した状態）の
-    // 中の 4 つを押す（ほかの開いた状態は同じ構造なので、その中は押さない）。すべてを監査し、上限の理由は付かない。
-    const presses = MANY_TOGGLES_CANDIDATE_COUNT * 2;
+    // 中で、その状態を開いたボタンの 1 つを押す（ほかの開いた状態は同じ構造なので、その中は押さない）。DEF-331: 開いた状態の中のほかの 3 つは、最初の画面で
+    // 確かめたボタンで状態が変わらないので、押さず、上限にも数えない（前の期待は 4 + 4）。すべてを監査し、上限の理由は付かない。
+    const presses = MANY_TOGGLES_CANDIDATE_COUNT + 1;
     const { outcome, factory, remainingContextCount } = await auditFixture(MANY_TOGGLES_PAGE, {
       overrides: { ...INTERACTION_ONLY, crawl: { maxInteractionsPerPage: presses } },
     });

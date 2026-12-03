@@ -392,7 +392,9 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('RB-4b: a stop by the Guard never reaches
     expect(site.received().slice(start)).not.toContain(`UPGRADE ${PASS_THROUGH_DANGEROUS_SOCKET_PATH}`);
   });
 
-  it('navigation, popup and WebSocket after the freeze (PROBE_FREEZE): nothing sent after the freeze arrives', async () => {
+  // DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2.2 章）: 同一サイトへの main frame の移動は止めないので、その読み込みの GET だけが
+  // 届く。POST・同一サイトの窓の中身・WebSocket は届かない。
+  it('navigation, popup and WebSocket after the freeze (PROBE_FREEZE): only the read of the move to the same site arrives', async () => {
     const factory = factoryOf('PASS_EXCEPT_DELETE');
     const start = site.received().length;
     try {
@@ -404,7 +406,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('RB-4b: a stop by the Guard never reaches
       await new Promise((resolve) => setTimeout(resolve, LATE_ARRIVAL_MS * 2));
       await session.close();
       await settle();
-      expect(site.received().slice(frozenStart)).toEqual([]);
+      expect(site.received().slice(frozenStart)).toEqual([`GET ${PASS_THROUGH_HITS.frozenNavigation}`]);
     } finally {
       await factory.close();
     }

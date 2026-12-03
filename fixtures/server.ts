@@ -4,6 +4,7 @@ import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { EXTERNAL_SCHEME_KEYS, EXTERNAL_SCHEME_TARGETS } from './external-scheme-targets.js';
+import { generatePerf200Site, PERF200_PREFIX, type Perf200Site } from './perf200-site.js';
 
 export interface FixtureServerCounters {
   readonly get: number;
@@ -33,6 +34,22 @@ export interface FixtureRequestObservation {
   readonly requestId?: string | null;
   readonly correlationId?: string | null;
   readonly unselectedSecret?: string | null;
+  /**
+   * PERF-03 の S13: 要求を受けた時刻（`Date.now()` の ms）。`recordArrival: true` で起動したサーバだけが付ける（既存の使い方の記録の形を変えないため）。
+   */
+  readonly receivedAtMs?: number;
+  /**
+   * PERF-03 の S13: 文書の要求か（`Sec-Fetch-Dest: document`。main frame の読み込み・移動。子の frame は `iframe` なので入らない）。`recordArrival: true` で
+   * 起動したサーバだけが付ける。
+   */
+  readonly documentRequest?: boolean;
+  /** PERF-04: 要求の `Sec-Fetch-Dest`（なければ `null`）。`recordArrival: true` で起動したサーバだけが付ける。 */
+  readonly fetchDest?: string | null;
+  /**
+   * PERF-04: 要求を送った Context の印（`/perf200/` の下だけ。サーバが cookie で Context ごとに振る番号。cookie のない要求は、その応答で振る番号）。
+   * `recordArrival: true` で起動したサーバだけが付ける。
+   */
+  readonly contextMark?: string | null;
 }
 
 export interface FixtureServer {
@@ -64,6 +81,10 @@ export interface FixtureServerOptions {
    *   ファイルの解決と同じ確かめ（`isWithinDirectory`）で拒否し、`startFixtureServer` を失敗させる（起動しない）。
    */
   readonly siteMetadataDirectory?: string;
+  /**
+   * PERF-03 の S13: 真なら、要求の記録に、受けた時刻（`receivedAtMs`）と文書の要求か（`documentRequest`）を足す。省略すると足さない（前と同じ形）。
+   */
+  readonly recordArrival?: boolean;
 }
 
 type MutableFixtureServerCounters = {
@@ -100,6 +121,12 @@ const externalSchemeRedirectTargets: Readonly<Record<string, string>> = Object.f
 const slowRedirectDelayMs = 1_500;
 /** `/__slow-redirect` の宛先（同じ Origin の、普通のページ）。 */
 const slowRedirectLocation = '/navigation-target.html';
+
+/**
+ * PERF-03 fix round 1（C-1a）: `/perf-parallel/redirect-<ms>` が、受けてから `<ms>` 待って `302 Location: /perf-parallel/landing-<ms>.html` を返す待ちの一覧（ms）。
+ * どれもテストの最小の間隔（400 ms）より長くする（1 つの読み込みの 2 歩の間も間隔以上になり、並列のときの割れだけが残る）。
+ */
+const perfParallelRedirectDelaysMs: readonly number[] = Object.freeze([450, 550, 700]);
 
 /** `/__external-scheme-redirect` のクエリの `to` が、固定の一覧の名前なら、その宛先を返す。そうでなければ `null`。 */
 function externalSchemeRedirectTarget(requestUrl: string | undefined): string | null {
@@ -339,6 +366,52 @@ async function serveStatic(
   response.end(request.method === 'HEAD' ? undefined : body);
 }
 
+/** PERF-04: 200 画面の生成器と、Context の印の番号（サーバごと）。 */
+interface Perf200State {
+  site: Perf200Site | null;
+  nextContextMark: number;
+}
+
+/** PERF-04: Context の印の cookie の名前（`/perf200/` の下だけ）。 */
+const PERF200_CONTEXT_COOKIE = 'perf200-context';
+
+/** PERF-04: 要求の Context の印（cookie になければ新しく振り、応答で cookie を渡す）。 */
+function perf200ContextMarkOf(request: IncomingMessage, response: ServerResponse, state: Perf200State): string {
+  const existing = (request.headers.cookie ?? '').split(';').map((part) => part.trim())
+    .find((part) => part.startsWith(`${PERF200_CONTEXT_COOKIE}=`))?.slice(PERF200_CONTEXT_COOKIE.length + 1);
+  if (existing !== undefined && existing !== '') {
+    return existing;
+  }
+  state.nextContextMark += 1;
+  const mark = `c${String(state.nextContextMark)}`;
+  response.setHeader('Set-Cookie', `${PERF200_CONTEXT_COOKIE}=${mark}; Path=/perf200/`);
+  return mark;
+}
+
+/** PERF-04: `/perf200/` の下を、生成器の応答で返す（生成は最初の要求で 1 回）。 */
+async function servePerf200(request: IncomingMessage, response: ServerResponse, pathname: string, state: Perf200State): Promise<void> {
+  state.site ??= generatePerf200Site();
+  const generated = state.site.responseOf(pathname);
+  if (generated === null) {
+    sendText(response, 404, 'fixture not found\n', request.method);
+    return;
+  }
+  if (generated.kind === 'REDIRECT') {
+    if (await waitForDelayOrResponseClose(response, generated.delayMs)) {
+      response.statusCode = 302;
+      response.setHeader('Location', generated.location);
+      response.setHeader('Cache-Control', 'no-store');
+      response.end();
+    }
+    return;
+  }
+  const body = Buffer.from(generated.body, 'utf8');
+  response.statusCode = 200;
+  response.setHeader('Content-Type', 'text/html; charset=utf-8');
+  response.setHeader('Content-Length', body.byteLength);
+  response.end(request.method === 'HEAD' ? undefined : body);
+}
+
 async function handleRequest(
   request: IncomingMessage,
   response: ServerResponse,
@@ -347,12 +420,23 @@ async function handleRequest(
   options: FixtureServerOptions,
   requestObservations: FixtureRequestObservation[],
   siteMetadataDirectory: string,
+  perf200: Perf200State,
 ): Promise<void> {
   const pathname = (request.url ?? '/').split(/[?#]/, 1)[0] ?? '/';
+  const isPerf200 = pathname.startsWith(PERF200_PREFIX);
+  const fetchDest = observedHeader(request.headers['sec-fetch-dest']);
   const baseObservation: FixtureRequestObservation = {
     method: request.method ?? '',
     pathname,
     cookie: request.headers.cookie ?? null,
+    ...(options.recordArrival === true
+      ? {
+        receivedAtMs: Date.now(),
+        documentRequest: fetchDest === 'document',
+        fetchDest,
+        contextMark: isPerf200 ? perf200ContextMarkOf(request, response, perf200) : null,
+      }
+      : {}),
   };
   requestObservations.push(pathname === '/__technical-redirect'
     ? {
@@ -400,6 +484,22 @@ async function handleRequest(
     if (await waitForDelayOrResponseClose(response, slowRedirectDelayMs)) {
       response.statusCode = 302;
       response.setHeader('Location', slowRedirectLocation);
+      response.setHeader('Cache-Control', 'no-store');
+      response.end();
+    }
+    return;
+  }
+
+  if (isPerf200) {
+    await servePerf200(request, response, pathname, perf200);
+    return;
+  }
+
+  const perfParallelRedirect = /^\/perf-parallel\/redirect-(\d+)$/u.exec(pathname);
+  if (perfParallelRedirect !== null && perfParallelRedirectDelaysMs.includes(Number(perfParallelRedirect[1]))) {
+    if (await waitForDelayOrResponseClose(response, Number(perfParallelRedirect[1]))) {
+      response.statusCode = 302;
+      response.setHeader('Location', `/perf-parallel/landing-${perfParallelRedirect[1] ?? ''}.html`);
       response.setHeader('Cache-Control', 'no-store');
       response.end();
     }
@@ -552,8 +652,9 @@ export async function startFixtureServer(options: FixtureServerOptions = {}): Pr
   const counters = createCounters();
   const requestObservations: FixtureRequestObservation[] = [];
   const upgradedSockets = new Set<Duplex>();
+  const perf200: Perf200State = { site: null, nextContextMark: 0 };
   const server = createServer((request, response) => {
-    void handleRequest(request, response, counters, realSiteDirectory, options, requestObservations, siteMetadataDirectory).catch(() => {
+    void handleRequest(request, response, counters, realSiteDirectory, options, requestObservations, siteMetadataDirectory, perf200).catch(() => {
       if (!response.headersSent) {
         sendText(response, 500, 'fixture server error\n', request.method);
       } else {

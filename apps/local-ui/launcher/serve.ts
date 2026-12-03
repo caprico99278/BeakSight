@@ -1,9 +1,10 @@
 /**
  * ローカルの管理画面の起動の部品（Task 23 設計書 3.2、4.4、4.6。T23b で作り、T23e で守りを、T23f で管理データの準備を足した）。
- * - Nitro を使わない。Vite のビルドの出力 `apps/local-ui/dist/server/server.js` の `fetch` に、`node:http` で中継する。
+ * - Nitro を使わない。Vite のビルドの出力（SWAP-1: 起動のときの今の版 `apps/local-ui/builds/<buildId>/dist/`。下の `dist/` はこれ）の `server/server.js` の
+ *   `fetch` に、`node:http` で中継する。
  * - 待ち受けは `127.0.0.1` だけ（設定で変えない）。port が使用中なら、別の port を選ばずに止める。
  * - すべての要求に、まず要求の守りの部品（`request-guard.ts`。Host、token と cookie、応答の header、CSP の nonce）を掛ける。
- * - 守りを通った要求だけ、`apps/local-ui/dist/client` の中のファイルを static で配るか、`fetch` へ中継する。外へ出るパスは配らない。
+ * - 守りを通った要求だけ、`dist/client` の中のファイルを static で配るか、`fetch` へ中継する。外へ出るパスは配らない。
  * - 中継の URL の origin は、いつも `http://127.0.0.1:<port>`（Host は守りの部品で確かめ済み）。
  * - 待ち受けの前に、ビルドした画面のサーバの入口（`dist/server/launcher-bridge.js`）を通して管理データを準備する。失敗したら、
  *   `npm run setup:local` と同じ説明を出し、待ち受けずに 0 でない終了コードで止まる。終わるとき（SIGINT、SIGTERM）は閉じる。
@@ -26,6 +27,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { UiServerEndReason } from '../../../src/control/ui-server-log.ts';
+import { BUILDS_DIRECTORY_NAME, BUILD_OUTPUT_DIRECTORY_NAME, claimCurrentBuild } from '../../../src/core/build-versions.ts';
 import type { LocalUiStartFailure } from '../../../src/presentation/messages.ts';
 import type * as LauncherBridge from '../src/server/launcher-bridge.ts';
 import {
@@ -56,8 +58,14 @@ const INTERNAL_SERVER_ERROR = 500;
 /** static の配信の成功の状態。 */
 const OK = 200;
 
-/** `apps/local-ui/dist/`（ビルドの出力の置き場所）。 */
-const DIST_DIRECTORY = fileURLToPath(new URL('../dist/', import.meta.url));
+/** 管理画面の版の置き場（`apps/local-ui/builds`）。 */
+const BUILDS_DIRECTORY = fileURLToPath(new URL(`../${BUILDS_DIRECTORY_NAME}`, import.meta.url));
+
+/**
+ * ビルドの出力の置き場所（SWAP-1: 起動のときの今の版。動いている間の組み立ては、この版を変えない・消さない。入れ替えは再起動）。組み立てた版がなければ、ない場所
+ * （2 つ目の入口を読めず、説明を出して止まる）。
+ */
+const DIST_DIRECTORY = resolve(claimCurrentBuild(BUILDS_DIRECTORY)?.directory ?? BUILDS_DIRECTORY, BUILD_OUTPUT_DIRECTORY_NAME);
 
 /** static で配るフォルダ。 */
 const CLIENT_DIRECTORY = resolve(DIST_DIRECTORY, 'client');

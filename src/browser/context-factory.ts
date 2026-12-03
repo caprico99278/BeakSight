@@ -13,7 +13,7 @@ import { deepFreeze } from '../core/immutable.js';
 import { AUTHENTICATED_STATE_READ_TIMEOUT_MS } from '../core/limits.js';
 import { PRODUCTION_OBSERVATION_WINDOWS, observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
 import type { LoadMeter } from '../crawl/load-meter.js';
-import type { NavigationPacer } from '../crawl/navigation-pacer.js';
+import { navigationPermitHooksOf, type NavigationPacer, type NavigationPermitHooks } from '../crawl/navigation-pacer.js';
 import type { ServiceRequestBudget } from '../crawl/service-request-budget.js';
 import {
   ALLOW_ALL_EGRESS_UPSTREAMS,
@@ -27,6 +27,7 @@ import {
 } from '../safety/egress-proxy.js';
 import {
   admitFrozenMainFrameDocument,
+  sameSitePopupUrlsOf,
   announcePageLeave,
   assertPassiveRequestGuardActive,
   activateInteractionFreeze,
@@ -35,6 +36,7 @@ import {
   closePassiveGuardedContext,
   closePassiveGuardedPage,
   installPassiveRequestGuard,
+  openGuardTab,
   guardWriteStageCopyOf,
   isGuardApiWriteStage,
   isGuardAuditSend,
@@ -50,6 +52,7 @@ import {
   type GuardResourceDelivery,
   type GuardApiWriteStage,
   type GuardScriptLogin,
+  type GuardTabBinding,
   type GuardWriteStage,
   type PassiveRequestGuardOptions,
 } from '../safety/passive-request-guard.js';
@@ -78,6 +81,7 @@ import {
 // DEF-193: 自動ログインの段の通し方の印は、監査の段の送信の扱いの口の組み立ての唯一の場所（`auditSendOptionsOf`）で決める。
 import { auditSendOptionsOf } from '../orchestration/audit-send-options.js';
 import { isLoginCredentialGuard } from '../safety/login-credential-guard.js';
+import { PREFLIGHT_METHOD } from '../safety/write-submission-sender.js';
 import { SafetyLedger } from '../safety/safety-ledger.js';
 import { SubmissionObservation, observationPressesAfterFreeze, valueCarriesObservedMarker } from '../safety/submission-observation.js';
 import { SUCCESS_HTTP_STATUS_RANGE, isHttpStatusInRange } from '../core/http-status.js';
@@ -91,6 +95,7 @@ import {
   type IssuedSessionValues,
 } from '../core/session-key-values.js';
 import { ensureElementPathEngine } from './element-path-engine.js';
+import { headedWorkAreaOf, placeLaneWindow } from './headed-window-placement.js';
 import {
   decideResourceDelivery,
   RESOURCE_DELIVERY_ROLES,
@@ -101,6 +106,36 @@ import {
 } from './resource-delivery.js';
 
 export type SafetyLedgerFactory = () => SafetyLedger;
+
+/**
+ * PERF-03 S5（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 3 章）: 作業ごとの帰属（`WorkContextFactory` が
+ * `BrowserContextFactory.attributeToWork` に渡す）。帰属は Ledger の発行のときに Ledger へ結び、その Context の 401 の知らせと main frame の文書の
+ * 送信の記録のレーンに使う。Run 全体の Ledger の factory・401 の知らせ・違反の監視は、今のまま（足すだけ）。
+ */
+export interface ContextWorkAttribution {
+  /** pacer のレーン（`recordDocumentRequestSent(lane)`）。 */
+  readonly lane: number;
+  /** この作業の Context の Ledger を発行した（Context の作成に失敗しても呼ぶ）。 */
+  readonly onLedgerIssued: (ledger: SafetyLedger) => void;
+  /** この作業の Context が、承認したサービスの Origin からの 401 の応答を受けた（Run 全体の知らせと同じ条件で、足して呼ぶ）。 */
+  readonly onServiceUnauthorizedResponse: () => void;
+  /**
+   * PERF-06 L1（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 1 章）: 認証の系列（0 以上の安全な整数。省略は系列 0 で今と同じ）。状態・世代・
+   * 応答の順は系列ごとに持ち、受け継ぎは同じ系列の中だけ。系列 1 以上は、同じ系列に生きている認証の Context があれば作るのを拒む（DEF-191 を系列ごとに。fail-closed）。
+   */
+  readonly authSeries?: number | undefined;
+  /** PERF-06 L1: この作業の Context の状態を読み直したときに、ログインの状態の鍵がなくなっていた（Run 全体の知らせと同じ条件で、足して呼ぶ）。 */
+  readonly onSessionKeyLost?: (() => void) | undefined;
+  /**
+   * PERF-06 L2（同 4 章の L2）: この作業の監査の段の記録。Run の監査の段の記録（`BrowserContextFactoryOptions.auditStageMonitor`）があるとき、この作業の Context の
+   * Guard が数えた数（`READ_REQUEST_OVER_LIMIT`・`READ_REQUEST_NOT_SCRIPT`・`serviceOriginNonReadBlocked`・`allowedOriginDataRequestsBlocked` など）を、Run の記録と
+   * 同じに足す（`AuditStageMonitor.recordingAlsoTo`）。Run の記録は今のまま。
+   */
+  readonly auditStageMonitor?: AuditStageMonitor | undefined;
+}
+
+/** PERF-06 L1: 印のない Context の認証の系列（今と同じ。同時に 1 つの守りは呼ぶ側の順と持ち主の Context の守りのまま）。 */
+export const UNMARKED_AUTH_SERIES = 0;
 
 /** `BrowserContextFactory` の省略可能な依存（サイトへの負荷の制御の設計書 4.5、4.6）。 */
 export interface BrowserContextFactoryOptions {
@@ -143,6 +178,8 @@ export interface BrowserContextFactoryOptions {
    * すべての Context の Guard に、main frame の文書の要求を送った時刻の記録の口（`PassiveRequestGuardOptions.onMainFrameDocumentSent`）として、
    * この部品の `recordDocumentRequestSent` を渡す（次の読み込みを、送った時刻からも間隔以上空ける）。省略すると、記録しない（今と同じ。間隔は
    * 読み込みの開始だけで数える）。`recordDocumentRequestSent` の関数を持たなければ `TypeError`。
+   * PERF-03 fix round 1（C-1a）: レーンの口（`settleNavigationPermit`）を持つ部品なら、Guard の読み込みの確定の知らせ（`onMainFrameLoadSettled`）で、
+   * その Context のレーンの許可を決着させる。
    */
   readonly navigationPacer?: Pick<NavigationPacer, 'recordDocumentRequestSent'> | undefined;
   /**
@@ -630,12 +667,10 @@ export function passiveEgressRequestPolicy(
   const loginStagePassPolicy: PassiveRequestPolicyOptions | null = loginStage?.automatedPassThrough === true && policy.authSetup !== undefined && sendAdmissions !== null
     ? Object.freeze({ ...policy, authSetup: Object.freeze({ ...policy.authSetup, automatedPassThrough: true as const }) })
     : null;
-  const origins: ReadonlySet<string> = new Set(allowedOrigins);
   // SD-2（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.4）: 監査の段の除外は main frame の文書の読み込みだけに当てるので、中継の方針も
   // Guard と同じ方針で判定する（前の BN-R0 fix round 1 の、ページの文書でない読み取りにも当てる形 `strictPolicy` と、その形で通さない読み取りを Guard が通した
   // 写しで通す 2 段目は外した。写し `readAdmissions` は、書き込みの段の押した後の読み取りの照らしだけに使う）。
-  const allowedBy = (target: PassiveRequestPolicyOptions, method: string, url: string): boolean => EGRESS_REQUEST_SHAPES.some((shape) =>
-    classifyPassiveRequest({ kind: 'HTTP', method, url, ...shape }, origins, target).action === 'ALLOW');
+  const allowedBy = egressAllowedBy(allowedOrigins);
   return (method: string, url: string): boolean => {
     // T39c・DEF-099 fix: 書き込みの段の、承認の送信先への書き込み（送り手が中継を通して送る 1 回。API は承認した API の Origin と path への `POST`・`PATCH`、
     // フォームは承認の送信先への `POST`。形は `writeStageEndpointRequestOf` の 1 か所）。LU-SFIX2-B（LU-SREV2 の Minor-2）: その形の要求は、Guard が通した
@@ -662,6 +697,54 @@ export function passiveEgressRequestPolicy(
   };
 }
 
+/** 中継から見た要求の形のどれかで、方針 `target` が通すか（許可 Origin は作る時点の写し）。 */
+function egressAllowedBy(allowedOrigins: ReadonlySet<string>): (target: PassiveRequestPolicyOptions, method: string, url: string) => boolean {
+  const origins: ReadonlySet<string> = new Set(allowedOrigins);
+  return (target, method, url) => EGRESS_REQUEST_SHAPES.some((shape) =>
+    classifyPassiveRequest({ kind: 'HTTP', method, url, ...shape }, origins, target).action === 'ALLOW');
+}
+
+/**
+ * AUTH-B1（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 1）: 認証つきの Run の Isolated Interaction Context の、中継から見た Guard の許可の指定
+ * （承認したサービスの Origin は、`PASS_EXCEPT_DELETE` なら読み取りと token の更新の形だけ。ほかは送らない）。
+ */
+function interactionEgressPolicyOptionsOf(
+  auditExclusions: AuditExclusionPolicy | undefined,
+  auditStage: AuditStageServiceRequests | undefined,
+  auditSend: GuardAuditSend | undefined,
+): PassiveRequestPolicyOptions {
+  return Object.freeze({
+    ...(auditExclusions === undefined ? {} : { auditExclusions }),
+    ...(auditSend === undefined ? {} : { auditSend: egressAuditSendPolicy(auditSend) }),
+    ...(auditStage === undefined
+      ? {}
+      : {
+        auditStage: Object.freeze({
+          ...egressAuditStagePolicy(auditStage, false),
+          serviceOriginRequestsWithheld: auditSend === undefined,
+          serviceOriginReadsOnly: auditSend !== undefined,
+        }),
+      }),
+  });
+}
+
+/**
+ * AUTH-B1: 認証つきの Run の Isolated Interaction Context の、凍結の前の中継の要求の方針。読み取り（GET・HEAD）だけを方針で通し、読み取りでない要求は、Guard が通した
+ * 要求の写し（`sendAdmissions`。1 回ずつ使う）に当たるものだけを通す（Guard を通らずに出た送信は拒んで記録する）。事前確認（`OPTIONS`）は、Guard が本番の要求の
+ * method で判定してから自分で送るので、写しだけを見る。凍結の後（`frozen`）は、中継の凍結の受け入れ（Guard が凍結の段で通した写し）を通った要求だけがここに来るので、
+ * 方針だけを見る（Passive の Context と同じ）。公開の Run の中継には渡さない（今どおり）。
+ */
+export function interactionEgressRequestPolicy(
+  allowedOrigins: ReadonlySet<string>,
+  policy: PassiveRequestPolicyOptions,
+  sendAdmissions: Pick<EgressFrozenSendAdmissions, 'take'>,
+  frozen: () => boolean,
+): EgressRequestPolicy {
+  const allowedBy = egressAllowedBy(allowedOrigins);
+  return (method: string, url: string): boolean => (isReadMethod(method) || frozen()
+    ? allowedBy(policy, method, url)
+    : (method === PREFLIGHT_METHOD || allowedBy(policy, method, url)) && sendAdmissions.take(method, url));
+}
 
 /**
  * OP-N（N2）: 書き込みの段の Context の Guard が通した、読み取りでない要求の写し（中継の要求の方針が使う。`passiveEgressRequestPolicy`）。Guard の口
@@ -996,6 +1079,8 @@ export interface InteractionGuardedSession {
   readonly page: Page;
   readonly ledger: SafetyLedger;
   readonly isClosed: () => boolean;
+  /** DEF-318（設計書 2.2 章）: 凍結の段で、押下が開こうとした同一サイトの窓の文書の URL（開いた順）。省略は、開いた窓がない。 */
+  readonly sameSitePopupUrls?: (() => readonly string[]) | undefined;
   activateInteractionFreeze(): Promise<void>;
   close(): Promise<void>;
 }
@@ -1396,6 +1481,17 @@ export class BrowserContextFactory {
   readonly #egressTunnelAdmission: EgressTunnelAdmission;
   readonly #ledgerFactory: SafetyLedgerFactory;
   readonly #contextLedgers = new WeakMap<BrowserContext, SafetyLedger>();
+  /** PERF-03 S5: Ledger ごとの作業の帰属（`attributeToWork` の中で発行した Ledger だけ）。 */
+  readonly #ledgerAttributions = new WeakMap<SafetyLedger, ContextWorkAttribution>();
+  /** PERF-03 S5: いま `attributeToWork` が同期で作り始めている作業の帰属（Ledger の発行が同期で読む）。それ以外は `null`。 */
+  #issuingAttribution: ContextWorkAttribution | null = null;
+  /**
+   * PERF-AUTH T5（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 1 章）: 自分のタブを作る持ち主の Context（`createTabOwnerContext`）。作り始めから
+   * （`'CREATING'`）所有を解放するまで（`#releaseContext`）持つ。持つ間は、サービスの Origin へ送れるほかの Context・凍結・タブでない page を作らない（DEF-191）。
+   */
+  #tabOwnerContext: BrowserContext | 'CREATING' | null = null;
+  /** PERF-AUTH T5: 自分のタブ（`openOwnTab`）の作業の帰属（そのタブの承認したサービスの Origin からの 401 を、その作業に足す）。 */
+  readonly #tabAttributions = new WeakMap<Page, ContextWorkAttribution>();
   /** T37b: Context ごとの送らずに観察する probe の口（PRIMARY の Passive の Context だけ。`submissionObservationOf`）。 */
   readonly #submissionObservations = new WeakMap<BrowserContext, SubmissionObservation>();
   /**
@@ -1450,6 +1546,8 @@ export class BrowserContextFactory {
   readonly #egressFrozenReadAdmissions = new WeakMap<EgressProxy, EgressReadAdmissions>();
   /** DEF-233: Guard が凍結の段で通したサイトの token の更新の写し（中継は、凍結の後には、この写しに当たる `POST` だけを 1 回ずつ通す）。 */
   readonly #egressFrozenTokenRefreshAdmissions = new WeakMap<EgressProxy, EgressFrozenSendAdmissions>();
+  /** AUTH-B1: 認証つきの Run の Isolated Interaction Context の中継の、Guard が凍結の前に通した読み取りでない要求の写し（凍結に入るときに捨てる）。 */
+  readonly #egressInteractionSendAdmissions = new WeakMap<EgressProxy, EgressFrozenSendAdmissions>();
   /** DEF-233 fix round 1: Context ごとの、受けた token の更新の応答の文字列の値と、読み途中の本文（`#observeTokenRefreshResponses`）。 */
   readonly #tokenRefreshResponses = new WeakMap<BrowserContext, TokenRefreshResponseRecord>();
   /**
@@ -1527,9 +1625,19 @@ export class BrowserContextFactory {
   /**
    * 受け継ぐ認証済みの状態と、その世代（T25c。Task 25 の設計書 4.3 の 2026-10-10 の Blocker の行）。Run の中で 1 つだけ持ち、Context を作る
    * とき（生きている、より後にサイトの応答を受けた Context から読む）と、閉じるとき（SFIX-1104 の I-1: サイトの応答を最後に受けた Context の状態。同じなら
-   * 最後に閉じた方）に更新する。認証の指定がなければ `null`。
+   * 最後に閉じた方）に更新する。認証の指定がなければ `null`。PERF-06 L1: これは最初の状態で、更新は系列ごとの表（`#authenticatedStates`）に置く。
    */
-  #authenticatedState: GenerationalAuthenticatedState | null;
+  readonly #initialAuthenticatedState: GenerationalAuthenticatedState | null;
+  /**
+   * PERF-06 L1: 系列ごとの受け継ぐ状態（まだ Context の状態を受けていない系列は、最初の状態 `#initialAuthenticatedState` から始める）。系列をまたいで受け継がない。
+   */
+  readonly #authenticatedStates = new Map<number, GenerationalAuthenticatedState>();
+  /** PERF-06 L1: 鍵の消失を見た系列（次の段へ渡す状態の選びから外す。一度切れた系列は戻さない）。 */
+  readonly #lostAuthSeries = new Set<number>();
+  /** PERF-06 L1: 認証つきの Context の系列（所有を解放するまで）。 */
+  readonly #contextAuthSeries = new Map<BrowserContext, number>();
+  /** PERF-06 L1（DEF-191 を系列ごとに）: 系列 1 以上の、生きている（作り始めの `'CREATING'` を含む）認証の Context。 */
+  readonly #liveAuthSeries = new Map<number, BrowserContext | 'CREATING'>();
   /** 認証の指定のある factory が作った Context のうち、まだ所有している（閉じていない）ものの世代（作った順に 1 から振る）。 */
   readonly #authenticatedGenerations = new Map<BrowserContext, number>();
   /** 最後に振った世代。 */
@@ -1672,7 +1780,7 @@ export class BrowserContextFactory {
       ...(this.#writeJobPassiveAuditSend?.approvedServiceOrigins ?? []),
     ]);
     this.#automatedLoginPassThrough = auditSendOptionsOf(config, []).auditSend !== undefined;
-    this.#authenticatedState = initialState === null
+    this.#initialAuthenticatedState = initialState === null
       ? null
       : Object.freeze({ state: initialState, generation: INITIAL_AUTHENTICATED_STATE_GENERATION, responseSequence: NO_SITE_RESPONSE_SEQUENCE });
     // 引数の検査の後に開き始める（引数の誤りで投げる場合に、session を残さない）。失敗は、Context の作成で投げる。
@@ -1774,9 +1882,156 @@ export class BrowserContextFactory {
     if (!isResourceDeliveryRole(role)) {
       throw new TypeError('Passive browser Context role must be one of RESOURCE_DELIVERY_ROLES');
     }
+    this.#refuseWhileTabOwnerOpen();
     const ledger = this.#issueSafetyLedger();
     // SD-2: 持ち主が閉じるときにページを離れて待つ Context は、Guard の取り付けの後に決める（`#createGuardedContext`。印 `pageAuditLoad` によらない）。
     return this.#createPassiveGuardedContext(ledger, viewport, role);
+  }
+
+  /** PERF-AUTH T5（DEF-191）: 自分のタブを作る持ち主の Context が生きている間は、ほかの Context・凍結・タブでない page を作らない（投げる。何も作らない）。 */
+  #refuseWhileTabOwnerOpen(): void {
+    if (this.#tabOwnerContext !== null) {
+      throw new Error('BrowserContextFactory cannot create another Context, a freeze or a page while the tab owner Context is open');
+    }
+  }
+
+  /**
+   * PERF-AUTH T5（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 1 章）: 自分のタブを作る持ち主の Context を、ログインの状態（受け継ぐ状態）から
+   * 1 つ作る（認証つきの factory だけ。作業の包みの外で呼ぶ。この factory がほかの Context を所有している間と、すでに持ち主の Context がある間は投げる）。
+   * - Guard は Passive の点検の Guard（自分のタブを作れる。観察の口なし）。Context の役割は `REVISIT`（どのタブか分からない要求の届け方とサービスの Origin への
+   *   読み取りは厳しい側。タブの役割は `openOwnTab` で結ぶ）。中継の要求の方針だけ `PRIMARY`（`#createPassiveGuardedContext` の `egressRole`）。
+   * - Context の Ledger は作業に結ばない（ページの外の Ledger として Run の集計へ）。
+   * - 閉じるのは `closePassiveContext`（全タブを離れてから閉じる今の道）。閉じるまで、ほかの Context・凍結・タブでない page は作らない（DEF-191）。
+   */
+  async createTabOwnerContext(viewport: Viewport): Promise<BrowserContext> {
+    if (this.#authentication === null) {
+      throw new TypeError('Only an authenticated BrowserContextFactory can create a tab owner Context');
+    }
+    if (this.#issuingAttribution !== null || this.#tabOwnerContext !== null || this.#activeContexts.size > 0) {
+      throw new Error('A tab owner Context is created only outside a work and while the factory owns no other Context');
+    }
+    this.#tabOwnerContext = 'CREATING';
+    try {
+      const ledger = this.#issueSafetyLedger();
+      const context = await this.#createPassiveGuardedContext(ledger, viewport, 'REVISIT', {}, 'PRIMARY');
+      this.#tabOwnerContext = context;
+      return context;
+    } catch (error) {
+      // 構築に失敗して所有が残る Context は、閉じるまで持ち主の Context として扱う（ほかの Context を作らない）。
+      this.#tabOwnerContext = error instanceof ContextConstructionError && this.#activeContexts.has(error.context) ? error.context : null;
+      throw error;
+    }
+  }
+
+  /**
+   * PERF-AUTH T5: 持ち主の Context（`createTabOwnerContext`）に、自分のタブを 1 つ作る（Guard の `openGuardTab`）。Ledger は最初に同期で発行する（作業の包み
+   * `WorkContextFactory.openOwnTab` の中なら、その作業に帰属する）。タブの役割 `role` から、Guard の読み取りの許し（`readRequestsAllowed`）と届け方を結び、
+   * main frame の文書の送信の記録はその作業のレーン、許可の結びと決着の印はタブの page。タブの viewport は幅と高さだけ（Context の指定と同じ）。そのタブの
+   * 承認したサービスの Origin からの 401 は、その作業に足す（Run 全体の数は今のまま）。
+   */
+  async openOwnTab(context: BrowserContext, viewport: Viewport, role: ResourceDeliveryRole): Promise<{ readonly page: Page; readonly ledger: SafetyLedger }> {
+    if (context !== this.#tabOwnerContext) {
+      throw new Error('Own tabs are opened only in the tab owner Context of this factory');
+    }
+    if (!isResourceDeliveryRole(role)) {
+      throw new TypeError('Own tab role must be one of RESOURCE_DELIVERY_ROLES');
+    }
+    const tabViewport = viewportSnapshot(viewport);
+    this.#requireActiveGuardedContext(context);
+    const ledger = this.#issueSafetyLedger();
+    const work = this.#ledgerAttributions.get(ledger);
+    await ensureElementPathEngine();
+    const auditSend = this.#auditSend ?? undefined;
+    const pacer = this.#navigationPacer;
+    let tabPage: Page | undefined;
+    const permitHooks = (): NavigationPermitHooks | undefined =>
+      (pacer === null || tabPage === undefined ? undefined : navigationPermitHooksOf(pacer, work?.lane, tabPage));
+    const binding: GuardTabBinding = {
+      ledger,
+      readRequestsAllowed: servesServiceOrigin(role, auditSend),
+      resourceDelivery: this.#createResourceDelivery(role, auditSend),
+      ...(pacer === null ? {} : {
+        onMainFrameDocumentSent: (): void => (work === undefined ? pacer.recordDocumentRequestSent() : pacer.recordDocumentRequestSent(work.lane)),
+        onMainFrameRequestContinued: (): void => permitHooks()?.bind(),
+        onMainFrameLoadSettled: (): void => permitHooks()?.settle(),
+      }),
+    };
+    const page = await openGuardTab(context, binding, () => context.newPage());
+    tabPage = page;
+    // 閉じる前の離れる手順（`#leavePagesBeforeClose`）と、ほかの page の所有の記録に入れる（準備に失敗しても、Context と一緒に閉じる）。
+    this.#ownedPages.set(page, context);
+    const pages = this.#contextPages.get(context) ?? new Set<Page>();
+    pages.add(page);
+    this.#contextPages.set(context, pages);
+    if (work !== undefined) {
+      this.#tabAttributions.set(page, work);
+    }
+    try {
+      await awaitPassiveRequestGuardReady(page);
+      await page.setViewportSize(tabViewport);
+    } catch (error) {
+      throw this.#constructionFailure(context, error);
+    }
+    // DEF-396: 持ち主の Context のタブは、どのレーンも 1 つの窓を分ける（並びのない窓）ので、レーン 0 の区画に置く（表示の大きさを決めた後。Playwright が窓の大きさを
+    // 表示の大きさに合わせ直すため）。
+    this.#placeHeadedWindow(context, page, 0);
+    return Object.freeze({ page, ledger });
+  }
+
+  /**
+   * DEF-396: 表示ありの Browser（起動の部品が作業領域を覚えた Browser）なら、`page` の窓をレーン `lane` の区画に置く（CDP だけ。待たない。失敗は封じ込める）。
+   * 表示なしの Browser は何もしない。Guard・凍結・要求・Ledger に関わらない。
+   */
+  #placeHeadedWindow(context: BrowserContext, page: Page, lane: number): void {
+    const area = headedWorkAreaOf(this.#browser);
+    if (area === undefined) {
+      return;
+    }
+    void placeLaneWindow(() => context.newCDPSession(page), area, lane);
+  }
+
+  /**
+   * PERF-AUTH T5（設計書 1 章のタブの閉じ方）: 自分のタブを閉じる。`announcePageLeave` → about:blank（`#leavePage`）→ 今の待ち（`closePassiveContext` と同じ。
+   * ページの読み取りでない送信を通す Context だけ `AUDIT_SEND_CLOSE_SETTLE_MS`）→ about:blank の page を閉じる。離れられない（移動の失敗・期限切れ・待った後に
+   * about:blank でない・Guard が有効でない）タブは閉じずに残し（Guard は付いたまま。DEF-038: page を 1 つずつ閉じると離れるときの送信が Guard を通らない）、
+   * `'QUARANTINED'` を返す。閉じたら `'CLOSED'`。page を閉じるのに失敗したら、Guard が Context を無効にして投げる。
+   */
+  async closeOwnTab(page: Page): Promise<'CLOSED' | 'QUARANTINED'> {
+    const context = this.#ownedPages.get(page);
+    if (context === undefined || context !== this.#tabOwnerContext) {
+      throw new Error('Page is not an own tab of the tab owner Context of this factory');
+    }
+    if (page.isClosed()) {
+      this.#releasePage(page, context);
+      return 'CLOSED';
+    }
+    if (!isGuardActive(context) || passiveRequestGuardStageOf(page) !== 'PASSIVE_ACTIVE' || !await this.#leavePage(page)) {
+      return 'QUARANTINED';
+    }
+    if (this.#pageLeaveContexts.has(context)) {
+      await wait(this.#auditSendCloseSettleMs);
+    }
+    if (page.isClosed() || page.url() !== AUDIT_SEND_PAGE_LEAVE_URL || !isGuardActive(context)) {
+      return 'QUARANTINED';
+    }
+    await this.closePassivePage(page);
+    return 'CLOSED';
+  }
+
+  /**
+   * PERF-AUTH T5（設計書 4 章）: 持ち主の Context の状態を読み、ログインの状態の鍵の消失を早く見つける（作業ごとの終わりに呼ぶ。読み口は閉じるときと同じ
+   * `#captureAuthenticatedState`。サイトへの要求は出さない）。鍵がなければ `onSessionKeyLost` を呼んで `'LOST'`、読めなければ `'UNREAD'`（読めなかった数に
+   * 足す）。受け継ぐ状態も、閉じるときと同じ決まりで更新する。
+   */
+  async readTabOwnerSessionKey(context: BrowserContext): Promise<'PRESENT' | 'LOST' | 'UNREAD'> {
+    if (context !== this.#tabOwnerContext) {
+      throw new Error('The session key is read only from the tab owner Context of this factory');
+    }
+    const generation = this.#authenticatedGenerations.get(context);
+    if (generation === undefined || isPassiveRequestGuardClosed(context)) {
+      return 'UNREAD';
+    }
+    return this.#captureAuthenticatedState(context, generation);
   }
 
   /**
@@ -1800,6 +2055,7 @@ export class BrowserContextFactory {
     if (!isGuardLoginStage(loginStage)) {
       throw new TypeError('Login stage Context requires login POST endpoints ({ origin, path }) or a script login, and a non-negative safe integer limit');
     }
+    this.#refuseWhileTabOwnerOpen();
     const ledger = this.#issueSafetyLedger();
     return this.#createPassiveGuardedContext(ledger, viewport, 'PRIMARY', { loginStage: this.#loginStageWithAutomatedMark(loginStage) });
   }
@@ -1840,6 +2096,7 @@ export class BrowserContextFactory {
     if (accepted === null) {
       throw new TypeError('Write stage Context requires an expectation and a WriteStageMonitor that is not attached to another Guard');
     }
+    this.#refuseWhileTabOwnerOpen();
     const ledger = this.#issueSafetyLedger();
     return this.#createPassiveGuardedContext(ledger, viewport, 'PRIMARY', { writeStage: accepted });
   }
@@ -1864,6 +2121,11 @@ export class BrowserContextFactory {
     viewport: Viewport,
     role: ResourceDeliveryRole,
     stage: SubmissionStageOptions = {},
+    /**
+     * PERF-AUTH T5: 中継の要求の方針に当てる役割（既定は `role`）。自分のタブを作る持ち主の Context（`createTabOwnerContext`）だけ `PRIMARY` を渡す（中継は
+     * タブを見分けられないので、最初の読み込みのタブの承認したサービスの Origin への読み取りを拒まない。どのタブに許すかは Guard がタブごとに決める）。
+     */
+    egressRole: ResourceDeliveryRole = role,
   ): Promise<BrowserContext> {
     let context: BrowserContext | undefined;
     const freeze: EgressFreezeRecord = { frozenByInteraction: false };
@@ -1909,7 +2171,7 @@ export class BrowserContextFactory {
         stage,
         this.#authentication?.auditExclusions,
         egressAuditStage,
-        role,
+        egressRole,
         auditSend,
         readAdmissions,
         sendAdmissions,
@@ -1930,7 +2192,7 @@ export class BrowserContextFactory {
       frozenReadAdmission: (method: string, url: string): boolean => frozenReadAdmissions.take(method, url),
       // DEF-233: 凍結の後は、Guard が凍結の段で通したサイトの token の更新の写しに当たり、同じ部品の判定を満たす `POST` だけも通す。
       frozenTokenRefreshAdmission: frozenTokenRefreshAdmissionOf(
-        egressPolicyOptionsOf(stage, this.#authentication?.auditExclusions, egressAuditStage, role, auditSend),
+        egressPolicyOptionsOf(stage, this.#authentication?.auditExclusions, egressAuditStage, egressRole, auditSend),
         frozenTokenRefreshAdmissions,
         () => this.#learnedRefreshQueryValuesOf(),
         // SAFE-2 の 3: 登録した読み取りの手続きの呼び出しの判定に使う許可 Origin。
@@ -1981,9 +2243,12 @@ export class BrowserContextFactory {
    * 読み込みと同じく送る（`servesServiceOrigin`。上限の部品で数える）。
    */
   #guardAuditStageOf(
+    ledger: SafetyLedger,
     role: ResourceDeliveryRole,
     stage: SubmissionStageOptions,
     auditSend: GuardAuditSend | undefined,
+    /** AUTH-B1: 承認したサービスの Origin へ読み取りだけを送るか（`PASS_EXCEPT_DELETE` の Isolated Interaction Context）。 */
+    serviceOriginReadsOnly = false,
   ): { readonly auditStage?: GuardAuditStage } {
     const auditStage = this.#authentication?.auditStage;
     if (auditStage === undefined || (stage.writeStage !== undefined && !isGuardApiWriteStage(stage.writeStage)) || stage.loginStage !== undefined) {
@@ -1993,13 +2258,17 @@ export class BrowserContextFactory {
     if (budget === null) {
       throw new Error('BrowserContextFactory requires a service request budget for the audit stage of a script login audit');
     }
-    const monitor = this.#auditStageMonitor;
+    // PERF-06 L2: 作業の包みで作った Context は、Guard が数えた数を、その作業の記録にも足す（Run の記録は今のまま）。
+    const runMonitor = this.#auditStageMonitor;
+    const workMonitor = this.#ledgerAttributions.get(ledger)?.auditStageMonitor;
+    const monitor = runMonitor === null || workMonitor === undefined ? runMonitor : AuditStageMonitor.recordingAlsoTo(runMonitor, workMonitor);
     return {
       auditStage: Object.freeze({
         approvedServiceOrigins: auditStage.approvedServiceOrigins,
         auditReadRequests: auditStage.auditReadRequests,
         scriptLogin: auditStage.scriptLogin,
         readRequestsAllowed: servesServiceOrigin(role, auditSend),
+        ...(serviceOriginReadsOnly ? { serviceOriginReadsOnly: true as const } : {}),
         serviceRequestBudget: budget,
         ...(monitor === null ? {} : { monitor }),
       }),
@@ -2016,6 +2285,12 @@ export class BrowserContextFactory {
       throw new Error('Safety Ledger factory reused a ledger; each Context requires isolated history');
     }
     issuedSafetyLedgers.add(ledger);
+    // PERF-03 S5: 作業の包みの中の発行なら、その作業に帰属させる（Run 全体の factory の登録は、上の `#ledgerFactory` のまま）。
+    const attribution = this.#issuingAttribution;
+    if (attribution !== null) {
+      this.#ledgerAttributions.set(ledger, attribution);
+      attribution.onLedgerIssued(ledger);
+    }
     return ledger;
   }
 
@@ -2047,34 +2322,52 @@ export class BrowserContextFactory {
     // RB-4b（設計者の判断 2026-11-15）: Isolated Interaction Context の押す前の段も、既定（`PASS_EXCEPT_DELETE`）なら通す形にする。Guard に送信の扱いの口だけを
     // 渡す（サービスの Origin へ送るか・届け方の部品・監査の段の口は、今どおり `auditSend` の引数で決める。押した後は、今どおり凍結する）。
     const guardAuditSend = auditSend ?? (contextKind === 'INTERACTION' ? this.#auditSend ?? undefined : undefined);
+    // AUTH-B1: 認証つきの Run（監査の段の口があるとき）の Isolated Interaction Context は、`PASS_EXCEPT_DELETE` なら、承認したサービスの Origin へ読み取りだけを送る。
+    const interactionServiceReads = contextKind === 'INTERACTION' && guardAuditSend !== undefined && this.#authentication?.auditStage !== undefined;
     // DEF-044、DEF-049: Worker の自己検査が始まってから Context を作る。始められなければ、その例外のまま投げる（Context は作らない）。
     if (this.#closed) {
       throw new Error('BrowserContextFactory was closed');
     }
-    await this.#workerWatch;
-    if (this.#closed) {
-      throw new Error('BrowserContextFactory was closed');
+    // PERF-06 L1: 作業の帰属の系列（印がなければ系列 0）。系列 1 以上は、同じ系列に生きている認証の Context があれば作らない（DEF-191 を系列ごとに。同期で確かめて
+    // 押さえる。作れなかったら外す）。
+    const authSeries = this.#authentication === null ? UNMARKED_AUTH_SERIES : this.#ledgerAttributions.get(ledger)?.authSeries ?? UNMARKED_AUTH_SERIES;
+    this.#reserveAuthSeries(authSeries);
+    let context: BrowserContext;
+    let storageState: AuthenticatedStorageState | undefined;
+    let guardAuditStage: { readonly auditStage?: GuardAuditStage };
+    try {
+      await this.#workerWatch;
+      if (this.#closed) {
+        throw new Error('BrowserContextFactory was closed');
+      }
+      // T35R2-fix（T35R2 の C-1 の (a)）: 監査の段の Guard の指定は、Context を作る前に組み立てる（上限の部品がなければ、Context を作らずに投げる）。
+      guardAuditStage = this.#guardAuditStageOf(ledger, role, stage, auditSend, interactionServiceReads);
+      // T25c: 認証の指定があれば、受け継ぐ状態（世代の最も新しいもの）を、メモリのまま `storageState` で渡す（ファイルに書かない）。PERF-06 L1: 同じ系列の中だけ。
+      storageState = await this.#inheritedAuthenticatedState(authSeries);
+      context = await this.#browser.newContext({
+        locale: this.#locale,
+        timezoneId: this.#timezone,
+        viewport: viewportSnapshot(viewport),
+        serviceWorkers: 'block',
+        // Passive でも Interaction でも、ページが起こしたダウンロードを保存しない（設計書 4.7）。
+        acceptDownloads: false,
+        ...(storageState === undefined ? {} : { storageState: playwrightStorageState(storageState) }),
+        proxy: { server: egress.server },
+      });
+    } catch (error) {
+      this.#releaseAuthSeries(authSeries, 'CREATING');
+      throw error;
     }
-    // T35R2-fix（T35R2 の C-1 の (a)）: 監査の段の Guard の指定は、Context を作る前に組み立てる（上限の部品がなければ、Context を作らずに投げる）。
-    const guardAuditStage = this.#guardAuditStageOf(role, stage, auditSend);
-    // T25c: 認証の指定があれば、受け継ぐ状態（世代の最も新しいもの）を、メモリのまま `storageState` で渡す（ファイルに書かない）。
-    const storageState = await this.#inheritedAuthenticatedState();
-    const context = await this.#browser.newContext({
-      locale: this.#locale,
-      timezoneId: this.#timezone,
-      viewport: viewportSnapshot(viewport),
-      serviceWorkers: 'block',
-      // Passive でも Interaction でも、ページが起こしたダウンロードを保存しない（設計書 4.7）。
-      acceptDownloads: false,
-      ...(storageState === undefined ? {} : { storageState: playwrightStorageState(storageState) }),
-      proxy: { server: egress.server },
-    });
     // DEF-085: 中継は Context と一緒に閉じる（Guard の無効化で閉じた場合も）。
     this.#contextEgress.set(context, egress);
     context.on('close', (): void => {
       void egress.close();
     });
     if (this.#authentication !== null) {
+      this.#contextAuthSeries.set(context, authSeries);
+      if (this.#liveAuthSeries.get(authSeries) === 'CREATING') {
+        this.#liveAuthSeries.set(authSeries, context);
+      }
       this.#lastAuthenticatedGeneration += 1;
       this.#authenticatedGenerations.set(context, this.#lastAuthenticatedGeneration);
       // DEF-138: 渡した状態の名前を残す（値は残さない）。
@@ -2094,7 +2387,7 @@ export class BrowserContextFactory {
     // 要求の終わりの事象は、Guard の取り付けより前（最初の要求より前）に、meter に渡し始める（サイトへの負荷の制御の設計書 4.5）。
     this.#observeRequestEnds(context);
     // T35c: 承認したサービスの Origin からの 401 の応答を数えさせる（監査の段の口があるときだけ。最初の要求より前から）。
-    this.#observeServiceUnauthorizedResponses(context);
+    this.#observeServiceUnauthorizedResponses(context, ledger);
     // DEF-233 fix round 1: サイトの token の更新の応答の値を覚える（次の画面へ渡す鍵の値の確かめ。最初の要求より前から）。
     this.#observeTokenRefreshResponses(context);
     // 成功して終わった要求の応答の事実も、同じく最初の要求より前から、Run 全体のキャッシュに渡し始める（設計書 4.6、4.10.3）。
@@ -2105,9 +2398,13 @@ export class BrowserContextFactory {
     this.#activeContexts.add(context);
     // 届け方の部品は、Run 全体のキャッシュがある場合に、役割によらず渡す（設計書 4.7、4.10.3）。T44b（P1-1）: 監査の段の送信の扱いの口があれば、読み込み
     // 直しの Context でも、承認したサービスの Origin への要求とページが出す送信を送る（`revisitSends`）。
-    const resourceDelivery = this.#createResourceDelivery(role, auditSend);
+    const resourceDelivery = this.#createResourceDelivery(role, auditSend, interactionServiceReads);
     // T25c: 認証つきの Run の Guard には、監査の段の除外を渡す（ログインの段の指定は渡さない。監査の段では POST を許さない）。
     const navigationPacer = this.#navigationPacer;
+    // PERF-03 S5: 作業の包みで作った Context は、送った時刻をその作業のレーンで記録する（包みを使わない Context は今のとおりレーンなし）。
+    const workLane = this.#ledgerAttributions.get(ledger)?.lane;
+    // PERF-03 fix round 2（N-1）: この Context の許可の結びと決着の口（Context ごとの印）。PERF-04: 印は Context（Page Auditor が明示して結ぶ印と同じ）。
+    const permitHooks = navigationPacer === null ? undefined : navigationPermitHooksOf(navigationPacer, workLane, context);
     // T37b: PRIMARY の Passive の Context（ログインの段と書き込みの段を除く）だけに、送らずに観察する probe の口（既定は無効）を渡す。承認した API の
     // Origin は、認証の指定の監査の段の口の承認したサービスの Origin（なければ空）。DEF-220: 承認したテストの Origin は、認証の指定の承認したテストの Origin
     // （ログインのある形とない形の両方。なければ空）を明示して渡す（許可 Origin の全体は使わない）。RB-4 fix: 監査の Run の PRIMARY（凍結しない）には渡さない。
@@ -2178,6 +2475,7 @@ export class BrowserContextFactory {
         // fix round 2（SREV-233 の M-1）: 凍結に入るときに、残っている読み取りでない要求の写しを捨てる（凍結の前に通した要求の写しを、凍結の後に使わせない）。
         this.#egressSendAdmissions.get(egress)?.discard();
         this.#egressFrozenTokenRefreshAdmissions.get(egress)?.discard();
+        this.#egressInteractionSendAdmissions.get(egress)?.discard();
         freezeEgressFor(egress, freeze, cause);
       },
       // DEF-125: Guard が通した要求の宛先を、この Context の中継に知らせる（中継は、知らせた宛先への CONNECT だけを通す）。
@@ -2192,6 +2490,9 @@ export class BrowserContextFactory {
           // DEF-233: 凍結の段で通したサイトの token の更新（読み取りでない）は、凍結の後の更新の写しに書く。
           // SREV-SAFE の M-2: 数えるのは CDP の層の知らせだけ（1 つの要求を 2 つの層が知らせるので）。
           this.#egressFrozenTokenRefreshAdmissions.get(egress)?.admit(method, url, layer);
+        } else {
+          // AUTH-B1: 凍結の前に通した読み取りでない要求（数えるのは CDP の層の知らせだけ）。
+          this.#egressInteractionSendAdmissions.get(egress)?.admit(method, url, layer);
         }
         // OP-N（N2）: 書き込みの段の Guard が通した読み取りでない要求も知らせる（送信の扱いの口のある書き込みの段の中継だけが写しを持つ）。
         this.#egressSendAdmissions.get(egress)?.admit(method, url);
@@ -2201,15 +2502,27 @@ export class BrowserContextFactory {
       // SREV-SAFE の N-1: route の層が止めた要求は、CDP の層の知らせで数えた凍結の段の写しを 1 つ戻す（写しを残さない）。
       onEgressDestinationWithdrawn: (url: string, method: string): void => {
         this.#egressFrozenTokenRefreshAdmissions.get(egress)?.withdraw(method, url);
+        this.#egressInteractionSendAdmissions.get(egress)?.withdraw(method, url);
       },
       // DEF-100 fix: main frame の文書の要求を送った時刻を、Run の読み込みの間隔の部品に記録する（サイトに届く間隔を設定以上にする）。
-      ...(navigationPacer === null ? {} : { onMainFrameDocumentSent: (): void => navigationPacer.recordDocumentRequestSent() }),
+      ...(navigationPacer === null ? {} : {
+        onMainFrameDocumentSent: (): void => (
+          workLane === undefined ? navigationPacer.recordDocumentRequestSent() : navigationPacer.recordDocumentRequestSent(workLane)
+        ),
+      }),
+      // PERF-03 fix round 1（C-1a）: 読み込みの確定（リダイレクトの最後の応答）で、この Context のレーン（帰属のない Context はレーン 0）の許可を決着させる。
+      // fix round 2（N-1）: 許可は、許可の後にこのレーンで最初に送った Context の確定だけで決着する（Context ごとの印）。
+      ...(permitHooks === undefined ? {} : { onMainFrameRequestContinued: permitHooks.bind, onMainFrameLoadSettled: permitHooks.settle }),
       // T37b: 送らずに観察する probe の口（PRIMARY の Passive の Context だけ）。
       ...(submissionObservation === undefined ? {} : {
         submissionObservation,
         // fix round 3（N-1）: 凍結の段で通す更新の比べの相手（凍結の前に確かめた更新の形と header、今の鍵の値）。
         frozenTokenRefreshReference: (): FrozenRefreshReference | null => this.#tokenRefreshReferenceOf(context),
       }),
+      // AUTH-B1: 認証つきの Run の Isolated Interaction Context も、凍結の中の確かめ済みの更新だけを通す（操作さがしと同じ比べの相手と判定）。
+      ...(interactionServiceReads
+        ? { frozenTokenRefreshReference: (): FrozenRefreshReference | null => this.#tokenRefreshReferenceOf(context) }
+        : {}),
       // fix round 2・3: Passive の Context（ログインの段と書き込みの段を除く）では、Guard が更新を通した知らせを受け（応答と、凍結の前の更新の確かめの候補を覚える）、
       // Run の中で覚えた必須の query の値を凍結の段の判定に渡す。
       ...(stage.loginStage === undefined && stage.writeStage === undefined ? {
@@ -2270,6 +2583,8 @@ export class BrowserContextFactory {
    * - `close()` は、Context を閉じた後（失敗しても）に中継を閉じる。中継を閉じた後に Context が残っても、通信の先がないので届かない。
    */
   async createInteractionSession(viewport: Viewport): Promise<InteractionGuardedSession> {
+    // PERF-AUTH T5（DEF-191）: 持ち主の Context が生きている間は作らない。
+    this.#refuseWhileTabOwnerOpen();
     const ledger = this.#issueSafetyLedger();
     let egressFailure: Promise<void> | null = null;
     let context: BrowserContext | undefined;
@@ -2278,8 +2593,25 @@ export class BrowserContextFactory {
     const freeze: EgressFreezeRecord = { frozenByInteraction: false };
     // L10 の後の安全の側の設計の変更: この Context の Guard が凍結の段で通した読み取りの写し（中継の凍結の後の受け入れが使う。Passive の Context と同じ部品）。
     const frozenReadAdmissions = new EgressReadAdmissions();
+    // AUTH-B1: 認証つきの Run だけ、凍結の前の中継に読み取りだけの方針を足し、凍結の後は Guard が通した確かめ済みの token の更新の写しに当たる `POST` だけを通す
+    // （公開の Run の中継は今どおり）。
+    const interactionSendAdmissions = new EgressFrozenSendAdmissions();
+    const frozenTokenRefreshAdmissions = new EgressFrozenSendAdmissions();
+    const egressPolicy = this.#authentication === null
+      ? null
+      : interactionEgressPolicyOptionsOf(this.#authentication.auditExclusions, this.#authentication.auditStage, this.#auditSend ?? undefined);
     const proxy = await startEgressProxy({
       upstreamPolicy: this.#egressUpstreamPolicy,
+      ...(egressPolicy === null
+        ? {}
+        : {
+          requestPolicy: interactionEgressRequestPolicy(this.#allowedOrigins, egressPolicy, interactionSendAdmissions, (): boolean => proxy.state !== 'OPEN'),
+          frozenTokenRefreshAdmission: frozenTokenRefreshAdmissionOf(
+            egressPolicy,
+            frozenTokenRefreshAdmissions,
+            () => this.#learnedRefreshQueryValuesOf(),
+          ),
+        }),
       // DEF-125: CONNECT は、この Context の Guard が通した要求の宛先だけを通す（Passive の Context と同じ。サイトの外の宛先は待たずに通す）。
       tunnelAdmission: this.#egressTunnelAdmission,
       // 凍結の後は、Guard が凍結の段で通した読み取りの写しに当たる読み取りだけを通す（写しは 1 回だけ使う。ほかの要求と、知らせのない CONNECT は今のとおり拒む）。
@@ -2300,6 +2632,10 @@ export class BrowserContextFactory {
     });
     // Guard の知らせの口（`#createGuardedContext` の `onEgressDestinationAdmitted`）が、凍結の段で通した読み取りを、この写しに書く。
     this.#egressFrozenReadAdmissions.set(proxy, frozenReadAdmissions);
+    if (egressPolicy !== null) {
+      this.#egressInteractionSendAdmissions.set(proxy, interactionSendAdmissions);
+      this.#egressFrozenTokenRefreshAdmissions.set(proxy, frozenTokenRefreshAdmissions);
+    }
     let page: Page;
     try {
       // BN-0: Interaction の Context は、ページが出す文書でない読み取りにも監査の段の除外を当てる。
@@ -2335,6 +2671,8 @@ export class BrowserContextFactory {
         }
       },
       isClosed: (): boolean => isPassiveRequestGuardClosed(ownedContext),
+      // DEF-318（設計書 2.2 章）: 凍結の段で、押下が開こうとした同一サイトの窓の文書の URL（Guard が route の層で見分けた。中身は読み込まない）。
+      sameSitePopupUrls: (): readonly string[] => sameSitePopupUrlsOf(ownedContext),
       // closePassiveContext() と同じ意味にする（設計書 4.1）。invalidation を経て CLOSED に達したら、
       // 前回の close が非終端で失敗していたかどうかにかかわらず reject する。所有は CLOSED の時点で解放する。
       close: async (): Promise<void> => {
@@ -2368,6 +2706,8 @@ export class BrowserContextFactory {
    * 間隔は、呼ぶ側が先に守る。
    */
   async loadFrozenDocument<T>(page: Page, url: string, load: () => Promise<T>): Promise<T> {
+    // PERF-AUTH T5（DEF-191）: 持ち主の Context が生きている間は凍結の口を使わない。
+    this.#refuseWhileTabOwnerOpen();
     this.#requireActiveGuardedContext(page.context());
     // DEF-276: 押す観察の口（操作さがしの Run）の Context だけ。
     const observation = this.#submissionObservations.get(page.context());
@@ -2407,6 +2747,23 @@ export class BrowserContextFactory {
     }
   }
 
+  /**
+   * PERF-03 S5: `create`（この factory の Context の作成の 1 回の呼び出し）が発行する Ledger を、作業 `attribution` に帰属させる（`WorkContextFactory`
+   * だけが呼ぶ）。作成の各口は、await の前に同期で Ledger を発行するので、帰属は同期の間だけ置き、`create` が Promise を返したら外す（2 つの作業の作成が
+   * 重なっても混ざらない）。入れ子の呼び出しは `Error`。Guard の判定・Run 全体の登録は変えない。
+   */
+  attributeToWork<T>(attribution: ContextWorkAttribution, create: () => Promise<T>): Promise<T> {
+    if (this.#issuingAttribution !== null) {
+      throw new Error('BrowserContextFactory work attribution cannot be nested');
+    }
+    this.#issuingAttribution = attribution;
+    try {
+      return create();
+    } finally {
+      this.#issuingAttribution = null;
+    }
+  }
+
   getSafetyLedger(context: BrowserContext): SafetyLedger {
     const ledger = this.#contextLedgers.get(context);
     if (ledger === undefined) {
@@ -2416,6 +2773,10 @@ export class BrowserContextFactory {
   }
 
   async createPassivePage(context: BrowserContext): Promise<Page> {
+    // PERF-AUTH T5: 持ち主の Context の page は、自分のタブの口（`openOwnTab`）でだけ作る。
+    if (context === this.#tabOwnerContext) {
+      this.#refuseWhileTabOwnerOpen();
+    }
     this.#requireActiveGuardedContext(context);
     // DEF-134: 要素の位置の engine（合図つきの Locator）は、page で Playwright のセレクタを最初に使う前に登録しておく必要がある（後から登録すると、
     // その page の Playwright の読み取りの部品が engine を知らない）。page を作る唯一の口で、作る前に登録する（1 回だけ。2 回目からは同じ約束を返す）。
@@ -2425,6 +2786,9 @@ export class BrowserContextFactory {
       throw this.#constructionFailure(context, error);
     }
     const page = await context.newPage();
+    // DEF-396: 表示ありなら、窓をこの Context の作業のレーン（作業の包みの外は 0）の区画に置く。
+    const ledger = this.#contextLedgers.get(context);
+    this.#placeHeadedWindow(context, page, (ledger === undefined ? undefined : this.#ledgerAttributions.get(ledger))?.lane ?? 0);
     try {
       await awaitPassiveRequestGuardReady(page);
     } catch (error) {
@@ -2439,7 +2803,8 @@ export class BrowserContextFactory {
 
   /**
    * Guard の付いたページを個別に閉じると、ページを離れるときの送信が Guard を通らずに出る（DEF-038）。production では使わない。
-   * テストの後片付けだけで使う（production の page は、`closePassiveContext` で Context と一緒に閉じる）。
+   * テストの後片付けだけで使う（production の page は、`closePassiveContext` で Context と一緒に閉じる）。例外は PERF-AUTH T5 の自分のタブ（`closeOwnTab`）で、
+   * about:blank へ離れて待った後の page だけを閉じる。
    */
   async closePassivePage(page: Page): Promise<void> {
     const context = this.#ownedPages.get(page);
@@ -2506,15 +2871,23 @@ export class BrowserContextFactory {
    */
   async #leavePagesBeforeClose(context: BrowserContext): Promise<void> {
     const pages = [...(this.#contextPages.get(context) ?? [])].filter((page) => !page.isClosed());
-    await Promise.all(pages.map(async (page): Promise<void> => {
-      // 設計者の判断の (2): ページを離れた後の要求は、そのページの読み取りの判定の数（DEF-130）に入れない（移動の前に知らせる）。
-      announcePageLeave(page);
-      try {
-        await page.goto(AUDIT_SEND_PAGE_LEAVE_URL, { timeout: AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS, waitUntil: 'commit' });
-      } catch {
-        // 離れられなくても、待ってから閉じる（閉じた後の送信は、今どおり Guard が止める）。
-      }
-    }));
+    // 離れられなくても、待ってから閉じる（閉じた後の送信は、今どおり Guard が止める）。
+    await Promise.all(pages.map(async (page): Promise<boolean> => this.#leavePage(page)));
+  }
+
+  /**
+   * T44b・PERF-AUTH T5: 1 つの page を about:blank（`AUDIT_SEND_PAGE_LEAVE_URL`）へ移す（Context を閉じる前の離れる手順と、自分のタブの閉じ方の共通の部分）。
+   * 離れられたか（移動が失敗も期限切れもせず、page が about:blank にある）を返す。投げない。
+   */
+  async #leavePage(page: Page): Promise<boolean> {
+    // 設計者の判断の (2): ページを離れた後の要求は、そのページの読み取りの判定の数（DEF-130）に入れない（移動の前に知らせる）。
+    announcePageLeave(page);
+    try {
+      await page.goto(AUDIT_SEND_PAGE_LEAVE_URL, { timeout: AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS, waitUntil: 'commit' });
+      return !page.isClosed() && page.url() === AUDIT_SEND_PAGE_LEAVE_URL;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -2552,7 +2925,102 @@ export class BrowserContextFactory {
    * ログ・IPC に出さない）。生きている Context を読み直さない（サイトへの要求を出さない。閉じた Context までの状態）。認証の指定がなければ `null`。
    */
   latestAuthenticatedState(): AuthenticatedStorageState | null {
-    return this.#authenticatedState?.state ?? null;
+    if (this.#initialAuthenticatedState === null) {
+      return null;
+    }
+    // PERF-06 L1（設計書 1 章）: 切れていない系列のうち、最後に応答を受けた系列の状態（同じ順番なら先に状態を受けた系列）。すべて切れていれば、すべての系列から
+    // 同じ決め方で選ぶ（系列が 1 つだけなら今と同じ）。状態を受けた系列がなければ最初の状態。
+    const series = [...this.#authenticatedStates];
+    const notLost = series.filter(([key]) => !this.#lostAuthSeries.has(key));
+    let latest: GenerationalAuthenticatedState | undefined;
+    for (const [, state] of notLost.length > 0 ? notLost : series) {
+      if (latest === undefined || state.responseSequence > latest.responseSequence) {
+        latest = state;
+      }
+    }
+    return (latest ?? this.#initialAuthenticatedState).state;
+  }
+
+  /**
+   * PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: 系列 `series` の今の受け継ぐ状態（`latestAuthenticatedState` と同じく読む
+   * だけ。メモリの中だけ）。切れた系列と、状態を受けていない系列は `null`（最初の状態で代えない）。認証の指定がなければ `null`。操作のさがしの段が 2 系列を READ の段へ
+   * 持ち越すためだけに使う。
+   */
+  latestAuthenticatedStateOf(series: number): AuthenticatedStorageState | null {
+    if (this.#initialAuthenticatedState === null || this.#lostAuthSeries.has(series)) {
+      return null;
+    }
+    return this.#authenticatedStates.get(series)?.state ?? null;
+  }
+
+  /**
+   * PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 2 本目のログインの状態を、系列 `series` の始めの状態として入れる（メモリの
+   * 中だけ）。最初の状態と同じく、持つ前に絞る（絞れなければ投げる。誤りの文に値を入れない）。系列 1 以上で、まだ状態も生きている Context も切れもない系列だけ
+   * （ほかは投げる。fail-closed）。ほかの系列には出ない（受け継ぎは同じ系列の中だけ）。
+   */
+  seedAuthSeries(series: number, state: AuthenticatedStorageState): void {
+    const authentication = this.#authentication;
+    if (authentication === null) {
+      throw new Error('BrowserContextFactory cannot seed an auth series without the authentication');
+    }
+    if (!Number.isSafeInteger(series) || series <= UNMARKED_AUTH_SERIES) {
+      throw new RangeError('BrowserContextFactory can seed only an auth series of at least 1');
+    }
+    if (this.#authenticatedStates.has(series) || this.#liveAuthSeries.has(series) || this.#lostAuthSeries.has(series)
+      || [...this.#contextAuthSeries.values()].includes(series)) {
+      throw new Error('BrowserContextFactory can seed only an auth series that has no state yet');
+    }
+    let seeded: AuthenticatedStorageState;
+    try {
+      seeded = authenticatedStateCopy(authentication.filterState(state));
+    } catch {
+      throw new TypeError('BrowserContextFactory seeded auth series state could not be filtered');
+    }
+    this.#authenticatedStates.set(series, Object.freeze({
+      state: seeded, generation: INITIAL_AUTHENTICATED_STATE_GENERATION, responseSequence: NO_SITE_RESPONSE_SEQUENCE,
+    }));
+  }
+
+  /**
+   * PERF-06 L6（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 1 章）: 系列 `series` を切れた系列にする（次の段へ渡す状態の選びから外す。一度切れた
+   * 系列は戻さない）。鍵の消失は factory が自分で入れる。操作のさがしは、path による切れ（ログインの画面へ戻された）など、鍵が残る切れをここで知らせる。
+   */
+  markAuthSeriesLost(series: number): void {
+    if (!Number.isSafeInteger(series) || series < UNMARKED_AUTH_SERIES) {
+      throw new RangeError('BrowserContextFactory can mark only an auth series of at least 0 as lost');
+    }
+    this.#lostAuthSeries.add(series);
+  }
+
+  /** PERF-06 L1: 系列 `series` の今の受け継ぐ状態（まだ受けていなければ最初の状態）。認証の指定がなければ `null`。 */
+  #authenticatedStateOf(series: number): GenerationalAuthenticatedState | null {
+    return this.#authenticatedStates.get(series) ?? this.#initialAuthenticatedState;
+  }
+
+  /** PERF-06 L1: Context の認証の系列（認証つきでない・知らない Context は系列 0）。 */
+  #authSeriesOf(context: BrowserContext): number {
+    return this.#contextAuthSeries.get(context) ?? UNMARKED_AUTH_SERIES;
+  }
+
+  /**
+   * PERF-06 L1（DEF-191 を系列ごとに）: 系列 1 以上で、同じ系列に生きている（作り始めを含む）認証の Context があれば投げる（何も作らない）。なければ作り始めとして
+   * 押さえる。系列 0 は何もしない（今と同じ）。
+   */
+  #reserveAuthSeries(series: number): void {
+    if (series === UNMARKED_AUTH_SERIES) {
+      return;
+    }
+    if (this.#liveAuthSeries.has(series)) {
+      throw new Error('BrowserContextFactory cannot create a second live authenticated Context in the same auth series');
+    }
+    this.#liveAuthSeries.set(series, 'CREATING');
+  }
+
+  /** PERF-06 L1: 系列の押さえが `holder` なら外す。 */
+  #releaseAuthSeries(series: number, holder: BrowserContext | 'CREATING'): void {
+    if (this.#liveAuthSeries.get(series) === holder) {
+      this.#liveAuthSeries.delete(series);
+    }
   }
 
   /**
@@ -2561,15 +3029,18 @@ export class BrowserContextFactory {
    * 最後に受けた Context の状態を読み、今の状態にしてから返す（Desktop の Context を開いたまま、ほかの Context を作る場合に、Desktop が読み込みで受けた
    * 最新の状態を渡すため）。読めなければ、数えて、今の状態のまま返す。
    */
-  async #inheritedAuthenticatedState(): Promise<AuthenticatedStorageState | undefined> {
-    if (this.#authenticatedState === null) {
+  async #inheritedAuthenticatedState(series: number): Promise<AuthenticatedStorageState | undefined> {
+    const current = this.#authenticatedStateOf(series);
+    if (current === null) {
       return undefined;
     }
     let newest: { readonly context: BrowserContext; readonly generation: number; readonly responseSequence: number } | undefined;
     for (const [context, generation] of this.#authenticatedGenerations) {
       const responseSequence = this.#lastSiteResponses.get(context) ?? NO_SITE_RESPONSE_SEQUENCE;
+      // PERF-06 L1: 同じ系列の Context だけから受け継ぐ。
       if (
-        responseSequence > this.#authenticatedState.responseSequence
+        this.#authSeriesOf(context) === series
+        && responseSequence > current.responseSequence
         && (newest === undefined || responseSequence > newest.responseSequence)
         && !isPassiveRequestGuardClosed(context)
       ) {
@@ -2579,7 +3050,7 @@ export class BrowserContextFactory {
     if (newest !== undefined) {
       await this.#captureAuthenticatedState(newest.context, newest.generation);
     }
-    return this.#authenticatedState.state;
+    return this.#authenticatedStateOf(series)?.state ?? current.state;
   }
 
   /** `context` の状態を、期限（`AUTHENTICATED_STATE_READ_TIMEOUT_MS`）までに取り出し、絞り込み、形を確かめた写しにする（投げない）。 */
@@ -2681,21 +3152,25 @@ export class BrowserContextFactory {
    * 確かめた写しにする。SFIX-1104 の I-1: 今の状態より前にサイトの応答を最後に受けた Context（重なって開き、後で応答を受けた Context が先に閉じた場合
    * など）の状態では置き換えない（DEF-218: 状態の名前の記録のためにだけ読む）。応答の順番が同じか後なら置き換える（同じなら最後に閉じた方。DEF-191）。取り出し・絞り込み・写しのどれかに
    * 失敗するか、期限を過ぎたら、今の状態のまま、失敗の回数を数える（値や誤りの文は記録しない）。投げない。
+   * PERF-AUTH T5: 鍵の有無を返す（鍵がない `'LOST'`、鍵を確かめられなかった `'UNREAD'`、ほかは `'PRESENT'`。`readTabOwnerSessionKey` が読む）。
    */
-  async #captureAuthenticatedState(context: BrowserContext, generation: number): Promise<void> {
+  async #captureAuthenticatedState(context: BrowserContext, generation: number): Promise<'PRESENT' | 'LOST' | 'UNREAD'> {
     const authentication = this.#authentication;
-    if (authentication === null || this.#authenticatedState === null) {
-      return;
+    // PERF-06 L1: 決めるのは、その Context の系列の中だけ（ほかの系列の状態と比べず、置き換えない）。
+    const series = this.#authSeriesOf(context);
+    const before = this.#authenticatedStateOf(series);
+    if (authentication === null || before === null) {
+      return 'UNREAD';
     }
     // SFIX-1104 の I-1: 読む前の順番で比べる（読む間に受けた応答は、状態の側に含まれうる）。
     const responseSequence = this.#lastSiteResponses.get(context) ?? NO_SITE_RESPONSE_SEQUENCE;
-    if (responseSequence < this.#authenticatedState.responseSequence) {
+    if (responseSequence < before.responseSequence) {
       // DEF-218: 受け継がない Context でも、セッションの切れの証拠（DEF-138 の鍵の名前の違い）のために、閉じる前の状態の名前は読む（値は受け継がず、
       // 鍵の消失の知らせにも、読めなかった回数にも使わない）。サイトへの要求は出さない。
       if (this.#contextStateNames.has(context) && !this.#pinnedAuthenticatedStates.has(context)) {
         await this.#readAuthenticatedState(context);
       }
-      return;
+      return 'UNREAD';
     }
     // T37R-fix-B（T37R の I-1）: probe を行った Context は、押す前に読んだ状態を使う（読み直さない）。
     // DEF-233（設計書 2.2）: その上に、閉じる前の状態の、ログインの成功の鍵の値だけを重ねる（凍結の間に更新した token を次の画面へ渡す）。
@@ -2704,7 +3179,7 @@ export class BrowserContextFactory {
       : await this.#readAuthenticatedState(context);
     if (outcome.status !== 'FULFILLED') {
       this.#authenticatedStateReadFailures += 1;
-      return;
+      return 'UNREAD';
     }
     // LU-SFIX2-B（LU-SREV2 の Important-1）・LU-SFIX3-B（LU-SREV3 の Important-1）: 書き込みの段の Context は、localStorage と IndexedDB を書き込みの段の前の
     // 世代（その Context に渡した写し）に戻し、cookie は、ページのスクリプトが書けない（HttpOnly）か、サーバの `Set-Cookie` で来たものだけを書き込みの段の後の
@@ -2719,14 +3194,20 @@ export class BrowserContextFactory {
     const { sessionKeyPresent } = authentication;
     if (sessionKeyPresent !== undefined && !sessionKeyPresent(value)) {
       this.#onSessionKeyLost?.();
-      return;
+      // PERF-06 L1: 鍵の消失を、その系列（次の段へ渡す状態の選びから外す）と、その Context の作業（作業の包みで作ったものだけ）に帰属させる（Run 全体の知らせは上のまま）。
+      this.#lostAuthSeries.add(series);
+      const ledger = this.#contextLedgers.get(context);
+      (ledger === undefined ? undefined : this.#ledgerAttributions.get(ledger))?.onSessionKeyLost?.();
+      return 'LOST';
     }
     // DEF-191（設計書 `2026-11-04-beaksight-login-session-design.md` 3.1 の 2）: 作った順の世代で捨てない（先に作って後で閉じた Context が、その間に token を
-    // 更新したもの）。SFIX-1104 の I-1: 読む間に、ほかの Context がより後の応答の状態を置いていたら、置き換えない（await の後に比べ直す）。
-    if (responseSequence < this.#authenticatedState.responseSequence) {
-      return;
+    // 更新したもの）。SFIX-1104 の I-1: 読む間に、同じ系列のほかの Context がより後の応答の状態を置いていたら、置き換えない（await の後に比べ直す）。
+    const latest = this.#authenticatedStateOf(series);
+    if (latest !== null && responseSequence < latest.responseSequence) {
+      return 'PRESENT';
     }
-    this.#authenticatedState = Object.freeze({ state: value, generation, responseSequence });
+    this.#authenticatedStates.set(series, Object.freeze({ state: value, generation, responseSequence }));
+    return 'PRESENT';
   }
 
   /**
@@ -2908,22 +3389,35 @@ export class BrowserContextFactory {
    * 知らせる（`onServiceUnauthorizedResponse`。値・URL は渡さない）。監査の段の口と知らせの口がなければ、何もしない。`requestfinished` は、画面が
    * 失敗の応答の本文を読まないと来ない（読まないまま Context を閉じる）ので使わない。例外は外に出さない。
    */
-  #observeServiceUnauthorizedResponses(context: BrowserContext): void {
+  #observeServiceUnauthorizedResponses(context: BrowserContext, ledger: SafetyLedger): void {
     const notify = this.#onServiceUnauthorizedResponse;
     const serviceOrigins = this.#authentication?.auditStage?.approvedServiceOrigins;
     if (notify === null || serviceOrigins === undefined) {
       return;
     }
     const origins = canonicalPassiveAllowedOrigins(new Set(serviceOrigins));
+    // PERF-03 S5: 作業の包みで作った Context は、その作業の数にも足す（Run 全体の数は今のまま）。
+    const work = this.#ledgerAttributions.get(ledger);
     context.on('response', (response: Response): void => {
       try {
         if (response.status() === HTTP_UNAUTHORIZED_STATUS && hasAllowedOrigin(response.url(), origins)) {
           notify();
+          // PERF-AUTH T5: 持ち主の Context（作業に結ばない）は、応答の page の自分のタブの作業に足す（どのタブか分からない応答は Run 全体の数だけ。厳しい側）。
+          (work ?? this.#tabAttributionOf(response))?.onServiceUnauthorizedResponse();
         }
       } catch {
         // 閉じた Context の応答などは、数えない。
       }
     });
+  }
+
+  /** PERF-AUTH T5: 応答の page の自分のタブの作業の帰属（page を引けない・自分のタブでないなら `undefined`）。投げない。 */
+  #tabAttributionOf(response: Response): ContextWorkAttribution | undefined {
+    try {
+      return this.#tabAttributions.get(response.frame().page());
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -3039,7 +3533,12 @@ export class BrowserContextFactory {
    * 送るログインの監査の段の承認したサービスの Origin への要求を送る（`revisitSends`。サービスの Origin の要求は Guard が上限の部品で数える。監査の段の口が
    * なければ、サービスの Origin の区別はない）。
    */
-  #createResourceDelivery(role: ResourceDeliveryRole, auditSend: GuardAuditSend | undefined): GuardResourceDelivery | undefined {
+  #createResourceDelivery(
+    role: ResourceDeliveryRole,
+    auditSend: GuardAuditSend | undefined,
+    /** AUTH-B1: 承認したサービスの Origin への要求だけを送るか（認証つきの Run の Isolated Interaction Context。Guard が読み取りに限る）。 */
+    serviceOriginsOnly = false,
+  ): GuardResourceDelivery | undefined {
     const cache = this.#resourceCache;
     if (cache === null) {
       return undefined;
@@ -3047,9 +3546,12 @@ export class BrowserContextFactory {
     const allowedOrigins = this.#allowedOrigins;
     const servedFromRunCache = this.#servedFromRunCache;
     const loadMeter = this.#loadMeter;
-    const revisitSends = auditSend === undefined
+    const revisitSends = auditSend === undefined && !serviceOriginsOnly
       ? undefined
-      : Object.freeze({ serviceOrigins: new Set(this.#authentication?.auditStage?.approvedServiceOrigins ?? []) as ReadonlySet<string> });
+      : Object.freeze({
+        serviceOrigins: new Set(this.#authentication?.auditStage?.approvedServiceOrigins ?? []) as ReadonlySet<string>,
+        ...(auditSend === undefined ? { serviceOriginsOnly: true as const } : {}),
+      });
     return Object.freeze({
       decide: (request: ResourceDeliveryRequestFacts) =>
         decideResourceDelivery({ role, cache, allowedOrigins, request, ...(revisitSends === undefined ? {} : { revisitSends }) }),
@@ -3094,7 +3596,17 @@ export class BrowserContextFactory {
    */
   #releaseContext(context: BrowserContext): void {
     this.#activeContexts.delete(context);
+    // PERF-AUTH T5: 持ち主の Context を閉じたら、ほかの Context を作れる（DEF-191 の守りを外す）。
+    if (this.#tabOwnerContext === context) {
+      this.#tabOwnerContext = null;
+    }
     this.#authenticatedGenerations.delete(context);
+    // PERF-06 L1: 系列の生きている Context の押さえを外す（同じ系列に次の Context を作れる）。
+    const series = this.#contextAuthSeries.get(context);
+    if (series !== undefined) {
+      this.#releaseAuthSeries(series, context);
+      this.#contextAuthSeries.delete(context);
+    }
     for (const page of this.#contextPages.get(context) ?? []) {
       this.#ownedPages.delete(page);
     }

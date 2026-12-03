@@ -171,6 +171,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('page', '/$defs/focusCheckEvidence/properties/items/items/properties/kind/enum', 'FOCUS_CHECK_ITEM_KINDS'),
   // AUDR2: 通常の Tab の確かめの結果。
   mapping('page', '/$defs/focusCheckEvidence/properties/sequentialTabOutcome/enum', 'FOCUS_SEQUENTIAL_TAB_OUTCOMES'),
+  // DEF-403: フォーカスの確かめを 1 件目に任せた印。
+  mapping('page', '/$defs/focusCheckEvidence/properties/tabCheck/enum', 'FOCUS_TAB_CHECKS'),
   // EV-2: 対象まで動かして撮った画像の測り直しの記録（使う所・位置・画像に入ったか）。
   mapping('page', '/$defs/revealCapture/properties/targets/items/properties/purpose/enum', 'REVEAL_PURPOSES'),
   mapping('page', '/$defs/revealCapture/properties/targets/items/properties/position/enum', 'REVEAL_POSITIONS'),
@@ -191,6 +193,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('page', '/$defs/errorDisplay/oneOf/0/properties/matches/items/properties/source/enum', 'ERROR_DISPLAY_SOURCES'),
   // COV-4 の区切り 3: 操作で開いた状態の監査の結果。
   mapping('page', '/$defs/interactionEvidence/properties/openedState/properties/status/enum', 'OPENED_STATE_STATUSES'),
+  // DEF-375: 押下で変わった部分を読めなかったときの、残した対象。
+  mapping('page', '/$defs/interactionEvidence/properties/openedState/properties/changedParts/enum', 'OPENED_STATE_CHANGED_PARTS'),
   // AUD-3d の続き: axe の要素の矩形を読めなかった理由。
   mapping('page', '/$defs/accessibilityRule/properties/nodes/items/properties/region/oneOf/1/properties/reason/enum', 'ACCESSIBILITY_TARGET_REGION_REASONS'),
   // AUD-3b: 固定要素の重なりの hit-test の事実。
@@ -353,6 +357,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('discovery', '/$defs/page/oneOf/1/properties/reason/enum', 'DISCOVERY_UNREAD_REASONS'),
   // T37a（Task 37 の設計書 3.1）: 終わり方の詳しい理由（READ の確かめの成果物は、この enum を `$ref` で使う）。
   mapping('discovery', '/properties/endReasonDetail/enum', 'JOB_END_REASON_DETAILS'),
+  // PERF-06 L6: 操作のさがしのレーンの判断（任意の項目。値の一覧は `src/discovery/discovery-result.ts`）。
+  mapping('discovery', '/properties/discoveryLanes/properties/decision/enum', 'DISCOVERY_LANES_DECISIONS'),
   // T37a fix round 1: 読み手が受ける版（LG-4: 今の版だけ）。
   mapping('discovery', '/properties/schemaVersion/enum', 'DISCOVERY_ARTIFACT_READABLE_SCHEMA_VERSIONS'),
   // COV-3（網羅の設計書 3.3）: 選択肢を選んだ欄の種類（値の一覧は `src/discovery/discovery-result.ts`）。

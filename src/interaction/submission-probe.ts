@@ -156,6 +156,8 @@ import {
   STATE_NOT_REBUILT_PROBE_REASON,
   submitterHitJudgementOf,
   submitterHitPointsOf,
+  SUBMISSION_PROBE_HIT_POINT_INSET_PX,
+  type SubmitterHitRectangle,
   type SubmitterHitTopRelation,
   SAME_WORDS_NO_REQUEST_PROBE_REASON,
   SAME_SHAPE_NO_CHANGE_PROBE_REASON,
@@ -906,8 +908,11 @@ const readSubmitterHitPointsInPage = composeInPage((R: StandardReaders, input: S
 export type SubmitterHit =
   | { readonly kind: 'REACHABLE'; readonly position: { readonly x: number; readonly y: number } | undefined }
   | { readonly kind: 'COVERED' }
-  /** PREADY: 確かめる点がなかった訳（大きさ 0・中心が画面の外。省略は読めなかった）。 */
-  | { readonly kind: 'UNKNOWN'; readonly cause?: 'OFFSCREEN' | 'NO_SIZE' };
+  /**
+   * PREADY: 確かめる点がなかった訳（大きさ 0・中心が画面の外。省略は読めなかった）。DEF-387: `OUTSIDE_VIEWPORT` は、どこに置き直しても見える面積がないと読めた
+   * （`ReachTargetPort.outsideViewport` を持つ口だけ）。
+   */
+  | { readonly kind: 'UNKNOWN'; readonly cause?: 'OFFSCREEN' | 'NO_SIZE' | 'OUTSIDE_VIEWPORT' };
 
 const HIT_RELATIONS: readonly SubmitterHitTopRelation[] = Object.freeze(['TARGET', 'DESCENDANT', 'OTHER', 'NONE']);
 
@@ -937,18 +942,22 @@ async function destructivePressJudgementOf(page: Page, submitterId: number): Pro
  * この部品を使う（押す前の hit-test の 1 か所）。
  */
 export async function submitterHitOf(page: Page, submitterId: number): Promise<SubmitterHit> {
-  const rectRead = await readElementsInIsolatedWorld(page, readSubmitterRectInPage, null, openReadDeadline(), { argumentElements: [submitterId] });
-  const rect: unknown = rectRead.status === 'READ' ? rectRead.value : null;
-  const numberOf = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
-  if (!isRecord(rect)) return { kind: 'UNKNOWN' };
-  const [left, top, right, bottom, width, height] = ['left', 'top', 'right', 'bottom', 'width', 'height'].map((key) => numberOf(rect[key]));
-  if (left == null || top == null || right == null || bottom == null || width == null || height == null) return { kind: 'UNKNOWN' };
-  const points = submitterHitPointsOf({ left, top, right, bottom }, { width, height });
+  const rect = await readHitRect(page, submitterId);
+  if (rect === null) return { kind: 'UNKNOWN' };
+  const { left, top, right, bottom } = rect;
+  const points = submitterHitPointsOf({ left, top, right, bottom }, { width: rect.width, height: rect.height });
   // PREADY（設計書 2.1・2.3）: 確かめる点がないのは、大きさ 0 か、中心が画面の外（置き直してから判定する）。
   if (points.length === 0) return { kind: 'UNKNOWN', cause: right > left && bottom > top ? 'OFFSCREEN' : 'NO_SIZE' };
   const pointsRead = await readElementsInIsolatedWorld(page, readSubmitterHitPointsInPage, { points: points.map(([x, y]) => [x, y] as const) } satisfies SubmitterHitPointsInput,
     openReadDeadline(), { argumentElements: [submitterId] });
-  const relations: unknown = pointsRead.status === 'READ' ? pointsRead.value : null;
+  return submitterHitFrom(rect, points, pointsRead.status === 'READ' ? pointsRead.value : null);
+}
+
+/**
+ * 押す前の hit-test の判定（契約の `submitterHitJudgementOf`）。点ごとの関係（`relations`）が点の数と合わない・読めないなら `UNKNOWN`。`submitterHitOf` と、DEF-422 の
+ * まとめた読み（`readCoverBatch`）が共有する。
+ */
+function submitterHitFrom(rect: SubmitterHitRectangle,points: readonly (readonly [number, number])[], relations: unknown): SubmitterHit {
   if (!Array.isArray(relations) || relations.length !== points.length
     || !relations.every((relation): relation is SubmitterHitTopRelation => HIT_RELATIONS.includes(relation as SubmitterHitTopRelation))) {
     return { kind: 'UNKNOWN' };
@@ -958,7 +967,167 @@ export async function submitterHitOf(page: Page, submitterId: number): Promise<S
   // 中心で届くなら、今までどおり位置を渡さない（Playwright の既定は中心）。四隅で届くなら、その点を押す（矩形の左上からの位置）。
   const [centre] = points;
   const [x, y] = judged.point;
-  return { kind: 'REACHABLE', position: centre !== undefined && centre[0] === x && centre[1] === y ? undefined : { x: x - left, y: y - top } };
+  return { kind: 'REACHABLE', position: centre !== undefined && centre[0] === x && centre[1] === y ? undefined : { x: x - rect.left, y: y - rect.top } };
+}
+
+/** 押す前の hit-test の矩形と画面の大きさ（`submitterHitOf` と `coverFactsOf` の 1 回目の読み取り。読めなければ null）。 */
+async function readHitRect(page: Page, targetId: number): Promise<Readonly<Record<'left' | 'top' | 'right' | 'bottom' | 'width' | 'height', number>> | null> {
+  const rectRead = await readElementsInIsolatedWorld(page, readSubmitterRectInPage, null, openReadDeadline(), { argumentElements: [targetId] });
+  const rect: unknown = rectRead.status === 'READ' ? rectRead.value : null;
+  const numberOf = (value: unknown): number | null => (typeof value === 'number' && Number.isFinite(value) ? value : null);
+  if (!isRecord(rect)) return null;
+  const [left, top, right, bottom, width, height] = ['left', 'top', 'right', 'bottom', 'width', 'height'].map((key) => numberOf(rect[key]));
+  if (left == null || top == null || right == null || bottom == null || width == null || height == null) return null;
+  return { left, top, right, bottom, width, height };
+}
+
+/** DEF-398: 覆った要素の事実（測りの記録だけ。判定には使わない）。`position` は覆った要素か祖先の fixed・sticky、`fullScreen` はその要素が画面を覆いきるか。 */
+export interface CoverFacts {
+  readonly position: 'FIXED' | 'STICKY' | 'OTHER';
+  readonly fullScreen: boolean;
+  /** DEF-408: 覆った要素の印と、覆いに当たったときの位置（読めなければ、ない）。 */
+  readonly mark?: CoverMark;
+}
+
+/**
+ * DEF-408: 覆った要素（`CoverFacts.position` の要素）の名前と画面の矩形、覆いに当たった点（画面の座標）、そのときの scroll、対象のページの座標の矩形（どれも px に
+ * 丸める。矩形は左・上・幅・高さ）。文は持たない。
+ */
+export interface CoverMark {
+  readonly tag: string;
+  readonly cover: readonly [number, number, number, number];
+  readonly point: readonly [number, number];
+  readonly scroll: readonly [number, number];
+  readonly target: readonly [number, number, number, number];
+}
+
+const isRoundedList = (value: unknown, length: number): value is number[] =>
+  Array.isArray(value) && value.length === length && value.every((item) => Number.isSafeInteger(item));
+
+const coverMarkOf = (value: unknown): CoverMark | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const [tag, cover, point, scroll, target] = value as unknown[];
+  return typeof tag === 'string' && isRoundedList(cover, 4) && isRoundedList(point, 2) && isRoundedList(scroll, 2) && isRoundedList(target, 4)
+    ? Object.freeze({
+      tag,
+      cover: [cover[0], cover[1], cover[2], cover[3]] as const,
+      point: [point[0], point[1]] as const,
+      scroll: [scroll[0], scroll[1]] as const,
+      target: [target[0], target[1], target[2], target[3]] as const,
+    }) as CoverMark
+    : undefined;
+};
+
+/** DEF-398: 点ごとに最前面を見て、対象の外の最初の覆いの事実を読む（ページの中で動く。読むだけ）。覆いがなければ null。 */
+const readCoverFactsInPage = composeInPage((R: StandardReaders, input: SubmitterHitPointsInput, given?: readonly Element[]): InPageElementsResult => {
+  const isConnected = R.standardGetter<boolean>(Node.prototype, 'isConnected');
+  const parentNode = R.standardGetter<Node | null>(Node.prototype, 'parentNode');
+  const target = given?.[0];
+  if (!(target instanceof Element) || !isConnected(target)) return { value: null, elements: [] };
+  for (const [x, y] of input.points) {
+    const top: unknown = Document.prototype.elementFromPoint.call(document, x, y);
+    if (!(top instanceof Element) || top === target || Node.prototype.contains.call(target, top)) continue;
+    let owner: Element = top;
+    let position = 'OTHER';
+    for (let node: Node | null = top; node !== null;) {
+      if (node instanceof Element) {
+        const style = window.getComputedStyle(node).position;
+        if (style === 'fixed' || style === 'sticky') {
+          owner = node;
+          position = style === 'fixed' ? 'FIXED' : 'STICKY';
+          break;
+        }
+      }
+      const parent: Node | null = parentNode(node);
+      node = parent instanceof ShadowRoot ? parent.host : parent;
+    }
+    const { left, top: upper, right, bottom, width, height } = Element.prototype.getBoundingClientRect.call(owner);
+    // DEF-408: 覆った要素の印（名前と画面の矩形）、当たった点、scroll、対象のページの座標の矩形（px に丸める）。
+    const { scrollX, scrollY } = window;
+    const box = Element.prototype.getBoundingClientRect.call(target);
+    const mark = [
+      R.standardGetter<string>(Element.prototype, 'localName')(owner),
+      [Math.round(left), Math.round(upper), Math.round(width), Math.round(height)],
+      [Math.round(x), Math.round(y)],
+      [Math.round(scrollX), Math.round(scrollY)],
+      [Math.round(box.left + scrollX), Math.round(box.top + scrollY), Math.round(box.width), Math.round(box.height)],
+    ];
+    return { value: [position, left <= 0 && upper <= 0 && right >= window.innerWidth && bottom >= window.innerHeight, mark], elements: [] };
+  }
+  return { value: null, elements: [] };
+});
+
+/**
+ * DEF-408: 開いた page で、対象を記録の scroll に置き、記録と同じページの座標にあり、記録の点の最前面が、記録と同じ固定の物（fixed の祖先の名前と画面の矩形）か
+ * （ページの中で動く。scroll のほかは変えない）。どれか違う・読めないなら偽。
+ */
+const readSameCoverInPage = composeInPage((R: StandardReaders, input: CoverMark, given?: readonly Element[]): InPageElementsResult => {
+  const isConnected = R.standardGetter<boolean>(Node.prototype, 'isConnected');
+  const parentNode = R.standardGetter<Node | null>(Node.prototype, 'parentNode');
+  const target = given?.[0];
+  const same = (left: readonly number[], right: readonly number[]): boolean => left.length === right.length && left.every((value, at) => value === right[at]);
+  if (!(target instanceof Element) || !isConnected(target)) return { value: false, elements: [] };
+  window.scrollTo({ left: input.scroll[0], top: input.scroll[1], behavior: 'instant' });
+  const { scrollX, scrollY } = window;
+  const box = Element.prototype.getBoundingClientRect.call(target);
+  if (!same([Math.round(scrollX), Math.round(scrollY)], input.scroll)
+    || !same([Math.round(box.left + scrollX), Math.round(box.top + scrollY), Math.round(box.width), Math.round(box.height)], input.target)) {
+    return { value: false, elements: [] };
+  }
+  const top: unknown = Document.prototype.elementFromPoint.call(document, input.point[0], input.point[1]);
+  if (!(top instanceof Element) || top === target || Node.prototype.contains.call(target, top)) return { value: false, elements: [] };
+  for (let node: Node | null = top; node !== null;) {
+    if (node instanceof Element) {
+      const style = window.getComputedStyle(node).position;
+      if (style === 'fixed' || style === 'sticky') {
+        const rect = Element.prototype.getBoundingClientRect.call(node);
+        return {
+          value: style === 'fixed' && R.standardGetter<string>(Element.prototype, 'localName')(node) === input.tag
+            && same([Math.round(rect.left), Math.round(rect.top), Math.round(rect.width), Math.round(rect.height)], input.cover),
+          elements: [],
+        };
+      }
+    }
+    const parent: Node | null = parentNode(node);
+    node = parent instanceof ShadowRoot ? parent.host : parent;
+  }
+  return { value: false, elements: [] };
+});
+
+/** DEF-408: 開いた page で、対象が記録（`mark`）と同じ位置で、同じ固定の物に覆われているか（`readSameCoverInPage`。読めなければ偽）。 */
+export async function sameCoverAt(page: Page, targetId: number, mark: CoverMark): Promise<boolean> {
+  const read = await readElementsInIsolatedWorld(page, readSameCoverInPage, mark, openReadDeadline(), { argumentElements: [targetId] });
+  return read.status === 'READ' && read.value === true;
+}
+
+/**
+ * DEF-398: 対象を覆った要素の事実（押す前の hit-test と同じ点で読む。測りの記録が入のときだけ呼ぶ。操作さがしは呼ばない）。読めない・覆いがなければ null。
+ */
+export async function coverFactsOf(page: Page, targetId: number): Promise<CoverFacts | null> {
+  const rect = await readHitRect(page, targetId);
+  if (rect === null) return null;
+  const { left, top, right, bottom } = rect;
+  const points = submitterHitPointsOf({ left, top, right, bottom }, { width: rect.width, height: rect.height });
+  if (points.length === 0) return null;
+  const read = await readElementsInIsolatedWorld(page, readCoverFactsInPage, { points: points.map(([x, y]) => [x, y] as const) } satisfies SubmitterHitPointsInput,
+    openReadDeadline(), { argumentElements: [targetId] });
+  const value: unknown = read.status === 'READ' ? read.value : null;
+  if (!Array.isArray(value) || !['FIXED', 'STICKY', 'OTHER'].includes(value[0] as string) || typeof value[1] !== 'boolean') return null;
+  const mark = coverMarkOf(value[2]);
+  return Object.freeze({ position: value[0] as CoverFacts['position'], fullScreen: value[1], ...(mark === undefined ? {} : { mark }) });
+}
+
+/**
+ * DEF-421: 覆われた対象の覆いが、押下で現れた部分（`appeared`。押した要素を除く selector）の中にあり、動いていないか（DEF-422: まとめた読みと同じ部品
+ * `readCoverBatchInPage` の、置き直さない 1 件の読み）。読めない・点がない・覆われていない・違うなら偽。
+ */
+export async function coverAppearedOnPressOf(page: Page, targetId: number, appeared: readonly string[]): Promise<boolean> {
+  if (appeared.length === 0) return false;
+  const read = await readElementsInIsolatedWorld(page, readCoverBatchInPage, coverBatchInputOf({ selector: '', ordinals: [], place: false, appeared, scroll: 'KEEP' }),
+    openReadDeadline(), { argumentElements: [targetId] });
+  const value: unknown = read.status === 'READ' ? read.value : null;
+  const [item] = isRecord(value) && Array.isArray(value['items']) ? value['items'] as unknown[] : [];
+  return isRecord(item) && item['coverAppeared'] === true;
 }
 
 /** DEF-294・DEF-295: 対象が覆われていたときに、置き直して確かめる位置（Playwright の押下の再試行の位置と同じ順。固定の帯の下から出す）。 */
@@ -970,6 +1139,52 @@ export interface ReachTargetPort {
   readonly hit: () => Promise<SubmitterHit | null>;
   /** 対象を、その位置に置き直す（期限を過ぎたら偽）。 */
   readonly scrollTo: (block: ScrollLogicalPosition) => Promise<boolean>;
+  /** DEF-387: どこに置き直しても見える面積がないと読めたか（`targetOutsideViewportOf`。渡さなければ読まない）。 */
+  readonly outsideViewport?: () => Promise<boolean>;
+}
+
+/** DEF-387: 見える面積の読み取りの入力（置き直す位置と、見えるとみなさない面積の上限 px²。Playwright が押す点を取れない面積と同じ）。 */
+const TARGET_PLACEMENTS_INPUT = Object.freeze({ alignments: COVERED_TARGET_SCROLL_ALIGNMENTS, maxHiddenArea: 0.99 });
+
+/**
+ * DEF-387: 今の位置と、置き直した位置ごとの、対象の矩形（ページの中で動く）。どこでも見える面積がなければ、置き直した位置ごとの矩形（動いていないかを、
+ * 読み直して比べる）。見える・動作中の CSS アニメーション／遷移が要素か祖先にある・つながっていない・矩形がないなら null。
+ */
+const readTargetPlacementsInPage = composeInPage((R: StandardReaders, input: typeof TARGET_PLACEMENTS_INPUT, given?: readonly Element[]): InPageElementsResult => {
+  const isConnected = R.standardGetter<boolean>(Node.prototype, 'isConnected');
+  const target = given?.[0];
+  if (!(target instanceof Element) || !isConnected(target)) return { value: null, elements: [] };
+  for (let node: Node | null = target; node !== null;) {
+    if (node instanceof Element && Element.prototype.getAnimations.call(node).some(({ playState }) => playState === 'running')) return { value: null, elements: [] };
+    const slot: HTMLSlotElement | null = node instanceof Element ? R.standardGetter<HTMLSlotElement | null>(Element.prototype, 'assignedSlot')(node) : null;
+    const parent: Node | null = slot ?? R.standardGetter<Node | null>(Node.prototype, 'parentNode')(node);
+    node = parent instanceof ShadowRoot ? parent.host : parent;
+  }
+  const rectangles = (): number[][] => Array.from(Element.prototype.getClientRects.call(target), ({ left, top, right, bottom }) => [left, top, right, bottom]);
+  const shown = (list: readonly number[][]): boolean => list.length === 0 || list.some(([left = 0, top = 0, right = 0, bottom = 0]) => (
+    !(Math.max(0, Math.min(right, window.innerWidth) - Math.max(left, 0)) * Math.max(0, Math.min(bottom, window.innerHeight) - Math.max(top, 0)) <= input.maxHiddenArea)));
+  if (shown(rectangles())) return { value: null, elements: [] };
+  const placed: number[][][] = [];
+  for (const alignment of input.alignments) {
+    Element.prototype.scrollIntoView.call(target, { block: alignment, inline: alignment, behavior: 'instant' });
+    const list = rectangles();
+    if (shown(list)) return { value: null, elements: [] };
+    placed.push(list);
+  }
+  return { value: JSON.stringify(placed), elements: [] };
+});
+
+/**
+ * DEF-387: 今の位置と、end・center・start に置き直した位置のどれでも、対象の見える面積がないか（描画を待って 2 回読み、矩形が同じときだけ真）。少しでも見える・
+ * 動いている・動作中の CSS アニメーション／遷移がある・読めないときは偽（今までどおり待つ）。`settled` は描画の待ち（待てなければ偽）。
+ */
+export async function targetOutsideViewportOf(page: Page, targetId: number, settled: () => Promise<boolean>): Promise<boolean> {
+  const placements = async (): Promise<string | null> => {
+    const read = await readElementsInIsolatedWorld(page, readTargetPlacementsInPage, TARGET_PLACEMENTS_INPUT, openReadDeadline(), { argumentElements: [targetId] });
+    return read.status === 'READ' && typeof read.value === 'string' ? read.value : null;
+  };
+  const first = await placements();
+  return first !== null && await settled() && await placements() === first;
 }
 
 /**
@@ -990,8 +1205,234 @@ export async function reachTargetOf(port: ReachTargetPort): Promise<SubmitterHit
     if (!(await port.scrollTo(block))) return 'DEADLINE';
     hit = await port.hit();
   }
-  return hit;
+  // DEF-387: 置き直しても画面の外のままなら、見える面積がないかを読む。
+  return hit?.kind === 'UNKNOWN' && hit.cause === 'OFFSCREEN' && await port.outsideViewport?.() === true ? { kind: 'UNKNOWN', cause: 'OUTSIDE_VIEWPORT' } : hit;
 }
+
+/**
+ * DEF-422: まとめた読みの scroll の扱い。`KEEP` は覚えも戻しもしない（置き直さない読み）。`FIRST` は読む前の scroll を覚え（最後に戻す位置。区切りの始めの位置も）、
+ * `TAKE` は区切りの始めの位置だけを覚える。`RESTORE` は区切りの始めの位置に戻してから読む（守りの 2 回目）。`BACK` は読む前の位置に戻すだけ、`END` は戻して
+ * 覚えを捨てる（どちらも読まない）。覚えは isolated world の中だけに置く（ページには書かない）。
+ */
+export type CoverBatchScroll = 'KEEP' | 'FIRST' | 'TAKE' | 'RESTORE' | 'BACK' | 'END';
+
+/** DEF-422: まとめた読みの入力（点の寄せる量と置き直しの順は、1 件ずつの読みと同じ値）。 */
+interface CoverBatchInput {
+  readonly selector: string;
+  readonly ordinals: readonly number[];
+  readonly place: boolean;
+  readonly appeared: readonly string[] | null;
+  readonly scroll: CoverBatchScroll;
+  readonly inset: number;
+  readonly alignments: readonly ScrollLogicalPosition[];
+}
+
+const coverBatchInputOf = (request: Omit<CoverBatchInput, 'inset' | 'alignments'>): CoverBatchInput =>
+  ({ ...request, inset: SUBMISSION_PROBE_HIT_POINT_INSET_PX, alignments: COVERED_TARGET_SCROLL_ALIGNMENTS });
+
+/**
+ * DEF-422: 開いた page の候補を、1 回の読みでまとめて読む（ページの中で動く。置き直しの scroll のほかは変えない）。
+ * - 解決は `RESOLVE` と同じ数え方（文書の根からの TreeWalker と `matches`）。要素を渡されたら、その要素を読む（`coverAppearedOnPressOf`）。
+ * - 点は `submitterHitPointsOf` と同じ決め方（Node の側で、契約の部品で判定し直す）。置き直すときは `reachTargetOf` と同じ順（画面の外なら最初の位置に 1 回、
+ *   覆われていれば end→center→start）で、`behavior:'instant'` で置く。置き直しても画面の外なら、そこで止める（見える面積の確かめは Node の側の今の部品）。
+ * - 覆われた物は、覆いが押下で現れた部分の中にあり動いていないか（DEF-421）も読む。対象に当たる点・ほかの物に当たる点・動いている物があれば偽。当たる点が
+ *   1 つもなければ偽。
+ * 値は `{ items, moved }`（`moved` は置き直したか）。止めた物の要素だけを返す。
+ */
+const readCoverBatchInPage = composeInPage((R: StandardReaders, input: CoverBatchInput, given?: readonly Element[]): InPageElementsResult => {
+  const parentNodeOf = R.standardGetter<Node | null>(Node.prototype, 'parentNode');
+  const parentElementOf = R.standardGetter<Element | null>(Node.prototype, 'parentElement');
+  const scrollTopOf = R.standardGetter<number>(Element.prototype, 'scrollTop');
+  const scrollLeftOf = R.standardGetter<number>(Element.prototype, 'scrollLeft');
+  const scrollHeightOf = R.standardGetter<number>(Element.prototype, 'scrollHeight');
+  const scrollWidthOf = R.standardGetter<number>(Element.prototype, 'scrollWidth');
+  const clientHeightOf = R.standardGetter<number>(Element.prototype, 'clientHeight');
+  const clientWidthOf = R.standardGetter<number>(Element.prototype, 'clientWidth');
+  type Saved = (readonly [Element, number, number])[];
+  const holder = globalThis as unknown as { __beaksightCoverScroll?: { first: Saved; chunk: Saved } | undefined };
+  const restore = (saved: Saved): void => {
+    for (const [element, left, top] of saved) (Element.prototype.scroll as (options: ScrollToOptions) => void).call(element, { left, top, behavior: 'instant' });
+  };
+  if (input.scroll === 'BACK' || input.scroll === 'END') {
+    restore(holder.__beaksightCoverScroll?.first ?? []);
+    if (input.scroll === 'END') holder.__beaksightCoverScroll = undefined;
+    return { value: null, elements: [] };
+  }
+  if (input.scroll === 'FIRST') holder.__beaksightCoverScroll = undefined;
+  const targets: (readonly [number, Element])[] = [];
+  if (given !== undefined) {
+    given.forEach((element, at) => { targets.push([at, element]); });
+  } else {
+    const wanted = new Set(input.ordinals);
+    const documentElement = R.standardGetter<HTMLElement>(Document.prototype, 'documentElement')(document);
+    const walker = Document.prototype.createTreeWalker.call(document, documentElement, NodeFilter.SHOW_ELEMENT);
+    let ordinal = 0;
+    for (let node: Node | null = documentElement; node !== null && targets.length < wanted.size; node = walker.nextNode()) {
+      if (!(node instanceof Element) || !Element.prototype.matches.call(node, input.selector)) continue;
+      if (wanted.has(ordinal)) targets.push([ordinal, node]);
+      ordinal += 1;
+    }
+  }
+  const byOrdinal = new Map(targets);
+  if (input.scroll === 'FIRST' || input.scroll === 'TAKE') {
+    const saved: Saved = [];
+    const seen = new Set<Element>();
+    const add = (element: Element | null): void => {
+      if (element === null || seen.has(element)) return;
+      seen.add(element);
+      saved.push([element, scrollLeftOf(element), scrollTopOf(element)]);
+    };
+    add(R.standardGetter<Element | null>(Document.prototype, 'scrollingElement')(document));
+    for (const [, target] of targets) {
+      for (let node = parentElementOf(target); node !== null; node = parentElementOf(node)) {
+        if (scrollHeightOf(node) > clientHeightOf(node) || scrollWidthOf(node) > clientWidthOf(node)) add(node);
+      }
+    }
+    holder.__beaksightCoverScroll = { first: input.scroll === 'FIRST' ? saved : holder.__beaksightCoverScroll?.first ?? saved, chunk: saved };
+  } else if (input.scroll === 'RESTORE') {
+    restore(holder.__beaksightCoverScroll?.chunk ?? []);
+  }
+  const contains = (outer: Element, inner: Element): boolean => outer === inner || Node.prototype.contains.call(outer, inner);
+  const factsOf = (target: Element) => {
+    const { left, top, right, bottom } = Element.prototype.getBoundingClientRect.call(target);
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const centreX = (left + right) / 2;
+    const centreY = (top + bottom) / 2;
+    const sized = right > left && bottom > top;
+    const points: number[][] = [];
+    if (sized && centreX >= 0 && centreY >= 0 && centreX < width && centreY < height) {
+      const shownLeft = Math.max(left, 0);
+      const shownTop = Math.max(top, 0);
+      const shownRight = Math.min(right, width);
+      const shownBottom = Math.min(bottom, height);
+      const insetX = Math.min(input.inset, (shownRight - shownLeft) / 4);
+      const insetY = Math.min(input.inset, (shownBottom - shownTop) / 4);
+      points.push([(shownLeft + shownRight) / 2, (shownTop + shownBottom) / 2], [shownLeft + insetX, shownTop + insetY], [shownRight - insetX, shownTop + insetY],
+        [shownLeft + insetX, shownBottom - insetY], [shownRight - insetX, shownBottom - insetY]);
+    }
+    const tops = points.map(([x = 0, y = 0]): unknown => Document.prototype.elementFromPoint.call(document, x, y));
+    const relations = tops.map((front) => (!(front instanceof Element) ? 'NONE' : front === target ? 'TARGET' : contains(target, front) ? 'DESCENDANT' : 'OTHER'));
+    const kind = points.length === 0 ? (sized ? 'OFFSCREEN' : 'NO_SIZE') : relations.some((relation) => relation === 'TARGET' || relation === 'DESCENDANT') ? 'REACHABLE' : 'COVERED';
+    return { rect: [left, top, right, bottom], viewport: [width, height], relations, kind, tops };
+  };
+  const moving = (from: Element): boolean => {
+    for (let node: Node | null = from; node !== null;) {
+      if (node instanceof Element && Element.prototype.getAnimations.call(node).some(({ playState }) => playState === 'running')) return true;
+      const slot: HTMLSlotElement | null = node instanceof Element ? R.standardGetter<HTMLSlotElement | null>(Element.prototype, 'assignedSlot')(node) : null;
+      const parent: Node | null = slot ?? parentNodeOf(node);
+      node = parent instanceof ShadowRoot ? parent.host : parent;
+    }
+    return false;
+  };
+  const parts: Element[] = [];
+  for (const selector of input.appeared ?? []) {
+    try {
+      const part = Document.prototype.querySelector.call(document, selector);
+      if (part !== null) parts.push(part);
+    } catch {
+      // 引けない形は使わない。
+    }
+  }
+  const appearedOf = (target: Element, tops: readonly unknown[]): boolean => {
+    let hits = 0;
+    for (const front of tops) {
+      if (!(front instanceof Element)) continue;
+      if (contains(target, front) || !parts.some((part) => contains(part, front)) || moving(front)) return false;
+      hits += 1;
+    }
+    return hits > 0;
+  };
+  const items: unknown[] = [];
+  const elements: Element[] = [];
+  let moved = false;
+  const place = (target: Element, block: ScrollLogicalPosition): void => {
+    moved = true;
+    Element.prototype.scrollIntoView.call(target, { block, inline: 'nearest', behavior: 'instant' });
+  };
+  for (const ordinal of given === undefined ? input.ordinals : targets.map(([at]) => at)) {
+    const target = byOrdinal.get(ordinal);
+    if (target === undefined) {
+      items.push({ ordinal, status: 'MISSING' });
+      continue;
+    }
+    let facts = factsOf(target);
+    let status = 'READ';
+    if (input.place) {
+      const [firstBlock] = input.alignments;
+      if (facts.kind === 'OFFSCREEN' && firstBlock !== undefined) {
+        place(target, firstBlock);
+        facts = factsOf(target);
+      }
+      for (const block of input.alignments) {
+        if (facts.kind !== 'COVERED') break;
+        place(target, block);
+        facts = factsOf(target);
+      }
+      if (facts.kind === 'OFFSCREEN') status = 'OUTSIDE';
+    }
+    const coverAppeared = facts.kind === 'COVERED' && parts.length > 0 && appearedOf(target, facts.tops);
+    items.push({ ordinal, status, rect: facts.rect, viewport: facts.viewport, relations: facts.relations, coverAppeared });
+    if (status === 'OUTSIDE') {
+      elements.push(target);
+      break;
+    }
+  }
+  return { value: { items, moved }, elements };
+});
+
+/** DEF-422: まとめた読みの 1 件（見つからなければ `hit` は null。`outside` は、置き直しても画面の外で、見える面積の確かめが要る）。 */
+export interface CoverBatchRead {
+  readonly ordinal: number;
+  readonly hit: SubmitterHit | null;
+  readonly coverAppeared: boolean;
+  readonly outside: boolean;
+}
+
+/** DEF-422: まとめた読みの結果。`key` は守りの 2 回目と比べる形、`outsideId` は止めた物の要素の番号。 */
+export interface CoverBatchOutcome {
+  readonly reads: readonly CoverBatchRead[];
+  readonly moved: boolean;
+  readonly outsideId: number | undefined;
+  readonly key: string;
+}
+
+/**
+ * DEF-422: 開いた page の候補を、1 回の isolated world の読みでまとめて読む（`readCoverBatchInPage`。判定は `submitterHitOf` と同じ契約の部品）。読めない・形が違うなら
+ * null。`scroll` が `BACK`・`END` なら、scroll を戻すだけ（値は読まない）。
+ */
+export async function readCoverBatch(
+  page: Page,
+  request: Omit<CoverBatchInput, 'inset' | 'alignments'>,
+  deadlineAtMs: number,
+): Promise<CoverBatchOutcome | null> {
+  const read = await readElementsInIsolatedWorld(page, readCoverBatchInPage, coverBatchInputOf(request), deadlineAtMs);
+  if (read.status !== 'READ') return null;
+  const value: unknown = read.value;
+  if (request.scroll === 'BACK' || request.scroll === 'END') return { reads: [], moved: false, outsideId: undefined, key: '' };
+  if (!isRecord(value) || !Array.isArray(value['items']) || typeof value['moved'] !== 'boolean') return null;
+  const reads: CoverBatchRead[] = [];
+  for (const item of value['items'] as unknown[]) {
+    if (!isRecord(item) || typeof item['ordinal'] !== 'number') return null;
+    const { ordinal, status, rect, viewport } = item;
+    if (status === 'MISSING') {
+      reads.push({ ordinal, hit: null, coverAppeared: false, outside: false });
+      continue;
+    }
+    if (!isFiniteList(rect, 4) || !isFiniteList(viewport, 2)) return null;
+    const [left, top, right, bottom] = rect as [number, number, number, number];
+    const points = submitterHitPointsOf({ left, top, right, bottom }, { width: viewport[0] as number, height: viewport[1] as number });
+    const hit: SubmitterHit = points.length === 0
+      ? { kind: 'UNKNOWN', cause: right > left && bottom > top ? 'OFFSCREEN' : 'NO_SIZE' }
+      : submitterHitFrom({ left, top, right, bottom }, points, item['relations']);
+    reads.push({ ordinal, hit, coverAppeared: item['coverAppeared'] === true, outside: status === 'OUTSIDE' });
+  }
+  const outside = read.elements[0];
+  return { reads, moved: value['moved'], outsideId: outside?.backendNodeId, key: JSON.stringify(value) };
+}
+
+const isFiniteList = (value: unknown, length: number): value is number[] =>
+  Array.isArray(value) && value.length === length && value.every((item) => typeof item === 'number' && Number.isFinite(item));
 
 /** DEF-295: 置き直しの位置（isolated world の中のスクロール。ページの関数を使わない）。 */
 const scrollTargetIntoViewInPage = composeInPage((_R: StandardReaders, input: { readonly block: ScrollLogicalPosition }, given?: readonly Element[]): InPageElementsResult => {
@@ -1083,9 +1524,14 @@ export type PressReady =
     readonly moving?: true;
   };
 
-/** PREADY: 測りの記録の hit（覆われていた・読めなかったは `UNKNOWN`。覆われていたことは結果の `COVERED_BY_OTHER` で分かる）。 */
-const readinessHitOf = (hit: SubmitterHit): ReadinessHit =>
-  (hit.kind === 'REACHABLE' ? 'REACHABLE' : hit.kind === 'UNKNOWN' && hit.cause !== undefined ? hit.cause : 'UNKNOWN');
+/**
+ * PREADY: 測りの記録の hit（覆われていた・読めなかったは `UNKNOWN`。覆われていたことは結果の `COVERED_BY_OTHER` で分かる）。DEF-387 の `OUTSIDE_VIEWPORT` は、
+ * 操作さがしの口では起きない（起きても `OFFSCREEN` とする）。
+ */
+const readinessHitOf = (hit: SubmitterHit): ReadinessHit => {
+  const cause = hit.kind === 'UNKNOWN' && hit.cause !== undefined ? hit.cause : 'UNKNOWN';
+  return hit.kind === 'REACHABLE' ? 'REACHABLE' : cause === 'OUTSIDE_VIEWPORT' ? 'OFFSCREEN' : cause;
+};
 
 /**
  * DEF-295（設計書 2 の 1・2）・PSKIP: 押す所（送信ボタンと radio）の本当の押下の前に、覆いを確かめて置き直し（`reachTargetOf`。覆いの判定はこの部品の 1 か所）、

@@ -408,6 +408,12 @@ describe('renderScreenshotRef', () => {
     }
   });
 
+  it('DEF-375: says in which opened state the parts of the image were changed by the press', () => {
+    const link = { evidenceId: 'EV-SHOT-000001', relativePath: 'pages/PAGE-000001/desktop/state-2/reveal-1/viewport.png', viewport: 'desktop', captureType: 'VIEWPORT' } as const;
+    expect(renderScreenshotRef({ ...link, openedStatePart: 2 }).html).toContain('（2 番目に開いた状態で、押して変わった部分）');
+    expect(renderScreenshotRef(link).html).not.toContain('開いた状態');
+  });
+
   it('does not link an unsafe path', () => {
     const html = renderScreenshotRef({
       evidenceId: 'EV-SHOT-000001',

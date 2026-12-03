@@ -66,6 +66,7 @@ import {
   type DiscoverySite,
 } from '../helpers/discovery-site-fixture.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
+import { beforeNavigationOf, type NavigationLoadKind } from '../../src/crawl/navigation-pacer.js';
 import { createTestNavigationPacer, forwardingNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 import { TEST_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
@@ -110,10 +111,16 @@ const pathOf = (url: string): string => new URL(url).pathname;
  * 読み込みの間隔の確かめ（`navigation-pacing.test.ts` と同じ方式）: 読み込みの開始（pacer の記録）の間隔が設定の値以上（許容なし）で、開始の数と
  * サーバに届いた管理画面の HTML の要求の数が同じで、k 番目の要求は k 番目の開始の後に届く。
  */
-const expectPaced = (starts: readonly number[], documents: readonly { readonly at: number }[], intervalMs: number): void => {
+const expectPaced = (
+  starts: readonly number[], loads: readonly (NavigationLoadKind | undefined)[], documents: readonly { readonly at: number }[], intervalMs: number,
+): void => {
   expect(starts).toHaveLength(documents.length);
-  starts.slice(1).forEach((start, index) => {
-    expect(start - (starts[index] ?? Number.NaN), `interval before navigation ${index + 1}`).toBeGreaterThanOrEqual(intervalMs);
+  // DEF-340: 間隔は次の画面の前だけ（同じ画面の読み直しは待たない）。種類のない読み込みはない。
+  expect(loads).toHaveLength(starts.length);
+  expect(loads).not.toContain(undefined);
+  starts.forEach((start, index) => {
+    if (index === 0 || loads[index] !== 'NEXT_SCREEN') return;
+    expect(start - (starts[index - 1] ?? Number.NaN), `interval before navigation ${index}`).toBeGreaterThanOrEqual(intervalMs);
   });
   documents.forEach((request, index) => {
     expect(request.at, `request ${index} reaches the server after its start`).toBeGreaterThanOrEqual(starts[index] ?? Number.NaN);
@@ -181,6 +188,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27d: the discovery job flow (%s)', (nam
     readonly visibleAsActive: boolean;
     /** 読み込みの開始の時刻（pacer の記録。`Date.now()`）。 */
     readonly starts: readonly number[];
+    readonly loads: readonly (NavigationLoadKind | undefined)[];
   }
 
   const run = async (config: AuditConfig, overrides: Partial<DiscoveryRunRequest> = {}): Promise<Run> => {
@@ -188,6 +196,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27d: the discovery job flow (%s)', (nam
     const sessionLost: string[] = [];
     let activeCheck: Promise<boolean> = Promise.resolve(false);
     const starts: number[] = [];
+    const loads: (NavigationLoadKind | undefined)[] = [];
     const pacer = createTestNavigationPacer(config);
     const outcome = await executeDiscoveryRun({
       config,
@@ -197,8 +206,9 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27d: the discovery job flow (%s)', (nam
       clock: () => new Date(),
       now: () => Date.now(),
       stopSignal: new AbortController().signal,
-      navigationPacer: forwardingNavigationPacer(pacer, async () => {
-        const waitedMs = await pacer.beforeNavigation();
+      navigationPacer: forwardingNavigationPacer(pacer, async (lane, load) => {
+        const waitedMs = await beforeNavigationOf(pacer, lane, load);
+        loads.push(load);
         starts.push(pacer.snapshot().lastNavigationStartedAtMs ?? Number.NaN);
         return waitedMs;
       }),
@@ -219,7 +229,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27d: the discovery job flow (%s)', (nam
     const document = outcome.kind === 'RAN'
       ? JSON.parse(readFileSync(artifactFilePath(outcome.runDirectory, DISCOVERY_ARTIFACT_FILE_NAME), 'utf8')) as DiscoveryDocument
       : null;
-    return { outcome, document, started, sessionLost, visibleAsActive: await activeCheck, starts };
+    return { outcome, document, started, sessionLost, visibleAsActive: await activeCheck, starts, loads };
   };
 
   const readPathsOf = (document: DiscoveryDocument): readonly string[] =>
@@ -275,7 +285,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27d: the discovery job flow (%s)', (nam
     expect(documents.every(({ authenticated }) => authenticated)).toBe(true);
     const otherRequests = requests.filter(({ adminDocument }) => !adminDocument).map(({ path }) => path);
     expect([...new Set(otherRequests)]).toEqual([DISCOVERY_SITE_PATHS.api]);
-    expectPaced(result.starts, documents, NAVIGATION_INTERVAL_MS);
+    expectPaced(result.starts, result.loads, documents, NAVIGATION_INTERVAL_MS);
 
     // 出力先の監査中の印（SPEC-2）: 実行の間は動いている Run として見え、終わったら離す。
     expect(result.visibleAsActive).toBe(true);

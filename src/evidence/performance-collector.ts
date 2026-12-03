@@ -53,8 +53,8 @@ const MAX_RESOURCES = MAX_RESOURCE_TIMING_ENTRIES;
 // L2（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4、INV-LIMITS の表 A の N10・N11）: Server-Timing（1 件 20・合計 500）・計測のヘッダ（200）・
 // 計測の候補（100）・写しの要求と応答とヘッダの欄の件数の上限は撤廃した（全部を記録する）。定数は LZ-1 で消した。
 
-const installedContexts = new WeakSet<BrowserContext>();
-const pendingInstallations = new WeakMap<BrowserContext, Promise<void>>();
+const installedContexts = new WeakSet<BrowserContext | Page>();
+const pendingInstallations = new WeakMap<BrowserContext | Page, Promise<void>>();
 
 const TELEMETRY_HEADER_NAMES = new Set([
   'traceparent',
@@ -1267,7 +1267,8 @@ function completeBeforeDeadline(
 }
 
 export class PerformanceCollector {
-  async installBeforeNavigation(context: BrowserContext): Promise<void> {
+  /** 読み込みの前に init script を付ける（Context か、PERF-AUTH T7 の認証つきの P≥2 ではタブの page。同じ相手には 1 回だけ）。 */
+  async installBeforeNavigation(context: BrowserContext | Page): Promise<void> {
     if (installedContexts.has(context)) return;
     const pending = pendingInstallations.get(context);
     if (pending !== undefined) {

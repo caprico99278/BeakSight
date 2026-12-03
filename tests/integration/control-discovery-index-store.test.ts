@@ -138,10 +138,10 @@ describe('discovery index entries (T27c)', () => {
       hasStateField: false,
       // T31e: 型にした識別の digest の一覧（画面と送信先の `1` の区切りの組 1 つ）。
       templatedIdentityDigests: templatedIdentityDigestsOf(UPDATE, isRecordIdValue),
-      // T38d: probe のない候補は、型を持たない（空の一覧）。
-      shapeDigests: [],
-      // T38R-fix の I-1: 鍵と欄の対応の digest の一覧も、probe のない候補は空。
-      keyFieldDigests: [],
+      // T38d・DEF-357: probe のない候補は、型を見ていない（null）。
+      shapeDigests: null,
+      // T38R-fix の I-1: 鍵と欄の対応の digest の一覧も、probe のない候補は null。
+      keyFieldDigests: null,
     });
     // 区切りの組は、値が登録の ID の形に合う同じ値の組すべて（`admin`・`items`・`1` の 3 組）。
     expect(discoveryIndexEntryOf(UPDATE).templatedIdentityDigests).toHaveLength(3);
@@ -468,11 +468,25 @@ describe('T38d: the shape digests of the discovery index', () => {
     expect(discoveryIndexEntryOf(probed(UPDATE, SHAPE_A)).shapeDigests).toEqual([SHAPE_A]);
     expect(discoveryIndexEntryOf(probed(UPDATE, SHAPE_A, false)).shapeDigests).toEqual([]);
     expect(discoveryIndexEntryOf(probed(UPDATE, null)).shapeDigests).toEqual([]);
-    expect(discoveryIndexEntryOf(UPDATE).shapeDigests).toEqual([]);
     expect(Object.isFrozen(discoveryIndexEntryOf(probed(UPDATE, SHAPE_A)).shapeDigests)).toBe(true);
     // T38R-fix の C-1: 書き込みの probe でない結果（2 つの要求の `NOT_EXECUTABLE` など）の型は入れない。I-1: 鍵と欄の対応の digest も同じ行だけ。
     expect(discoveryIndexEntryOf(probed(UPDATE, SHAPE_A, true, 'NOT_EXECUTABLE'))).toMatchObject({ shapeDigests: [], keyFieldDigests: [] });
     expect(discoveryIndexEntryOf(probed(UPDATE, SHAPE_A)).keyFieldDigests).toHaveLength(1);
+  });
+
+  // DEF-357: 型を見ていない（probe がない・押せなかった）候補は「型の記録がない」（null）にし、型のない候補（空）・型が変わった候補と分ける。
+  it('DEF-357: records the shapes of a candidate whose shape was not seen as unknown, and joins them as nothing', () => {
+    const unseen = { ...UPDATE, submissionProbe: notObservedSubmissionProbeOf('SAME_STATE_PRESSED') };
+    const refused = { ...UPDATE, submissionProbe: notObservedSubmissionProbeOf('DESTRUCTIVE_ACTION_SKIPPED') };
+    expect(discoveryIndexEntryOf(UPDATE)).toMatchObject({ shapeDigests: null, keyFieldDigests: null });
+    expect(discoveryIndexEntryOf(unseen)).toMatchObject({ shapeDigests: null, keyFieldDigests: null });
+    // 削除・AI の操作に当たるので押さなかった候補は、書き込みの型のない候補（空）のまま。
+    expect(discoveryIndexEntryOf(refused)).toMatchObject({ shapeDigests: [], keyFieldDigests: [] });
+    recordDiscoveryCandidates(database, { ...update('job-1', FIRST_AT, [UPDATE]), entries: entries(probed(UPDATE, SHAPE_A)) });
+    recordDiscoveryCandidates(database, { ...update('job-2', SECOND_AT, [UPDATE]), entries: entries(unseen) });
+    expect(shapeDigestsOf(UPDATE.identityDigest)).toBeNull();
+    recordDiscoveryCandidates(database, { ...update('job-3', THIRD_AT, [UPDATE]), entries: entries(unseen, probed(UPDATE, SHAPE_B), UPDATE) });
+    expect(shapeDigestsOf(UPDATE.identityDigest)).toEqual([SHAPE_B]);
   });
 
   it('joins the shapes of the rows of one identity in a job (sorted, distinct), and rewrites them at the next discovery without a drift', () => {
@@ -483,7 +497,7 @@ describe('T38d: the shape digests of the discovery index', () => {
     });
     expect(first.SEEN).toEqual(sorted(UPDATE.identityDigest, BUTTON.identityDigest));
     expect(shapeDigestsOf(UPDATE.identityDigest)).toEqual([SHAPE_A, SHAPE_B]);
-    expect(shapeDigestsOf(BUTTON.identityDigest)).toEqual([]);
+    expect(shapeDigestsOf(BUTTON.identityDigest)).toBeNull();
     // 次の発見で、今回の一覧に書き直す（型の違いはドリフトに数えない）。
     const second = recordDiscoveryCandidates(database, {
       ...update('job-2', SECOND_AT, [UPDATE]), entries: entries(probed(UPDATE, SHAPE_C)), readPagePaths: ['/admin/items/1'],

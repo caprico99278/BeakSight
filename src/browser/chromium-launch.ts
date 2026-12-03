@@ -18,6 +18,7 @@ import { chromium, type Browser, type BrowserContext, type LaunchOptions, type P
 import { errorCodeOf, safeErrorMessage } from '../core/errors.js';
 import { DAY_MS } from '../core/time-units.js';
 import { BEAKSIGHT_INTERNAL_WINDOW_TEXT } from '../presentation/messages.js';
+import { readHeadedWorkArea, rememberHeadedWorkArea } from './headed-window-placement.js';
 
 /**
  * CLI の Chromium の起動で `chromium.launch` に渡す `channel`（中断した Run の再開の設計書 4.10。RR の Critical-1）。headless と headed の
@@ -579,10 +580,19 @@ async function openInternalWindow(page: Page): Promise<void> {
   throw new Error(`The internal window of BeakSight could not be opened (${failure})`);
 }
 
-/** headed の既定の頁の窓を最小化する（CDP の `Browser.getWindowForTarget`・`Browser.setWindowBounds`。session は終わりに切る）。 */
+/**
+ * headed の既定の頁の窓を最小化する（CDP の `Browser.getWindowForTarget`・`Browser.setWindowBounds`。session は終わりに切る）。
+ * DEF-396: その前に、主の画面の作業領域を CDP（`Emulation.getScreenInfos`。ページの JS を動かさない）で読み、この Browser に覚える（Run の窓を並びの区画に置く
+ * `headed-window-placement.ts`）。読めなければ覚えない（窓を置かない＝今のまま）。
+ */
 async function minimizeWindowOf(persistent: BrowserContext, page: Page): Promise<void> {
   const session = await persistent.newCDPSession(page);
   try {
+    const browser = persistent.browser();
+    const area = await readHeadedWorkArea(session);
+    if (browser !== null && area !== null) {
+      rememberHeadedWorkArea(browser, area);
+    }
     const { windowId } = await session.send('Browser.getWindowForTarget');
     await session.send('Browser.setWindowBounds', { windowId, bounds: { windowState: 'minimized' } });
   } finally {

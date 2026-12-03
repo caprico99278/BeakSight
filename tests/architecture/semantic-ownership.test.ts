@@ -879,6 +879,11 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     ],
     // DBG-1（設計書 `2026-11-20-beaksight-discovery-skip-and-debug-timing-design.md` 2.2）: 測りの記録の共通部品が、入のときだけ Run のフォルダの
     // `debug-timing.jsonl` に、ためた行をまとめて足す（成果物ではない。バンドルと報告には入れない。既定は切で書かない）。
+    // SWAP-1（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 2 章）: 組み立てた版の置き場の、空の「使用中の印」。
+    [
+      'src/core/build-versions.ts: writeFileSync(',
+      '組み立ての片付けに使っている版を消させないための、空の印のファイルを、版の置き場（`builds/in-use/`。Run の外）に置く（artifact ではない。SWAP-1）',
+    ],
     [
       'src/core/debug-timing.ts: appendFile(',
       '測りの記録（入のときだけ。成果物・バンドル・報告ではない開発者向けの記録）を、Run のフォルダの 1 つのファイルにまとめて足す（DBG-1）',
@@ -954,7 +959,12 @@ const INDIVIDUAL_PASSIVE_PAGE_CLOSE_DEFINITIONS: ReadonlyMap<string, {
   }],
   ['src/browser/context-factory.ts', {
     defines: /\basync\s+closePassivePage\s*\(/u,
-    allowedCalls: [{ call: 'closePassiveGuardedPage(', within: /\basync\s+closePassivePage\s*\(/u }],
+    allowedCalls: [
+      { call: 'closePassiveGuardedPage(', within: /\basync\s+closePassivePage\s*\(/u },
+      // PERF-AUTH T5（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 1 章）: 自分のタブは about:blank へ離れて待った後の page だけを閉じる
+      // （離れられないタブは閉じずに残す）。
+      { call: 'closePassivePage(', within: /\basync\s+closeOwnTab\s*\(/u },
+    ],
   }],
 ]);
 

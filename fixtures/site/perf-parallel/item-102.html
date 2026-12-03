@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>項目の詳しい内容</title>
+<style>body { margin: 0; font: 16px/1.5 sans-serif; } main { padding: 16px; }</style>
+</head>
+<body>
+<!-- PERF-03 の S13: 同じ作りの 2 つ目（item-101 と作りは同じで、中身の文が違う）。 -->
+<header><nav><a href="/perf-parallel/index.html">トップ</a> <button type="button" id="help" aria-haspopup="dialog">ヘルプ</button></nav></header>
+<main>
+  <h1>項目の詳しい内容</h1>
+  <h2>概要</h2>
+  <p>この項目は、別の説明の文です。色は赤で、大きさは小さめです。</p>
+  <button type="button" id="more" aria-expanded="false" aria-controls="more-body">続きを見る</button>
+  <div id="more-body" hidden><p>続きの文です。</p></div>
+</main>
+<div id="help-window" role="dialog" aria-modal="true" aria-label="ヘルプ" hidden style="position: fixed; left: 10%; top: 10%; width: 80%; height: 60%; background: #fff; border: 1px solid #333;"><p>ヘルプの文です。</p><button type="button" id="help-inner">わかった</button></div>
+<script src="/perf-parallel/help.js"></script>
+<script>
+  document.getElementById('more').addEventListener('click', (event) => {
+    const body = document.getElementById('more-body');
+    body.hidden = !body.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!body.hidden));
+  });
+</script>
+</body>
+</html>

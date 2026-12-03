@@ -338,7 +338,7 @@ describe('executeAuditRun: the exclusion of the output directory', () => {
   it('does not start the checkpoint session when it cannot tell whether it holds the exclusion (fail-closed)', async () => {
     const config = newConfig();
     exclusionFailure.cause = new Error('the exclusion cannot be made');
-    const { dependencies } = fakeDependencies(async ({ session }) => {
+    const { dependencies, created } = fakeDependencies(async ({ session }) => {
       const runDirectory = runArtifactDirectory(config.output.directory, createRunId(20261009000000));
       await mkdir(runDirectory, { recursive: true });
       await expect(session.start(runDirectory, { mode: 'NEW_RUN' })).rejects.toThrow('the exclusion cannot be made');
@@ -346,7 +346,10 @@ describe('executeAuditRun: the exclusion of the output directory', () => {
     });
 
     try {
-      expect((await executeAuditRun(config, dependencies, { startNew: false })).kind).toBe('RAN');
+      const handover = { requested: () => false, taken: () => undefined };
+      expect((await executeAuditRun(config, { ...dependencies, handover }, { startNew: false })).kind).toBe('RAN');
+      // SWAP-2 B2: 保存を始められない Run には、引き継ぎの口を渡さない。
+      expect(created.map((given) => given.handover)).toEqual([undefined]);
     } finally {
       exclusionFailure.cause = undefined;
     }

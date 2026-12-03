@@ -37,12 +37,12 @@
       "items": { "$ref": "urn:beaksight:schema:run:1.0#/$defs/incompleteReason" }
     },
     "sameness": {
-      "description": "Optional (DUP; doc/design/2026-11-18-beaksight-same-structure-pages-design.md): a later page of the same template audited lightly (LIGHT; sameAs is the fully audited first page of the template) or not audited because its shown content was the same as an audited page (SAME; sameAs is that page). Absent on a fully audited page and in the documents of the earlier writers (the version stays).",
+      "description": "Optional (DUP; doc/design/2026-11-18-beaksight-same-structure-pages-design.md): a later page of the same template audited lightly (LIGHT; sameAs is the fully audited first page of the template) or not audited because its shown content was the same as an audited page (SAME; sameAs is that page). DEF-403 (doc/design/2026-12-02-beaksight-def-403-same-family-pages-design.md): a page of the same family (the same parent path) whose stress sweep and focus check were left to the fully audited first page of the family (FAMILY; sameAs is that page). Absent on a fully audited page and in the documents of the earlier writers (the version stays).",
       "type": "object",
       "additionalProperties": false,
       "required": ["depth", "sameAs"],
       "properties": {
-        "depth": { "enum": ["LIGHT", "SAME"] },
+        "depth": { "enum": ["LIGHT", "SAME", "FAMILY"] },
         "sameAs": { "type": "string", "pattern": "^PAGE-[0-9]{6,}$" }
       }
     },
@@ -50,6 +50,11 @@
       "description": "Optional (AUD-5; doc/design/2026-11-19-beaksight-audit-result-review-fixes-design.md 8.2): the template key of the page made on Desktop (the DUP key without the data), read by the cross-page rule of the same titles. Absent when it could not be made and in the documents of the earlier writers (the version stays).",
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "executionIndex": {
+      "description": "Optional (SWAP-3; doc/design/2026-11-30-beaksight-live-version-swap-design.md 3): the index in the executions of the run summary of the execution that made this result. Absent on a page that was not read (SKIPPED) and in the documents of the earlier writers (the version stays).",
+      "type": "integer",
+      "minimum": 0
     }
   },
   "$defs": {
@@ -378,6 +383,15 @@
             "CHECKED", "NO_CANDIDATES", "WATCH_ENDED", "KEY_GUARD_UNAVAILABLE", "NO_START", "FRAME", "VALUE_ENTRY", "NEW_ELEMENT", "UNSETTLED", "DEADLINE",
             "READ_FAILED"
           ]
+        },
+        "tabCheck": {
+          "description": "Optional (DEF-403): DELEGATED means that the focus check of this record (items, the sequential Tab check and the scrollable regions) was not done here but left to the fully audited first page of the same family (delegatedTo); the record carries only the check of the buttons that open a window (dialogFocus). Absent on a record whose focus check was done, and in the earlier records.",
+          "enum": ["DELEGATED"]
+        },
+        "delegatedTo": {
+          "description": "Optional (DEF-403): with tabCheck DELEGATED, the page ID of the first page of the family that the focus check was left to.",
+          "type": "string",
+          "pattern": "^PAGE-[0-9]{6,}$"
         },
         "scrollableRegions": {
           "type": "array",
@@ -3122,6 +3136,18 @@
         }
       ]
     },
+    "interactionIdentityOccurrence": {
+      "description": "Optional where it is used (DEF-335; doc/design/2026-11-30-beaksight-def-335-stable-button-identity-design.md 2): the position (from 1, in the document order) and the count of the candidates of the same ID. Absent for a unique candidate and in the documents of the earlier writers (the version stays).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position", "count"],
+      "properties": { "position": { "type": "integer", "minimum": 1 }, "count": { "type": "integer", "minimum": 2 } }
+    },
+    "interactionControlledContentDigest": {
+      "description": "Optional where it is used (DEF-335 I-1): the digest of the text that the candidate controls (aria-controls). null when a generated id has no content in the document. Absent for the other candidates and in the documents of the earlier writers (the version stays).",
+      "type": ["string", "null"],
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
     "interactionCandidate": {
       "type": "object",
       "additionalProperties": false,
@@ -3171,6 +3197,10 @@
         "visible": { "type": "boolean" },
         "destructiveAction": { "type": "boolean" },
         "aiAction": { "type": "boolean" },
+        "commitAction": { "type": "boolean" },
+        "toggleAction": { "type": "boolean" },
+        "identityOccurrence": { "$ref": "#/$defs/interactionIdentityOccurrence" },
+        "controlledContentDigest": { "$ref": "#/$defs/interactionControlledContentDigest" },
         "boundingBox": {
           "type": "object",
           "additionalProperties": false,
@@ -3226,6 +3256,8 @@
         "MALFORMED_CANDIDATE",
         "DESTRUCTIVE_ACTION_SKIPPED",
         "AI_ACTION_SKIPPED",
+        "COMMIT_ACTION_SKIPPED",
+        "TOGGLE_ACTION_SKIPPED",
         "SAFETY_FREEZE_BLOCKED",
         "OWNER_CLOSE_SAFETY_FAILURE",
         "SESSION_OPEN_DEADLINE",
@@ -3272,6 +3304,7 @@
         "TARGET_NOT_SCROLL_PREPARED",
         "DEADLINE_BEFORE_EXACT_NODE_CLICK",
         "TARGET_COVERED_BY_OTHER",
+        "TARGET_OUTSIDE_VIEWPORT",
         "CLICK_TIMED_OUT",
         "DEADLINE_BEFORE_POST_CONDITION_OBSERVATION",
         "DEADLINE_DURING_POST_CONDITION_OBSERVATION",
@@ -3311,7 +3344,9 @@
                   "NOT_VISIBLE",
                   "MALFORMED_CANDIDATE",
                   "DESTRUCTIVE_ACTION_SKIPPED",
-                  "AI_ACTION_SKIPPED"
+                  "AI_ACTION_SKIPPED",
+                  "COMMIT_ACTION_SKIPPED",
+                  "TOGGLE_ACTION_SKIPPED"
                 ] } } }
         },
         {
@@ -3365,6 +3400,7 @@
                   "TARGET_NOT_SCROLL_PREPARED",
                   "DEADLINE_BEFORE_EXACT_NODE_CLICK",
                   "TARGET_COVERED_BY_OTHER",
+                  "TARGET_OUTSIDE_VIEWPORT",
                   "CLICK_TIMED_OUT",
                   "DEADLINE_BEFORE_POST_CONDITION_OBSERVATION",
                   "DEADLINE_DURING_POST_CONDITION_OBSERVATION",
@@ -3432,6 +3468,24 @@
         },
         "notVerifiableKind": { "enum": ["OBSERVED_NO_CHANGE", "CHECK_NOT_COMPLETED", null] },
         "postInteractionUrl": { "type": "string" },
+        "frozenReadRequests": { "type": "integer", "minimum": 0 },
+        "observedIn": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["evidenceId"],
+          "properties": {
+            "evidenceId": { "type": "string", "pattern": "^EV-INTERACTION-[0-9]{6,}$" }
+          }
+        },
+        "reusedFrom": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pageId", "evidenceId"],
+          "properties": {
+            "pageId": { "type": "string", "pattern": "^PAGE-[0-9]{6,}$" },
+            "evidenceId": { "type": "string", "pattern": "^EV-INTERACTION-[0-9]{6,}$" }
+          }
+        },
         "pressTrail": {
           "type": "array",
           "minItems": 1,
@@ -3439,9 +3493,16 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["candidateId", "ordinal"],
-            "properties": { "candidateId": { "type": "string" }, "ordinal": { "type": "integer", "minimum": 0 } }
+            "properties": {
+              "candidateId": { "type": "string" },
+              "ordinal": { "type": "integer", "minimum": 0 },
+              "identityOccurrence": { "$ref": "#/$defs/interactionIdentityOccurrence" },
+              "controlledContentDigest": { "$ref": "#/$defs/interactionControlledContentDigest" }
+            }
           }
         },
+        "identityOccurrence": { "$ref": "#/$defs/interactionIdentityOccurrence" },
+        "controlledContentDigest": { "$ref": "#/$defs/interactionControlledContentDigest" },
         "openedState": {
           "type": "object",
           "additionalProperties": false,
@@ -3451,7 +3512,8 @@
             "structureKey": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
             "status": { "enum": ["AUDITED", "SAME_STRUCTURE_SEEN", "PARTIAL"] },
             "duplicateFindingCount": { "type": "integer", "minimum": 0 },
-            "recheck": { "$ref": "#/$defs/viewportAuditResult/properties/recheck" }
+            "changedParts": { "enum": ["PRESSED_ONLY", "UNREAD", "PARTIAL"] },
+            "recheck":{ "$ref": "#/$defs/viewportAuditResult/properties/recheck" }
           }
         }
       }
@@ -3472,7 +3534,21 @@
           "const": true,
           "description": "AUD-2: the image taken just before hiding a notification frame (kept only when a frame was hidden; not used as the image of the state). Optional so that the schema version stays the same."
         },
-        "stateMark": { "$ref": "#/$defs/evidenceStateMark" }
+        "stateMark": { "$ref": "#/$defs/evidenceStateMark" },
+        "piece": {
+          "description": "DEF-376: the place of this image when a tall full page was taken in pieces (CSS px). Optional so that the schema version stays.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["index", "count", "y", "height", "documentHeight"],
+          "properties": {
+            "index": { "type": "integer", "minimum": 0 },
+            "count": { "type": "integer", "minimum": 2 },
+            "y": { "type": "integer", "minimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "documentHeight": { "type": "number", "exclusiveMinimum": 0 },
+            "documentHeightAfter": { "type": "number", "minimum": 0 }
+          }
+        }
       }
     },
     "revealCapture": {
@@ -3492,7 +3568,7 @@
               "hitTestPointCount", "hitPointCount", "inclusion"
             ],
             "properties": {
-              "purpose": { "enum": ["ELEMENT_OVERLAP", "FIXED_ELEMENT_OCCLUSION", "FOCUS", "TEXT_CLIPPING", "SCROLLABLE_REGION"] },
+              "purpose": { "enum": ["ELEMENT_OVERLAP", "FIXED_ELEMENT_OCCLUSION", "FOCUS", "TEXT_CLIPPING", "SCROLLABLE_REGION", "OPENED_STATE"] },
               "selectors": { "type": "array", "items": { "type": "string" } },
               "overlaySelector": { "type": "string" },
               "position": { "enum": ["TARGET", "END", "AS_IS", "ONE_SCREEN"] },
@@ -3850,6 +3926,34 @@
         "count": { "type": "integer", "minimum": 1 }
       }
     },
+    "ownerCleanupAnomalies": {
+      "description": "DEF-417 (revision 1): the troubles of the cleanup (owner close) of an isolated interaction Context: the close missed its deadline, finished without the terminal Guard state, or the cleanup ran out of its deadline or retries, and INTERACTION_OWNER_CLOSED_LATE when the Guard reached the terminal state later in the same cleanup. Not violations and not counted in invariantViolationCount (they do not stop the run). When a non-read request passed after the first trouble, they are recorded as invariant violations instead. Only when at least one was recorded. Not a SAFETY finding.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "events"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 1 },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code"],
+            "properties": {
+              "code": {
+                "enum": [
+                  "INTERACTION_OWNER_CLOSE_TIMED_OUT",
+                  "INTERACTION_OWNER_CLOSE_NON_TERMINAL",
+                  "INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED",
+                  "INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED",
+                  "INTERACTION_OWNER_CLOSED_LATE"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "readNavigationFailures": {
       "description": "SAFE-2 item 4 (DEF-145): the failures of the delivery of the main frame navigations that are reads (GET and HEAD) the Guard allowed (formerly the violation HTTP_MAIN_FRAME_DELIVERY_FAILED; a non-read failure is still a violation). Whether the read reached the server is unknown, and a read is safe either way. url has the origin and the path only (no query, fragment or value). Only when at least one was recorded. count also counts the events beyond the event limit. Not a SAFETY finding.",
       "type": "object",
@@ -3928,7 +4032,9 @@
             "NOT_VISIBLE",
             "MALFORMED_CANDIDATE",
             "DESTRUCTIVE_ACTION_SKIPPED",
-            "AI_ACTION_SKIPPED"
+            "AI_ACTION_SKIPPED",
+            "COMMIT_ACTION_SKIPPED",
+            "TOGGLE_ACTION_SKIPPED"
           ]
         }
       }
@@ -4164,7 +4270,8 @@
         "blockedClosingRequests": { "$ref": "#/$defs/blockedClosingRequests" },
         "frameClassificationFailures": { "$ref": "#/$defs/frameClassificationFailures" },
         "readNavigationFailures": { "$ref": "#/$defs/readNavigationFailures" },
-        "detachedTargetContinues": { "$ref": "#/$defs/detachedTargetContinues" }
+        "detachedTargetContinues": { "$ref": "#/$defs/detachedTargetContinues" },
+        "ownerCleanupAnomalies": { "$ref": "#/$defs/ownerCleanupAnomalies" }
       }
     }
   }

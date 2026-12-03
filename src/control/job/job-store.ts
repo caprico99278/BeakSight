@@ -367,8 +367,9 @@ const INSERT_JOB_SQL =
 const INSERT_AUTO_LOGIN_ATTEMPT_SQL =
   'INSERT INTO auto_login_attempts (profile_id, job_id, started_at, credential_revision) VALUES (?, ?, ?, ?)';
 const UPDATE_WORKER_PID_SQL = 'UPDATE jobs SET worker_pid = ? WHERE job_id = ?';
+/** SWAP-2 束 C2a: 同じ行のまま続きの Run が始まったとき（引き継ぎ）は、最初の開始の時刻を残す。 */
 const UPDATE_RUN_STARTED_SQL = `UPDATE jobs SET state = CASE WHEN state = 'STARTING' THEN 'RUNNING' ELSE state END,
-  run_id = ?, run_directory = ?, started_at = ? WHERE job_id = ? AND state IN (SELECT value FROM json_each(?))`;
+  run_id = ?, run_directory = ?, started_at = COALESCE(started_at, ?) WHERE job_id = ? AND state IN (SELECT value FROM json_each(?))`;
 const UPDATE_PROGRESS_SQL = 'UPDATE jobs SET last_progress = ? WHERE job_id = ? AND state IN (SELECT value FROM json_each(?))';
 const UPDATE_NOTICE_SQL = 'UPDATE jobs SET last_notice = ? WHERE job_id = ? AND state IN (SELECT value FROM json_each(?))';
 const UPDATE_AUTH_STATE_SQL = `UPDATE jobs SET last_auth_state = ?, session_lost_url = COALESCE(?, session_lost_url)

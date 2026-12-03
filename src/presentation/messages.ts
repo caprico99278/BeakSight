@@ -535,10 +535,20 @@ export const samenessSummaryText = (lightPages: number, samePages: number, count
   return sentences.length === 0 ? null : sentences.join('');
 };
 
-/** DUP: 画面ごとの 1 文（`LIGHT` は同じ作りのしっかり点検した画面、`SAME` は同じ内容の点検した画面。`pageUrl` はその画面の URL）。 */
-export const samenessPageText = (depth: PageSamenessDepth, pageUrl: string): string => (depth === 'LIGHT'
-  ? `「${pageUrl}」の画面と同じ作りなので、軽い点検にしました。`
-  : `「${pageUrl}」の画面と同じ内容なので、点検を省きました。`);
+/**
+ * DUP: 画面ごとの 1 文（`LIGHT` は同じ作りのしっかり点検した画面、`SAME` は同じ内容の点検した画面、DEF-403 の `FAMILY` は同じ家族のしっかり点検した画面。
+ * `pageUrl` はその画面の URL）。
+ */
+export const samenessPageText = (depth: PageSamenessDepth, pageUrl: string): string => {
+  switch (depth) {
+    case 'LIGHT':
+      return `「${pageUrl}」の画面と同じ作りなので、軽い点検にしました。`;
+    case 'SAME':
+      return `「${pageUrl}」の画面と同じ内容なので、点検を省きました。`;
+    case 'FAMILY':
+      return `「${pageUrl}」の画面と同じ作りなので、画面の幅を変えた確かめと、フォーカスの確かめを省きました。`;
+  }
+};
 
 /** T44c: 未完了の理由のコードの、次にできること（T44h の判断 (1) から、すべての理由にある）。 */
 export const nextStepOfIncompleteReason = (code: IncompleteReasonCode): string => INCOMPLETE_REASON_NEXT_STEPS[code];
@@ -600,16 +610,20 @@ export const INTERACTION_REASON_DESCRIPTIONS = deepFreeze({
   DESTRUCTIVE_ACTION_SKIPPED: `${DESTRUCTIVE_ACTION_SKIPPED_TEXT}。`,
   // AIW: 名前に AI の語があるボタン。
   AI_ACTION_SKIPPED: `${AI_ACTION_SKIPPED_TEXT}。`,
+  // B4: 認証つきの Run の確定の操作と切り替え。
+  COMMIT_ACTION_SKIPPED: '保存・公開・送信などのボタンなので、押しませんでした。',
+  TOGGLE_ACTION_SKIPPED: '設定などを切り替える部品なので、押しませんでした。',
   // BLOCKED_BY_SAFETY
   // `SAFETY_FREEZE_BLOCKED`: 凍結の後の、通信・移動・ポップアップ・ダウンロード・WebSocket の遮断と、外部スキームへの移動の試み
   // （`isolated-auditor.ts` の `hasFreezeEvent`）。ページのスクリプトによる外部スキームへの移動は止められないので、そのことを隠さない
   // （Task 19 の前の整理の設計書 4.2、4.2.1。RC18 の M1）。
   SAFETY_FREEZE_BLOCKED:
     '安全のために通信を止めた後で、ページが、通信、ほかのページへの移動、ポップアップ、ダウンロード、外部のアプリ（電話やメールなど）を開く移動のどれかを試みました。外部のアプリを開く移動のほかは、遮断しました。外部のアプリを開く移動は、止められなかったおそれがあります。',
-  // `OWNER_CLOSE_SAFETY_FAILURE`: 閉じる処理の失敗、期限切れ、閉じた後に Guard が終わりの状態にならない、のどれか（どれも Ledger に
-  // 違反を記録する）。その後に、環境が閉じた場合だけ、このコードになる（閉じなければ `InteractionOwnerCleanupError`）。
+  // `OWNER_CLOSE_SAFETY_FAILURE`: 閉じる処理の失敗、期限切れ、閉じた後に Guard が終わりの状態にならない、のどれか（失敗は Ledger に違反を記録する。
+  // DEF-417: 期限切れと終わりの状態にならないのは、期限の後に読み取りでない要求が通ったときだけ違反、ほかは違反でない記録）。その後に、環境が閉じた場合だけ、
+  // このコードになる（閉じなければ `InteractionOwnerCleanupError`）。
   OWNER_CLOSE_SAFETY_FAILURE:
-    '操作用のブラウザの環境を閉じる処理で、失敗、期限切れ、閉じた後も安全の確認の仕組みが終わりの状態にならない、のどれかが起きました。この異常は、安全の不変条件の違反として記録しました。環境は、その後に閉じました。',
+    '操作用のブラウザの環境を閉じる処理で、失敗、期限切れ、閉じた後も安全の確認の仕組みが終わりの状態にならない、のどれかが起きました。この異常は、安全の記録に残しました。環境は、その後に閉じました。',
   // NOT_VERIFIABLE: 操作用のブラウザの環境と、ページの読み込み
   SESSION_OPEN_DEADLINE: '操作用のブラウザの環境を開く途中で、確認の期限を過ぎました。',
   INITIAL_LOAD_BEFORE_LOAD: 'ページの読み込みを始める前に、確認の期限を過ぎました。',
@@ -628,6 +642,7 @@ export const INTERACTION_REASON_DESCRIPTIONS = deepFreeze({
   TARGET_NOT_SCROLL_PREPARED: '安全のために通信を止める前に、対象の要素を画面の中に入れられませんでした。',
   DEADLINE_BEFORE_EXACT_NODE_CLICK: '安全のために通信を止めた後、クリックを始める前に、確認の期限を過ぎました。',
   TARGET_COVERED_BY_OTHER: 'ほかの表示に覆われていて押せないので、押しませんでした。',
+  TARGET_OUTSIDE_VIEWPORT: '画面の外にあり、スクロールしても見えないので、押しませんでした。',
   CLICK_TIMED_OUT: 'クリックが、期限までに終わりませんでした。',
   // NOT_VERIFIABLE: クリックの後の観測（SPEC-5: 落ち着きを待ってから 1 回だけ観測する）
   DEADLINE_DURING_POST_CONDITION_OBSERVATION: 'クリックの後の状態を観測し終える前に、確認の期限を過ぎました。',
@@ -682,6 +697,12 @@ export const screenshotMissingText = '画像がありません';
 
 /** AUD-3d: 幅の走査の幅の画像のリンクの文言に添える幅（例: `（幅 800 px）`）。幅は書式の関数で整えたもの。 */
 export const screenshotStressWidthText = (widthText: string): string => `（幅 ${widthText}）`;
+
+/** DEF-376: 分けて撮った全体の画像のリンクの文言に添える、何枚目か（例: `（3 枚中 2 枚目）`）。数は書式の関数で整えたもの。 */
+export const screenshotPieceText = (countText: string, numberText: string): string => `（${countText} 枚中 ${numberText} 枚目）`;
+
+/** DEF-375 の M-9: 押して変わった部分の画像のリンクの文言に添える、何番目の開いた状態か（例: `（2 番目に開いた状態で、押して変わった部分）`）。番号は書式の関数で整えたもの。 */
+export const screenshotOpenedStatePartText = (numberText: string): string => `（${numberText} 番目に開いた状態で、押して変わった部分）`;
 
 /** AUD-3d: 指摘の対象の場所の画像へのリンクの文言（報告の本文）。 */
 export const findingImageRegionLinkText = '問題の場所の画像';
@@ -864,7 +885,7 @@ export const HTML_REPORT_TEXT = deepFreeze({
     unverifiedInteractions: '確かめられなかった、押す操作',
     unverifiedInternalLinks: '確かめられなかった、サイトの中のリンク',
     /** 「サイトへの負荷」の小節（見出しは `RUN_SUMMARY_TEXT.loadHeading`）の説明。 */
-    loadNote: 'BeakSight が点検したサイトに送った要求の記録です。ページの読み込みは、いちばん短い間隔より長く空けて行いました。',
+    loadNote: 'BeakSight が点検したサイトに送った要求の記録です。それぞれの処理が次の画面へ移るときは、いちばん短い間隔より長く空けました。',
     /**
      * 「サイトへの負荷」の小節の項目（`RunSummary.load` の順。許可 Origin への要求は、CLI と共通の `RUN_SUMMARY_TEXT.allowedOriginRequests`）。
      * ページの読み込みの回数は、間隔の判定に使った読み込みの開始の回数で、始められなかった読み込みを含む（多めに数える側。設計書 4.5）。
@@ -2219,7 +2240,7 @@ export const AUDIT_JOB_FAILURE_REASON_DESCRIPTIONS = deepFreeze({
   },
   WORKER_START_FAILED: {
     description: '点検のプログラムを起動できませんでした。',
-    action: 'npm run build を実行してから、画面のサーバを起動し直してください（npm run ui は、ビルドしてから起動します）。',
+    action: 'npm run build を実行してから、画面のサーバを起動し直してください（npm run ui は、ビルド済みならビルドを省きます）。',
   },
   WORKER_NOT_READY: {
     description: '点検のプログラムが、決まった時間の中に準備を終えませんでした。',
@@ -2317,7 +2338,7 @@ export const AUDIT_JOB_FAILURE_REASON_DESCRIPTIONS = deepFreeze({
   // 止めた（T27f で文言を見直した。画面のサーバとワーカーのビルドの版が合わないときに起きる）。
   JOB_KIND_NOT_SUPPORTED: {
     description: '点検のプログラムが、この種類の作業に対応していなかったため、ログインも点検もせずに止めました。サイトにはつないでいません。画面のサーバと点検のプログラムのビルドが合っていない可能性があります。',
-    action: 'npm run build を実行してから、画面のサーバを起動し直してください（npm run ui は、ビルドしてから起動します）。繰り返し起きる場合は、BeakSight の版を確かめてください。',
+    action: 'npm run build を実行してから、画面のサーバを起動し直してください（npm run ui は、ビルド済みならビルドを省きます）。繰り返し起きる場合は、BeakSight の版を確かめてください。',
   },
   // T27d（Task 27 の設計書の変更履歴「Blocker: T27d」の行の (1)）: 発見のジョブの結果（`discovery.json`）を読めなかったので、候補の一覧を
   // 変えずに止めた（T27f で文言を見直した）。
@@ -5483,7 +5504,7 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
    * 起きた事実だけを書く。
    */
   artifactsNote: (manifestName: string): string =>
-    `点検で集めた画像（見える範囲の \`viewport.png\`、ページ全体の \`full-page.png\`、やり直す前の試行の画像）と、各ページの見える文字（\`visible-text.txt\`）を、全部入れました。1 つの ZIP に入りきらないときは、第 1 部・第 2 部…に分けました。第 1 部には、${manifestName}、この案内、\`run.json\`、要約・ページの一覧・指摘のファイルの場所の一覧などの入口の JSON があります。ページごとの指摘のファイル、各ページの \`page.json\`、見える文字、画像は、この順に（画像は指摘に関係するものを先にして）、第 1 部の残りと第 2 部以降にあります。1 つのファイルだけで大きいものは、そのファイルだけで 1 つの部です。どのファイルが何部にあるか（どのページの \`page.json\` が何部にあるかを含む）は、${manifestName} の \`files\` の \`part\` にあります。撮影・保存できなかったファイルは、${manifestName} の \`omittedFiles\` に、パス（\`path\`）・元の Evidence の ID（\`evidenceIds\`）・起きたこと（\`reason\`）つきであります。JSON の中の \`pages/\` のパスは、どれかの部にあるか、この一覧にあります。\`reason\` の値は次のとおりです。`,
+    `点検で集めた画像（見える範囲の \`viewport.png\`、ページ全体の \`full-page.png\`、やり直す前の試行の画像）と、縦に長いページの全体の画像の続き（2 枚目からは \`part-<何枚目か>/full-page.png\`。画像の \`piece\` に、何枚目か・枚数・ページの中の位置）と、各ページの見える文字（\`visible-text.txt\`）を、全部入れました。1 つの ZIP に入りきらないときは、第 1 部・第 2 部…に分けました。第 1 部には、${manifestName}、この案内、\`run.json\`、要約・ページの一覧・指摘のファイルの場所の一覧などの入口の JSON があります。ページごとの指摘のファイル、各ページの \`page.json\`、見える文字、画像は、この順に（画像は指摘に関係するものを先にして）、第 1 部の残りと第 2 部以降にあります。1 つのファイルだけで大きいものは、そのファイルだけで 1 つの部です。どのファイルが何部にあるか（どのページの \`page.json\` が何部にあるかを含む）は、${manifestName} の \`files\` の \`part\` にあります。撮影・保存できなかったファイルは、${manifestName} の \`omittedFiles\` に、パス（\`path\`）・元の Evidence の ID（\`evidenceIds\`）・起きたこと（\`reason\`）つきであります。JSON の中の \`pages/\` のパスは、どれかの部にあるか、この一覧にあります。\`reason\` の値は次のとおりです。`,
   /** AUD-1d: 各部の README の冒頭の行（引数は書式にかけた部の数と、この部の番号）。 */
   partOf: (partCount: string, partNumber: string): string => `全 ${partCount} 部のうち第 ${partNumber} 部です。`,
   /** AUD-1d: 第 2 部以降の README の説明（引数は README と manifest の名前）。 */
@@ -5761,7 +5782,15 @@ export const LOCAL_UI_WRITE_SCREENS_TEXT = deepFreeze({
     NOT_DECIDABLE: '更新する欄を決められないため、登録だけを試します。',
     /** OP-F（安全のレビューの M-3）: 点検の中で見つかった更新の画面が知らせを送ることがあり、チェックがそれを確かめていない（更新は自動では承認しない）。 */
     MAY_NOTIFY: '更新の画面は、メールや電話への知らせを送ることがあります。もう一度チェックすると、更新も試します。',
+    /** DEF-351: 更新の結果を確かめる方法がない（許可が必ず拒まれる）。更新は承認しない。 */
+    NOT_VERIFIABLE: '更新の結果を確かめる方法が決められないため、登録だけを試します。',
+    /** DEF-356: 最後の操作さがしで更新を確かめられなかった（承認は残る。次に同じ中身で見つかれば試す）。 */
+    NOT_SEEN: '前の操作さがしでは、更新の操作を確かめられませんでした。サイトの全部の画面の点検で確かめられたら、更新も試します。',
+    /** DEF-356: 更新の承認が外れている（中身が変わったなど）。登録は続ける。 */
+    RECHECK_NEEDED: '更新の操作が変わったなどのため、今は登録だけを試します。チェックを入れ直すと、更新も試します。',
   },
+  /** DEF-357: 最後の操作さがしで登録を確かめられなかった（押せなかった・読まなかった）、チェックした行の 1 行（チェックは外さない。確かめられるまで送らない）。 */
+  createNotSeen: '前の操作さがしでは、この操作を確かめられませんでした。サイトの全部の画面の点検で確かめられたら、試します。',
   /**
    * LU-13 fix round 1（設計書 `2026-11-02-beaksight-list-row-update-design.md` 4.0 の D3、5.6）: 更新の 1 行が `NOT_DECIDABLE` で、同じ表の更新の画面が名前のない
    * 開き手（アイコンだけ）から開くものだけのときの文（`update.NOT_DECIDABLE` の代わり。状態は足さない）。理由の細部は記録にだけ残る。
@@ -5808,6 +5837,7 @@ export const LOCAL_UI_WRITE_SCREENS_TEXT = deepFreeze({
     PROFILE_NOT_FOUND: 'サイトが見つかりません。サイトの一覧から開き直してください。',
     MODE_SWITCH_FAILED: 'このサイトを書き込みに使えるようにできませんでした。ログインの設定を確かめてから、もう一度チェックしてください。',
     SCREEN_NOT_DRAFTABLE: 'この画面の登録・更新の手順を作れませんでした。点検をもう一度してから、チェックしてください。',
+    SCREEN_NOT_FOUND: 'この画面が見つかりませんでした。画面を読み込み直してください。',
     FACTS_UNAVAILABLE: 'サイトの設定を読めませんでした。画面を読み込み直してください。',
     APPROVAL_REJECTED: 'この画面の登録・更新を有効にできませんでした。点検をもう一度してから、チェックしてください。',
   },

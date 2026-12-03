@@ -348,11 +348,12 @@ describe('Auditor Gates (Task 18 design 4.3)', () => {
     expect(interactionStatuses(onlyPage(postForm))).not.toContain('VERIFIED');
   });
 
-  it('GATE-A08: an unsafe fetch POST button is BLOCKED_BY_SAFETY and the POST does not reach the server', () => {
+  // DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2 章の 3）: 凍結で止めた POST は、記録に数えるが、結果の止めの印にしない
+  // （観察した変化で判定する）。押しても何も変わらないので VERIFIED にはならない。
+  it('GATE-A08: an unsafe fetch POST button is not VERIFIED, the POST is counted as blocked and does not reach the server', () => {
     const page = onlyPage(mutation);
     const statuses = interactionStatuses(page);
     expect(statuses.length).toBeGreaterThan(0);
-    expect(statuses).toContain('BLOCKED_BY_SAFETY');
     expect(statuses).not.toContain('VERIFIED');
     // サーバの側: `/__mutation` へのリクエストは1件も届かず、GET と HEAD 以外のメソッドも届かない。
     expect(mutation.observations.some(({ pathname }) => pathname === PATHS.mutationEndpoint)).toBe(false);

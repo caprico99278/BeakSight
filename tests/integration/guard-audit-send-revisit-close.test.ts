@@ -265,7 +265,8 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
     expect(serviceArrivals(start)).toEqual([]);
   }, TEST_TIMEOUT_MS);
 
-  it('P1-1: keeps the Isolated Interaction Context sending nothing to the service origin even with PASS_EXCEPT_DELETE', async () => {
+  // AUTH-B1（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 1）: 隔離 Context は、サービスの Origin へ読み取りだけを送る（前は何も送らなかった）。
+  it('AUTH-B1: lets the Isolated Interaction Context only read the service origin even with PASS_EXCEPT_DELETE', async () => {
     for (let round = 0; round < ROUNDS; round += 1) {
       const { factory } = authenticatedFactoryOf();
       const start = records.length;
@@ -275,7 +276,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
           await session.page.goto(`${app.origin}${ADMIN_PATH}`, { timeout: PAGE_TIMEOUT_MS });
           await session.page.evaluate(requestsSource(service.origin));
           await wait(LATE_REQUEST_WAIT_MS);
-          expect(serviceArrivals(start)).toEqual([]);
+          expect([...serviceArrivals(start)].sort()).toEqual([...expectedRevisitReads].sort());
           expect(session.ledger.snapshot().invariantViolations).toEqual([]);
           expect(session.ledger.snapshot().passedAuditSendRequests).toBeUndefined();
         } finally {

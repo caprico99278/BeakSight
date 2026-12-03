@@ -26,6 +26,7 @@ import {
 import { isMainFrameNavigationRequest } from '../browser/main-frame-load.js';
 import { ConfigError } from '../config/config-error.js';
 import type { AuditConfig } from '../config/types.js';
+import { AUDIT_SEND_POLICIES, type AuditSendPolicyName } from '../core/audit-send-policy.js';
 import type { IncompleteReason, IncompleteReasonCode } from '../core/contracts.js';
 import {
   SESSION_LOSS_KEY_CHANGES,
@@ -244,6 +245,56 @@ export function authenticatedContextOptions(authentication: RunAuthentication): 
     // DEF-220: 承認したテストの Origin（送らずに観察する probe の口が、テスト用のサイト自身の API の区分に当てる。ログインのある形とない形の両方）。
     approvedTestOrigins,
   });
+}
+
+/** PERF-AUTH T8: 点検の段の並列度を決める事実（`pageWorkParallelismOf`）。 */
+export interface PageWorkParallelismFacts {
+  /** 依存の注入で求めた並列度（`RunCoordinatorDependencies.pageWorkParallelism`。正の整数。利用者の口は PERF-09）。 */
+  readonly requested: number;
+  /** 認証つきの Run の指定（公開監査は null）。 */
+  readonly authentication: Pick<RunAuthentication, 'automatedRelogin' | 'auditStage'> | null;
+  /** この段でログインし直した回数（`RunCoordinatorDependencies.automaticRelogin.count`。省略は 0）。 */
+  readonly automaticReloginCount: number;
+  /** 実効の監査の段の送信の扱い（`auditSendPolicyOf`）。 */
+  readonly auditSendPolicy: AuditSendPolicyName;
+  /** Run の pacer がレーンの口を持つか（refresh のゲートの包みと止めの制御に要る）。 */
+  readonly lanePacer: boolean;
+  /** DEF-338: 段の持ち主を作る口が渡されたか（`RunCoordinatorDependencies.openTabContextOwner`。テストだけ。本番の入口は渡さない）。 */
+  readonly tabOwnerGiven: boolean;
+}
+
+/** PERF-AUTH T8: 点検の段の並列度と、認証つきの段の持ち主（`TabContextOwner`）を使うか。 */
+export interface PageWorkParallelism {
+  readonly parallelism: number;
+  readonly tabOwner: boolean;
+}
+
+const SERIAL_PAGE_WORKS: PageWorkParallelism = Object.freeze({ parallelism: 1, tabOwner: false });
+
+/**
+ * PERF-AUTH T8（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 4 章・5 章。PERF-04 5 章の更新）: 点検の段の並列度の適格の唯一の判定。
+ * - 求めた並列度が 1、または送信の扱いが `READ_ONLY`・`PASS_EXCEPT_DELETE` でなければ 1（今の道）。
+ * - 公開監査は求めた並列度（Context ごとの今の道）。
+ * - 認証つきは、自動ログインし直しが使える・スクリプトで送るログイン（`auditStage` あり）・この段でまだログインし直していない・pacer がレーンの口を持つ、の
+ *   すべてを満たすときだけ、求めた並列度で段の持ち主のタブを使う。満たさなければ 1（手動ログインと、ログインし直しの後の段を含む）。
+ * - DEF-338（設計者の判断の案 C）: 認証つきの点検は並び 1。レーンごとの間隔では、2 つのタブの読み込みが重なり、鍵の更新が二重になってセッションが切れるため。タブの
+ *   並列の部品は残し（DEF-339）、持ち主を作る口を渡したとき（テスト）だけ使う。
+ * 端末のメモリの条件（70% 未満）の口は PERF-09。
+ */
+export function pageWorkParallelismOf(facts: PageWorkParallelismFacts): PageWorkParallelism {
+  const { requested, authentication } = facts;
+  if (requested < 2 || !AUDIT_SEND_POLICIES.includes(facts.auditSendPolicy)) {
+    return SERIAL_PAGE_WORKS;
+  }
+  if (authentication === null) {
+    return Object.freeze({ parallelism: requested, tabOwner: false });
+  }
+  const eligible = facts.tabOwnerGiven
+    && authentication.automatedRelogin === true
+    && authentication.auditStage !== undefined
+    && facts.automaticReloginCount === 0
+    && facts.lanePacer;
+  return eligible ? Object.freeze({ parallelism: requested, tabOwner: true }) : SERIAL_PAGE_WORKS;
 }
 
 /**

@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from 'playwright';
 import { ContextConstructionError, type BrowserContextFactory } from '../browser/context-factory.js';
 import type { ResourceDeliveryRole } from '../browser/resource-delivery.js';
+import type { WorkContextFactory } from '../browser/work-context-factory.js';
 import type { Viewport } from '../config/types.js';
 import { awaitBeforeDeadline, deadlineWithinTimeoutAtMs, resolveTimeoutMs } from '../core/deadline.js';
 import { CONTEXT_CLOSE_TIMEOUT_MS, SESSION_OPEN_TIMEOUT_MS } from '../core/limits.js';
@@ -115,6 +116,22 @@ export type PassiveSessionOpenFactory = Pick<
   BrowserContextFactory,
   'createPassiveContext' | 'createPassivePage' | 'getSafetyLedger' | 'closePassiveContext'
 >;
+
+/**
+ * PERF-03 の S6・PERF-06 L2（唯一の置き場。監査の読み込みの口 `page-auditor.ts` とワーカーの 1 画面の読み込み `worker-run-session.ts` が共用）: Context を作る
+ * factory。`work` を渡すと、Context（Passive・幅の走査・Interaction）の作成だけを今の作業の帰属（`WorkContextFactory`。呼ぶたびに読む）で行う。page の作成・
+ * Ledger の読み出し・閉じる口は、包んだ factory のまま。省略すると factory そのもの。
+ */
+export const workAttributedContextFactoryOf = (
+  factory: BrowserContextFactory,
+  work: (() => WorkContextFactory) | undefined,
+): PassiveSessionOpenFactory & Pick<BrowserContextFactory, 'createInteractionSession'> => (work === undefined ? factory : Object.freeze({
+  createPassiveContext: (...args: Parameters<BrowserContextFactory['createPassiveContext']>) => work().createPassiveContext(...args),
+  createInteractionSession: (viewport: Viewport) => work().createInteractionSession(viewport),
+  createPassivePage: (...args: Parameters<BrowserContextFactory['createPassivePage']>) => factory.createPassivePage(...args),
+  getSafetyLedger: (context: BrowserContext) => factory.getSafetyLedger(context),
+  closePassiveContext: (...args: Parameters<BrowserContextFactory['closePassiveContext']>) => factory.closePassiveContext(...args),
+}));
 
 /**
  * `openPassiveContextBeforeDeadline` の結果。

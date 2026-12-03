@@ -640,10 +640,18 @@ export interface PageAuditResult {
    * 形の digest。任意の項目）。題名の重なりを、同じ画面の別のデータと分けるために Cross-page rule が読む。作れなかったページと、前の書き手の page.json は持たない。
    */
   readonly templateKey?: string;
+  /**
+   * SWAP-3（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 3 章）: この結果を作った実行（`RunSummary.executions` の添字。0 から。任意の項目）。付けるのは
+   * Run Coordinator の確定の 1 か所だけ（読み直しは採った方）。読んでいないページ（SKIPPED）と、前の書き手の page.json は持たない。
+   */
+  readonly executionIndex?: number;
 }
 
-/** DUP: しっかり点検しなかったページの深さの閉じた一覧（`LIGHT` は軽い点検、`SAME` は点検を省いた）。 */
-export const PAGE_SAMENESS_DEPTHS = Object.freeze(['LIGHT', 'SAME'] as const);
+/**
+ * DUP: しっかり点検しなかったページの深さの閉じた一覧（`LIGHT` は軽い点検、`SAME` は点検を省いた）。DEF-403（設計書
+ * `2026-12-02-beaksight-def-403-same-family-pages-design.md`）: `FAMILY` は、同じ親の下の同じ作りの 1 件目に、幅の走査とフォーカスの確かめを任せた。
+ */
+export const PAGE_SAMENESS_DEPTHS = Object.freeze(['LIGHT', 'SAME', 'FAMILY'] as const);
 export type PageSamenessDepth = (typeof PAGE_SAMENESS_DEPTHS)[number];
 
 /** DUP: 同じ作りの表（巡回の保存の `pageReferences`）に入れる、点検を終えたページの深さの閉じた一覧（しっかり点検した・軽い点検）。 */
@@ -653,7 +661,7 @@ export type PageReferenceDepth = (typeof PAGE_REFERENCE_DEPTHS)[number];
 /** DUP: 軽い点検にしたか、点検を省いたページの記録。 */
 export interface PageSamenessRecord {
   readonly depth: PageSamenessDepth;
-  /** `LIGHT` は同じ作りのしっかり点検したページ、`SAME` は表示の中身が同じ点検したページのページの ID。 */
+  /** `LIGHT` は同じ作りの、`FAMILY` は同じ家族のしっかり点検したページ、`SAME` は表示の中身が同じ点検したページのページの ID。 */
   readonly sameAs: PageId;
 }
 
@@ -973,6 +981,19 @@ export interface DiscoveredPagesSplit {
 }
 
 /**
+ * DEF-332: 点検の、画面の作業の時間（ms）。1 画面の作業の時間は、その画面を始めてから読み終えるまで（論理の順の確定を待つ時間を入れない）。どの値も、この実行の分だけ
+ * （再開の前の分を入れない）。残り時間の見積もり（画面のサーバの `progressRemainingMs`）が使う。
+ */
+export interface RunProgressPageWork {
+  /** 読み終えた画面（EV-5 の読み直しを含む）の作業の時間の合計。 */
+  readonly finishedWorkMs: number;
+  /** 読み終えた画面の数。 */
+  readonly finishedPages: number;
+  /** 読み終えて（確定して）いない画面ごとの、今までの作業の時間（確定を待つ画面は、止まった値。読み直しを除く）。 */
+  readonly inProgressMs: readonly number[];
+}
+
+/**
  * 実行中の進み具合の事実（サイトへの負荷の制御の設計書 4.8）。Run Coordinator が、ページの監査が1つ終わるたびに（`markFinished` と
  * Link からの発見の後に）組み立て、注入された受け手（`RunCoordinatorDependencies.onProgress`）に渡す。JSON にできる、凍結した値。
  * 表示の側は、この値を書式にかけるだけで、数え直したり計算したりしない。run.json には書かない（最後の記録は `RunSummary.load`）。
@@ -1002,6 +1023,8 @@ export interface RunProgressReport {
   readonly requests: RunLoadRequests;
   /** 区分ごとの、直近の1分に終わった要求の件数（`LoadMeter.recentPerMinute()`）。 */
   readonly recentPerMinute: RunLoadRecentPerMinute;
+  /** DEF-332: 画面の作業の時間（点検だけ。操作さがし・見るだけの確かめ・前の版の記録は持たない（項目がない））。 */
+  readonly pageWork?: RunProgressPageWork;
   /**
    * L0（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 今監査を始めたページの URL。ページを始めた知らせ
    * （`RunCoordinatorDependencies.onPageStarted`）だけが持つ（止まったページが、最後の進み具合の記録に残るようにするため）。ページを終えた後の
@@ -1233,6 +1256,11 @@ export interface RunExecution {
    * その時点のログインし直しの回数（段ごとに 1 から）。ほかの実行と、前の版の `run.json` は持たない（任意）。新しい終わり方の値は足さない。
    */
   readonly automaticRelogin?: RunExecutionAutomaticRelogin;
+  /**
+   * SWAP-3（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 3 章）: この実行が動いていた版の ID（`src/core/build-versions.ts`。任意）。版のフォルダの外で
+   * 動いた実行と、前の版の `run.json` は持たない。報告（HTML・CLI・`summary.json`）には出さない。再開の版の照らしには使わない。
+   */
+  readonly buildId?: string;
 }
 
 /** DEF-200: 段ごとのログインし直しの回数の上限（1 回の段で 2 回まで。自動ログインの全体の上限は別に守る）。 */

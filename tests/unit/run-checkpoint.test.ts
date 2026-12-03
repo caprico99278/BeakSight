@@ -18,6 +18,7 @@ import {
 } from '../../src/core/contracts.js';
 import type { EffectiveAuditConfig } from '../../src/core/evidence-types.js';
 import { createPageId, createRunId } from '../../src/core/ids.js';
+import { decodeCheckpointPageRecord, encodeCheckpointPageRecord } from '../../src/core/page-record-codec.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { createLoadMeter } from '../../src/crawl/load-meter.js';
 import { createNavigationPacer } from '../../src/crawl/navigation-pacer.js';
@@ -262,6 +263,20 @@ describe('R2: the checkpoint content (state.json and the page checkpoint, design
     expect(restored).toEqual(checkpoint);
     await expect(validateArtifact('checkpoint', restored)).resolves.toEqual({ ok: true });
     expect(checkRunCheckpointConsistency(restored)).toEqual({ ok: true });
+  });
+
+  // SWAP-3: 版の ID と実行の番号は、保存の schema を通り、前の回の実行を閉じても残る。
+  it('keeps the build of the executions and the execution index of the pages', async () => {
+    const buildId = '0f'.repeat(32);
+    const input = await sampleRunState();
+    const [first, ...rest] = input.executions;
+    const checkpoint = throughJson(createRunCheckpoint({ ...input, executions: [{ ...first, buildId }, ...rest.map((execution) => ({ ...execution, buildId }))] }));
+    await expect(validateArtifact('checkpoint', checkpoint)).resolves.toEqual({ ok: true });
+    expect(closeInterruptedRunExecutions(checkpoint.executions, checkpoint.savedAt).map((execution) => execution.buildId)).toEqual([buildId, buildId]);
+    const page = throughJson(createRunCheckpointPage({ result: { ...firstPageResult(), executionIndex: 1 }, retryEvidence: [], safetyLedgerSnapshots: [] }));
+    expect(page.result.executionIndex).toBe(1);
+    await expect(validateArtifact('checkpoint-page', encodeCheckpointPageRecord(page))).resolves.toEqual({ ok: true });
+    expect(decodeCheckpointPageRecord(encodeCheckpointPageRecord(page)).result.executionIndex).toBe(1);
   });
 
   it('keeps every item of the run state that design 4.1 lists', async () => {

@@ -489,10 +489,10 @@ const ARM_PRESS_GUARD_DECLARATION = `function (token, types, overrideAttributes,
   registry.set(token, entry);
   return armed;
 }`;
-/** 止めた印を読む宣言（印がなければ止めた側に倒す）。 */
+/** 止めた印を読む宣言（印がなければ null。DEF-369: 印が消えた形を「止めた」と言わない）。 */
 const PRESS_GUARD_TRIPPED_DECLARATION = `function (token) {
   const entry = globalThis.__beaksightPressGuards && globalThis.__beaksightPressGuards.get(token);
-  return entry ? entry.tripped === true : true;
+  return entry ? entry.tripped === true : null;
 }`;
 /** DEF-289: 受け手に事象が 1 つでも届いたかを読む宣言（印がなければ届いた側に倒す）。 */
 const PRESS_GUARD_REACHED_DECLARATION = `function (token) {
@@ -555,8 +555,8 @@ export type PressTimeComparedFacts = 'ALL' | 'IDENTITY';
 export interface PressTimeGuard {
   /** 受け手を付けた時点の事実（呼ぶ側が、確かめた候補と比べる。違えば押さない）。 */
   readonly armedFacts: PressTimeFacts;
-  /** 受け手が事象を止めたか（読めなければ止めた側に倒す）。押した後に呼ぶ。 */
-  readonly tripped: () => Promise<boolean>;
+  /** 受け手が事象を止めたか（読めなければ null。DEF-369: 押した後に文書が替わると印を読めない）。押した後に呼ぶ。 */
+  readonly tripped: () => Promise<boolean | null>;
   /** DEF-289: 受け手に事象が 1 つでも届いたか（ページが送った事象も数える。読めなければ届いた側に倒す）。 */
   readonly reached: () => Promise<boolean>;
   /**
@@ -624,8 +624,8 @@ export async function withPressTimeGuard<T>(
       throw new DiscoveryCdpReadFailure();
     }
     const facts: PressTimeFacts = armedFacts;
-    /** 受け手の印を読む（読めなければ真。止めた・届いた側に倒す）。 */
-    const flagOf = async (declaration: string): Promise<boolean> => {
+    /** 受け手の印を読む（読めなければ null）。 */
+    const flagOf = async (declaration: string): Promise<boolean | null> => {
       try {
         const read = await send(session, 'Runtime.callFunctionOn', {
           functionDeclaration: declaration,
@@ -635,13 +635,13 @@ export async function withPressTimeGuard<T>(
           silent: true,
         }, Math.max(deadlineAtMs, Date.now() + DISCOVERY_SESSION_DETACH_TIMEOUT_MS));
         const value = isRecord(read['result']) ? read['result']['value'] : undefined;
-        return read['exceptionDetails'] !== undefined || value !== false;
+        return read['exceptionDetails'] === undefined && typeof value === 'boolean' ? value : null;
       } catch {
-        return true;
+        return null;
       }
     };
-    const tripped = (): Promise<boolean> => flagOf(PRESS_GUARD_TRIPPED_DECLARATION);
-    const reached = (): Promise<boolean> => flagOf(PRESS_GUARD_REACHED_DECLARATION);
+    const tripped = (): Promise<boolean | null> => flagOf(PRESS_GUARD_TRIPPED_DECLARATION);
+    const reached = async (): Promise<boolean> => (await flagOf(PRESS_GUARD_REACHED_DECLARATION)) !== false;
     // REV-DQF の Important-1: 見放した 1 手の受け手は、外さずに見放した印の形にする（Context を閉じるまで残る）。
     const abandon = async (): Promise<void> => {
       keepArmed = true;
@@ -676,6 +676,11 @@ export type PressTimeOutcome =
   | 'PRESSED'
   /** 押したが、受け手が事象を止めた（ページの要素の受け手に届いていない。押さなかった扱い）。 */
   | 'STOPPED'
+  /**
+   * DEF-369: 押したが、受け手が事象を止めたかを読めなかった（押した後に文書が替わった・閉じたなど）。届いた可能性があるので、押さなかった扱いにしない（送ったかは、
+   * 呼ぶ側が Guard の報告や観察で決める）。押したとも決めない。
+   */
+  | 'UNKNOWN'
   /** 受け手を付けた時点の事実が、確かめた候補と違った（押していない）。 */
   | 'NOT_VERIFIED'
   /** 受け手を付けられなかった（押していない）。 */
@@ -715,7 +720,8 @@ export async function pressWithPressTimeGuard(
     }
     // REV-DQF の Minor-1・Important-A: 押す 1 手が返っても、受け手に事象が 1 つも届いていなければ、届かなかったと返す（押したかは呼ぶ側が観察で決める）。
     if (options.requireReached === true && !(await guard.reached())) return 'NOT_DELIVERED';
-    return (await guard.tripped()) ? 'STOPPED' : 'PRESSED';
+    const tripped = await guard.tripped();
+    return tripped === null ? 'UNKNOWN' : tripped ? 'STOPPED' : 'PRESSED';
   }, options);
   if (outcome.status === 'DONE') {
     return outcome.value;

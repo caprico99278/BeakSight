@@ -9,8 +9,8 @@
 // - DEF-203（5.10）: `memberTenantExtraKeys` も。登録と更新の本文に、欄と結びつかない鍵（文字・真偽・null）をページが入れる。その鍵の値を変えた・鍵を足した
 //   保存は届かない。
 // - 発見は本物の流れ（`executeDiscoveryRun`）。登録のシナリオは今の補助（`createApiCreateScenario`。照合の READ は一覧の画面）。
-// - 照らす値は、テストで直接入れない。登録の書き込みの成果物（`action-run.json` の `api.pageKeyValues`。親が締めで読む文書と同じ）から、本番の部品
-//   （`apiOtherFilterValuesOf`・`apiLedgerKeyValuesOf`。`writeStartSpecOf` と同じ部品）で取る。
+// - 更新の照合の READ・入力の規則・開始の指定も本番の部品（DEF-351: 登録の照合と同じ一覧の画面で、毎回違う値を照合する）。照らす値は、テストで直接入れず、登録の
+//   書き込みの成果物（`action-run.json` の `api.pageKeyValues`。親が締めで読む文書と同じ）から `writeStartSpecOf` が取る。
 // - サーバの記録で数える: 登録の POST 1 件、更新の PATCH は正しい更新の 1 件だけ、DELETE 0 件。各場面の後と、全部の場面の後に名前つきの時間だけ待って数え直す。
 // - Chromium はテストの既定だけ（承認の外の送信が届かないことは、Guard の結合 `guard-api-write-stage.test.ts` が 2 つの Chromium で確かめる）。出力先は一時のフォルダだけ。
 import { readFileSync } from 'node:fs';
@@ -20,22 +20,25 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ActionRunDocument } from '../../src/control/actions/action-contracts.js';
 import { readScenario, readScenarioRevisions } from '../../src/control/approval/scenario-store.js';
+import { autoDraftReadCheckChoiceOf, sameTableEditPageTemplatesOf } from '../../src/control/approval/api-scenario-autodraft.js';
 import { draftUpdateForCreate } from '../../src/control/approval/update-autodraft.js';
 import { planRuleSet } from '../../src/control/data-rules/field-evaluation.js';
 import { readLatestRuleSet } from '../../src/control/data-rules/rule-store.js';
 import { uniqueEachRunFieldNamesOf } from '../../src/control/data-rules/varying-values.js';
 import { listReadChecks } from '../../src/control/job/read-check-store.js';
-import { apiLedgerKeyValuesOf, apiOtherFilterValuesOf, writeStartSpecOf } from '../../src/control/job/write-job-start.js';
+import { generateScenarioData } from '../../src/control/data-rules/scenario-data.js';
+import { writeStartSpecOf } from '../../src/control/job/write-job-start.js';
 import { closeControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
 import { isWorkerStartApiWrite, type WorkerStartApiWrite } from '../../src/control/worker-protocol.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
-import { discoveryCandidatesOf, mergeDiscoveryCandidates, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
+import { discoveryCandidatesOf, discoveryReadPagePaths, mergeDiscoveryCandidates, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import { executeDiscoveryRun } from '../../src/worker/discovery-run.js';
 import { sampleApprovalFacts } from '../helpers/approval-facts-sample.js';
 import {
   createApiCreateScenario,
   openSpaWriteProfile,
   runSpaApiWrite,
+  saveButtonOf,
   SPA_WRITE_LATE_DELIVERY_SETTLE_MS,
   spaApiWriteConfigOf,
   spaMemberRequestCountOf,
@@ -119,6 +122,18 @@ const UPDATE_SHAPES: readonly (readonly [string, UpdateShape])[] = [
       expect(update?.current.api?.shapeDigest).not.toBe(create?.current.api?.shapeDigest);
     },
   }],
+  ['DEF-367: the create and edit pages wrapped in a form without an action', {
+    siteOptions: { memberListEditMovesAway: true, memberSaveInForm: true },
+    pageKeyValues: null,
+    brokenSaveModes: [],
+    onlyApprovedWritesReach: true,
+    expectDraft: ({ database, document, createScenarioId, updateScenarioId }) => {
+      const saves = mergeDiscoveryCandidates(discoveryCandidatesOf(document)).filter(({ submissionProbe }) => submissionProbe !== undefined);
+      expect(saves.map(({ kind, submissionProbe }) => [kind, submissionProbe?.result])).toEqual(expect.arrayContaining([['FORM', 'API_CREATE'], ['FORM', 'API_UPDATE']]));
+      expect(readScenario(database, updateScenarioId ?? '')?.current.api?.ledger)
+        .toEqual({ targetCreateScenarioId: createScenarioId, formPathTemplate: EDIT_PAGE_TEMPLATE });
+    },
+  }],
   ['DEF-198: the edit page with a tenant filter', {
     siteOptions: { memberListEditMovesAway: true, memberTenantFilter: true },
     pageKeyValues: { [SPA_MEMBER_TENANT_KEY]: String(SPA_MEMBER_TENANT_VALUE) },
@@ -186,6 +201,16 @@ const prepareShape = async (id: string, site: SpaAuthSite, directory: string): P
   }, { onRunStarted: () => undefined, onSessionLost: () => undefined });
   if (discovered.kind !== 'RAN') throw new Error(`the discovery did not run: ${discovered.kind}`);
   const document = JSON.parse(readFileSync(join(discovered.runDirectory, 'discovery.json'), 'utf8')) as DiscoveryDocument;
+  // REV-WRITE1 の I-1: 登録の照合の READ の画面は、本番の選び方で選ぶ。編集の画面（`/admin/members/<番号>`）を読んだ後も、編集の画面の型でなく一覧の画面のまま。
+  const readPagePaths = discoveryReadPagePaths(document);
+  expect(readPagePaths.some((path) => EDIT_PAGE_PATH.test(path))).toBe(true);
+  const choice = autoDraftReadCheckChoiceOf({
+    createPagePath: SPA_APP_PATHS.memberNew, readPagePaths, definitions: [], auditLinkPaths: [SPA_MEMBER_LIST_PATH, SPA_APP_PATHS.memberNew],
+    editPageTemplates: sameTableEditPageTemplatesOf(saveButtonOf(document, SPA_APP_PATHS.memberNew), mergeDiscoveryCandidates(discoveryCandidatesOf(document)), {
+      approvedServiceOrigins: [site.backendOrigin], approvedTestOrigins: [site.appOrigin],
+    }),
+  });
+  expect(choice.kind === 'NOT_INFERRED' ? null : choice.template.value).toBe(SPA_MEMBER_LIST_PATH);
   const created = createApiCreateScenario(database, {
     profileId: PROFILE_ID, scenarioId: CREATE_SCENARIO_ID, readCheckId: READ_CHECK_ID, site, document, limits: { maxCreatesPerRun: 1, maxCumulativeCreates: 20 },
     at: nowText, readTargetPagePath: SPA_MEMBER_LIST_PATH,
@@ -215,40 +240,33 @@ const prepareShape = async (id: string, site: SpaAuthSite, directory: string): P
     if (spec === null || !isWorkerStartApiWrite(spec)) throw new Error('the API create specification was not built');
     return spec;
   };
-  const update = updateScenarioId === null ? undefined : readScenario(database, updateScenarioId)?.current;
+  // DEF-351: 更新の開始の指定も、本番の自動の下書き（照合の READ・入力の規則）から、本番の部品（値の生成・`writeStartSpecOf`）で作る。照らす値（所属・欄と
+  // 結びつかない鍵）は、登録の成果物のページが決めた値から取る。
+  const update = updateScenarioId === null ? null : readScenario(database, updateScenarioId);
+  const updateRules = updateScenarioId === null ? null : readLatestRuleSet(database, updateScenarioId);
   const updateFor = (index: number, targetRecordId: string, createdRun: ActionRunDocument): WorkerStartApiWrite => {
-    const updateApi = update?.api;
-    if (update === undefined || updateApi === undefined || updateScenarioId === null) throw new Error('the update scenario was not drafted');
-    const scenarioId = updateScenarioId;
-    const baseWrite = createFor(index);
-    const changed = valuesFor(update.fieldNames, index + 1000);
-    const member = site.memberOf(Number(targetRecordId));
-    const kept = (updateApi.keptKeys ?? []).map(({ key }) => ({ key, value: String((member as Record<string, unknown> | undefined)?.[key] ?? '') }));
-    const [firstChanged] = Object.values(changed);
-    // 照らす値（所属・欄と結びつかない鍵）は、登録の成果物のページが決めた値から、本番の部品で取る（テストで直接入れない。照らす鍵のない形は空）。
-    const otherFilterValues = apiOtherFilterValuesOf(updateApi, createdRun.api?.pageKeyValues ?? null);
-    const ledgerKeyValues = apiLedgerKeyValuesOf(updateApi, createdRun.api?.pageKeyValues ?? null);
-    if (otherFilterValues === null || ledgerKeyValues === null) throw new Error('the values to compare were not taken from the create');
-    return {
-      ...baseWrite,
-      scenarioId,
-      scenarioRevision: update.revision,
-      formPage: { origin: site.appOrigin, path: `${SPA_MEMBER_LIST_PATH}/${targetRecordId}` },
-      candidate: { identityDigest: update.candidate.identityDigest, ruleDigest: update.candidate.ruleDigest },
-      submitterIdentityDigest: update.candidate.identityDigest,
-      api: updateApi,
-      values: changed,
-      verification: { resultJudgement: null, recordId: null },
-      readVerification: {
-        ...baseWrite.readVerification,
-        definition: { ...baseWrite.readVerification.definition, expectations: [{ kind: 'TEXT_CONTAINS', text: firstChanged ?? '' }] },
-      },
-      approvalFacts: sampleApprovalFacts({ kind: 'UPDATE', profileId: PROFILE_ID, scenarioId, scenarioRevision: update.revision, grantId: GRANT_ID }),
-      update: {
-        targetRecordId, knownKeptValues: kept, ...(otherFilterValues.length === 0 ? {} : { otherFilterValues }),
-        ...(ledgerKeyValues.length === 0 ? {} : { ledgerKeyValues }),
-      },
-    } as WorkerStartApiWrite;
+    if (update === null || updateRules === null) throw new Error('the update scenario was not drafted');
+    const { scenarioId, current, evidence } = update;
+    const generated = generateScenarioData({
+      ruleSet: updateRules.ruleSet, scenario: current, candidate: evidence,
+      seedInput: { profileId: PROFILE_ID, scenarioId, scenarioRevision: current.revision, ruleSetDigest: updateRules.reference.digest, executionGrantId: `${GRANT_ID}-${String(index)}` },
+      usedUniqueKeys: [], usedPhoneNumbers: [], baseDate: seedRecord.baseDate,
+    });
+    if (!generated.ok) throw new Error(`the values were not generated: ${JSON.stringify(generated.problems)}`);
+    const member = site.memberOf(Number(targetRecordId)) as Readonly<Record<string, unknown>> | undefined;
+    const spec = writeStartSpecOf({
+      scenario: current, evidence, grantId: GRANT_ID, values: generated.values, readCheck, targetPage: { origin: site.appOrigin, path: SPA_MEMBER_LIST_PATH },
+      profileId: PROFILE_ID, seedRecord: generated.seedRecord, targetRecordId,
+      ledgerWrites: [{
+        writeKind: 'CREATE', recordId: targetRecordId, targetRecordId: null, result: 'VERIFIED', submittedAt: nowText(), recordedAt: nowText(),
+        submittedValues: Object.fromEntries(createRevision.scenario.fieldNames.map((key) => [key, String(member?.[key] ?? '')])),
+      }],
+      createPageKeyValues: createdRun.api?.pageKeyValues ?? null,
+      uniqueEachRunFieldNames: uniqueEachRunFieldNamesOf(planRuleSet(updateRules.ruleSet, current, evidence)),
+      approvalFacts: sampleApprovalFacts({ kind: 'UPDATE', profileId: PROFILE_ID, scenarioId, scenarioRevision: current.revision, grantId: GRANT_ID }),
+    });
+    if (spec === null || !isWorkerStartApiWrite(spec)) throw new Error('the API update specification was not built');
+    return spec;
   };
   return { database, document, createScenarioId: CREATE_SCENARIO_ID, updateScenarioId, createFor, updateFor };
 };

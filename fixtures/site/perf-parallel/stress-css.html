@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>幅で組み替える画面</title>
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  main { padding: 16px; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  @media (max-width: 600px) { .cards { grid-template-columns: 1fr; } }
+  .card { background: #eef; padding: 8px; }
+</style>
+</head>
+<body>
+<!-- PERF-03 の S13: 幅の走査で、大きさを変えた結果と一番狭い幅の読み込みが一致する画面（CSS だけで組み替える）。 -->
+<header><nav><a href="/perf-parallel/index.html">トップ</a> <button type="button" id="help" aria-haspopup="dialog">ヘルプ</button></nav></header>
+<main>
+  <h1>幅で組み替える画面</h1>
+  <div class="cards">
+    <div class="card">一つ目の札</div>
+    <div class="card">二つ目の札</div>
+    <div class="card">三つ目の札</div>
+  </div>
+</main>
+<div id="help-window" role="dialog" aria-modal="true" aria-label="ヘルプ" hidden style="position: fixed; left: 10%; top: 10%; width: 80%; height: 60%; background: #fff; border: 1px solid #333;"><p>ヘルプの文です。</p><button type="button" id="help-inner">わかった</button></div>
+<script src="/perf-parallel/help.js"></script>
+</body>
+</html>

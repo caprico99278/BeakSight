@@ -958,7 +958,7 @@ export const readLfFilesUnder = (directory: string, extension: RegExp): readonly
 /** 画面のフォルダ（`apps/local-ui/`）。 */
 export const LOCAL_UI_APP_DIRECTORY = 'apps/local-ui/';
 /** 画面のフォルダの中の、読まないフォルダ（ビルドの出力と依存）。 */
-const LOCAL_UI_APP_SKIPPED_DIRECTORIES: readonly string[] = ['dist', 'node_modules'];
+const LOCAL_UI_APP_SKIPPED_DIRECTORIES: readonly string[] = ['builds', 'dist', 'node_modules'];
 /** 画面のフォルダの TypeScript の拡張子。 */
 const LOCAL_UI_APP_EXTENSION = /\.(?:ts|tsx|mts|cts)$/u;
 

@@ -43,7 +43,7 @@ import {
   sortByDisplayOrder,
   type DisplaySpec,
 } from '../presentation/catalog.js';
-import { formatCount, formatPixels } from '../presentation/format.js';
+import { formatCount, formatInteger, formatPixels } from '../presentation/format.js';
 import {
   REPORT_COMPONENT_TEXT,
   blockedEventPhaseCountText,
@@ -53,6 +53,8 @@ import {
   ruleVersionText,
   screenshotLinkText,
   screenshotMissingText,
+  screenshotOpenedStatePartText,
+  screenshotPieceText,
   screenshotStressWidthText,
 } from '../presentation/messages.js';
 import { REPORT_CLASS_NAMES, REPORT_STYLESHEET, toneClassName } from './html-tokens.js';
@@ -368,6 +370,10 @@ export interface ScreenshotRefInput {
   readonly missing?: boolean;
   /** AUD-3d: 幅の走査の幅の画像なら、その幅（px。リンクの文言に添える）。省略と `null` は主の画像。 */
   readonly stressWidth?: number | null;
+  /** DEF-376: 分けて撮った全体の画像の 1 枚なら、何枚目か（0 から）と枚数（リンクの文言に添える）。 */
+  readonly piece?: { readonly index: number; readonly count: number };
+  /** DEF-375 の M-9: 押して変わった部分の画像なら、何番目の開いた状態か（リンクの文言に添える）。 */
+  readonly openedStatePart?: number;
 }
 
 /** スクリーンショットの参照の出し方（OP-3。省略したときは、前と同じく Evidence の ID を添える）。 */
@@ -385,7 +391,9 @@ export const renderScreenshotRef = (input: ScreenshotRefInput, options: Screensh
   const stressWidth = input.stressWidth ?? null;
   const label = escapeHtml(
     screenshotLinkText(VIEWPORT_PROFILE_CATALOG[input.viewport].label, SCREENSHOT_CAPTURE_TYPE_CATALOG[input.captureType].label)
-    + (stressWidth === null ? '' : screenshotStressWidthText(formatPixels(stressWidth))),
+    + (stressWidth === null ? '' : screenshotStressWidthText(formatPixels(stressWidth)))
+    + (input.piece === undefined ? '' : screenshotPieceText(formatInteger(input.piece.count), formatInteger(input.piece.index + 1)))
+    + (input.openedStatePart === undefined ? '' : screenshotOpenedStatePartText(formatInteger(input.openedStatePart))),
   );
   const evidence = renderEvidenceRef(input.evidenceId, null).html;
   const href = relativePathHref(input.relativePath);

@@ -3,6 +3,7 @@ import {
   type InteractionBoundingBoxEvidence,
   type InteractionCandidateEvidence,
   type InteractionHrefKindEvidence,
+  type InteractionIdentityOccurrence,
   type InteractionRejectionReasonEvidence,
 } from '../core/evidence-types.js';
 import { isNonNegativeSafeInteger } from '../core/guards.js';
@@ -77,6 +78,11 @@ function validControlledState(
     && controlledVisible !== controlledHidden;
 }
 
+/** DEF-335: 同じ ID の中の順番（1 から数まで）と数（2 以上）。 */
+function validIdentityOccurrence({ position, count }: InteractionIdentityOccurrence): boolean {
+  return Number.isSafeInteger(position) && Number.isSafeInteger(count) && position >= 1 && count >= 2 && position <= count;
+}
+
 /**
  * 候補が形の契約を満たすか。L10（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4。INV-LIMITS の N3・N4）: 数と長さの上限（前は順番が `maxOrdinal` 99
  * 以下、属性の長さが `maxAttributeLength`・`maxTextLength`・`maxUrlLength` 以下）は撤廃した。数と長さでは拒まず、形（種類・印の形・矩形など）だけを見る。
@@ -107,6 +113,10 @@ function candidateIsWellFormed(candidate: InteractionCandidate): boolean {
     && typeof candidate.visible === 'boolean'
     && typeof candidate.destructiveAction === 'boolean'
     && (candidate.aiAction === undefined || typeof candidate.aiAction === 'boolean')
+    && (candidate.commitAction === undefined || typeof candidate.commitAction === 'boolean')
+    && (candidate.toggleAction === undefined || typeof candidate.toggleAction === 'boolean')
+    && (candidate.identityOccurrence === undefined || validIdentityOccurrence(candidate.identityOccurrence))
+    && (candidate.controlledContentDigest === undefined || candidate.controlledContentDigest === null || isSha256Fingerprint(candidate.controlledContentDigest))
     && finiteRectangle(candidate.boundingBox, candidate.visible)
     && (candidate.href === null) === (candidate.hrefKind === 'NONE')
     && validControlledState(candidate.ariaControls, candidate.controlledVisible, candidate.controlledHidden);
@@ -149,6 +159,8 @@ const INTERACTION_REJECTION_LEDGER_RECORDS: Readonly<Record<InteractionRejection
     NAVIGATION_HREF: 'EXCLUDED_CANDIDATE',
     DESTRUCTIVE_ACTION_SKIPPED: 'EXCLUDED_CANDIDATE',
     AI_ACTION_SKIPPED: 'EXCLUDED_CANDIDATE',
+    COMMIT_ACTION_SKIPPED: 'EXCLUDED_CANDIDATE',
+    TOGGLE_ACTION_SKIPPED: 'EXCLUDED_CANDIDATE',
     EXTERNAL_ACTION: 'BLOCKED_EXTERNAL_ACTION',
     DOWNLOAD: 'BLOCKED_EXTERNAL_ACTION',
     DISABLED: 'NONE',
@@ -171,9 +183,22 @@ function reject(reason: InteractionRejectionReason): InteractionAdmission {
   return Object.freeze({ action: 'REJECT', reason });
 }
 
-export function classifyInteractionCandidate(candidate: InteractionCandidate): InteractionAdmission {
+/**
+ * B4（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 6）: Interaction の候補の選び方と判定の範囲。`PUBLIC` は公開の Run（今までの決まり）、
+ * `AUTHENTICATED` は認証つきの Run（読み取りの操作の候補を足し、確定の操作と切り替えを押さない）。発見・解決・読み取り・判定に同じ値を渡す。
+ */
+export type InteractionReadScope = 'PUBLIC' | 'AUTHENTICATED';
+
+/**
+ * 候補を押してよいか。`AUTHENTICATED` は、認証つきの発見が付ける印（`commitAction`・`toggleAction`）のない候補を押さない（公開の発見の候補を取り違えない）。印が
+ * 真の候補は、範囲によらず押さない（公開の発見は印を付けないので、公開の Run の判定は変わらない）。
+ */
+export function classifyInteractionCandidate(candidate: InteractionCandidate, scope: InteractionReadScope = 'PUBLIC'): InteractionAdmission {
   try {
     if (!candidateIsWellFormed(candidate) || candidate.hrefKind === 'MALFORMED') {
+      return reject('MALFORMED_CANDIDATE');
+    }
+    if (scope !== 'PUBLIC' && (candidate.commitAction === undefined || candidate.toggleAction === undefined)) {
       return reject('MALFORMED_CANDIDATE');
     }
     const type = candidate.type?.toLowerCase() ?? null;
@@ -202,6 +227,13 @@ export function classifyInteractionCandidate(candidate: InteractionCandidate): I
     // AIW（ユーザーの判断 2026-11-20）: AI の操作は押さない（判定は候補を作るときの `isAiAction`）。
     if (candidate.aiAction === true) {
       return reject('AI_ACTION_SKIPPED');
+    }
+    // B4: 認証つきの Run の、確定の操作と切り替えは押さない（判定は候補を作るときの `isCommitAction` と切り替えの事実）。
+    if (candidate.commitAction === true) {
+      return reject('COMMIT_ACTION_SKIPPED');
+    }
+    if (candidate.toggleAction === true) {
+      return reject('TOGGLE_ACTION_SKIPPED');
     }
     if (candidate.disabled) {
       return reject('DISABLED');

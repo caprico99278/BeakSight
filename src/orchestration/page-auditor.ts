@@ -6,7 +6,11 @@ import { revealTargetsOfLayout } from '../audit/overlap-pairs.js';
 import { ContextConstructionError, type BrowserContextFactory } from '../browser/context-factory.js';
 import { controlledScroll } from '../browser/controlled-scroll.js';
 import type { MainFrameLoadObservation } from '../browser/main-frame-load.js';
+import { isHttpErrorOrNonStandardStatus } from '../core/http-status.js';
 import { pageFailureReason } from '../browser/page-failure.js';
+import type { WorkContextFactory } from '../browser/work-context-factory.js';
+import type { TabContextOwner } from '../browser/tab-context-owner.js';
+import { tabAuditLoadPortsOf, type TabAuditViewBinding } from './tab-audit-load-ports.js';
 import { waitForPageSettled, type PageSettlingResult } from '../browser/page-settling.js';
 import type { AuditConfig, Viewport } from '../config/types.js';
 import { viewportSizeFor } from '../config/viewport-size.js';
@@ -39,15 +43,20 @@ import {
   type ViewportRecheckRecord,
   type ViewportSettlingRecord,
 } from '../core/contracts.js';
-import { createFindingId } from '../core/ids.js';
+import { createFindingId, createSha256Fingerprint } from '../core/ids.js';
 import { stateReadyOf } from '../core/page-readiness.js';
 import { recheckStatesOf } from '../core/recheck.js';
 import { awaitBeforeDeadline, resolveTimeoutMs } from '../core/deadline.js';
 import type { PassiveStressSessionFactory, ResizedStressLayoutOptions, StressLayoutOptions } from '../evidence/layout-collector.js';
+import { NAVIGATED_SAME_SITE_CHANGED_FIELD } from '../evidence/interaction-collector.js';
 import type { InteractionAuditInput } from '../interaction/isolated-auditor.js';
+import type { CoverFacts } from '../interaction/submission-probe.js';
+import { LoadWaitRequests } from '../interaction/load-wait-requests.js';
+import { hasAllowedOrigin } from '../safety/request-policy.js';
 import { checkDialogFocus, type DialogFocusCheckOptions } from '../interaction/dialog-focus-check.js';
 import type { SessionLossEvidenceInput } from './authenticated-run.js';
 import {
+  delegatedFocusEvidenceOf,
   interactionCandidateStepOf,
   nextLoadMayStart,
   pageAuditDepthOf,
@@ -99,7 +108,9 @@ import {
 import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { deepFreeze } from '../core/immutable.js';
 import { observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
-import { DEBUG_TIMING_OFF, type DebugTimingLog, type DebugTimingScope } from '../core/debug-timing.js';
+import {
+  AuditPressPhaseClock, DEBUG_TIMING_OFF, PhaseClock, type DebugTimingLog, type DebugTimingScope, type NoteAuditPressPhase, type StressWidthPhase,
+} from '../core/debug-timing.js';
 import {
   CONTROLLED_SCROLL_PACING,
   INTERACTION_CLEANUP_ALLOWANCE_MS,
@@ -114,7 +125,7 @@ import {
   unhandledFailureReason,
 } from '../core/status.js';
 import { discoverLinks } from '../crawl/discover-links.js';
-import type { NavigationPacer } from '../crawl/navigation-pacer.js';
+import { navigationPacerForLane, type LaneBoundNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
 import { collectAccessibilityEvidence } from '../evidence/accessibility-collector.js';
 import type { CollectorHandle } from '../evidence/collector-handle.js';
 import { ConsoleCollector } from '../evidence/console-collector.js';
@@ -127,7 +138,7 @@ import {
   type FocusCheckOptions,
   type SequentialTabOptions,
 } from '../evidence/focus-check-collector.js';
-import { breakpointSideWidthsOf, readMediaQueryConditionTexts } from '../evidence/media-query-widths.js';
+import { breakpointSideWidthsOf, readMediaQueryConditionTexts, readStyleSources } from '../evidence/media-query-widths.js';
 import { DataActivityCollector, NetworkCollector, type DataRequestActivity, type NetworkCollectorHandle } from '../evidence/network-collector.js';
 import { PerformanceCollector } from '../evidence/performance-collector.js';
 import {
@@ -141,22 +152,58 @@ import {
 import {
   captureScreenshots,
   captureViewportScreenshot,
+  ScreenshotPiecesFailedError,
   ScreenshotWatchEndedError,
   type ScreenshotCapturePaths,
 } from '../evidence/screenshot-collector.js';
-import { dismissNotificationFrames, readModalCandidateOrdinals, type NotificationDismissalProgress } from '../interaction/notification-overlay.js';
-import { discoverInteractionCandidates, INTERACTION_CANDIDATE_SELECTOR } from '../interaction/discover-candidates.js';
+import { dismissNotificationFrames, readCandidatePlaces, readModalCandidateOrdinals, type NotificationDismissalProgress } from '../interaction/notification-overlay.js';
+import {
+  discoverInteractionCandidates,
+  identityFieldsOf,
+  INTERACTION_CANDIDATE_SELECTOR,
+  sameInteractionIdentity,
+  type PressChangeNote,
+  type UnchangedInteractionCandidate,
+} from '../interaction/discover-candidates.js';
 import {
   auditInteraction,
   InteractionOwnerCleanupError,
+  passiveRejectedInteractionResult,
+  readCoveredCandidates,
+  readSameCoverCandidates,
+  trailFirstPressMissing,
+  type CoverSighting,
+  unpressedInteractionResult,
   type InteractionAuditResult,
   type InteractionAuditSession,
+  interactionPressStepOf,
   type InteractionPressStep,
+  type InteractionRollCallInput,
+  type InteractionRollCallObservation,
+  type OpenedPressFacts,
+  type UnpressableCandidate,
+  type CoveredCandidate,
 } from '../interaction/isolated-auditor.js';
 import type { InteractionCandidate } from '../safety/interaction-policy.js';
 import { mobileOnlyInteractionCandidates } from './interaction-viewport-difference.js';
-import { auditPageContentDigestOf, auditPageTemplateKeyOf, openedStateStructureKeyOf } from './audit-page-structure.js';
-import { findingsNotInBase } from './opened-state.js';
+import { auditPageContentDigestOf, auditPageFamilyKeyOf, auditPageTemplateKeyOf, openedCandidateKeyOf, openedStateShapeOf, openedStateStructureKeyOf } from './audit-page-structure.js';
+import {
+  coveredCandidatesToRead,
+  coverSightingsToRead,
+  findingsNotInBase,
+  nestedCheckRepeatsMainScreen,
+  openedCandidatesToPress,
+  openedCandidateVerdictOf,
+  openedPressExpandKeyOf,
+  openedStateRepeatsOwnTrail,
+  trailFactsOf,
+  whyOfResult,
+  type OpenedTrailState,
+  type OpenedVerdictOf,
+} from './opened-state.js';
+import {
+  mainScreenOnlyKeyOf, PageDecidedPresses, pressedElementsIn, sharedAcrossPages, sharedOnMainScreenOnly, sharedPressKeyOf, shortDigestOf, type PressScope,
+} from './page-decided-presses.js';
 import {
   notificationPressNavigationsOf,
   notificationPressNavigationTargetsOf,
@@ -198,6 +245,7 @@ import {
   passiveSessionOpenDeadlineAtMs,
   releaseLatePassiveContextFailure,
   resolvePassiveSessionDeadlines,
+  workAttributedContextFactoryOf,
   type PassiveSessionDeadlineOptions,
   type ResolvedPassiveSessionDeadlines,
 } from './passive-session-open.js';
@@ -219,7 +267,8 @@ import {
   stressWidthSessionCloser,
   type AuditDocumentLeftCause,
 } from './stress-width-end.js';
-import type { OpenedPressKey } from './crawl-frontier.js';
+import { openedPressKeyText, type OpenedPressKey } from './crawl-frontier.js';
+import { interactionIdentityShared, interactionReusable, interactionReuseKeyOf, ownAuditMemoryClaims, type AuditMemoryClaims, type InteractionReuseSource } from './run-audit-memory.js';
 import { createStressSessionFactory, type StressSessionOptions } from './stress-session.js';
 
 /**
@@ -270,6 +319,8 @@ export interface AuditView {
   readonly waitForSettled: PageBound<typeof waitForPageSettled>;
   readonly controlledScroll: PageBound<typeof controlledScroll>;
   readonly readMediaQueryConditionTexts: PageBound<typeof readMediaQueryConditionTexts>;
+  /** DEF-403: 家族の鍵に入れる、CSS と script の出どころ（読むだけ。読めなければ `null`）。 */
+  readonly readStyleSources: PageBound<typeof readStyleSources>;
   readonly attachDataActivity: PageBound<typeof DataActivityCollector.attach>;
   readonly collectDomEvidence: PageBound<typeof collectDomEvidence>;
   readonly collectLayoutEvidence: PageBound<typeof collectLayoutEvidence>;
@@ -292,8 +343,17 @@ export interface AuditView {
   readonly discoverLinks: PageBound<typeof discoverLinks>;
   readonly discoverInteractionCandidates: PageBound<typeof discoverInteractionCandidates>;
   readonly dismissNotificationFrames: PageBound<typeof dismissNotificationFrames>;
-  /** REV-AUD2 の I-1: 開いた状態がモーダルのとき、小窓の中の操作の候補の番号（モーダルでなければ null。`readModalCandidateOrdinals`）。 */
-  readonly readModalCandidateOrdinals: (deadlineAtMs: number) => Promise<readonly number[] | null>;
+  /**
+   * REV-AUD2 の I-1: 開いた状態がモーダルのとき、小窓の中の操作の候補の番号（モーダルでなければ null。`readModalCandidateOrdinals`）。DEF-397: `changed`（押下で
+   * 変わった部分の selector）を渡すと、印のないモーダルでも、画面いっぱいの幕の後ろの候補を除く。
+   */
+  readonly readModalCandidateOrdinals: (deadlineAtMs: number, changed?: readonly string[] | null) => Promise<readonly number[] | null>;
+  /** DEF-374 の I-1・DEF-387: 開いた状態でもまだ覆われている・画面の外にある候補（`readCoveredCandidates`。置き直すので、その page の監査のいちばん最後に読む）。 */
+  readonly readCoveredCandidates: PageBound<typeof readCoveredCandidates>;
+  /** DEF-408: 前の状態と同じ位置で、同じ固定の物に今も覆われている候補（`readSameCoverCandidates`。scroll を動かすので、その page の監査のいちばん最後に読む）。 */
+  readonly readSameCoverCandidates: PageBound<typeof readSameCoverCandidates>;
+  /** DEF-390: 操作の候補の場所（`readCandidatePlaces`。読むだけ）。 */
+  readonly readCandidatePlaces: PageBound<typeof readCandidatePlaces>;
   /** DEF-129・DEF-225: Guard が数えた文書の読み込みの事実（`pageLoadFactsOf`）。 */
   readonly loadFacts: () => ReturnType<typeof pageLoadFactsOf>;
   /** fix round 3: 押す期間に Guard が見た移動とポップアップの数（`notificationPressNavigationsOf`。RB-14a: 移動は止めずに数える）。 */
@@ -310,6 +370,8 @@ export interface AuditView {
   readonly authenticatedStateNames: () => SessionLossEvidenceInput['stateNames'];
   readonly observeSessionLossNavigation: () => SessionLossNavigationObserver;
   readonly waitWithPageShown: (options: Omit<PacingWaitOptions, 'page'>) => Promise<PacingWaitWindow | null>;
+  /** PERF-04: 読み込みの許可を結ぶ印（その page の Context。Guard の結びと決着の口と同じ印）。 */
+  readonly navigationPermitSource: () => object;
 }
 
 /** RB-10: 開いた Passive の読み込み（主の page）。 */
@@ -353,7 +415,7 @@ export interface AuditResizedStressLayoutOptions extends AuditStressLayoutOption
 
 /** RB-10: Interaction の候補 1 つの入力（session の作り方は口が持つ）。 */
 export interface AuditInteractionInput extends Omit<InteractionAuditInput, 'sessionFactory' | 'releaseLateSessionFailure' | 'afterVerified' | 'verifyTrail'> {
-  readonly afterVerified?: ((view: AuditView) => Promise<void>) | undefined;
+  readonly afterVerified?: ((view: AuditView, facts: OpenedPressFacts) => Promise<void>) | undefined;
   readonly verifyTrail?: ((view: AuditView) => Promise<boolean>) | undefined;
 }
 
@@ -392,10 +454,28 @@ export interface AuditLoadPorts {
   ) => Promise<AuditInteractionOutcome>;
 }
 
-/** RB-10: 本物の監査の読み込みの口（Playwright の page を結ぶ）。 */
-export function playwrightAuditLoadPortsOf(factory: BrowserContextFactory, collectors: PageAuditCollectors): AuditLoadPorts {
+/** PERF-AUTH T7: page の口に結ぶ Ledger・証拠の Ledger の一覧・許可の印（Context 版は page の Context、タブ版はタブ）。 */
+interface PlaywrightViewBinding {
+  readonly ledger: () => SafetyLedger;
+  readonly documentLedgers: () => readonly SafetyLedger[];
+  readonly navigationPermitSource: () => object;
+}
+
+/**
+ * RB-10: 本物の監査の読み込みの口（Playwright の page を結ぶ）。PERF-03 の S6: Context の作成は、今の作業の帰属 `work` で行う（省略は今と同じ）。
+ * PERF-AUTH T7: 段の持ち主 `tabOwner` を渡すと、タブ版の口（`tabAuditLoadPortsOf`。Context を作らずにタブで読む）。page の口の部品は両方で共通。
+ */
+export function playwrightAuditLoadPortsOf(
+  factory: BrowserContextFactory,
+  work: (() => WorkContextFactory) | undefined,
+  collectors: PageAuditCollectors,
+  tabOwner?: Pick<TabContextOwner<BrowserContext, Page>, 'openTab'>,
+): AuditLoadPorts {
+  // PERF-03 の S6: Context の作成だけを今の作業の帰属で行う（共通の部品 `workAttributedContextFactoryOf`）。
+  const creating = workAttributedContextFactoryOf(factory, work);
   const pages = new WeakMap<AuditView, Page>();
-  const viewOf = (page: Page, documentLedgers: () => readonly SafetyLedger[]): AuditView => {
+  const viewOf = (page: Page, binding: PlaywrightViewBinding): AuditView => {
+    const { documentLedgers } = binding;
     const bind = <R extends unknown[], O>(work: (target: Page, ...rest: R) => O) => (...rest: R): O => work(page, ...rest);
     const view: AuditView = Object.freeze({
       url: () => page.url(),
@@ -413,6 +493,7 @@ export function playwrightAuditLoadPortsOf(factory: BrowserContextFactory, colle
       waitForSettled: bind(waitForPageSettled),
       controlledScroll: bind(controlledScroll),
       readMediaQueryConditionTexts: bind(readMediaQueryConditionTexts),
+      readStyleSources: bind(readStyleSources),
       attachDataActivity: bind(DataActivityCollector.attach),
       collectDomEvidence: bind(collectors.collectDomEvidence),
       collectLayoutEvidence: bind(collectors.collectLayoutEvidence),
@@ -437,21 +518,40 @@ export function playwrightAuditLoadPortsOf(factory: BrowserContextFactory, colle
       discoverLinks: bind(collectors.discoverLinks),
       discoverInteractionCandidates: bind(collectors.discoverInteractionCandidates),
       dismissNotificationFrames: bind(collectors.dismissNotificationFrames),
-      readModalCandidateOrdinals: (deadlineAtMs: number) => readModalCandidateOrdinals(page, INTERACTION_CANDIDATE_SELECTOR, deadlineAtMs),
+      readModalCandidateOrdinals: (deadlineAtMs: number, changed?: readonly string[] | null) =>
+        readModalCandidateOrdinals(page, INTERACTION_CANDIDATE_SELECTOR, deadlineAtMs, changed ?? null),
+      readCoveredCandidates: bind(readCoveredCandidates),
+      readSameCoverCandidates: bind(readSameCoverCandidates),
+      readCandidatePlaces: bind(readCandidatePlaces),
       loadFacts: () => pageLoadFactsOf(page),
       pressNavigations: () => notificationPressNavigationsOf(page),
       pressNavigationTargets: () => notificationPressNavigationTargetsOf(page),
       documentLeftCause: (navigated: boolean) => auditDocumentLeftCause(page, documentLedgers().map((ledger) => ledger.snapshot()), navigated),
       watchAuditScope: (isOutside: AuditScopeJudge | undefined, requestedUrl: string) => watchAuditScope(page, isOutside, requestedUrl),
-      ledger: () => factory.getSafetyLedger(page.context()),
+      ledger: binding.ledger,
       // 状態の名前を持たない factory（テストの差し替えなど）は、名前の違いを読めない（`null`）。
       authenticatedStateNames: () => (typeof factory.authenticatedStateNamesOf === 'function' ? factory.authenticatedStateNamesOf(page.context()) : null),
       observeSessionLossNavigation: () => observeSessionLossNavigation(page),
       waitWithPageShown: (options: Omit<PacingWaitOptions, 'page'>) => waitWithPageShown({ ...options, page }),
+      navigationPermitSource: binding.navigationPermitSource,
     });
     pages.set(view, page);
     return view;
   };
+  // Context 版の page の口（Ledger と許可の印は page の Context）。
+  const contextViewOf = (page: Page, documentLedgers: () => readonly SafetyLedger[]): AuditView => viewOf(page, {
+    ledger: () => factory.getSafetyLedger(page.context()),
+    documentLedgers,
+    navigationPermitSource: () => page.context(),
+  });
+  // Passive の読み込み（性能の init script は `performanceTarget` に付ける。Context 版は Context、タブ版はタブ）。
+  const passiveLoadOf = (page: Page, view: AuditView, performanceTarget: BrowserContext | Page): AuditPassiveLoad => Object.freeze({
+    view,
+    installPerformance: () => collectors.performance.installBeforeNavigation(performanceTarget),
+    navigate: (url: string, options: Parameters<typeof navigatePage>[2]) => navigatePage(page, url, options),
+    attachNetwork: (approvedServiceOrigins: readonly string[]) => NetworkCollector.attach(page, { phaseOf: () => pageEventPhaseOf(page), approvedServiceOrigins }),
+    attachConsole: () => ConsoleCollector.attach(page),
+  });
   const pageOf = (view: AuditView): Page => {
     const page = pages.get(view);
     if (page === undefined) {
@@ -489,10 +589,36 @@ export function playwrightAuditLoadPortsOf(factory: BrowserContextFactory, colle
       },
     };
   };
+  const collectStressLayoutOf: AuditLoadPorts['collectStressLayout'] = (createSession, url, widths, options) => {
+    const bound = stressCollectorInputOf(createSession, options);
+    return collectors.collectStressLayout(bound.pageFactory, url, widths, bound.options);
+  };
+  const collectResizedStressLayoutOf: AuditLoadPorts['collectResizedStressLayout'] = (createSession, url, widths, options) => {
+    const bound = stressCollectorInputOf(createSession, options);
+    return collectors.collectResizedStressLayout(bound.pageFactory, url, widths, { ...bound.options, aroundWidth: options.aroundWidth });
+  };
+  if (tabOwner !== undefined) {
+    // PERF-AUTH T7: タブの page の口（Ledger はタブの Ledger、許可の印はタブ、性能の init script はタブに付ける）。作業の帰属がなければ factory のまま。
+    const tabViewOf = (page: Page, tab: TabAuditViewBinding): AuditView => viewOf(page, {
+      ledger: () => tab.ledger,
+      documentLedgers: tab.documentLedgers,
+      navigationPermitSource: () => tab.navigationPermitSource,
+    });
+    return tabAuditLoadPortsOf<BrowserContext, Page>({
+      owner: tabOwner,
+      work: () => work?.() ?? factory,
+      kit: Object.freeze({
+        passiveLoadOf: (page: Page, tab: TabAuditViewBinding) => passiveLoadOf(page, tabViewOf(page, tab), page),
+        viewOf: tabViewOf,
+        collectStressLayout: collectStressLayoutOf,
+        collectResizedStressLayout: collectResizedStressLayoutOf,
+      }),
+    });
+  }
   return Object.freeze<AuditLoadPorts>({
     openPassive: async (viewport: Viewport, deadlineAtMs: number, deadlines: ResolvedPassiveSessionDeadlines): Promise<AuditPassiveOpening> => {
       // T44b（設計者の判断の (1)）: ページの監査の読み込み（Desktop と Mobile）の印。閉じる前にページを離れて待つのは、この読み込みだけ。
-      const opened = await openPassiveSessionBeforeDeadline(factory, viewport, deadlineAtMs, { ...deadlines, pageAuditLoad: true });
+      const opened = await openPassiveSessionBeforeDeadline(creating, viewport, deadlineAtMs, { ...deadlines, pageAuditLoad: true });
       const closeOf = (context: BrowserContext | undefined) => () => closePassivePageAndContext(factory, context, deadlines);
       switch (opened.status) {
         case 'OPENED': {
@@ -501,13 +627,7 @@ export function playwrightAuditLoadPortsOf(factory: BrowserContextFactory, colle
             status: 'OPENED',
             ledger,
             close: closeOf(context),
-            load: Object.freeze({
-              view: viewOf(page, () => [ledger]),
-              installPerformance: () => collectors.performance.installBeforeNavigation(context),
-              navigate: (url: string, options: Parameters<typeof navigatePage>[2]) => navigatePage(page, url, options),
-              attachNetwork: (approvedServiceOrigins: readonly string[]) => NetworkCollector.attach(page, { phaseOf: () => pageEventPhaseOf(page), approvedServiceOrigins }),
-              attachConsole: () => ConsoleCollector.attach(page),
-            }),
+            load: passiveLoadOf(page, contextViewOf(page, () => [ledger]), context),
           };
         }
         case 'FAILED':
@@ -517,35 +637,29 @@ export function playwrightAuditLoadPortsOf(factory: BrowserContextFactory, colle
       }
     },
     stressSessions: (options: StressSessionOptions): AuditStressSessions => {
-      const sessions = createStressSessionFactory(factory, options);
+      const sessions = createStressSessionFactory(creating, options);
       return Object.freeze({
         ledgers: () => sessions.ledgers(),
         createSession: async (viewport: Viewport): Promise<AuditStressSession> => {
           const session = await sessions.createSession(viewport);
-          return Object.freeze({ view: viewOf(session.page, () => sessions.ledgers()), close: () => session.close() });
+          return Object.freeze({ view: contextViewOf(session.page, () => sessions.ledgers()), close: () => session.close() });
         },
       });
     },
-    collectStressLayout: (createSession, url, widths, options) => {
-      const bound = stressCollectorInputOf(createSession, options);
-      return collectors.collectStressLayout(bound.pageFactory, url, widths, bound.options);
-    },
-    collectResizedStressLayout: (createSession, url, widths, options) => {
-      const bound = stressCollectorInputOf(createSession, options);
-      return collectors.collectResizedStressLayout(bound.pageFactory, url, widths, { ...bound.options, aroundWidth: options.aroundWidth });
-    },
+    collectStressLayout: collectStressLayoutOf,
+    collectResizedStressLayout: collectResizedStressLayoutOf,
     auditInteraction: async (input, deadlines, cleanupDeadlineAtMs): Promise<AuditInteractionOutcome> => {
       const { afterVerified, verifyTrail, ...rest } = input;
-      const openedView = (page: Page): AuditView => viewOf(page, () => []);
+      const openedView = (page: Page): AuditView => contextViewOf(page, () => []);
       try {
         return {
           kind: 'AUDITED',
           result: await auditInteraction({
             ...rest,
-            sessionFactory: (viewport) => factory.createInteractionSession(viewport),
+            sessionFactory: (viewport) => creating.createInteractionSession(viewport),
             // 作成の期限を過ぎた後に届いた `ContextConstructionError` の Context は、Passive と同じ部品で閉じる（設計書 4.2）。
             releaseLateSessionFailure: (error) => releaseLatePassiveContextFailure(factory, error, deadlines),
-            ...(afterVerified === undefined ? {} : { afterVerified: (page: Page) => afterVerified(openedView(page)) }),
+            ...(afterVerified === undefined ? {} : { afterVerified: (page: Page, facts: OpenedPressFacts) => afterVerified(openedView(page), facts) }),
             ...(verifyTrail === undefined ? {} : { verifyTrail: (page: Page) => verifyTrail(openedView(page)) }),
           }),
         };
@@ -632,6 +746,17 @@ export interface PageAuditorDependencies {
    */
   readonly navigationPacer: NavigationPacer;
   /**
+   * PERF-03 の S6（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 3 章・4 章）: 今の作業の帰属（レーンごとの Page Auditor に、Run Coordinator が
+   * 作業ごとに作る `WorkContextFactory` を返す関数を渡す）。本物の読み込みの口は、Context の作成をこの帰属で行い（Ledger・401・送った時刻のレーン）、pacer の呼び出しと
+   * 決着にこのレーンを渡す。省略すると、今と同じ（帰属なし・レーンを渡さない）。
+   */
+  readonly workContextFactory?: (() => WorkContextFactory) | undefined;
+  /**
+   * PERF-AUTH T7（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 1 章）: 認証つきの P≥2 の点検の段の持ち主（Run Coordinator が段ごとに作る。T8）。
+   * 渡すと、本物の読み込みの口はタブ版（Context を作らずに、読み込みごとにこの持ち主のタブで読む。Interaction は拒む）。省略は今の「読み込みごとの Context」の道。
+   */
+  readonly tabContextOwner?: Pick<TabContextOwner<BrowserContext, Page>, 'openTab'> | undefined;
+  /**
    * 認証つきの Run のセッションの切れの path の前方一致（Task 25 の設計書 4.3。T25c）。省略すると、セッションの切れを確かめない（公開監査。
    * 今のまま）。渡すと、Passive の各ビューポートと、幅の走査の各幅の読み込みの後に、main frame の最後の URL（と、Guard が監査の段の除外で
    * 止めた main frame の移動の先）の path が、これで始まるかを確かめる。当たったら、そのビューポートの収集をせず、同じページの残りの
@@ -653,11 +778,18 @@ export interface PageAuditorDependencies {
    * `CrawlFrontier.acceptOpenedStructure` を渡し、checkpoint に残る）。省略すると、この Page Auditor の中だけで覚える。
    */
   readonly acceptOpenedStructure?: ((structureKey: string) => boolean) | undefined;
+  /** M-3: 受け付けた鍵の開いた状態の確かめが、記録を残さずに終わったときに、その鍵を外す口（`acceptOpenedStructure` と組。省略は、この Page Auditor の中の覚え）。 */
+  readonly releaseOpenedStructure?: ((structureKey: string) => void) | undefined;
   /**
    * COV-4 の区切り 3（入れ子の開いた状態。設計者の判断 2026-11-10）: 開いた状態の中で押す組（構造の鍵・候補の ID・順番）を受け付ける口（初めての組なら真。Run
    * Coordinator は `CrawlFrontier.acceptOpenedPress` を渡し、checkpoint に残る）。省略すると、この Page Auditor の中だけで覚える。
    */
   readonly acceptOpenedPress?: ((press: OpenedPressKey) => boolean) | undefined;
+  /**
+   * PERF-03 の S7（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 3 章）: FRET の押した物の鍵と通知の枠の見た digest の覚え（Run で 1 つの
+   * `RunAuditMemory` の、このレーンの口。Run Coordinator が全レーンに注入する）。省略すると、この Page Auditor の中だけで覚える（今と同じ）。
+   */
+  readonly auditMemory?: AuditMemoryClaims | undefined;
   /**
    * DUP（ユーザーの判断 2026-11-18）: 同じ作りの画面の口（`PageSamenessPort`）。渡すと、Desktop の layout の後にページの点検の深さを決め、深さの段の表
    * （`pageAuditStagesOf`）に従う。省略すると、どのページもしっかり点検する（チェックした画面だけの点検の Run は渡さない）。
@@ -681,6 +813,10 @@ export interface PageAuditorDependencies {
    * ビューポート・幅の走査の幅ごと・読み込みの間隔の待ちを測る。省略すると切（何もしない）。
    */
   readonly debugTiming?: DebugTimingLog | undefined;
+  /**
+   * DEF-373: 点呼（1 回の読み込みで残りの候補を照らす）を使うか。省略は使わない（結合の確かめが済むまで、本番では渡さない。テストだけが渡す）。
+   */
+  readonly interactionRollCall?: boolean | undefined;
 }
 
 /**
@@ -935,6 +1071,8 @@ export class PageAuditor {
   /** RB-10: 監査の読み込みの口。 */
   readonly #ports: AuditLoadPorts;
   readonly #config: AuditConfig;
+  /** DEF-408: ページ・ビューポートごとの、固定の物に覆われて押さなかった候補と、覆った物の印（確かめた順）。 */
+  readonly #coverSightings = new WeakMap<CollectionState, CoverSighting[]>();
   readonly #allocator: IdAllocator;
   readonly #clock: () => Date;
   readonly #now: () => number;
@@ -944,7 +1082,10 @@ export class PageAuditor {
   readonly #safetyViolationRecorded: () => boolean;
   /** DEF-236 の修正: 止めたことを記録しない違反の確かめ（`PageAuditorDependencies.safetyViolationDetected`）。 */
   readonly #safetyViolationDetected: () => boolean;
-  readonly #pacer: NavigationPacer;
+  /** PERF-03 の S6: このレーン（今の作業の帰属のレーン。帰属がなければレーンを渡さない）に結んだ pacer。 */
+  readonly #pacer: LaneBoundNavigationPacer;
+  /** DEF-338: 次の画面へ移る読み込み（`audit` の最初の読み込みと、その前の見せたままの待ち）だけが使う口。`#pacer` は同じ画面の中の読み込みの口。 */
+  readonly #nextScreenPacer: LaneBoundNavigationPacer;
   /** 認証つきの Run のセッションの切れの path の前方一致（T25c）。公開監査では `null`。 */
   readonly #sessionLostPathPrefix: string | null;
   /** SD-2: 読み込んだ画面の URL が点検の範囲の外か（`PageAuditorDependencies.isOutsideAuditScope`）。省略は `undefined`（判定しない）。 */
@@ -963,13 +1104,18 @@ export class PageAuditor {
   #pageTemplateKey: string | null = null;
   /** COV-4 の区切り 3: 開いた状態の構造の鍵を受け付ける口（`PageAuditorDependencies.acceptOpenedStructure`）。 */
   readonly #acceptOpenedStructure: (structureKey: string) => boolean;
+  /** M-3: 受け付けた鍵を外す口（`PageAuditorDependencies.releaseOpenedStructure`）。 */
+  readonly #releaseOpenedStructure: (structureKey: string) => void;
   /** COV-4 の区切り 3（入れ子の開いた状態）: 開いた状態の中で押す組を受け付ける口（`PageAuditorDependencies.acceptOpenedPress`）。 */
   readonly #acceptOpenedPress: (press: OpenedPressKey) => boolean;
+  /** DEF-373: 点呼を使うか（`PageAuditorDependencies.interactionRollCall`）。 */
+  readonly #interactionRollCall: boolean;
   /**
-   * FRET（設計書 `2026-11-24-beaksight-dialog-focus-return-design.md` 1.1）: 窓を開くボタンの確かめで押した物の鍵の digest（Run で 1 回。Run Coordinator は Run で
-   * 1 つの Page Auditor を作るので、Run の単位の覚え。checkpoint には残さない）。
+   * FRET（設計書 `2026-11-24-beaksight-dialog-focus-return-design.md` 1.1）の押した物の鍵の digest と、DEF-210（設計書 3.3）の見た通知の枠の digest（ビューポートの
+   * 種類ごと。幅の走査は別の集合）の覚え（PERF-03 の S7: Run で 1 つの共有の覚えの口。注入がなければ自前。checkpoint には残さない。再開の後の最初のページで、
+   * 同じ枠の覆いの指摘をもう 1 回出しうる。限界）。
    */
-  readonly #dialogFocusPressed = new Set<string>();
+  readonly #auditMemory: AuditMemoryClaims;
   /** L0: Run の時間の上限の時刻（上限なしは `undefined`。LZ-1 で番兵の `Infinity` をやめた）。 */
   readonly #runDeadlineAtMs: number | undefined;
   /** L1: 進みの見張りの反応なしの長さ（ms）。 */
@@ -978,11 +1124,6 @@ export class PageAuditor {
   readonly #windows: ObservationWindows;
   /** DBG-1: 測りの記録（切なら何もしない口）。 */
   readonly #debugTiming: DebugTimingLog;
-  /**
-   * DEF-210（設計書 3.3）: この Run で見た通知の枠の digest（ビューポートの種類ごと。幅の走査は別の集合）。Run の続き（checkpoint）では引き継がない
-   * （再開の後の最初のページで、同じ枠の覆いの指摘をもう 1 回出しうる。限界）。
-   */
-  readonly #notificationSeenDigests = new Map<string, Set<string>>();
 
   /** 注入した期限（`dependencies.deadlines`）が不正なら、`RangeError` か `TypeError` を投げる。 */
   constructor(dependencies: PageAuditorDependencies) {
@@ -1011,7 +1152,17 @@ export class PageAuditor {
     ) {
       throw new TypeError('PageAuditor requires a navigation pacer');
     }
-    this.#pacer = navigationPacer;
+    const { workContextFactory } = dependencies;
+    if (workContextFactory !== undefined && typeof workContextFactory !== 'function') {
+      throw new TypeError('PageAuditor workContextFactory must be a function when given');
+    }
+    const lane = (): number | undefined => workContextFactory?.().lane;
+    this.#pacer = navigationPacerForLane(navigationPacer, lane, 'WITHIN_SCREEN');
+    this.#nextScreenPacer = navigationPacerForLane(navigationPacer, lane, 'NEXT_SCREEN');
+    const { tabContextOwner } = dependencies;
+    if (tabContextOwner !== undefined && (!isRecord(tabContextOwner) || typeof tabContextOwner.openTab !== 'function')) {
+      throw new TypeError('PageAuditor tabContextOwner must have an openTab function when given');
+    }
     const { sessionLostPathPrefix } = dependencies;
     if (sessionLostPathPrefix !== undefined && sessionLostPathPrefix !== null && typeof sessionLostPathPrefix !== 'string') {
       throw new TypeError('PageAuditor sessionLostPathPrefix must be a string or null when given');
@@ -1039,19 +1190,36 @@ export class PageAuditor {
       ownOpenedStructures.add(structureKey);
       return true;
     });
+    const { releaseOpenedStructure } = dependencies;
+    if (releaseOpenedStructure !== undefined && typeof releaseOpenedStructure !== 'function') {
+      throw new TypeError('PageAuditor releaseOpenedStructure must be a function when given');
+    }
+    this.#releaseOpenedStructure = releaseOpenedStructure ?? ((structureKey: string): void => {
+      ownOpenedStructures.delete(structureKey);
+    });
     const { acceptOpenedPress } = dependencies;
     if (acceptOpenedPress !== undefined && typeof acceptOpenedPress !== 'function') {
       throw new TypeError('PageAuditor acceptOpenedPress must be a function when given');
     }
     const ownOpenedPresses = new Set<string>();
     this.#acceptOpenedPress = acceptOpenedPress ?? ((press: OpenedPressKey): boolean => {
-      const text = JSON.stringify([press.structureKey, press.candidateId, press.ordinal]);
+      const text = openedPressKeyText(press);
       if (ownOpenedPresses.has(text)) {
         return false;
       }
       ownOpenedPresses.add(text);
       return true;
     });
+    this.#interactionRollCall = dependencies.interactionRollCall ?? false;
+    const { auditMemory } = dependencies;
+    if (auditMemory !== undefined && (!isRecord(auditMemory) || typeof auditMemory.claim !== 'function'
+      || typeof auditMemory.recordDecidedInteraction !== 'function' || typeof auditMemory.decidedInteraction !== 'function'
+      || typeof auditMemory.startInteractionCheck !== 'function' || typeof auditMemory.endInteractionCheck !== 'function'
+      || typeof auditMemory.reserveInteractionChecks !== 'function' || typeof auditMemory.endInteractionChecks !== 'function'
+      || typeof auditMemory.earlierInteractionChecksSettled !== 'function')) {
+      throw new TypeError('PageAuditor auditMemory must have the claim and interaction functions when given');
+    }
+    this.#auditMemory = auditMemory ?? ownAuditMemoryClaims();
     const { pageSameness } = dependencies;
     if (pageSameness !== undefined && (!isRecord(pageSameness) || typeof pageSameness.referenceOf !== 'function'
       || typeof pageSameness.sameContentAs !== 'function' || typeof pageSameness.decided !== 'function')) {
@@ -1083,7 +1251,7 @@ export class PageAuditor {
       }
       return contextFactory;
     };
-    this.#ports = dependencies.auditLoadPorts ?? playwrightAuditLoadPortsOf(requiredFactory(), Object.freeze({
+    this.#ports = dependencies.auditLoadPorts ?? playwrightAuditLoadPortsOf(requiredFactory(), workContextFactory, Object.freeze({
       collectDomEvidence,
       collectLayoutEvidence,
       collectStressLayout,
@@ -1097,9 +1265,9 @@ export class PageAuditor {
       discoverInteractionCandidates,
       dismissNotificationFrames,
       ...dependencies.collectors,
-    }));
-    if (!realPortsBuilt && (contextFactory !== undefined || dependencies.collectors !== undefined)) {
-      throw new TypeError('PageAuditor takes either the audit load ports, or the context factory and the collectors, not both');
+    }), tabContextOwner);
+    if (!realPortsBuilt && (contextFactory !== undefined || dependencies.collectors !== undefined || tabContextOwner !== undefined)) {
+      throw new TypeError('PageAuditor takes either the audit load ports, or the context factory, the collectors and the tab owner, not both');
     }
   }
 
@@ -1221,8 +1389,8 @@ export class PageAuditor {
   }
 
   /** DBG-1: 読み込みの間隔の待ち（段の間の待ち。測りの記録が入のときだけ測る）。 */
-  #pacedNavigation(scope: DebugTimingScope): Promise<number> {
-    return this.#debugTiming.measure('PACING_WAIT', () => scope, () => this.#pacer.beforeNavigation());
+  #pacedNavigation(scope: DebugTimingScope, pacer: LaneBoundNavigationPacer = this.#pacer): Promise<number> {
+    return this.#debugTiming.measure('PACING_WAIT', () => scope, () => pacer.beforeNavigation());
   }
 
   /** 1つのビューポートの監査（設計書 4.5.2 の 1〜8）。 */
@@ -1239,7 +1407,17 @@ export class PageAuditor {
     // AUD-2a: この読み込みの状態 ID。
     const stateId = evidenceStateIdOf(pageId, profile, attemptNumber);
     // ページの読み込みの間隔を守る（サイトへの負荷の制御の設計書 4.1）。再試行も、このビューポートの監査を通るので、同じく待つ。
-    await this.#pacedNavigation({ pageId, stateId });
+    // DEF-338: 間隔を空けるのは、次の画面へ移る最初の読み込み（Desktop）だけ。Mobile は同じ画面の中。
+    await this.#pacedNavigation({ pageId, stateId }, profile === VIEWPORT_PROFILES[0] ? this.#nextScreenPacer : this.#pacer);
+    // PERF-03 の S6（設計書 4 章の (b)）: この読み込みが終わったら（送らずに終わった・開けなかった・例外を含む）、許可を決着させる（送った許可は送信で
+    // 決着済みなので何もしない）。見せたままの待ち（予約）より前に、1 回だけ。
+    let permitSettled = false;
+    const settlePermit = (): void => {
+      if (!permitSettled) {
+        permitSettled = true;
+        this.#pacer.releaseNavigationPermit();
+      }
+    };
     // AUD-2a: ビューポートを始めた時刻（間隔の待ちの後。読み込みから集めた Evidence の時刻の範囲の始まり）。
     const viewportStartedAt = this.#clock().toISOString();
     // L1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6 の L1）: ページの期限（`overallPageTimeoutMs`）と、collector に渡す期限・その余裕は撤廃した。
@@ -1322,6 +1500,8 @@ export class PageAuditor {
           load = opened.load;
           view = load.view;
           closePassive = opened.close;
+          // PERF-04: 許可を、これから読む Context に明示して結ぶ（開いたままの画面の自分の移動には結ばない）。
+          this.#pacer.bindNavigationPermit(view.navigationPermitSource());
           break;
         case 'FAILED':
           // 今の失敗の扱い。Context は、Guard がまだ閉じていなければ、`finally` で閉じる。
@@ -1428,6 +1608,7 @@ export class PageAuditor {
           loaded = watchedNavigation.value;
         }
         navigation = loaded;
+        settlePermit();
 
         if (navigation.navigationOutcome !== 'OK') {
           failed = true;
@@ -1519,6 +1700,7 @@ export class PageAuditor {
             network,
             screenshotRetryAttempt,
             reasons,
+            evidence,
             safety,
             siteUnavailability,
             authSessionLoss,
@@ -1564,6 +1746,8 @@ export class PageAuditor {
       // DEF-236: 証拠を集め終えた（例外で終えた読み込みでは待たない）。
       evidenceSettled = true;
     } finally {
+      // PERF-03 の S6: 開けなかった・読み込みの途中の例外で終えた読み込みの許可も、ここで決着させる（見せたままの待ちより前）。
+      settlePermit();
       // 6. page と Context を必ず閉じる。閉じる処理の失敗も、理由として記録する。ページの期限を過ぎて見放した段階は、
       // Context を閉じると終わる（メインスレッドが止まったページも含む。設計書 4.5.7）。閉じる順と、ページを離れる手順（T44b）は変えない。
       network?.detach();
@@ -1584,7 +1768,8 @@ export class PageAuditor {
         nextLoadMayStart: () => this.#nextLoadMayStart(siteUnavailability, authSessionLoss),
         laterLoadFollows: () => laterLoadFollows(evidence),
       })) {
-        await this.#waitWithPageShown(shownView, safety, null);
+        // DEF-338: 最後のビューポートの後だけ、次の画面（再試行を含む）の間隔を待つ。
+        await this.#waitWithPageShown(shownView, safety, null, profile === VIEWPORT_PROFILES[VIEWPORT_PROFILES.length - 1] ? this.#nextScreenPacer : this.#pacer);
       }
       // REV-SD の I-1: 閉じる前に、今の URL を見直してから見張りを外す（閉じる前に BeakSight が離れる移動は見ない）。
       scopeWatch?.outsideUrl();
@@ -1889,6 +2074,7 @@ export class PageAuditor {
     view: AuditView,
     safety: ViewportSafetySources,
     signals: Pick<ProgressSignals, 'mark'> | null,
+    pacer: LaneBoundNavigationPacer = this.#pacer,
   ): Promise<void> {
     let ledger: SafetyLedger;
     try {
@@ -1896,20 +2082,15 @@ export class PageAuditor {
     } catch {
       return;
     }
-    const window = await view.waitWithPageShown({ ledger, pacer: this.#pacer, signals });
+    const window = await view.waitWithPageShown({ ledger, pacer, signals });
     if (window !== null) {
       safety.pacingWaits.set(ledger, window);
     }
   }
 
-  /** DEF-210: 見た通知の枠の digest の集合（鍵ごと。なければ作る）。 */
-  #seenNotificationDigestsOf(key: string): Set<string> {
-    let seen = this.#notificationSeenDigests.get(key);
-    if (seen === undefined) {
-      seen = new Set();
-      this.#notificationSeenDigests.set(key, seen);
-    }
-    return seen;
+  /** DEF-210: 見た通知の枠の digest の覚えの口（`scope` はビューポートの種類か幅の走査。初めてなら記録して真）。 */
+  #claimSeenNotificationDigestOf(scope: string): (digest: string) => boolean {
+    return (digest) => this.#auditMemory.claim(JSON.stringify(['NOTIFICATION', scope, digest]));
   }
 
   /**
@@ -1946,7 +2127,7 @@ export class PageAuditor {
       keep(await view.dismissNotificationFrames({
         deadlineAtMs: this.#openEndedAtMs(),
         pressMode: 'AUDIT',
-        seenDigests: this.#seenNotificationDigestsOf(profile),
+        claimSeenDigest: this.#claimSeenNotificationDigestOf(profile),
         progress,
         // REV-SD の I-1: 押す・隠す直前に、範囲の外へ移っていないかを見る。
         inAuditScope,
@@ -2169,11 +2350,12 @@ export class PageAuditor {
    * - 失敗した回は、その回の書きかけのファイルを消す（消す処理の失敗は、元の失敗を隠さないように無視する）。見放した撮影が後で終わった場合も、Evidence のない
    *   ファイルを残さない。
    * - L1b: 見張りが撮影の途中で段を終えたら、撮り終えた分を、待たずに（ファイルを消さずに）返す。撮り終えなかった画像のファイル（書きかけ）は消す。
+   * - DEF-376: 縦に長いページの全体の画像は、撮影の部品が分けて撮る（1 枚 1 件）。途中で失敗・終わっても、撮り終えた枚は残す。
    */
   #screenshotCapture(state: CollectionState): {
     readonly capture: (part: 'VIEWPORT' | 'FULL_PAGE', markTargets?: readonly string[]) => Promise<void>;
   } {
-    const { pageId, profile, view, record, attempt } = state;
+    const { pageId, profile, view, record, attempt, reasons } = state;
     const paths = screenshotCapturePaths(this.#screenshotRootDirectory, pageId, profile, state.screenshotRetryAttempt, this.#screenshotRevisit);
     // AUD-4: `markTargets` は、直前の主の layout の対象（viewport の画像の状態の印に、対象の矩形を読み直して記録する）。
     const capture = async (part: 'VIEWPORT' | 'FULL_PAGE', markTargets?: readonly string[]): Promise<void> => {
@@ -2181,16 +2363,29 @@ export class PageAuditor {
       const removeFile = async (): Promise<void> => {
         await rm(outputPath, { force: true }).catch(() => undefined);
       };
+      // DEF-376: 見放した撮影が後で返した分は、分けて撮った 2 枚目からのファイルも消す（Evidence のないファイルを残さない）。
+      const removeCaptured = async (captured: readonly ScreenshotEvidence[]): Promise<void> => {
+        await removeFile();
+        for (const { relativePath } of captured) {
+          await rm(artifactFilePath(this.#screenshotRootDirectory, relativePath), { force: true }).catch(() => undefined);
+        }
+      };
       let abandoned = false;
+      let piecesFailed = false;
+      const reasonCount = reasons.length;
       const screenshots = await attempt('screenshot', async (signals) => {
         try {
           const captured = await view.captureScreenshots(paths, { watch: { progress: signalsOf(signals) }, parts: part, markTargets });
           if (abandoned) {
-            await removeFile();
+            await removeCaptured(captured);
           }
           return captured;
         } catch (error) {
-          if (error instanceof ScreenshotWatchEndedError) {
+          if (error instanceof ScreenshotWatchEndedError || error instanceof ScreenshotPiecesFailedError) {
+            if (abandoned) {
+              await removeCaptured(error.captured);
+            }
+            piecesFailed = error instanceof ScreenshotPiecesFailedError;
             return error.captured;
           }
           await removeFile();
@@ -2204,6 +2399,10 @@ export class PageAuditor {
       }
       for (const screenshot of screenshots.value) {
         record('screenshot', withHiddenFrameCount(screenshot, hiddenFrameCountOf(state.notification.overlay)));
+      }
+      // DEF-376: 分けて撮る途中で失敗したら、撮り終えた枚を残し、段が終わらなかったことを、段の失敗と同じ理由で残す（段がほかの理由を残していれば、重ねない）。
+      if (piecesFailed && reasons.length === reasonCount) {
+        reasons.push(collectorIncompleteReason('screenshot', view.failureReason()));
       }
       if (screenshots.watchEnded !== undefined && !screenshots.value.some((screenshot) => screenshot.captureType === part)) {
         await removeFile();
@@ -2222,8 +2421,11 @@ export class PageAuditor {
     sink: StressScreenshotSink,
     /** SWR: 読んだフォーカスの確かめを受ける口（照らし合わせの読み込み直しの幅）。 */
     onFocusChecks?: (checks: FocusCheckEvidence) => void,
+    /** DEF-398 の追加: 幅の段に入ったことを知らせる口（測りの記録が入のときだけ数える）。 */
+    notePhase?: (phase: StressWidthPhase) => void,
   ): (stressView: AuditView, width: number, layout: LayoutEvidence) => Promise<void> {
     return async (stressView, width, layout) => {
+      notePhase?.('IMAGE');
       if (sink.screenshots) {
         const startedAt = this.#clock().toISOString();
         const relativeArtifactPath = screenshotRelativePath(
@@ -2241,10 +2443,12 @@ export class PageAuditor {
         }
       }
       // EV-2: その幅のセッションを閉じる前に、その幅の重なりと覆いの指摘の対象まで動かして撮る。
+      notePhase?.('REVEAL');
       await this.#revealTargets({
         ...sink, view: stressView, targets: sink.screenshots ? revealTargetsOf(layout, false) : [], stateId, viewport: 'desktop', stressWidth: width, phase: 'stress-layout',
       });
       // AUD-4d: その幅の layout と画像の後（次の幅の読み込みの前）に、その幅のフォーカスの確かめを読む（その幅の最後の読み取り）。
+      notePhase?.('FOCUS');
       const startedAt = this.#clock().toISOString();
       // AUD-3（REV-AUD3 の後の判断）: 幅の走査の幅では、通常の Tab の確かめはしない（主の読み込みだけ）。
       const checks = await stressView.collectFocusChecks({
@@ -2254,6 +2458,7 @@ export class PageAuditor {
       });
       sink.record('focus', checks, this.#stageCapture(stateId, 'focus-check', startedAt));
       onFocusChecks?.(checks);
+      notePhase?.('OTHER');
     };
   }
 
@@ -2277,6 +2482,9 @@ export class PageAuditor {
     readonly track?: (<T>(work: Promise<T>) => Promise<T>) | undefined;
     /** EV-4: 同じ読み込みの中の `reveal-<番号>` の番号（同じ読み込みの横にスクロールする領域の画像と重ねない）。省くと 1 から。 */
     readonly revealCount?: { value: number };
+    readonly openedStateIndex?: number;
+    readonly pressedSelector?: string | undefined;
+    readonly onOpenedPartMissing?: () => void;
   }): Promise<void> {
     if (!target.screenshots || target.targets.length === 0) {
       return;
@@ -2286,6 +2494,8 @@ export class PageAuditor {
         settleMs: this.#windows.scroll.stepWaitMs,
         track: target.track,
         capture: this.#revealCapture(target, target.revealCount ?? { value: 0 }),
+        pressedSelector: target.pressedSelector,
+        onOpenedPartMissing: target.onOpenedPartMissing,
       });
     } catch {
       // 対象まで動かして撮れなかった指摘は、画像の参照の側で保留の理由になる（ここでは段を失敗にしない）。
@@ -2312,13 +2522,14 @@ export class PageAuditor {
     count.value += 1;
     const startedAt = this.#clock().toISOString();
     const relativeArtifactPath = screenshotRelativePath(
-      target.pageId, target.viewport, 'VIEWPORT', target.retryAttempt, target.stressWidth, false, null, null, count.value, this.#screenshotRevisit,
+      target.pageId, target.viewport, 'VIEWPORT', target.retryAttempt, target.stressWidth, false, null, target.openedStateIndex ?? null, count.value, this.#screenshotRevisit,
     );
     const outputPath = artifactFilePath(this.#screenshotRootDirectory, relativeArtifactPath);
     try {
       const screenshot = await target.view.captureViewportScreenshot(
         { outputPath, relativeArtifactPath },
-        { pageId: target.pageId, viewport: target.viewport, stressWidth: target.stressWidth, ...(reveal === undefined ? {} : { reveal }) },
+        // DEF-375: 測り直しの記録のない画像（FRET）も、確かめている今の位置のまま撮る。
+        { pageId: target.pageId, viewport: target.viewport, stressWidth: target.stressWidth, ...(reveal === undefined ? { keepPosition: true } : { reveal }) },
       );
       return target.record('screenshot', screenshot, this.#stageCapture(target.stateId, target.phase, startedAt)).evidenceId;
     } catch {
@@ -2409,7 +2620,10 @@ export class PageAuditor {
     );
     const outputPath = artifactFilePath(this.#screenshotRootDirectory, relativeArtifactPath);
     const shot = await attempt('recheck', async () => {
-      return view.captureViewportScreenshot({ outputPath, relativeArtifactPath }, { pageId, viewport: profile, stressWidth: null, markTargets: markTargetsOf(layout) });
+      // DEF-375: 開いた状態の確かめ直しは、その状態を測った位置のまま撮る（主の画面は先頭）。
+      return view.captureViewportScreenshot({ outputPath, relativeArtifactPath }, {
+        pageId, viewport: profile, stressWidth: null, markTargets: markTargetsOf(layout), ...((state.openedStateIndex ?? null) === null ? {} : { keepPosition: true }),
+      });
     });
     if (!shot.ok) {
       await rm(outputPath, { force: true }).catch(() => undefined);
@@ -2434,10 +2648,15 @@ export class PageAuditor {
     // DUP: 同じ作りの画面の口があれば、Desktop の DOM の後に、作りの鍵を作る（候補の形を読む。読み込みは足さない）。
     const sameness = profile === 'desktop' ? this.#pageSameness : undefined;
     let templateKey: string | null = null;
+    // DEF-403: 家族の鍵（同じ親の下の同じ作り。DOM・URL と候補の形の種類から作る。最上位の直下は `null`）。
+    let familyKey: string | null = null;
     if (sameness !== undefined && dom.ok) {
       const found = await attempt('interaction-discovery', () => view.discoverInteractionCandidates(undefined, this.#openEndedAtMs()));
       templateKey = found.ok ? auditPageTemplateKeyOf(dom.value, state.url, found.value.candidates) : null;
       this.#pageTemplateKey = templateKey;
+      // CSS と script の出どころは文書の中を読むだけ（読めなければ家族にしない）。
+      const styles = found.ok ? await attempt('interaction-discovery', () => view.readStyleSources()) : null;
+      familyKey = found.ok && styles !== null && styles.ok ? auditPageFamilyKeyOf(dom.value, state.url, found.value.candidates, styles.value) : null;
     }
 
     // AUD-4: layout の状態の印に、今の記録の隠した通知の枠の数を足す（状態の画像も同じ数を足す）。
@@ -2448,9 +2667,12 @@ export class PageAuditor {
     // DUP: Desktop の layout の後に、ページの点検の深さを決めて、口に知らせる（Mobile は、決めた深さに従う）。
     if (sameness !== undefined) {
       const contentDigest = dom.ok && primary.ok ? auditPageContentDigestOf(dom.value, primary.value.layout) : null;
-      const decision = pageAuditDepthOf({ templateKey, contentDigest, referenceOf: sameness.referenceOf, sameContentAs: sameness.sameContentAs });
+      const decision = pageAuditDepthOf({
+        templateKey, contentDigest, familyKey,
+        referenceOf: sameness.referenceOf, sameContentAs: sameness.sameContentAs, familyReferenceOf: sameness.familyReferenceOf,
+      });
       this.#pageDecision = decision;
-      sameness.decided(Object.freeze({ ...decision, pageId, templateKey, contentDigest }));
+      sameness.decided(Object.freeze({ ...decision, pageId, templateKey, contentDigest, familyKey }));
     }
     const depthStages = pageAuditStagesOf(this.#pageDecision.depth, profile);
     if (primary.ok) {
@@ -2567,7 +2789,33 @@ export class PageAuditor {
     if (config.audit.interactions && depthStages.interactions) {
       await this.#auditInteractions(state);
     }
+    // FRET（設計書 `2026-11-24-beaksight-dialog-focus-return-design.md` 1.2）: そのビューポートの点検の最後に、窓を開くボタンを押して、窓を閉じた後のフォーカスの
+    // 戻り先を確かめる（窓を開けた状態が、ほかの証拠に混ざらないため）。同じ物は Run で 1 回。結果は、フォーカスの確かめの記録に足す。
+    const checkDialogFocusOfView = () => attempt('focus-check', (signals) => view.checkDialogFocus({
+      keyScope: profile,
+      accept: (keyDigest) => this.#auditMemory.claim(JSON.stringify(['FRET', keyDigest])),
+      settleIntervalMs: this.#windows.scroll.stepWaitMs,
+      track: (work) => signalsOf(signals).track(work),
+      signal: signalsOf(signals).signal,
+      capture: config.audit.screenshots ? this.#dialogFocusCapture({
+        view, pageId, retryAttempt: state.screenshotRetryAttempt, stateId: state.stateId, viewport: profile, stressWidth: null, phase: 'focus-check',
+        record: (type, payload, capture) => record(type, payload, capture),
+      }, revealCount) : undefined,
+    }));
     if (!depthStages.focusCheck) {
+      // DEF-403（設計書の変更履歴）: Tab のフォーカスの確かめを 1 件目に任せる深さ（FAMILY）でも、窓を開くボタンの確かめはボタンの確かめとして行う（段の表の
+      // `dialogFocus`）。フォーカスの確かめは 1 件目に任せた印（`tabCheck`・`delegatedTo`）を付け、項目は空にする。押す物があったときだけ記録する。
+      const delegatedTo = this.#pageDecision.sameAs;
+      if (depthStages.dialogFocus && delegatedTo !== null) {
+        const focusStartedAt = this.#clock().toISOString();
+        const dialog = await checkDialogFocusOfView();
+        const delegated = dialog.ok ? delegatedFocusEvidenceOf({
+          viewportSize, scrollPosition: dom.ok ? dom.value.scrollPosition : null, delegatedTo, dialogFocus: dialog.value,
+        }) : null;
+        if (delegated !== null) {
+          record('focus', delegated, this.#stageCapture(state.stateId, 'focus-check', focusStartedAt));
+        }
+      }
       return;
     }
 
@@ -2618,23 +2866,7 @@ export class PageAuditor {
       const focus: FocusCheckEvidence = tabbed.ok
         ? tabbed.value
         : Object.freeze({ ...checks.value, sequentialTabOutcome: directEnded ? 'WATCH_ENDED' : 'DEADLINE' });
-      // FRET（設計書 `2026-11-24-beaksight-dialog-focus-return-design.md` 1.2）: そのビューポートの点検の最後に、窓を開くボタンを押して、窓を閉じた後のフォーカスの
-      // 戻り先を確かめる（窓を開けた状態が、ほかの証拠に混ざらないため）。同じ物は Run で 1 回。結果は、このフォーカスの確かめの記録に足す。
-      const dialog = await attempt('focus-check', (signals) => view.checkDialogFocus({
-        keyScope: profile,
-        accept: (keyDigest) => {
-          if (this.#dialogFocusPressed.has(keyDigest)) return false;
-          this.#dialogFocusPressed.add(keyDigest);
-          return true;
-        },
-        settleIntervalMs: this.#windows.scroll.stepWaitMs,
-        track: (work) => signalsOf(signals).track(work),
-        signal: signalsOf(signals).signal,
-        capture: config.audit.screenshots ? this.#dialogFocusCapture({
-          view, pageId, retryAttempt: state.screenshotRetryAttempt, stateId: state.stateId, viewport: profile, stressWidth: null, phase: 'focus-check',
-          record: (type, payload, capture) => record(type, payload, capture),
-        }, revealCount) : undefined,
-      }));
+      const dialog = await checkDialogFocusOfView();
       const withRegions = regions?.ok === true ? Object.freeze({ ...focus, scrollableRegions: regions.value }) : focus;
       const payload = dialog.ok ? Object.freeze({ ...withRegions, dialogFocus: dialog.value }) : withRegions;
       record('focus', payload, this.#stageCapture(state.stateId, 'focus-check', focusStartedAt));
@@ -2683,6 +2915,9 @@ export class PageAuditor {
     let loadingStressClose: (() => Promise<void>) | null = null;
     // L1: 今の幅の進みの見張りの口（幅ごとに `#watchStressWidth` が作る）。
     let widthSignals: ProgressSignals | null = null;
+    // DEF-398 の追加: 今の幅の段ごとの時間（測りの記録が入のときだけ、幅ごとに作る）。
+    let widthPhases: PhaseClock<StressWidthPhase> | null = null;
+    const noteWidthPhase = (phase: StressWidthPhase): void => widthPhases?.enter(phase);
     /** L1: 今の幅の読み込みが終わったか（`afterNavigation` を受けたか）。 */
     let widthNavigated = false;
     // DEF-209: 次の幅を始めないかの確かめは、その幅の読み込みの間隔の待ち（`beforeNavigation`）の前に行う（待ちを移す前と同じく、始めない幅では待たない。
@@ -2732,6 +2967,8 @@ export class PageAuditor {
       try {
         const session = await sessions.createSession(viewport);
         const shownView = session.view;
+        // PERF-04: その幅の許可を、その幅の Context に明示して結ぶ。
+        this.#pacer.bindNavigationPermit(shownView.navigationPermitSource());
         // L1: その幅の page の自発の変化の印を、その幅の見張りに付ける（その幅のセッションを閉じると、page の事象も止まる）。
         if (widthSignals !== null) {
           shownView.attachProgressSignals(widthSignals);
@@ -2752,12 +2989,18 @@ export class PageAuditor {
         return Object.freeze({
           view: shownView,
           close: async (): Promise<void> => {
+            // PERF-03 の S6: 送らずに終えた幅の読み込みの許可を決着させる（見せたままの待ちより前。送った許可は決着済みなので何もしない）。
+            this.#pacer.releaseNavigationPermit();
             if (!shownView.isClosed() && this.#nextLoadMayStart(siteUnavailability, state.authSessionLoss)) {
               await this.#waitWithPageShown(shownView, safety, widthSignals);
             }
             await closeSession();
           },
         });
+      } catch (error) {
+        // PERF-03 の S6: その幅のセッションを作れなかった（読み込みを送らずに終えた）ので、許可を決着させる。
+        this.#pacer.releaseNavigationPermit();
+        throw error;
       } finally {
         // BN-a: 幅のセッションの Ledger を、その幅と組にして残す（safety の Evidence の読み込みの印）。SWR の 3: 大きさを変えて回す Context は、走査した幅の一覧も。
         safety.stressLedgers.push(...sessions.ledgers().map((ledger) => (sweptWidths === null
@@ -2799,8 +3042,19 @@ export class PageAuditor {
       width: number,
       resized: boolean,
       run: () => Promise<StressSweepResults>,
-    ): Promise<{ readonly results: StressSweepResults; readonly hardStop: boolean }> => this.#debugTiming.measure(
-      'AUDIT_STRESS_WIDTH', () => ({ pageId: state.stressScreenshots.pageId, counts: { width } }), () => watchOneWidth(width, resized, run));
+    ): Promise<{ readonly results: StressSweepResults; readonly hardStop: boolean }> => {
+      const phases = this.#debugTiming.enabled ? new PhaseClock<StressWidthPhase>(this.#now) : null;
+      return this.#debugTiming.measure('AUDIT_STRESS_WIDTH', () => ({
+        pageId: state.stressScreenshots.pageId, counts: { width }, ...(phases === null ? {} : { phases: phases.totals() }),
+      }), async () => {
+        widthPhases = phases;
+        try {
+          return await watchOneWidth(width, resized, run);
+        } finally {
+          widthPhases = null;
+        }
+      });
+    };
     const watchOneWidth = async (
       width: number,
       resized: boolean,
@@ -2875,11 +3129,20 @@ export class PageAuditor {
     };
     const stressOptions: AuditStressLayoutOptions = {
         deadlineAtMs: this.#openEndedAtMs(),
-        beforeNavigation: beforeStressNavigation,
+        beforeNavigation: async () => {
+          noteWidthPhase('PACING');
+          try {
+            return await beforeStressNavigation();
+          } finally {
+            noteWidthPhase('LOAD');
+          }
+        },
         // T44 P1-5: 幅の走査の読み込みも、最初の読み込みと同じ落ち着きの待ち（`#waitForSettled`）の後に形を測る。L1: 期限は撤廃し、その幅の page を見張る
         // （見張りが終えたら待ちをやめる）。結果は使わない。
         settleBeforeLayout: async (stressView) => {
+          noteWidthPhase('SETTLE');
           await this.#waitForSettledWatched(stressView);
+          noteWidthPhase('NOTIFICATION');
           // L1: 幅の落ち着きの待ちが終わった（中身の進み）。
           widthSignals?.mark('BROWSER_RESPONSE');
           // DEF-210（設計書 3.2）: 幅の走査の各幅でも、測る前に通知の枠を閉じる（閉じられない枠は隠す）。閉じる前の layout は測らない。L1: 予算（15 秒）は撤廃し、
@@ -2900,7 +3163,7 @@ export class PageAuditor {
           const handled = await this.#watchOnPage(stressView, () => stressView.dismissNotificationFrames({
             deadlineAtMs: this.#openEndedAtMs(),
             pressMode: 'AUDIT',
-            seenDigests: this.#seenNotificationDigestsOf(STRESS_NOTIFICATION_SEEN_KEY),
+            claimSeenDigest: this.#claimSeenNotificationDigestOf(STRESS_NOTIFICATION_SEEN_KEY),
             progress,
             inAuditScope,
             ...(beforeHide === null ? {} : { beforeFirstHide: beforeHide.capture }),
@@ -2929,10 +3192,13 @@ export class PageAuditor {
             state.authSessionLoss,
             reasons,
           );
+          noteWidthPhase('LAYOUT');
         },
         // AUD-3d: その幅の layout を読んだ直後に、その幅の viewport の画像を撮る（画像を撮る設定のときだけ）。
-        afterLayout: this.#stressWidthScreenshot(pending.stateId, state.stressScreenshots),
+        afterLayout: this.#stressWidthScreenshot(pending.stateId, state.stressScreenshots, undefined, noteWidthPhase),
         afterNavigation: (observation) => {
+          // PERF-03 の S6: 幅の読み込みが終わった（送らずに終わった読み込みも）ので、許可を決着させる（送った許可は決着済みなので何もしない）。
+          this.#pacer.releaseNavigationPermit();
           // T25c: セッションの切れを先に確かめる（当たれば、次の幅を始めない。サイトの不調とは取り違えない）。
           const stressLoad = loadingStressLoad;
           if (stressLoad === null || this.#detectSessionLoss(
@@ -2991,7 +3257,9 @@ export class PageAuditor {
         ...stressOptions,
         afterLayout: async (view, width, layout) => {
           if (width === narrowest) {
+            noteWidthPhase('FOCUS');
             resizedState.focus = await view.collectFocusChecks({ stressWidth: width, settleIntervalMs: this.#windows.scroll.stepWaitMs });
+            noteWidthPhase('OTHER');
             return;
           }
           await afterStressLayout?.(view, width, layout);
@@ -3034,7 +3302,7 @@ export class PageAuditor {
       const loadedFacts: { focus: FocusCheckEvidence | null } = { focus: null };
       const verified = await reloadWidths([narrowest], this.#stressWidthScreenshot(pending.stateId, state.stressScreenshots, (checks) => {
         loadedFacts.focus = checks;
-      }));
+      }, noteWidthPhase));
       const others = resized.slice(0, -1);
       keepSweptWidths(others);
       const loadedLayout = verified.results[0]?.layout ?? null;
@@ -3072,7 +3340,8 @@ export class PageAuditor {
 
   /**
    * Interaction の段階（設計書 4.3.1、4.5.7、4.5.8）。Passive の page で候補を見つけ、除外されるものも含めて、
-   * 見つけた順に `auditInteraction` に渡す（呼び出しの前に取り除かない）。渡すのは、1ページの上限（`crawl.maxInteractionsPerPage`）
+   * 見つけた順に `auditInteraction` に渡す（呼び出しの前に取り除かない。DEF-314: Passive の記録だけで押さないと決まる候補は、読み込み直さずに同じ形で
+   * 記録する。`#auditOneInteraction`）。渡すのは、1ページの上限（`crawl.maxInteractionsPerPage`）
    * までで、残りは理由 `interaction:limit:remaining=<件数>` で記録する（サイトへの負荷の制御の設計書 4.3）。このビューポートでサイトの
    * 不調を検知した後は、残りの候補を始めず、理由 `interaction:SITE_UNAVAILABLE:remaining=<件数>` で記録する（サイトが応答しないときに
    * Run を止める設計書 3.1）。
@@ -3080,12 +3349,15 @@ export class PageAuditor {
    * Evidence と違反の集計に使う。候補の結果の状態（NOT_VERIFIABLE など）では、ビューポートの状態を変えない。
    */
   async #auditInteractions(state: CollectionState): Promise<void> {
-    const { view, reasons, siteUnavailability, attempt, stages } = state;
+    const { view, reasons, safety, siteUnavailability, attempt, stages } = state;
 
     // 候補の発見は Passive の page で行うので、Passive の段階と同じく、crash と競わせ、進みの見張りで待つ（L1）。読み取りの期限（部品の既定 10 秒）は、
     // 呼び出し側から切らない値を渡して外す（`maxDomWork` は部品の既定。件数の上限は L5）。
-    const discovery = await attempt('interaction-discovery', () =>
-      view.discoverInteractionCandidates(undefined, this.#openEndedAtMs()));
+    const discovery = await attempt('interaction-discovery', async () => {
+      const found = await view.discoverInteractionCandidates(undefined, this.#openEndedAtMs());
+      // DEF-390: 候補の場所（読めなければ、開いた状態の物と同じとは言わない）。
+      return { ...found, places: await view.readCandidatePlaces(found.candidates).catch(() => null) };
+    });
     if (!discovery.ok) {
       return;
     }
@@ -3104,13 +3376,49 @@ export class PageAuditor {
       this.#desktopInteractionCandidates = discovery.value.candidates;
     }
 
-    const auditOne = (
-      target: InteractionCandidate,
-      index: number,
-      trail: readonly InteractionPressStep[],
-      remaining: number,
-      trailStructureKey: string | null = null,
-    ): Promise<'CONTINUE' | 'STOP'> => this.#auditOneInteraction(state, target, index, trail, remaining, trailStructureKey);
+    // DEF-327（設計書 `2026-11-30-beaksight-perf-09-pacing-bound-lanes-design.md` 2.2）: 前の作業が確かめている最中の候補は後に回す（`deferred`。回した順）。記録
+    // （Evidence・理由・Safety・開いた状態）は、回さないときと同じ候補の順に並べ直す（辺の順・指摘の順を変えない。1 つも回さなければ何もしない）。
+    const deferred: InteractionTarget[] = [];
+    const recordOrder = new InteractionRecordOrder([state.evidence, reasons, safety.interactionSnapshots, state.openedStates]);
+    const auditOne = async (target: InteractionTarget, remaining: number, mayDefer = true, group?: InteractionGroupCheck): Promise<'CONTINUE' | 'STOP'> => {
+      const step = await recordOrder.collect(() => (group?.checked() ?? target).order, () => this.#auditOneInteraction(state, target, remaining, mayDefer, group));
+      if (step === 'DEFERRED') {
+        deferred.push(target);
+        return 'CONTINUE';
+      }
+      return step;
+    };
+    /** 後に回した候補を、前の作業の結果を待ってから確かめる（`rest` は、まだ始めていないほかの候補の数）。待つ間は間隔の許可を持たない。 */
+    const auditDeferred = async (rest: number): Promise<'CONTINUE' | 'STOP'> => {
+      for (let target = deferred[0]; target !== undefined; target = deferred[0]) {
+        const remaining = deferred.length + rest;
+        if (!mayAudit(target.index, remaining)) {
+          return 'STOP';
+        }
+        this.#pacer.releaseNavigationPermit();
+        // M-1: 自分の画面の違反・crash・範囲の外への移動でも、待ちを終える。
+        await stages.waitWhileUsable(
+          awaitBeforeDeadline(this.#auditMemory.earlierInteractionChecksSettled(interactionKeyOf(state, target)), this.#runDeadlineAtMs),
+          this.#safetyViolationDetected,
+        );
+        if (!mayAudit(target.index, remaining)) {
+          return 'STOP';
+        }
+        deferred.shift();
+        if (await auditOne(target, remaining, false) === 'STOP') {
+          return 'STOP';
+        }
+      }
+      return 'CONTINUE';
+    };
+    /** 次の候補を始めるか。1 ページの上限に達していれば、上限の中の後に回した候補を先に確かめ終える（上限は候補の順で数える）。 */
+    const mayStart = async (index: number, remaining: number): Promise<boolean> => {
+      const { maxInteractionsPerPage } = this.#config.crawl;
+      if (maxInteractionsPerPage !== undefined && index >= maxInteractionsPerPage && await auditDeferred(remaining) === 'STOP') {
+        return false;
+      }
+      return mayAudit(index, remaining + deferred.length);
+    };
     /**
      * 次の候補を始めるか（順は `interactionCandidateStepOf`: 段が止まった → 違反（Task 19 の前の整理の設計書 4.5）→ このビューポートの不調（設計書 3.1）→
      * 1 ページの上限（負荷の制御の設計書 4.3。L14: 利用者が指定したときだけ）。始めない候補では、ページの読み込みの間隔の待ちも呼ばない。止めたら、始めなかった
@@ -3129,60 +3437,492 @@ export class PageAuditor {
       }
       return step.kind === 'AUDIT';
     };
-    for (const [index, candidate] of candidates.entries()) {
-      if (!mayAudit(index, candidates.length - index)) {
-        return;
-      }
-      if (await auditOne(candidate, index, [], candidates.length - index) === 'STOP') {
-        return;
-      }
-    }
-
-    // COV-4 の区切り 3（入れ子の開いた状態。設計者の判断 2026-11-10）: 開いた状態を幅優先で広げる（開いた順。`state.openedStates` は、確かめるたびに後ろに
-    // 増える）。開いた状態の中の候補は、（その状態の構造の鍵、候補の ID、順番）がまだ見ていない組だけを、開くまでの押下の並びを押し直してから確かめる。
-    // 終わりは、新しい構造の鍵の開いた状態が出なくなったとき（深さ・回数の上限は置かない）。
-    let nextIndex = candidates.length;
-    for (let position = 0; position < state.openedStates.length; position += 1) {
-      const opened = state.openedStates[position];
-      if (opened === undefined) {
-        continue;
-      }
-      for (const nestedCandidate of opened.candidates) {
-        if (!mayAudit(nextIndex, 1)) {
-          return;
+    /**
+     * DEF-373（設計書 `2026-12-01-beaksight-def-373-interaction-roll-call-design.md`）: 同じ読み込みで照らせる候補の組（主の画面か、1 つの開いた状態）を確かめる。
+     * まだ見ていない候補が残る間だけ読み込み、1 回の読み込みでは 1 つだけ確かめる（押せる最初の候補）。読み込みで押せないと見えた候補は残し、後の読み込みで
+     * 押せれば押す。見ていない候補がなくなったら（止めるときも）、残りを最後に見た読み込みの結果で記録する。始めた候補は `start` が受け付ける（断れば `null`）。
+     */
+    const auditGroup = async (
+      members: readonly { readonly candidate: InteractionCandidate; readonly start: () => InteractionTarget | null }[],
+      trail: readonly InteractionPressStep[],
+      startIndex: () => number,
+      remainingOf: (unobserved: number) => number,
+      /** DEF-395: ほかのページの結果を使い回せる候補か（点呼に入れず、自分の番で使い回す）。 */
+      reusedElsewhere: (candidate: InteractionCandidate) => boolean = () => false,
+    ): Promise<'CONTINUE' | 'STOP'> => {
+      const pending = members.map((member): PendingInteraction => {
+        let target: InteractionTarget | null = null;
+        return {
+          candidate: member.candidate,
+          target: () => target,
+          start: () => {
+            target ??= member.start();
+            return target;
+          },
+          observed: null,
+        };
+      });
+      const remove = (entry: PendingInteraction): void => {
+        pending.splice(pending.indexOf(entry), 1);
+      };
+      /** 止めるときの、見た候補の記録（読み込まない）。 */
+      const stop = async (): Promise<'STOP'> => {
+        for (const { observed, start } of pending) {
+          const target = observed === null ? null : start();
+          if (observed !== null && target !== null) {
+            await recordOrder.collect(() => target.order, async () => this.#recordObservedInteraction(state, target, observed));
+          }
         }
-        if (!this.#acceptOpenedPress({
-          structureKey: opened.openedState.structureKey,
-          candidateId: nestedCandidate.candidateId,
-          ordinal: nestedCandidate.ordinal,
-        })) {
+        return 'STOP';
+      };
+      const keyOf = (candidate: InteractionCandidate): string => interactionReuseKeyOf(state.profile, candidate, trail);
+      /** 点呼に入れる候補か（Passive の記録・使い回しで決まる候補と、前の作業が確かめている候補は、自分の番で扱う）。 */
+      const callable = (candidate: InteractionCandidate): boolean => passiveRejectedInteractionResult(candidate) === null
+        && this.#auditMemory.decidedInteraction(keyOf(candidate)) === null && !reusedElsewhere(candidate)
+        && (!interactionIdentityShared(candidate, trail) || this.#auditMemory.startInteractionCheck(keyOf(candidate), true));
+      for (;;) {
+        const unobserved = pending.filter(({ observed }) => observed === null);
+        const entry = unobserved[0] ?? pending[0];
+        if (entry === undefined) {
+          return 'CONTINUE';
+        }
+        const remaining = remainingOf(unobserved.length);
+        if (unobserved.length > 0 && !mayAudit(entry.target()?.index ?? startIndex(), remaining)) {
+          return await stop();
+        }
+        const target = entry.start();
+        if (target === null) {
+          remove(entry);
           continue;
         }
-        const index = nextIndex;
-        nextIndex += 1;
-        if (await auditOne(nestedCandidate, index, opened.trail, 1, opened.openedState.structureKey) === 'STOP') {
+        let checked = entry;
+        let checkedWasObserved = false;
+        // DEF-390: 並びの最初の押下が再現しないと分かった並びの残りは、開き直さずに同じ理由で記録する。
+        const trailEnd = trailEnds.get(trail);
+        if (trailEnd !== undefined && trailEnd !== 'REPLAYED' && entry.observed === null) {
+          const { evidenceId, reasonDetail } = trailEnd;
+          const known = { result: unpressedInteractionResult(target.candidate, 'TRAIL_NOT_REPRODUCED', reasonDetail), evidenceId, why: 'TRAIL_FIRST_PRESS_LOST' };
+          remove(entry);
+          if (await auditOne({ ...target, known }, remaining) === 'STOP') {
+            return await stop();
+          }
+          continue;
+        }
+        const step = await auditOne(target, remaining, true, {
+          observed: entry.observed,
+          recorded: ({ evidenceId, payload }) => {
+            if (trail.length > 0 && !trailEnds.has(trail)) {
+              trailEnds.set(trail, trailFirstPressMissing(payload) ? { evidenceId, reasonDetail: payload.reasonDetail } : 'REPLAYED');
+            }
+          },
+          checked: () => checked.target() ?? target,
+          restAfterChecked: () => remaining - (checkedWasObserved ? 0 : 1),
+          rollCall: !this.#interactionRollCall ? undefined : () => {
+            const called = pending.filter((other) => other === entry || callable(other.candidate));
+            return {
+              candidates: called.map(({ candidate }) => candidate),
+              position: called.indexOf(entry),
+              admit: (position) => {
+                const other = called[position];
+                if (other === undefined || checked !== entry) {
+                  return false;
+                }
+                if (other.start() === null) {
+                  remove(other);
+                  return false;
+                }
+                checked = other;
+                checkedWasObserved = other.observed !== null;
+                return true;
+              },
+              observe: (observations, evidenceId) => {
+                for (const { position, result } of observations) {
+                  const other = called[position];
+                  if (other !== undefined) {
+                    other.observed = result === null ? null : { result, evidenceId };
+                  }
+                }
+              },
+            };
+          },
+        });
+        remove(checked);
+        if (step === 'STOP') {
+          return await stop();
+        }
+      }
+    };
+    // 主の画面の記録（主の候補を確かめ終えるまでは、その時点のもの）。
+    const mainChecksOf = (): readonly EvidencePayloadByType['interaction'][] =>
+      state.evidence.flatMap((record) => (record.type === 'interaction' && record.payload.pressTrail === undefined ? [record.payload] : []));
+    // DEF-374: 広げた状態（押した並び）ごとの、候補の結果の口。親は幅優先で先に広げている（まだ決まっていない候補は `null` で、今までどおり押す）。
+    const expanded = new Map<string, OpenedVerdictOf>();
+    // DEF-374 の 6 章: 置かれた所が変わったので押した物で開いた状態（押した並び）。その先では、同じ決まりを当てない。
+    const affectedTrails = new Set<string>();
+    const checksAt = (trail: readonly InteractionPressStep[]): readonly EvidencePayloadByType['interaction'][] => {
+      const text = JSON.stringify(trail);
+      return state.evidence.flatMap((record) => (
+        record.type === 'interaction' && record.payload.pressTrail !== undefined && JSON.stringify(record.payload.pressTrail) === text ? [record.payload] : []));
+    };
+    const verdictsOf = (trail: readonly InteractionPressStep[], mainChecks: readonly EvidencePayloadByType['interaction'][]): OpenedVerdictOf => (trail.length === 0
+      ? (before, noteUnknown) => openedCandidateVerdictOf({ candidate: before, candidates, checks: mainChecks, parent: null, noteUnknown })
+      : expanded.get(JSON.stringify(trail)) ?? ((_before, noteUnknown) => {
+        noteUnknown?.('PARENT_NOT_EXPANDED');
+        return null;
+      }));
+    // DEF-390: 同じページの、結果が決まった確かめ（鍵ごとの数）。
+    const decidedPresses = new PageDecidedPresses(state.evidence);
+    const mainScope = { trail: [], candidates, places: discovery.value.places };
+    decidedPresses.addScope(mainScope);
+    /**
+     * DEF-390 の 5 章: 候補の、ほかのページと共通の鍵（`reuse` が真なら、ほかのページの結果を使い回してよい）。`occurrence` は、同じ状態の同じ鍵の候補の中の何番目か。
+     */
+    const sharedOf = (scope: PressScope, candidate: InteractionCandidate, reuse: boolean): Pick<InteractionTarget, 'shared'> => {
+      const shared = sharedPressKeyOf(state.profile, scope, candidate);
+      if (shared === null) {
+        return {};
+      }
+      const occurrence = scope.candidates.filter((other) => other.ordinal < candidate.ordinal && sharedPressKeyOf(state.profile, scope, other)?.key === shared.key).length;
+      return { shared: { ...shared, occurrence, reuse } };
+    };
+    /** 5 章・DEF-395: ほかのページで同じ鍵の結果が決まっているか（REV-390 の M-1: 照会だけ。使い回しの依存は、記録を作るときに登録する）。 */
+    const decidedOnOtherPage = (scope: PressScope, candidate: InteractionCandidate): boolean => {
+      const { shared } = sharedOf(scope, candidate, true);
+      return shared !== undefined && (this.#auditMemory.hasDecidedInteraction?.(shared.key, shared.occurrence) === true
+        // DEF-415: 主の画面の候補は、もう一度見つけられないで終わった結果も使い回す。
+        || (scope.trail.length === 0 && this.#auditMemory.hasDecidedInteraction?.(mainScreenOnlyKeyOf(shared.key), shared.occurrence) === true));
+    };
+    /** 開いた状態の候補のうち、今の時点で押す物（`press`）と、押さないわけ（何も変えない）。 */
+    const planOf = (opened: ExpandableState, traced: boolean) => {
+      const mainChecks = mainChecksOf();
+      // DEF-374: 押下が変えなかった同じ要素で、親の状態で結果が決まったものは確かめない（DEF-331 と同じく、予約・記録・上限の数に入れない）。
+      const parentVerdictOf = verdictsOf(opened.trail.slice(0, -1), mainChecks);
+      const whys = new Map<InteractionCandidate, string>();
+      const mainWhys = new Map<InteractionCandidate, string>();
+      const split = openedCandidatesToPress({
+        trace: traced ? { changes: opened.pressChanges ?? [], why: (candidate, why) => { whys.set(candidate, why); } } : undefined,
+        candidates: opened.candidates, unchanged: opened.unchanged, verdictOf: parentVerdictOf, afterAffected: opened.trail.some((_step, index) => affectedTrails.has(JSON.stringify(opened.trail.slice(0, index + 1)))),
+      });
+      const repeatsMain = new Set(split.press.filter((candidate) => nestedCheckRepeatsMainScreen(
+        { candidate, trail: opened.trail, mainCandidates: candidates, mainChecks, loadedControls: opened.loadedControls },
+        traced ? (why) => { mainWhys.set(candidate, why); } : undefined,
+      )));
+      // DEF-390 の 1: 置かれた所が変わったので押す物（groupOnce）と、直前に押した要素そのもの（案 乙）は省かない。
+      const alwaysPressed = new Set([...split.affected, ...pressedElementsIn(opened.candidates, opened.trailStates.at(-1))]);
+      const decidedElsewhere = decidedPresses.decidedAmong(opened, new Set(split.press.filter((candidate) => !repeatsMain.has(candidate) && !alwaysPressed.has(candidate))));
+      return {
+        split, repeatsMain, decidedElsewhere, whys, mainWhys, parentVerdictOf, alwaysPressed,
+        press: split.press.filter((candidate) => !repeatsMain.has(candidate) && !decidedElsewhere.has(candidate)),
+      };
+    };
+    const nestedToPress = (opened: ExpandableState): readonly InteractionCandidate[] =>
+      planOf(opened, false).press.filter((candidate) => passiveRejectedInteractionResult(candidate) === null);
+    // DEF-390: 押した並び（開いた状態が持つ並びそのもの）ごとの、押し直しの最初の結果（最初の押下の候補がなければ、その記録）。
+    const trailEnds = new Map<readonly InteractionPressStep[], 'REPLAYED' | { readonly evidenceId: EvidenceId; readonly reasonDetail: string | null }>();
+    let leftOut = 0;
+    // DEF-389: 押下ごとの記録（測りの記録が切なら `null` で、何も組み立てない）。
+    const tally = this.#debugTiming.enabled ? new PressLeftOutTally(this.#debugTiming, state) : null;
+    // DEF-398: `pageKey` は、押すと決めた時点の鍵の部品と違い（入のときだけ求める）。
+    const traceOf = (why: string, mainWhy: string | undefined, pageKey: () => Readonly<Record<string, string>>): Pick<InteractionTarget, 'trace'> => (tally === null ? {}
+      : { trace: { why, main: mainWhy, leftOut: tally.add, pageKey: pageKey() } });
+    try {
+      // I-1（同じ設計書 4 章）: これから確かめる主の候補すべてに印を置く（1 ページの上限の外は除く）。
+      const withinLimit = candidates.slice(0, this.#config.crawl.maxInteractionsPerPage);
+      this.#reserveInteractionChecks(state, withinLimit, []);
+      const beyondLimit = candidates.length - withinLimit.length;
+      const main = withinLimit.map((candidate, index) => ({
+        candidate, start: (): InteractionTarget => ({
+          candidate, index, order: index, trail: [], trailStructureKey: null, earlierStates: [], nestedToPress,
+          ...traceOf('MAIN', undefined, () => decidedPresses.explain(mainScope, candidate, 'MAIN')),
+          // DEF-395: 主の画面の候補も、今の使い回し（DEF-317）で使い回せなければ、5 章の鍵でほかのページの結果を使い回す（小窓の中・場所が「ページ」・読めない物は
+          // 使い回さない）。結果は、ほかのページのためにも覚える。
+          ...sharedOf(mainScope, candidate, true),
+        }),
+      }));
+      // 主の候補は、上限の中なので、番号を渡さなくてよい（0 は、いつも上限の中か、上限が 0 で組が空）。
+      if (await auditGroup(main, [], () => 0, (unobserved) => unobserved + beyondLimit + deferred.length, (candidate) => decidedOnOtherPage(mainScope, candidate)) === 'STOP') {
+        return;
+      }
+      if (beyondLimit > 0 && !await mayStart(withinLimit.length, beyondLimit)) {
+        return;
+      }
+      // DEF-327: 主の画面の後に回した候補は、入れ子の候補より前に確かめ終える（開いた状態を広げる順も、候補の順）。
+      if (await auditDeferred(0) === 'STOP') {
+        return;
+      }
+      recordOrder.restore();
+      tally?.write([]);
+
+      // COV-4 の区切り 3（入れ子の開いた状態。設計者の判断 2026-11-10）: 開いた状態を幅優先で広げる（開いた順。`state.openedStates` は、確かめるたびに後ろに
+      // 増える）。開いた状態の中の候補は、（その状態の構造の鍵、候補の ID、順番）がまだ見ていない組だけを、開くまでの押下の並びを押し直してから確かめる。
+      // 終わりは、新しい構造の鍵の開いた状態が出なくなったとき（深さ・回数の上限は置かない）。
+      let nextIndex = candidates.length;
+      let nextOrder = candidates.length;
+      for (let position = 0; position < state.openedStates.length; position += 1) {
+        const opened = state.openedStates[position];
+        if (opened === undefined) {
+          continue;
+        }
+        decidedPresses.addScope(opened);
+        let plan = planOf(opened, tally !== null);
+        // DEF-390: 同じ鍵の確かめが後に回っているなら、その結果を待ってから決める（並列でも、待たないときと同じ物を押す）。
+        const keys = new Set(plan.press.map((candidate) => decidedPresses.keyAt(opened.trail, candidate)));
+        if (deferred.some(({ trail, candidate }) => {
+          const key = decidedPresses.keyAt(trail, candidate);
+          return key !== null && keys.has(key);
+        })) {
+          if (await auditDeferred(0) === 'STOP') {
+            return;
+          }
+          plan = planOf(opened, tally !== null);
+        }
+        const { split, repeatsMain, decidedElsewhere, whys, mainWhys, parentVerdictOf } = plan;
+        for (const candidate of split.affected) {
+          affectedTrails.add(JSON.stringify([...opened.trail, interactionPressStepOf(candidate)]));
+        }
+        for (const { candidate, verdict } of split.left) {
+          tally?.add(`${verdict.decided ? 'PARENT_DECIDED' : 'PARENT_REPEATED'}:${whyOfResult(verdict.reason)}`);
+          this.#auditMemory.endInteractionCheck(interactionReuseKeyOf(state.profile, candidate, opened.trail));
+          leftOut += 1;
+        }
+        const leftVerdicts = new Map(split.left.map(({ candidate, verdict }) => [candidate, verdict]));
+        expanded.set(JSON.stringify(opened.trail), (before, noteUnknown) => {
+          const own = opened.candidates.filter((candidate) => sameInteractionIdentity(candidate, before));
+          const [only] = own;
+          if (only === undefined || own.length > 1) {
+            noteUnknown?.(only === undefined ? 'NO_CANDIDATE' : 'CANDIDATES_NOT_UNIQUE');
+            return null;
+          }
+          const earlier = opened.unchanged.find(({ after }) => after.ordinal === only.ordinal && sameInteractionIdentity(after, only))?.before;
+          return leftVerdicts.get(only) ?? decidedElsewhere.get(only) ?? openedCandidateVerdictOf({
+            candidate: only,
+            candidates: opened.candidates,
+            checks: checksAt(opened.trail),
+            parent: earlier === undefined ? null : parentVerdictOf(earlier),
+            noteUnknown,
+          });
+        });
+        // DEF-331・DEF-390: 主の画面で確かめた候補の繰り返しと、同じ鍵の確かめがこのページで決まった候補は確かめない（組の予約を取らず、記録も作らず、上限の数にも
+        // 入れない）。
+        for (const candidate of split.press.filter((other) => !plan.press.includes(other))) {
+          // DEF-405: 主の画面の、別のページの結果の使い回しだけで決まった鍵は `REUSED_DECIDED`。
+          tally?.add(repeatsMain.has(candidate) ? 'MAIN_SCREEN' : decidedElsewhere.get(candidate)?.reused === true ? 'REUSED_DECIDED' : 'PAGE_DECIDED');
+          this.#auditMemory.endInteractionCheck(interactionReuseKeyOf(state.profile, candidate, opened.trail));
+          leftOut += 1;
+        }
+        tally?.write(opened.trail);
+        const nested = plan.press.map((candidate) => {
+          const order = nextOrder;
+          nextOrder += 1;
+          const trace = traceOf(whys.get(candidate) ?? 'OTHER', mainWhys.get(candidate), () => decidedPresses.explain(opened, candidate,
+            split.affected.includes(candidate) ? 'GROUP_ONCE' : plan.alwaysPressed.has(candidate) ? 'PRESSED_ELEMENT' : undefined));
+          return {
+            candidate,
+            start: (): InteractionTarget | null => {
+              if (!this.#acceptOpenedPress({
+                structureKey: opened.openedState.structureKey,
+                // REV-338 の I-1: 押す組は、開く中身の文が変わるだけでは新しくならない鍵で見る（入れ子が終わる）。
+                expandKey: openedPressExpandKeyOf({ replayKey: opened.replayKey, candidate, trail: opened.trail, url: state.url }),
+                candidateId: candidate.candidateId,
+                ordinal: candidate.ordinal,
+              })) {
+                this.#auditMemory.endInteractionCheck(interactionReuseKeyOf(state.profile, candidate, opened.trail));
+                tally?.add('PRESS_SEEN');
+                return null;
+              }
+              const index = nextIndex;
+              nextIndex += 1;
+              return {
+                candidate, index, order, trail: opened.trail, trailStructureKey: opened.replayKey, earlierStates: opened.trailStates, nestedToPress, ...trace,
+                ...sharedOf(opened, candidate, !plan.alwaysPressed.has(candidate)),
+              };
+            },
+          };
+        });
+        // DEF-390 の 5 章: ほかのページで同じ鍵の結果が決まった候補は、開き直さずに使い回しの記録を作る（組の点呼には入れない）。
+        const sharedReused = new Set(nested.flatMap(({ candidate }) => (!plan.alwaysPressed.has(candidate) && decidedOnOtherPage(opened, candidate) ? [candidate] : [])));
+        for (const { start } of nested.filter((member) => sharedReused.has(member.candidate) && !opened.covered.has(member.candidate))) {
+          if (!await mayStart(nextIndex, 1)) {
+            return;
+          }
+          const target = start();
+          if (target !== null && await auditOne(target, 1 + deferred.length) === 'STOP') {
+            return;
+          }
+        }
+        // DEF-390 の 2: 覆われていると読めた候補は、開き直さずに記録する（前の作業が確かめているなら、今までどおり後に回す）。
+        for (const { candidate, start } of nested.filter((member) => opened.covered.has(member.candidate))) {
+          if (!await mayStart(nextIndex, 1)) {
+            return;
+          }
+          const target = start();
+          const known = {
+            result: unpressedInteractionResult(candidate, 'TARGET_COVERED_BY_OTHER', null), evidenceId: opened.interactionEvidenceId,
+            why: opened.covered.get(candidate) ?? 'COVERED_READ',
+          };
+          if (target !== null && await auditOne({ ...target, known }, 1 + deferred.length) === 'STOP') {
+            return;
+          }
+        }
+        const toLoad = nested.filter(({ candidate }) => !opened.covered.has(candidate) && !sharedReused.has(candidate));
+        // DEF-373: 上限は候補の順で数えるので、1 ページの上限に残る数ずつ組にする（断った候補は数えない）。
+        while (toLoad.length > 0) {
+          if (!await mayStart(nextIndex, 1)) {
+            return;
+          }
+          const limit = this.#config.crawl.maxInteractionsPerPage;
+          const members = toLoad.splice(0, limit === undefined ? toLoad.length : limit - nextIndex);
+          if (await auditGroup(members, opened.trail, () => nextIndex, () => 1 + deferred.length) === 'STOP') {
+            return;
+          }
+        }
+        tally?.write(opened.trail);
+        // DEF-327: 広げ終えたら、後に回した入れ子の候補を確かめる（新しく開いた状態があれば、続けて広げる）。
+        if (position === state.openedStates.length - 1 && await auditDeferred(0) === 'STOP') {
           return;
         }
+      }
+    } finally {
+      recordOrder.restore();
+      tally?.write([]);
+      // DEF-331: 確かめなかった候補の数（効きの確かめ用。ビューポートごとに 1 行）。
+      this.#debugTiming.record(() => ({ point: 'AUDIT_NESTED_LEFT_OUT', pageId: state.pageId, stateId: state.stateId, counts: { candidates: leftOut } }));
+      // 確かめずに終えた候補の印を残さない（後の作業が待ち続けない）。
+      this.#auditMemory.endInteractionChecks();
+    }
+  }
+
+  /** DEF-327（I-1）: これから確かめる候補に印を置く（Passive の記録だけで決まる候補は読み込まないので除く）。 */
+  #reserveInteractionChecks(state: CollectionState, candidates: readonly InteractionCandidate[], trail: readonly InteractionPressStep[]): void {
+    this.#auditMemory.reserveInteractionChecks(candidates
+      // DEF-335 の I-1: 別の画面で使い回さない候補は、ほかの作業を待たせない。
+      .filter((candidate) => passiveRejectedInteractionResult(candidate) === null && interactionIdentityShared(candidate, trail))
+      .map((candidate) => interactionReuseKeyOf(state.profile, candidate, trail)));
+  }
+
+  /**
+   * Interaction の候補を 1 つ確かめ、記録する（主の画面の候補と、COV-4 の区切り 3 の入れ子の候補で共通）。止めるべき理由を記録したら `STOP`。DEF-327:
+   * `mayDefer` が真で、論理の順で前の作業が確かめている最中なら、何も記録せずに `DEFERRED`（後に回す）。DEF-373: `group` は、同じ読み込みで照らす組の口（前の
+   * 読み込みで見た結果があれば、読み込まずにその結果を記録する）。
+   */
+  async #auditOneInteraction(
+    state: CollectionState,
+    target: InteractionTarget,
+    remaining: number,
+    mayDefer: boolean,
+    group?: InteractionGroupCheck,
+  ): Promise<'CONTINUE' | 'STOP' | 'DEFERRED'> {
+    const { candidate, index, trail } = target;
+    // DEF-314（ユーザーの判断 2026-11-26）: Passive の記録だけで押さないと決まる候補（見えない・送信のボタン・削除の操作。判定は読み込み直した後と同じ
+    // `classifyInteractionCandidate`）は、読み込み直さずに記録する（隔離した Context も、間隔の待ちと許可もない）。主の画面・開いた状態の中・Mobile の候補で共通。
+    const decided = passiveRejectedInteractionResult(candidate);
+    if (decided !== null) {
+      const { safety: snapshot, ...interaction } = decided;
+      state.record('interaction', { ...interaction, ...(trail.length === 0 ? {} : { pressTrail: trail }) });
+      state.safety.interactionSnapshots.push({ snapshot, candidateIndex: index });
+      target.trace?.leftOut('PASSIVE_RECORD');
+      return 'CONTINUE';
+    }
+    // DEF-317（ユーザーの判断 2026-11-26）: 同じ Run・同じビューポートで前の画面が確かめ、結果の決まった候補（入れ子は押した並びも同じ）は、読み込み直さずに
+    // （隔離した Context も、間隔の待ちと許可もない）最初の画面の記録を参照する印つきで記録する。Safety の記録は最初の画面にあるので足さない（指摘を二重に作らない）。
+    // DEF-324: 読み込みで別の URL へ移った画面（302 の先など）でも使い回す。移った先の辺は、Passive の読み込みの最終の URL から作る（`auditPageOutcomeOf`）。
+    const key = interactionKeyOf(state, target);
+    const reused = this.#auditMemory.decidedInteraction(key);
+    if (reused !== null) {
+      this.#auditMemory.endInteractionCheck(key);
+      state.record('interaction', reusedInteractionPayloadOf(reused, trail, candidate));
+      target.trace?.leftOut('REUSED');
+      return 'CONTINUE';
+    }
+    // DEF-390 の 5 章: ほかのページで同じ鍵（候補の識別・事実・場所）の結果が決まっていれば、読み込み直さずに使い回す（記録の形は DEF-317 と同じ）。
+    const { shared } = target;
+    // DEF-415: 主の画面の候補は、もう一度見つけられないで終わった結果も使い回す（開いた状態の中の候補は引かない）。
+    const sharedSource = shared?.reuse !== true ? null : this.#auditMemory.decidedInteraction(shared.key, shared.occurrence)
+      ?? (trail.length === 0 ? this.#auditMemory.decidedInteraction(mainScreenOnlyKeyOf(shared.key), shared.occurrence) : null);
+    if (shared !== undefined && sharedSource !== null) {
+      this.#auditMemory.endInteractionCheck(key);
+      state.record('interaction', reusedInteractionPayloadOf(sharedSource, trail, candidate));
+      target.trace?.leftOut(`PAGE_REUSED:${shared.kind}`);
+      return 'CONTINUE';
+    }
+    // DEF-327: 前の作業が確かめる（確かめている）候補なら、後に回す。待った後（`mayDefer` が偽）は、ほかの作業を待たずに自分で確かめる（M-2）。
+    if (interactionIdentityShared(candidate, trail) && !this.#auditMemory.startInteractionCheck(key, mayDefer)) {
+      return 'DEFERRED';
+    }
+    const known = group?.observed ?? target.known ?? null;
+    if (known !== null) {
+      this.#recordObservedInteraction(state, target, known);
+      return 'CONTINUE';
+    }
+    try {
+      // ページの読み込みの間隔を守る（負荷の制御の設計書 4.1）。候補の監査は、隔離した Context で対象のページを読み込むためである。
+      // 2件目以降の候補の開始の時刻は、待った後の現在の時刻である。
+      await this.#pacedNavigation({ pageId: state.pageId, stateId: state.stateId });
+      if (!this.#debugTiming.enabled) {
+        return await this.#auditPacedInteraction(state, target, remaining, null, group);
+      }
+      const ended: PressEnd = {
+        result: 'NOT_RECORDED', opened: 'NONE', changes: [], phases: new AuditPressPhaseClock(this.#now), cover: null,
+        loadWait: loadWaitRequestsOf(this.#now, state.url, this.#config.site.allowedOrigins),
+      };
+      try {
+        return await this.#debugTiming.measure('AUDIT_PRESS', () => pressScopeOf(state, group?.checked() ?? target, ended),
+          () => this.#auditPacedInteraction(state, target, remaining, ended, group));
+      } finally {
+        // DEF-389: 押下の直後に追記する（待たない。書く順は口が守る）。
+        void this.#debugTiming.flush();
+      }
+    } finally {
+      // PERF-03 の S6（設計書 4 章の (b)）: 候補の読み込みを送らずに終えた（期限で始めなかった・作れなかった・例外）なら、許可を決着させる（送った許可は
+      // 決着済みなので何もしない。候補には見せたままの待ちはない）。
+      this.#pacer.releaseNavigationPermit();
+      // DEF-327: 確かめ終えた（結果は、この前に記録した）。待つ後の作業を起こす（DEF-373: 点呼で選んだ候補。残した候補の印は残す）。
+      this.#auditMemory.endInteractionCheck(interactionKeyOf(state, group?.checked() ?? target));
+    }
+  }
+
+  /** DEF-373・DEF-390: 前の読み込みで見た結果を、読み込まずに記録する（Safety は自分の除外の事実だけ。読み込みの参照を付ける）。 */
+  #recordObservedInteraction(state: CollectionState, target: InteractionTarget, { result, evidenceId, why }: ObservedInteraction & { readonly why?: string }): void {
+    const { safety: snapshot, rollCall: _rollCall, ...interaction } = result;
+    const recorded = state.record('interaction', {
+      ...interaction,
+      observedIn: Object.freeze({ evidenceId }),
+      ...(target.trail.length === 0 ? {} : { pressTrail: target.trail }),
+    });
+    target.trace?.leftOut(why ?? 'OBSERVED_IN_ROLL_CALL');
+    this.#recordReusableInteraction(state, target, recorded, snapshot);
+    state.safety.interactionSnapshots.push({ snapshot, candidateIndex: target.index });
+    this.#auditMemory.endInteractionCheck(interactionKeyOf(state, target));
+  }
+
+  /** DEF-317: 結果が決まり、画面に依らない（辺になる URL の変化がなく、開いた状態の監査が途中で終わっていない）なら、後の画面で使い回せるように記録する。 */
+  #recordReusableInteraction(state: CollectionState, target: InteractionTarget, recorded: EvidenceRecord, snapshot: SafetyLedgerSnapshot): void {
+    if (recorded.type === 'interaction' && interactionReusable(state.url, recorded.payload, snapshot, state.reasons)) {
+      const source = { pageId: state.pageId, evidenceId: recorded.evidenceId, payload: recorded.payload };
+      this.#auditMemory.recordDecidedInteraction(interactionKeyOf(state, target), source);
+      // DEF-390 の 5 章: ほかのページの、同じ鍵の候補のためにも覚える。DEF-415: もう一度見つけられないで終わった主の画面の候補は、主の画面の候補だけが引く鍵で覚える。
+      if (target.shared !== undefined && sharedAcrossPages(recorded.payload)) {
+        this.#auditMemory.recordDecidedInteraction(target.shared.key, source);
+      } else if (target.shared !== undefined && target.trail.length === 0 && sharedOnMainScreenOnly(recorded.payload)) {
+        this.#auditMemory.recordDecidedInteraction(mainScreenOnlyKeyOf(target.shared.key), source);
       }
     }
   }
 
   /**
-   * Interaction の候補を 1 つ確かめ、記録する（主の画面の候補と、COV-4 の区切り 3 の入れ子の候補で共通）。`trail` は開いた状態まで押し直す押下の並び（主の
-   * 画面の候補は空）、`trailStructureKey` は押し直した後に同じ構造かを確かめる鍵。止めるべき理由を記録したら `STOP`。
+   * `#auditOneInteraction` の、間隔を待った後の本体。DEF-373: 点呼（`group`）があれば、確かめるのは読み込みの中で選んだ候補（`checked`）。DEF-389: `ended` は、測りの記録に
+   * 書く終わり方の受け口（切なら `null`）。
    */
-  async #auditOneInteraction(
+  async #auditPacedInteraction(
     state: CollectionState,
-    candidate: InteractionCandidate,
-    index: number,
-    trail: readonly InteractionPressStep[],
+    given: InteractionTarget,
     remaining: number,
-    trailStructureKey: string | null,
+    ended: PressEnd | null,
+    group?: InteractionGroupCheck,
   ): Promise<'CONTINUE' | 'STOP'> {
+    const { trail, trailStructureKey } = given;
+    const checked = (): InteractionTarget => group?.checked() ?? given;
     const { url, viewportSize, reasons, safety, record, attempt } = state;
-    // ページの読み込みの間隔を守る（負荷の制御の設計書 4.1）。候補の監査は、隔離した Context で対象のページを読み込むためである。
-    // 2件目以降の候補の開始の時刻は、待った後の現在の時刻である。
-    await this.#pacedNavigation({ pageId: state.pageId, stateId: state.stateId });
     const deadlineAtMs = this.#interactionCandidateDeadline(this.#now());
     if (deadlineAtMs === null) {
       reasons.push(interactionStoppedReason(INTERACTION_STOP_REASONS.budget, remaining));
@@ -3192,41 +3932,91 @@ export class PageAuditor {
     // 候補の監査は、候補ごとの期限（`deadlineAtMs`）を受け取って自分で守る。
     // COV-4 の区切り 3: 確かめ終えた操作で開いた状態の監査（操作の部品の口 `afterVerified` から呼ばれる）。
     let opened: Omit<PendingOpenedState, 'interactionEvidenceId'> | null = null;
-    const afterVerified = async (openedView: AuditView): Promise<void> => {
-      // DBG-1: 開いた状態の確かめの時間を測る（切なら何もしない）。
-      opened = await this.#debugTiming.measure('AUDIT_STAGE', () => ({ pageId: state.pageId, stateId: state.stateId, part: 'opened-state' }),
-        () => this.#auditOpenedState(state, openedView, [...trail, { candidateId: candidate.candidateId, ordinal: candidate.ordinal }]));
+    // M-3: この確かめで受け付けた構造の鍵（開いた状態の記録を残さずに終わったら外す。終わった後に遅れて来た受け付けは断る）。
+    const acceptance: { key: string | null; ended: boolean } = { key: null, ended: false };
+    const acceptStructure = (structureKey: string): boolean => {
+      if (acceptance.ended || !this.#acceptOpenedStructure(structureKey)) {
+        return false;
+      }
+      acceptance.key = structureKey;
+      return true;
     };
-    // 入れ子の候補は、押し直した後の page が、記録した開いた状態と同じ構造かを確かめる。
+    const endAcceptance = (recorded: boolean): void => {
+      acceptance.ended = true;
+      if (!recorded && acceptance.key !== null) {
+        this.#releaseOpenedStructure(acceptance.key);
+      }
+    };
+    const afterVerified = async (openedView: AuditView, facts: OpenedPressFacts): Promise<void> => {
+      // DBG-1: 開いた状態の確かめの時間を測る（切なら何もしない）。
+      const { candidate: pressed, earlierStates, nestedToPress, trace } = checked();
+      opened = await this.#debugTiming.measure('AUDIT_STAGE', () => ({ pageId: state.pageId, stateId: state.stateId, part: 'opened-state' }),
+        () => this.#auditOpenedState(state, openedView, [...trail, interactionPressStepOf(pressed)], acceptStructure, { ...facts, pressed, earlierStates, nestedToPress, ...(trace === undefined ? {} : { trace }) }, ended?.phases.enter));
+    };
+    const rollCall = group?.rollCall?.();
+    // 入れ子の候補は、押し直した結果が記録と同じかを確かめる（DEF-379: 事実のない並びは、画面全体が同じ構造かを見る）。
     const nested = trail.length === 0 || trailStructureKey === null
       ? undefined
       : {
         pressTrail: trail,
+        trailFacts: trailFactsOf(trail, given.earlierStates),
         verifyTrail: async (pressedView: AuditView): Promise<boolean> => (await this.#openedStructureKeyOf(pressedView, state.pageId, url)) === trailStructureKey,
       };
+    // DEF-408: 覆われて押さなかったときの、覆った物の事実（測りの記録の入切によらず読む）。
+    let coverSeen: CoverFacts | null = null;
     const audited = await attempt(
       'interaction',
-      () => this.#auditInteractionCandidate(url, candidate, index, viewportSize, deadlineAtMs, state, afterVerified, nested),
+      () => this.#auditInteractionCandidate(url, given.candidate, () => checked().index, viewportSize, deadlineAtMs, state, afterVerified, nested, rollCall, ended ?? undefined,
+        (facts) => { coverSeen = facts; }),
       false,
     );
+    ended?.phases.enter('OTHER');
+    const target = checked();
+    const { index } = target;
     if (!audited.ok) {
+      endAcceptance(false);
       return 'CONTINUE';
     }
     if (audited.value.kind === 'CLEANUP_FAILED') {
+      endAcceptance(false);
+      if (ended !== null) {
+        ended.result = audited.value.kind;
+      }
       safety.interactionSnapshots.push({ snapshot: audited.value.safety, candidateIndex: index });
-      reasons.push(interactionStoppedReason(INTERACTION_STOP_REASONS.cleanup, remaining - 1));
+      reasons.push(interactionStoppedReason(INTERACTION_STOP_REASONS.cleanup, group?.restAfterChecked() ?? remaining - 1));
       return 'STOP';
     }
-    const { safety: snapshot, ...interaction } = audited.value.result;
+    const { safety: snapshot, rollCall: called, ...interaction } = audited.value.result;
+    // DEF-408: 固定の物に覆われて押さなかった候補を覚える（後の開いた状態で、同じ位置・同じ物に覆われていれば、開き直さない）。
+    const cover = coverSeen as CoverFacts | null;
+    if (interaction.reason === 'TARGET_COVERED_BY_OTHER' && cover?.position === 'FIXED' && cover.mark !== undefined) {
+      const sightings = this.#coverSightings.get(state) ?? [];
+      sightings.push({ candidate: target.candidate, mark: cover.mark });
+      this.#coverSightings.set(state, sightings);
+    }
     const openedResult = opened as Omit<PendingOpenedState, 'interactionEvidenceId'> | null;
+    if (ended !== null) {
+      ended.result = whyOfResult(`${interaction.status} ${interaction.reason}`);
+      ended.opened = openedResult?.openedState.status ?? 'NONE';
+    }
+    endAcceptance(openedResult !== null);
     const interactionRecord = record('interaction', {
       ...interaction,
       ...(trail.length === 0 ? {} : { pressTrail: trail }),
       ...(openedResult === null ? {} : { openedState: openedResult.openedState }),
     });
-    if (openedResult !== null && openedResult.openedState.status !== 'SAME_STRUCTURE_SEEN') {
-      state.openedStates.push({ ...openedResult, interactionEvidenceId: interactionRecord.evidenceId });
+    rollCall?.observe(called?.observations ?? [], interactionRecord.evidenceId);
+    if (interactionRecord.type === 'interaction') {
+      group?.recorded(interactionRecord);
     }
+    if (openedResult !== null && openedResult.openedState.status !== 'SAME_STRUCTURE_SEEN') {
+      state.openedStates.push({ ...openedResult, ...(ended === null ? {} : { pressChanges: ended.changes }), interactionEvidenceId: interactionRecord.evidenceId });
+      // I-1: 開いた状態の中の候補にも、記録した時点で印を置く（1 ページの上限の外は除く）。
+      const limit = this.#config.crawl.maxInteractionsPerPage;
+      const nestedLimit = limit === undefined ? undefined : Math.max(0, limit - index - 1);
+      this.#reserveInteractionChecks(state, openedResult.candidates.slice(0, nestedLimit), openedResult.trail);
+    }
+    this.#recordReusableInteraction(state, target, interactionRecord, snapshot);
     // BN-a: 候補の番号（候補の発見の順）と組にして残す。
     safety.interactionSnapshots.push({ snapshot, candidateIndex: index });
     return 'CONTINUE';
@@ -3250,6 +4040,10 @@ export class PageAuditor {
     state: CollectionState,
     view: AuditView,
     trail: readonly InteractionPressStep[],
+    acceptStructure: (structureKey: string) => boolean,
+    { loadedControls, after, unchanged = [], changes = null, trailFacts, pressed, earlierStates, nestedToPress, trace }:
+      OpenedPressFacts & Pick<InteractionTarget, 'earlierStates' | 'nestedToPress' | 'trace'> & { readonly pressed: InteractionCandidate },
+    notePhase?: NoteAuditPressPhase,
   ): Promise<Omit<PendingOpenedState, 'interactionEvidenceId'> | null> {
     const { pageId, profile, url, viewportSize, record } = state;
     const config = this.#config;
@@ -3262,49 +4056,122 @@ export class PageAuditor {
       evidenceIds.push(created.evidenceId);
     };
     let structureKey: string | null = null;
+    let replayKey: string | null = null;
+    let trailState: OpenedTrailState | null = null;
+    // DEF-422: 覆いのまとめた読みを捨てて、1 件ずつの今の道で読み直した回数（測りの記録）。
+    const onFallback = (): void => { trace?.leftOut('COVERED_READ:BATCH_FALLBACK'); };
     let seen = false;
     let recheck: PendingRecheck | null = null;
+    // DEF-375: 画像に必ず写す対象（押した物と、押下で変わった部分）と、読めなかった事実（全部を読めたら残さない）。
+    const changedTargets = changes?.selectors ?? [];
+    // REV-375 2 回目の M-5: 読めた部分のうち、画像に残せなかった物があるか。
+    let changedPartsMissing = false;
+    const changedPartsOf = (): Pick<OpenedStateEvidence, 'changedParts'> => {
+      if (!config.audit.screenshots || (changes?.complete === true && !changedPartsMissing)) {
+        return {};
+      }
+      return { changedParts: changes === null ? 'UNREAD' : changes.complete ? 'PARTIAL' : 'PRESSED_ONLY' };
+    };
     // AUD-2d・2e の確かめ直しの、データの要求の口ごとの事実（凍結の中なので、ふつうは要求が止められたまま）。落ち着きの待ちのためだけなので、要求ごとの記録を
     // 持たない口にする（設計者の判断 2026-11-11）。
     const openedNetwork = view.attachDataActivity();
     // 入れ子の開いた状態（設計者の判断 2026-11-10）: 開いた状態の中の操作の候補（構造の鍵の候補の識別と、幅優先で広げる候補）。
     let openedCandidates: readonly InteractionCandidate[] = [];
+    let places: ReadonlyMap<string, string> | null = null;
+    // REV-390 の I-1: 押した直後に覆われていると読めた候補。DEF-421: 押した直後に届くと読めた候補（最後の読みで、押す予定の物としては読まない）。
+    const coveredAtPress = new Set<InteractionCandidate>();
+    const reachedAtPress = new Set<InteractionCandidate>();
+    // DEF-397・DEF-421: 押下で現れた部分（押下で変わった部分を読めたときだけ。押した要素は、変わっていなくても入るので除く）。
+    const appearedParts = changes?.complete === true ? changes.selectors.filter((selector) => selector !== changes.pressed) : null;
+    // DEF-393: 見張りが終えた後に遅れて進んだ監査は、段を替えない。
+    let noting = notePhase;
     const watched = await this.#watchOnPage(view, async (signals) => {
+      noting?.('OPENED_DOM');
       const dom = await view.collectDomEvidence(pageId);
       openedCandidates = (await view.discoverInteractionCandidates(undefined, this.#openEndedAtMs())).candidates;
-      structureKey = openedStateStructureKeyOf(dom, url, openedCandidates.map(({ candidateId }) => candidateId));
+      // DEF-335 の I-1: 構造の鍵は、開く中身でも見分ける。押し直しの確かめ（`replayKey`）は、読み込みごとに替わりうる文を入れない今までの鍵。
+      structureKey = openedStateStructureKeyOf(dom, url, openedCandidates.map(openedCandidateKeyOf));
+      replayKey = openedStateStructureKeyOf(dom, url, openedCandidates.map(({ candidateId }) => candidateId));
+      trailState = { shape: openedStateShapeOf(dom, url, openedCandidates), pressed, after, facts: trailFacts };
       // REV-AUD2 の I-1（設計書 5.3 の「REV-AUD2 の後の判断」）: 開いた状態がモーダルなら、入れ子の点検の候補は小窓の中だけにする（背景は操作できない）。
-      // 構造の鍵は、今までどおり全部の候補から作る。
-      const insideModal = await view.readModalCandidateOrdinals(this.#openEndedAtMs());
+      // 構造の鍵は、今までどおり全部の候補から作る。DEF-397: 印のないモーダルでも、押下で現れた画面いっぱいの幕の後ろの候補は除く（押下で変わった部分を読めた
+      // ときだけ。押した要素は、変わっていなくても入るので除く）。
+      const insideModal = await view.readModalCandidateOrdinals(this.#openEndedAtMs(), appearedParts);
+      const found = openedCandidates;
       if (insideModal !== null) {
         openedCandidates = openedCandidates.filter(({ ordinal }) => insideModal.includes(ordinal));
       }
-      if (!this.#acceptOpenedStructure(structureKey)) {
+      if (!acceptStructure(structureKey)) {
         seen = true;
         return;
       }
+      // DEF-390: 候補の場所（読めなければ、同じ物とは言わずに押す）。
+      places = await view.readCandidatePlaces(found).catch(() => null);
+      // REV-390 の I-1: 押した直後（監査の前）に、押す予定の候補が今の位置で覆われているかを読む（置き直さない）。監査の最後にも覆われているときだけ、開き直さない。
+      const ownState = trailState as OpenedTrailState | null;
+      const early = ownState === null || openedStateRepeatsOwnTrail(earlierStates, ownState) ? []
+        : nestedToPress({ trail, candidates: openedCandidates, unchanged, loadedControls, places, trailStates: [...earlierStates, ownState] })
+          .map((candidate): UnpressableCandidate => ({ candidate, reason: 'TARGET_COVERED_BY_OTHER' }));
+      if (early.length > 0) {
+        noting?.('OPENED_COVERED');
+        const onReached = ({ candidate }: UnpressableCandidate): void => { reachedAtPress.add(candidate); };
+        for (const { candidate } of await view.readCoveredCandidates(early, after, this.#openEndedAtMs(), { keepPosition: true, onReached, onFallback }).catch(() => [])) {
+          coveredAtPress.add(candidate);
+        }
+      }
       keep(record('dom', recordedDomEvidenceOf(dom), capture()));
+      noting?.('OPENED_LAYOUT');
       const layout = await view.collectLayoutEvidence(viewportSize);
       keep(record('layout', layoutPayloadOf(layout, null, { overlay: null, beforeDismissal: null, stress: [] }), capture()));
       let accessibility: EvidencePayloadByType['accessibility'] | null = null;
       if (config.audit.accessibility) {
+        noting?.('OPENED_AXE');
         accessibility = await view.collectAccessibilityEvidence({ watch: { progress: signals } });
         keep(record('accessibility', accessibility, capture()));
       }
       if (config.audit.screenshots) {
+        noting?.('OPENED_IMAGE');
         const relativeArtifactPath = screenshotRelativePath(
           pageId, profile, 'VIEWPORT', state.screenshotRetryAttempt, null, false, null, openedStateIndex, null, this.#screenshotRevisit,
         );
         const outputPath = artifactFilePath(this.#screenshotRootDirectory, relativeArtifactPath);
         try {
+          // DEF-375: 押した（測った）位置のまま撮り、押下で変わった部分の矩形を状態の印に残す。
           const screenshot = await view.captureViewportScreenshot(
-            { outputPath, relativeArtifactPath }, { pageId, viewport: profile, stressWidth: null, markTargets: markTargetsOf(layout.layout) },
+            { outputPath, relativeArtifactPath },
+            { pageId, viewport: profile, stressWidth: null, keepPosition: true, markTargets: [...new Set([...changedTargets, ...(markTargetsOf(layout.layout) ?? [])])] },
           );
           keep(record('screenshot', screenshot, capture()));
         } catch {
           await rm(outputPath, { force: true }).catch(() => undefined);
         }
       }
+      // DEF-375: この状態の対象まで動かして撮る（撮った後に押した位置へ戻す。番号は、この状態の中で続ける）。
+      const revealCount = { value: 0 };
+      const reveal = (targets: readonly RevealTargetSpec[]): Promise<void> => this.#revealTargets({
+        view,
+        targets,
+        pageId,
+        retryAttempt: state.screenshotRetryAttempt,
+        screenshots: config.audit.screenshots,
+        stateId,
+        viewport: profile,
+        stressWidth: null,
+        phase: 'opened-state',
+        openedStateIndex,
+        revealCount,
+        pressedSelector: changes?.pressed,
+        onOpenedPartMissing: () => { changedPartsMissing = true; },
+        record: (type, payload, revealCapture) => {
+          const created = record(type, payload, revealCapture);
+          keep(created);
+          return created;
+        },
+        track: (work) => signals.track(work),
+      });
+      noting?.('OPENED_REVEAL');
+      await reveal(revealTargetsOf(layout.layout, true));
+      noting?.('OPENED_RECHECK');
       // 主の画面と同じく、落ち着いた後の確かめ直し（AUD-2d・2e。読み込み直さない）を当てる（段は `recheck`、状態 ID は開いた状態のもの。画像は
       // `state-<番号>/recheck/viewport.png`）。確かめ直しの記録は、1 回目の評価の入力に入れない（`PendingRecheck.evidenceIds`）。
       const recheckStartedAt = this.#clock().toISOString();
@@ -3339,11 +4206,14 @@ export class PageAuditor {
       }
       // 確かめ直しの画像など、確かめ直しの中で残した記録も、この状態の確かめ直しの記録にする。
       recheck = Object.freeze({ ...recheck, layout: null, evidenceIds: Object.freeze([...new Set([...recheck.evidenceIds, ...recheckIds])]) });
+      noting?.('OPENED_FOCUS');
       // 主の画面と同じく、フォーカスしても隠れたままの部品は、フォーカスを当てたままの画像を撮る（その状態の `state-<番号>/focus-<番号>`）。
       const focusStartedAt = this.#clock().toISOString();
       // AUD-3（REV-AUD3 の後の判断）: 開いた状態では、通常の Tab の確かめはしない（主の読み込みだけ）。M-4: 位置の落ち着きの待ちは、この段の期限で終える。
       const checks = await view.collectFocusChecks({
         stressWidth: null,
+        // DEF-375: 押した位置のまま確かめる。
+        keepPosition: true,
         settleIntervalMs: this.#windows.scroll.stepWaitMs,
         track: (work) => signals.track(work),
         signal: signals.signal,
@@ -3364,19 +4234,86 @@ export class PageAuditor {
         }),
       });
       keep(record('focus', checks, this.#stageCapture(stateId, 'focus-check', focusStartedAt)));
+      // DEF-375: 押下で変わった部分のうち、状態の画像に全部は見えていないものを撮る。REV-375 の I-3・2 回目の I-2: 動かすと閉じる物があるので、確かめ直しと
+      // フォーカスの確かめの後にする。
+      noting?.('OPENED_REVEAL');
+      await reveal(changedTargets.map((selector) => ({ purpose: 'OPENED_STATE', selectors: [selector] })));
     });
+    noting = undefined;
+    notePhase?.('OTHER');
     openedNetwork.detach();
-    if (structureKey === null) {
-      // 構造の鍵を作る前に終えた（DOM を読めなかった）。監査できなかった。
+    // DEF-374 の I-1・DEF-387: いちばん最後に、主の画面で覆われて・画面の外で押せなかった物が、この状態でもまだ同じかを読む（読めなければ、押す）。
+    const askCovered = seen ? [] : coveredCandidatesToRead({
+      trailLength: trail.length,
+      unchanged,
+      mainChecks: state.evidence.flatMap((record) => (record.type === 'interaction' && record.payload.pressTrail === undefined ? [record.payload] : [])),
+    });
+    // DEF-390 の 2: この状態で押す予定の候補も、覆われているかを同じ所で読む（覆われた物は開き直さない。自分の並びの繰り返しの状態は広げないので読まない）。
+    const askToPress = seen || trailState === null || openedStateRepeatsOwnTrail(earlierStates, trailState) ? []
+      : nestedToPress({ trail, candidates: openedCandidates, unchanged, loadedControls, places, trailStates: [...earlierStates, trailState] })
+        .map((candidate): UnpressableCandidate => ({ candidate, reason: 'TARGET_COVERED_BY_OTHER' }));
+    // DEF-421 の R3: 押した直後に届くと読めた物は、押す予定の物としては最後に読まない（覆いとは記録しないので、読んでも結果は変わらない）。
+    const askToRead = askToPress.filter(({ candidate }) => !reachedAtPress.has(candidate));
+    const ask = [...askCovered, ...askToRead];
+    const covered = new Map<InteractionCandidate, CoveredWhy>();
+    if (watched.status === 'FULFILLED' && ask.length > 0) {
+      let read: readonly CoveredCandidate[] = [];
+      notePhase?.('OPENED_COVERED');
+      await this.#watchOnPage(view, async () => {
+        read = await view.readCoveredCandidates(ask, after, this.#openEndedAtMs(), { appeared: appearedParts, onFallback });
+      });
+      notePhase?.('OTHER');
+      unchanged = unchanged.map((item) => {
+        const still = read.find(({ candidate }) => candidate === item.after);
+        return still === undefined ? item : Object.freeze({ ...item, stillCovered: still.reason });
+      });
+      const toPress = new Set(askToRead.map(({ candidate }) => candidate));
+      for (const { candidate, reason, coverAppeared } of read) {
+        if (!toPress.has(candidate) || reason !== 'TARGET_COVERED_BY_OTHER') {
+          continue;
+        }
+        // REV-390 の I-1: 押した直後と監査の最後の 2 回とも届かないと読めた物。DEF-421: 押した直後に分からなかった物は、最後の覆いがその押下で現れた部分の中にあり、
+        // 動いていないと読めたとき。
+        if (coveredAtPress.has(candidate)) {
+          covered.set(candidate, 'COVERED_READ');
+        } else if (coverAppeared === true && !reachedAtPress.has(candidate)) {
+          covered.set(candidate, 'COVERED_READ:PRESS_APPEARED');
+        }
+      }
+    }
+    // DEF-408: 前の状態で固定の物に覆われた候補は、記録と同じ位置で同じ固定の物に今も覆われていると読めたら、開き直さない（読めない・違うなら押す）。
+    const askSame = coverSightingsToRead(askToPress.flatMap(({ candidate }) => (covered.has(candidate) ? [] : [candidate])), this.#coverSightings.get(state) ?? []);
+    if (watched.status === 'FULFILLED' && askSame.length > 0) {
+      let same: readonly InteractionCandidate[] = [];
+      notePhase?.('OPENED_COVERED');
+      await this.#watchOnPage(view, async () => {
+        same = await view.readSameCoverCandidates(askSame, after, this.#openEndedAtMs());
+      });
+      notePhase?.('OTHER');
+      for (const candidate of same) {
+        covered.set(candidate, 'COVERED_READ');
+      }
+    }
+    if (structureKey === null || replayKey === null || trailState === null) {
+      // 構造の鍵を作る前に終えた（DOM を読めなかった）。監査できなかった（REV-375 2 回目の M-1: 未完了の理由に残す）。
+      noteOpenedStateNotAudited(state.reasons, watched.status === 'ENDED'
+        ? progressWatchEndReason('opened-state', watched.end)
+        : collectorIncompleteReason('opened-state', view.failureReason()));
       return null;
     }
     if (seen) {
       return {
-        openedState: { stateId: state.stateId, structureKey, status: 'SAME_STRUCTURE_SEEN', duplicateFindingCount: 0 }, evidenceIds: [], recheck: null, trail, candidates: [],
+        openedState: { stateId: state.stateId, structureKey, status: 'SAME_STRUCTURE_SEEN', duplicateFindingCount: 0 }, evidenceIds: [], recheck: null, trail, candidates: [], unchanged,
+        replayKey, loadedControls, places, covered, trailStates: [...earlierStates, trailState],
       };
     }
+    // DEF-341: 自分の押した並びの中の、前の開いた状態と同じ形の繰り返しなら、監査だけして広げない。
+    const candidates = openedStateRepeatsOwnTrail(earlierStates, trailState) ? [] : openedCandidates;
     const status: OpenedStateStatus = watched.status === 'FULFILLED' ? 'AUDITED' : 'PARTIAL';
-    return { openedState: { stateId, structureKey, status, duplicateFindingCount: 0 }, evidenceIds, recheck, trail, candidates: openedCandidates };
+    return {
+      openedState: { stateId, structureKey, status, duplicateFindingCount: 0, ...changedPartsOf() }, evidenceIds, recheck, trail, candidates, unchanged, replayKey, loadedControls,
+      places, covered, trailStates: [...earlierStates, trailState],
+    };
   }
 
   /**
@@ -3386,20 +4323,34 @@ export class PageAuditor {
    * エラーが持つ Ledger は、閉じた後の snapshot を INTERACTION の Safety の記録に加える（Guard が Context を閉じていた場合も含む）。
    * 閉じる処理の失敗は、場面 `interaction-context-close` の理由として記録する（設計書 4.3、4.5.5、R14 の I2、R14r の Important-1・Minor-3）。
    * 候補の対象のページの読み込みの観測は、受け口で受け取り、サイトの不調を判定して記録する（サイトが応答しないときに Run を止める
-   * 設計書 2.1、3.1）。`index` は候補の順の番号（候補の発見の順で 0 から）。
+   * 設計書 2.1、3.1）。`index` は、確かめた候補の順の番号（候補の発見の順で 0 から。DEF-373: 点呼で選んだ候補）を返す。
    */
   async #auditInteractionCandidate(
     url: NormalizedHttpUrlEvidence,
     candidate: InteractionCandidate,
-    index: number,
+    index: () => number,
     viewportSize: Viewport,
     deadlineAtMs: number,
-    sink: Pick<CollectionState, 'reasons' | 'safety' | 'siteUnavailability'>,
-    afterVerified?: (view: AuditView) => Promise<void>,
-    nested?: { readonly pressTrail: readonly InteractionPressStep[]; readonly verifyTrail: (view: AuditView) => Promise<boolean> },
+    sink: Pick<CollectionState, 'reasons' | 'safety' | 'siteUnavailability' | 'view'>,
+    afterVerified?: AuditInteractionInput['afterVerified'],
+    nested?: Pick<AuditInteractionInput, 'trailFacts'> & { readonly pressTrail: readonly InteractionPressStep[]; readonly verifyTrail: (view: AuditView) => Promise<boolean> },
+    rollCall?: InteractionRollCallPort,
+    measured?: Pick<PressEnd, 'changes' | 'phases' | 'cover' | 'loadWait'>,
+    /** DEF-408: 覆われて押さなかったときの、覆った要素の事実の受け口（測りの記録の入切によらず渡す）。 */
+    noteCover?: (facts: CoverFacts) => void,
   ): Promise<InteractionCandidateOutcome> {
     const deadlines = this.#deadlines;
+    let targetLoad: MainFrameLoadObservation | null = null;
+    // DEF-373: 読み込んだ文書が候補を見つけた画面と同じときだけ、ほかの候補を決める（失敗・誤りの応答・不調・別の URL へ移った読み込みでは決めない。入れ子は、押し直した
+    // 結果が記録と同じことを確かめている）。
+    const expectedUrl = sink.view.url();
+    const sameDocument = (loadedUrl: string): boolean => {
+      const load = targetLoad as MainFrameLoadObservation | null;
+      return load !== null && load.navigationOutcome === 'OK' && load.httpStatus !== null && !isHttpErrorOrNonStandardStatus(load.httpStatus)
+        && sink.siteUnavailability.detected === null && (nested !== undefined || loadedUrl === expectedUrl);
+    };
     const { openEnded, navigationTimeoutMs, timeoutMs, cleanupTimeoutMs } = interactionTimeoutsOf(this.#config);
+    let openedGiven = false;
     const audit = (progress: ProgressSignals | undefined): Promise<AuditInteractionOutcome> => this.#ports.auditInteraction({
       targetUrl: url,
       candidate,
@@ -3414,20 +4365,48 @@ export class PageAuditor {
       sessionOpenTimeoutMs: deadlines.sessionOpenTimeoutMs,
       freezeActivationTimeoutMs: openEnded ? OPEN_ENDED_STAGE_MS : deadlines.contextCloseTimeoutMs,
       afterTargetLoad: (observation) => {
+        targetLoad = observation;
         sink.siteUnavailability.observe(INTERACTION_STAGE, observation);
       },
       ...(progress === undefined ? {} : { progress }),
-      ...(afterVerified === undefined ? {} : { afterVerified }),
+      ...(afterVerified === undefined ? {} : {
+        afterVerified: (view: AuditView, facts: OpenedPressFacts): Promise<void> => {
+          openedGiven = true;
+          return afterVerified(view, facts);
+        },
+      }),
+      ...(measured === undefined ? {} : {
+        notePressChange: (note: PressChangeNote): void => { measured.changes.push(note); },
+        notePhase: measured.phases.enter,
+        loadWait: measured.loadWait,
+      }),
+      ...(measured === undefined && noteCover === undefined ? {} : {
+        noteCover: (facts: CoverFacts): void => {
+          if (measured !== undefined) {
+            measured.cover = facts;
+          }
+          noteCover?.(facts);
+        },
+      }),
+      ...(rollCall === undefined ? {} : {
+        rollCall: { candidates: rollCall.candidates, position: rollCall.position, admit: rollCall.admit, sameDocument },
+      }),
       // COV-4 の区切り 3: 入れ子の候補は、開いた状態まで押し直してから確かめる。
-      ...(nested === undefined ? {} : { pressTrail: nested.pressTrail, verifyTrail: nested.verifyTrail }),
+      ...(nested === undefined ? {} : nested),
       // REV-SD の I-1: 隔離した page が範囲の外へ移っていたら押さない。
       ...(this.#isOutsideAuditScope === undefined ? {} : { isOutsideAuditScope: this.#isOutsideAuditScope }),
     }, deadlines, () => this.#now() + INTERACTION_CLEANUP_ALLOWANCE_MS);
-    const outcome = await this.#watchedInteraction(openEnded, audit);
+    const watch: { end: ProgressWatchEnd | null } = { end: null };
+    const outcome = await this.#watchedInteraction(openEnded, audit, (end) => { watch.end = end; });
+    // REV-375 2 回目の M-1: 押した後の読み取りの間に見張りが終え、開いた状態を受け取れなかった（同一サイトの別の画面へ移った押下は、開いた状態がない）。
+    if (afterVerified !== undefined && watch.end !== null && !openedGiven && outcome.kind === 'AUDITED' && outcome.result.status === 'VERIFIED'
+      && !outcome.result.evidence.changedFields.includes(NAVIGATED_SAME_SITE_CHANGED_FIELD)) {
+      noteOpenedStateNotAudited(sink.reasons, progressWatchEndReason('opened-state', watch.end));
+    }
     if (outcome.kind === 'CONSTRUCTION_FAILED') {
       // Guard が Context を閉じた場合も、エラーが持つ Ledger を含める（R14r の Important-1）。口が閉じた後の snapshot を受ける。
       sink.reasons.push(...closeFailureReasons(outcome.closeFailures, SESSION_FAILURE_LABELS.interactionContextClose));
-      sink.safety.interactionSnapshots.push({ snapshot: outcome.safety, candidateIndex: index });
+      sink.safety.interactionSnapshots.push({ snapshot: outcome.safety, candidateIndex: index() });
       throw outcome.error;
     }
     return outcome;
@@ -3440,6 +4419,7 @@ export class PageAuditor {
   async #watchedInteraction(
     openEnded: boolean,
     audit: (progress: ProgressSignals | undefined) => Promise<AuditInteractionOutcome>,
+    onWatchEnd: (end: ProgressWatchEnd) => void,
   ): Promise<AuditInteractionOutcome> {
     if (!openEnded) {
       return audit(undefined);
@@ -3458,6 +4438,7 @@ export class PageAuditor {
     if (running === undefined) {
       throw new Error('the interaction candidate did not start before the progress watch ended');
     }
+    onWatchEnd(watched.end);
     return running;
   }
 
@@ -3659,6 +4640,8 @@ interface CollectionState {
   /** 再試行の前の試行なら、その試行の番号（スクリーンショットを `retry-<番号>` に置く。DEF-007）。そうでなければ `null`。 */
   readonly screenshotRetryAttempt: number | null;
   readonly reasons: IncompleteReason[];
+  /** このビューポートの Evidence（`record` が末尾に足す。DEF-327: Interaction の段が、後に回した候補の記録を候補の順に並べ直す）。 */
+  readonly evidence: EvidenceRecord[];
   readonly safety: ViewportSafetySources;
   /** このビューポートで最初に検知したサイトの不調。幅の走査と Interaction の読み込みの観測も、ここで判定して記録する（設計書 3.1）。 */
   readonly siteUnavailability: ViewportSiteUnavailability;
@@ -3721,6 +4704,8 @@ interface NumberedCaptureTarget {
   readonly stressWidth: number | null;
   readonly phase: PageAuditStage;
   readonly record: StressScreenshotSink['record'];
+  /** DEF-375: 開いた状態の画像なら、その状態の番号（`state-<番号>/reveal-<番号>`）。 */
+  readonly openedStateIndex?: number;
 }
 
 /**
@@ -3733,6 +4718,9 @@ type RecheckTarget = Pick<CollectionState, 'view' | 'pageId' | 'profile' | 'atte
   readonly openedStateIndex?: number | null;
 };
 
+/** DEF-390 の 2・DEF-421: 開いた状態で覆われていると読めた候補の、記録のなぜ（DEF-389 の `why`。DTIME で数える）。 */
+type CoveredWhy = 'COVERED_READ' | 'COVERED_READ:PRESS_APPEARED';
+
 /** COV-4 の区切り 3: 監査した開いた状態（Rule の評価の段で、その状態の記録だけで評価し、操作の記録の除いた数を書き直す）。 */
 interface PendingOpenedState {
   /** その状態の確かめ直し（AUD-2d・2e。集めなかったら `null`）。 */
@@ -3741,6 +4729,20 @@ interface PendingOpenedState {
   readonly trail: readonly InteractionPressStep[];
   /** 入れ子の開いた状態: この状態の中で見つけた操作の候補（幅優先で広げる。同じ構造の状態は空）。 */
   readonly candidates: readonly InteractionCandidate[];
+  /** DEF-374: この状態を開いた押下が変えなかった候補。 */
+  readonly unchanged: readonly UnchangedInteractionCandidate[];
+  /** DEF-389: 変わらない候補に入れなかったわけ（測りの記録が切なら、ない）。 */
+  readonly pressChanges?: readonly PressChangeNote[];
+  /** DEF-335 の I-1: 押し直した後に同じ状態かを確かめる鍵（開く中身の digest を入れない）。 */
+  readonly replayKey: string;
+  /** DEF-335 の I-1: この状態の読み込みで、押す前からあった、開く中身の分からない候補の `aria-controls`。 */
+  readonly loadedControls: ReadonlySet<string>;
+  /** DEF-390: 見つけた候補の場所（読めなければ `null`）と、監査の最後に、ほかの表示に覆われていると読めた候補。 */
+  readonly places: ReadonlyMap<string, string> | null;
+  /** DEF-421: 値は、記録のなぜ（DEF-389。覆いが押下で現れた物として記録した物は `COVERED_READ:PRESS_APPEARED`）。 */
+  readonly covered: ReadonlyMap<InteractionCandidate, CoveredWhy>;
+  /** DEF-341: この状態までの押した並びの開いた状態（この状態を含む）。 */
+  readonly trailStates: readonly OpenedTrailState[];
   /** その状態を開いた操作の記録の ID。 */
   readonly interactionEvidenceId: EvidenceId;
   readonly openedState: OpenedStateEvidence;
@@ -4055,16 +5057,31 @@ class StageRunner {
     return true;
   }
 
-  /** DEF-250 の c: 段を待つ間、確かめの間隔ごとに原因を見て、あれば解決する約束と、見るのをやめる口。口がなければ解決しない。 */
-  #documentLeftSignal(): { readonly left: Promise<void>; readonly stop: () => void } {
+  /**
+   * DEF-327 の M-1: page を使う段の外の待ち `work` を、crash・page を使うのをやめる原因・`unusable`（確かめの間隔ごとに見る。今の `PAGE_SETTLING_PACING`）の
+   * どれかがあれば終える（理由は残さない。次の候補の前の確かめと段が残す）。
+   */
+  async waitWhileUsable(work: Promise<unknown>, unusable: () => boolean): Promise<void> {
+    const documentLeft = this.#documentLeftSignal(unusable);
+    try {
+      await Promise.race([work, this.#crashSignal, documentLeft.left]);
+    } finally {
+      documentLeft.stop();
+    }
+  }
+
+  /**
+   * DEF-250 の c: 段を待つ間、確かめの間隔ごとに原因（と、渡せば `unusable`）を見て、あれば解決する約束と、見るのをやめる口。口がなければ解決しない。
+   */
+  #documentLeftSignal(unusable?: () => boolean): { readonly left: Promise<void>; readonly stop: () => void } {
     const read = this.#documentLeftCause;
-    if (read === null) {
+    if (read === null && unusable === undefined) {
       return { left: new Promise<void>(() => undefined), stop: () => undefined };
     }
     let timer: ReturnType<typeof setInterval> | undefined;
     const left = new Promise<void>((resolve) => {
       timer = setInterval(() => {
-        if (read() !== null) {
+        if ((read?.() ?? null) !== null || unusable?.() === true) {
           resolve();
         }
       }, PAGE_SETTLING_PACING.pollIntervalMs);
@@ -4345,6 +5362,228 @@ function skippedViewportOutcome(
     authSessionLostStage: null,
     authSessionLoss: null,
   };
+}
+
+/**
+ * 確かめる Interaction の候補。`index` は候補の発見の順（入れ子は、その後に確かめる順）、`trail` は開いた状態まで押し直す押下の並び（主の画面の候補は空）、
+ * `trailStructureKey` は押し直した後に同じ構造かを確かめる鍵。
+ */
+interface InteractionTarget {
+  readonly candidate: InteractionCandidate;
+  readonly index: number;
+  /** DEF-373: 記録を並べる順（見つけた候補の順。入れ子は、確かめなかった候補も数える）。 */
+  readonly order: number;
+  readonly trail: readonly InteractionPressStep[];
+  readonly trailStructureKey: string | null;
+  /** DEF-341: この候補までの押した並びの開いた状態（主の画面は空）。 */
+  readonly earlierStates: readonly OpenedTrailState[];
+  /** DEF-390: この候補で開いた状態の中で、今の時点で押す予定の候補（監査の最後に、覆われているかを読む）。 */
+  readonly nestedToPress: (opened: ExpandableState) => readonly InteractionCandidate[];
+  /** DEF-390: 開き直さずに決まった結果（なければ、読み込んで確かめる）。 */
+  readonly known?: KnownInteraction;
+  /** DEF-390 の 5 章: ほかのページと共通の鍵（場所の種類と、同じ状態の同じ鍵の中の何番目か。`reuse` が真なら、ほかのページの結果を使い回してよい）。 */
+  readonly shared?: { readonly key: string; readonly kind: string; readonly occurrence: number; readonly reuse: boolean };
+  /** DEF-389: なぜ押すか・主の画面の確かめの繰り返しと言えなかった条件と、読み込まずに終えた数の口（測りの記録が入のときだけ）。 */
+  readonly trace?: {
+    readonly why: string; readonly main: string | undefined; readonly leftOut: (why: string) => void;
+    /** DEF-398: 鍵の部品の digest と、同じ識別の決まった確かめとの違い。 */
+    readonly pageKey: Readonly<Record<string, string>>;
+  };
+}
+
+/** DEF-389: 1 件の押下の終わり（測りの記録に書く）と、開いた状態の、変わらない候補に入れなかったわけ。DEF-393: 段ごとの時間。 */
+interface PressEnd {
+  result: string;
+  opened: string;
+  readonly changes: PressChangeNote[];
+  readonly phases: AuditPressPhaseClock;
+  /** DEF-398: 覆われて押さなかったときの、覆った要素の事実（読めなければ `null`）。 */
+  cover: CoverFacts | null;
+  /** DEF-409: 読み込みの完了の待ちの要求の数え。 */
+  readonly loadWait: LoadWaitRequests;
+}
+
+/** DEF-409: 要求の数えの先（Origin の別は、読み込む画面と同じか許可した Origin なら `SAME`、ほかは許可の外）。 */
+const loadWaitRequestsOf = (now: () => number, pageUrl: string, allowedOrigins: readonly string[]): LoadWaitRequests => {
+  const same = new Set(allowedOrigins);
+  try {
+    same.add(new URL(pageUrl).origin);
+  } catch {
+    // 読めない URL は、許可した Origin だけで分ける。
+  }
+  return new LoadWaitRequests(now, (url) => hasAllowedOrigin(url, same));
+};
+
+/** DEF-389: 候補の ID の digest の先頭 12 文字。 */
+const pressDigestOf = (candidateId: string): string => shortDigestOf(candidateId, 12);
+
+/** DEF-389: 押した並びの印（どの開いた状態の中か）。 */
+const pressTrailLabelsOf = (trail: readonly InteractionPressStep[]): { readonly last?: string } => {
+  const last = trail.at(-1);
+  return last === undefined ? {} : { last: pressDigestOf(last.candidateId) };
+};
+
+/** DEF-389: 押下の行（`AUDIT_PRESS`）の中身。 */
+const pressScopeOf = (
+  { pageId, stateId, profile }: Pick<CollectionState, 'pageId' | 'stateId' | 'profile'>,
+  { candidate: { candidateId, identityOccurrence }, trail, trace }: InteractionTarget,
+  { result, opened, phases, cover, loadWait }: PressEnd,
+): DebugTimingScope => ({
+  pageId,
+  stateId,
+  phases: phases.totals(),
+  loadWait: loadWait.totals(),
+  labels: {
+    viewport: profile,
+    candidate: pressDigestOf(candidateId),
+    ...pressTrailLabelsOf(trail),
+    why: trace?.why ?? 'OTHER',
+    ...(trace?.main === undefined ? {} : { main: trace.main }),
+    result,
+    opened,
+    ...(cover === null ? {} : { cover: cover.position, coverFull: cover.fullScreen ? 'FULL' : 'PART' }),
+  },
+  counts: { trail: trail.length, ...(identityOccurrence === undefined ? {} : { position: identityOccurrence.position, count: identityOccurrence.count }) },
+  ...(trace === undefined ? {} : { pageKey: trace.pageKey }),
+});
+
+/** DEF-389: 読み込んで押さなかった候補の数（理由ごと。書いたら数え直す。なければ書かない）。 */
+class PressLeftOutTally {
+  readonly #log: DebugTimingLog;
+  readonly #state: Pick<CollectionState, 'pageId' | 'stateId' | 'profile'>;
+  readonly #counts = new Map<string, number>();
+
+  constructor(log: DebugTimingLog, state: Pick<CollectionState, 'pageId' | 'stateId' | 'profile'>) {
+    this.#log = log;
+    this.#state = state;
+  }
+
+  readonly add = (why: string): void => {
+    this.#counts.set(why, (this.#counts.get(why) ?? 0) + 1);
+  };
+
+  write(trail: readonly InteractionPressStep[]): void {
+    if (this.#counts.size === 0) {
+      return;
+    }
+    const { pageId, stateId, profile } = this.#state;
+    const counts = { trail: trail.length, ...Object.fromEntries(this.#counts) };
+    this.#counts.clear();
+    this.#log.record(() => ({ point: 'AUDIT_PRESS_LEFT_OUT', pageId, stateId, labels: { viewport: profile, ...pressTrailLabelsOf(trail) }, counts }));
+    void this.#log.flush();
+  }
+}
+
+/** DEF-373: 点呼で見た、押せない候補の結果と、見た読み込みで確かめた候補の Evidence。 */
+interface ObservedInteraction {
+  readonly result: InteractionAuditResult;
+  readonly evidenceId: EvidenceId;
+}
+
+/** DEF-390: 開き直さずに決まった結果（見た読み込みで確かめた候補の Evidence と、測りの記録に書くわけ）。 */
+interface KnownInteraction extends ObservedInteraction {
+  readonly why: string;
+}
+
+/** DEF-390: 広げる開いた状態（監査の途中でも作れる部分）。 */
+type ExpandableState = Pick<PendingOpenedState, 'trail' | 'candidates' | 'unchanged' | 'loadedControls' | 'places' | 'pressChanges' | 'trailStates'>;
+
+/** DEF-373: 組の、まだ記録していない候補（`observed` は、最後に見た読み込みの結果。見ていない・押せる・食い違ったときは `null`）。 */
+interface PendingInteraction {
+  readonly candidate: InteractionCandidate;
+  readonly target: () => InteractionTarget | null;
+  readonly start: () => InteractionTarget | null;
+  observed: ObservedInteraction | null;
+}
+
+/** DEF-373: 1 回の読み込みの点呼の口（`observe` は、確かめた候補を記録した後に呼ぶ）。 */
+interface InteractionRollCallPort extends Omit<InteractionRollCallInput, 'sameDocument'> {
+  readonly observe: (observations: readonly InteractionRollCallObservation[], evidenceId: EvidenceId) => void;
+}
+
+/** DEF-373: 組の中の候補 1 つの確かめ（見た結果の記録か、点呼つきの読み込み）。 */
+interface InteractionGroupCheck {
+  readonly observed: ObservedInteraction | null;
+  /** DEF-390: 読み込んで確かめた記録を受け取る口。 */
+  readonly recorded: (record: Extract<EvidenceRecord, { readonly type: 'interaction' }>) => void;
+  /** 点呼を始める（読み込みの直前に 1 回。点呼を使わなければ `undefined`）。 */
+  readonly rollCall: (() => InteractionRollCallPort) | undefined;
+  /** 確かめる（確かめた）候補。 */
+  readonly checked: () => InteractionTarget;
+  /** 確かめた候補のほかの、まだ見ていない候補の数。 */
+  readonly restAfterChecked: () => number;
+}
+
+/** DEF-317: 候補の、Run で 1 回にする鍵（このビューポートの）。 */
+const interactionKeyOf = (state: Pick<CollectionState, 'profile'>, { candidate, trail }: InteractionTarget): string =>
+  interactionReuseKeyOf(state.profile, candidate, trail);
+
+/**
+ * DEF-327: 候補を後に回しても、記録の並びを候補の順に保つ。候補ごとに、その間に各記録の末尾へ足された範囲を覚え（`collect`）、候補の順に並べ直す（`restore`。
+ * 候補の順に確かめたなら何もしない）。候補の確かめの間だけ記録が増える前提（ビューポートの中は直列）。
+ */
+class InteractionRecordOrder {
+  readonly #lists: readonly unknown[][];
+  #groups: { readonly index: number; readonly starts: readonly number[]; readonly items: readonly (readonly unknown[])[] }[] = [];
+
+  constructor(lists: readonly unknown[][]) {
+    this.#lists = lists;
+  }
+
+  /** `index` は、`work` の後に読む（DEF-373: 確かめる候補は、読み込みの中で決まる）。 */
+  async collect<T>(index: () => number, work: () => Promise<T>): Promise<T> {
+    const starts = this.#lists.map((list) => list.length);
+    try {
+      return await work();
+    } finally {
+      this.#groups.push({ index: index(), starts, items: this.#lists.map((list, position) => list.slice(starts[position])) });
+    }
+  }
+
+  restore(): void {
+    const groups = this.#groups;
+    this.#groups = [];
+    const first = groups[0];
+    if (first === undefined || groups.every(({ index }, position) => position === 0 || index >= (groups[position - 1]?.index ?? index))) {
+      return;
+    }
+    const ordered = [...groups].sort((left, right) => left.index - right.index);
+    this.#lists.forEach((list, position) => {
+      const items = ordered.flatMap((group) => group.items[position] ?? []);
+      list.splice(first.starts[position] ?? list.length, items.length, ...items);
+    });
+  }
+}
+
+/**
+ * DEF-317: 前の画面の結果を使い回す `interaction` の記録。結果の欄だけを写し（開いた状態と操作の後の URL は最初の画面の物なので写さない）、この画面の押した並びと、
+ * 最初の画面の Evidence への参照 `reusedFrom` を付ける。
+ */
+function reusedInteractionPayloadOf(
+  source: InteractionReuseSource, trail: readonly InteractionPressStep[], candidate: InteractionCandidate,
+): EvidencePayloadByType['interaction'] {
+  const { payload } = source;
+  return Object.freeze({
+    candidateId: payload.candidateId,
+    // DEF-390 の 5 章: 見分けは、この画面の候補のもの（同じ ID の中の順番と数は、ページで違いうる）。
+    ...identityFieldsOf(candidate),
+    status: payload.status,
+    reason: payload.reason,
+    reasonDetail: payload.reasonDetail,
+    evidence: payload.evidence,
+    work: payload.work,
+    lifecycle: payload.lifecycle,
+    notVerifiableKind: payload.notVerifiableKind,
+    ...(trail.length === 0 ? {} : { pressTrail: trail }),
+    reusedFrom: Object.freeze({ pageId: source.pageId, evidenceId: source.evidenceId }),
+  });
+}
+
+/** REV-375 2 回目の M-1: 開いた状態の監査をできなかった理由を残す（同じ理由は、1 つのビューポートに 1 つ）。 */
+function noteOpenedStateNotAudited(reasons: IncompleteReason[], reason: IncompleteReason): void {
+  if (!reasons.some(({ code, detail }) => code === reason.code && detail === reason.detail)) {
+    reasons.push(reason);
+  }
 }
 
 /**

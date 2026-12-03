@@ -189,6 +189,8 @@ async function runWorker(options: {
   readonly chained?: boolean;
   /** NL-2: `START` の認証の SHA-256 を、この値に置き換える（食い違いの回）。 */
   readonly digestOverride?: string;
+  /** PERF-09 G5: Run の依存の並列度と governor（省略は渡さない）。 */
+  readonly runLanes?: AuditRunDependencies['runLanes'];
 }): Promise<Run> {
   const sent: WorkerToParentMessage[] = [];
   const waits: { discovery: number | null; read: number | null } = { discovery: null, read: null };
@@ -244,7 +246,10 @@ async function runWorker(options: {
       }
       return auditOutcome;
     },
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    runDependencies: {
+      launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now(),
+      ...(options.runLanes === undefined ? {} : { runLanes: options.runLanes }),
+    },
     runLoginStage: () => {
       calls.login += 1;
       return Promise.resolve({ kind: 'AUTHENTICATED', state: stateWith(LOGIN_VALUE) });
@@ -348,6 +353,20 @@ describe('audit worker session (FM2d): the chained run', () => {
     for (const marker of [LOGIN_VALUE, AUDIT_VALUE, DISCOVERY_VALUE]) {
       expect(ipc).not.toContain(marker);
     }
+  });
+
+  // PERF-09 G5（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 3 章・7 章）: 前の段で上げた間隔を次の段へ渡し（減速として見る）、Run の依存の並列度と
+  // governor を操作のさがしと READ の段にも渡す（点検の段は Run の依存のまま）。
+  it('hands the interval raised by the previous stage and the lanes of the Run dependencies to the next stages (PERF-09 G5)', async () => {
+    const runLanes = { parallelism: 4, governor: () => ({ capacity: () => 1 }) };
+    const run = await runWorker({ reply: advancingParent, runLanes });
+    const [auditDependencies] = run.auditDependencies;
+    const [discovery] = run.discoveryRequests;
+    const [read] = run.readRequests;
+    expect(auditDependencies?.runLanes).toBe(runLanes);
+    expect(auditDependencies?.stageCarry?.carriedMinIntervalMs).toBeUndefined();
+    expect(discovery).toMatchObject({ discoveryParallelism: 4, runLaneGovernor: runLanes.governor, stageCarry: { carriedMinIntervalMs: AUDIT_RAISED_INTERVAL_MS } });
+    expect(read).toMatchObject({ readCheckParallelism: 4, runLaneGovernor: runLanes.governor, stageCarry: { carriedMinIntervalMs: DISCOVERY_RAISED_INTERVAL_MS } });
   });
 
   // OP-J（J1。設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.6）: 操作さがしの段には、直前の点検の段の Run のディレクトリを渡す（その成果物のリンクを読む先に

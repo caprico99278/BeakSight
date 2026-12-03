@@ -21,6 +21,7 @@ import type { Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { approvalExternalFactsOf } from '../../../src/control/approval-external-facts.js';
 import { listScenarios, readScenario, revokeScenarioApproval } from '../../../src/control/approval/scenario-store.js';
+import { writeScreenRowKeyOf } from '../../../src/control/approval/autodraft-shared.js';
 import { approveForCheck } from '../../../src/control/approval/update-autodraft.js';
 import { readLatestRuleSet } from '../../../src/control/data-rules/rule-store.js';
 import { EXTERNAL_NOTIFICATION_AT_APPROVAL, planRuleSet, varyingFieldNamesOf } from '../../../src/control/data-rules-view.js';
@@ -1036,7 +1037,10 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
   };
   const apiButtonOf = (pagePath: string, method: 'POST' | 'PATCH', query: string): DiscoveryCandidate =>
     apiButtonWithFieldsOf(pagePath, method, query, BASE_SENT_FIELDS, MARKERS);
+  /** DEF-358: 一覧の行の鍵（候補の識別と型の組）。 */
+  const rowKeyOf = (candidate: DiscoveryCandidate): string => writeScreenRowKeyOf(candidate.identityDigest, candidate.submissionProbe?.shapeDigest ?? null);
   const CREATE = apiButtonOf(NEW_PATH, 'POST', 'select=*');
+  const CREATE_ROW_KEY = rowKeyOf(CREATE);
   const UPDATE = apiButtonOf(EDIT_PATH, 'PATCH', 'id=eq.1&select=*');
 
   const documentOf = (): DiscoveryDocument => ({
@@ -1541,7 +1545,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('keeps the NOT_DECIDABLE line and says that the update of the screen cannot be handled automatically', async () => {
       const rows = (await valueOf<{ rows: readonly (WriteScreenRowValue & { readonly updateState: string | null; readonly updateOpenerUnnamedOnly: boolean })[] } | null>(
         'writeScreensFn', 'GET', { profileId: UNNAMED_PROFILE_ID }))?.rows ?? [];
-      const row = rows.find(({ rowKey }) => rowKey === CREATE.identityDigest);
+      const row = rows.find(({ rowKey }) => rowKey === CREATE_ROW_KEY);
       expect(row).toMatchObject({ state: 'CHECKABLE', updateState: 'NOT_DECIDABLE', updateOpenerUnnamedOnly: true });
       const page = await openPage(`/profiles/${UNNAMED_PROFILE_ID}`);
       const list = page.getByTestId('write-screens');
@@ -1592,10 +1596,10 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       withControlData((database) => listReadChecks(database, REDRAFT_PROFILE_ID)).find((definition) => definition.readCheckId === readCheckId)?.definition.targetPagePath;
     const check = async (checked: boolean): Promise<void> => {
       const row = (await valueOf<{ rows: readonly WriteScreenRowValue[] } | null>('writeScreensFn', 'GET', { profileId: REDRAFT_PROFILE_ID }))?.rows
-        .find(({ rowKey }) => rowKey === CREATE.identityDigest);
+        .find(({ rowKey }) => rowKey === CREATE_ROW_KEY);
       expect(row).toBeDefined();
       expect(await valueOf('saveWriteScreenCheckFn', 'POST', {
-        profileId: REDRAFT_PROFILE_ID, rowKey: CREATE.identityDigest, checked, mayNotifyShown: row?.mayNotify ?? false,
+        profileId: REDRAFT_PROFILE_ID, rowKey: CREATE_ROW_KEY, checked, mayNotifyShown: row?.mayNotify ?? false,
       })).toEqual({ ok: true });
     };
     /** 点検の段で、一覧の画面へのリンクを見つけた形（終わった点検のジョブと、その成果物の `page.json`）。 */
@@ -1780,13 +1784,13 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       await setUpProfile(READ_PROFILE_ID);
       await discover(READ_PROFILE_ID, createOnlyDocumentOf(CREATE));
       // 前の決まりの代わり（OP-S と同じ）: 点検の段のリンクがないうちのチェックは、推した詳細の画面で答え合わせをする手順になる。
-      await check(READ_PROFILE_ID, CREATE.identityDigest, true);
+      await check(READ_PROFILE_ID, CREATE_ROW_KEY, true);
       const old = scenarioOf(READ_PROFILE_ID, 'CREATE');
       expect(old.state).toBe('APPROVED');
       expect(readCheckOf(READ_PROFILE_ID, old.current.verification.readVerification?.readCheckId)?.targetPagePath).toBe(COMMON_DETAIL_TEMPLATE);
       // チェックは入ったまま（外して入れ直さない）で、点検の段が一覧の画面のリンクを見つけた。
       addAuditStageLinkToList(READ_PROFILE_ID);
-      expect(await rowOf(READ_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKED' });
+      expect(await rowOf(READ_PROFILE_ID, CREATE_ROW_KEY)).toMatchObject({ state: 'CHECKED' });
       await startChain(READ_PROFILE_ID);
       const rebuilt = scenarioOf(READ_PROFILE_ID, 'CREATE');
       expect(rebuilt.scenarioId).toBe(old.scenarioId);
@@ -1799,7 +1803,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       // 送る中身は同じ。
       expect(rebuilt.current.fieldNames).toEqual(old.current.fieldNames);
       expect(rebuilt.current.api).toEqual(old.current.api);
-      expect(await rowOf(READ_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKED' });
+      expect(await rowOf(READ_PROFILE_ID, CREATE_ROW_KEY)).toMatchObject({ state: 'CHECKED' });
       // 1: 中身が同じなら、もう一度始めても版は変わらない。
       await startChain(READ_PROFILE_ID);
       const again = scenarioOf(READ_PROFILE_ID, 'CREATE');
@@ -1838,7 +1842,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('revokes the approved steps that no checked row shows (the API shape changed), so they are not handed to the write stage', async () => {
       await setUpProfile(UNLISTED_PROFILE_ID);
       await discover(UNLISTED_PROFILE_ID, createOnlyDocumentOf(CREATE));
-      await check(UNLISTED_PROFILE_ID, CREATE.identityDigest, true);
+      await check(UNLISTED_PROFILE_ID, CREATE_ROW_KEY, true);
       const old = scenarioOf(UNLISTED_PROFILE_ID, 'CREATE');
       expect(old.state).toBe('APPROVED');
       // 次の操作さがしで、同じ画面の送る欄が変わった（電話の欄が増えた。送る中身の形が変わる）。
@@ -1847,7 +1851,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       expect(changed.identityDigest).toBe(CREATE.identityDigest);
       await discover(UNLISTED_PROFILE_ID, createOnlyDocumentOf(changed));
       // 一覧には、チェックとして出ない（古い手順は、この行に結び付かない）。
-      expect(await rowOf(UNLISTED_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKABLE' });
+      expect(await rowOf(UNLISTED_PROFILE_ID, rowKeyOf(changed))).toMatchObject({ state: 'CHECKABLE' });
       // DEF-199: 意図した取り消しは、誤りの出力（標準エラー・誤りの文）でなく、誤りでない知らせの文で、理由のコードだけを添えて出す。
       const errorOutput: string[] = [];
       const collectError = (chunk: string): void => {
@@ -1867,7 +1871,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       expect(scenarios.find(({ scenarioId }) => scenarioId === old.scenarioId)?.state).toBe('REVOKED');
       expect(scenarios.filter(({ state: scenarioState }) => scenarioState === 'APPROVED')).toEqual([]);
       expect(await valueOf('auditStartSummaryFn', 'GET', { profileId: UNLISTED_PROFILE_ID })).toMatchObject({ writesOnCheckedScreens: false });
-      expect(await rowOf(UNLISTED_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKABLE' });
+      expect(await rowOf(UNLISTED_PROFILE_ID, rowKeyOf(changed))).toMatchObject({ state: 'CHECKABLE' });
     });
 
     // WSO: チェックした画面があるときだけ、開始の画面に「点検する画面」の 2 択が出る。既定は「サイトの全部の画面」。選んだ範囲を、点検の開始の要求に入れて送る。
@@ -1883,7 +1887,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
 
       await setUpProfile(scopeProfileId);
       await discover(scopeProfileId, createOnlyDocumentOf(CREATE));
-      await check(scopeProfileId, CREATE.identityDigest, true);
+      await check(scopeProfileId, CREATE_ROW_KEY, true);
       // REV-WSO の M-2: 前の点検が最後まで終わらなかった形（終わり方の記録のない監査のジョブ）。
       withControlData((database) => {
         const jobId = 'wso-unfinished-audit';
@@ -1961,7 +1965,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('refuses the start when the approvals that no checked row shows cannot be revoked', async () => {
       await setUpProfile(GUARD_PROFILE_ID);
       await discover(GUARD_PROFILE_ID, createOnlyDocumentOf(CREATE));
-      await check(GUARD_PROFILE_ID, CREATE.identityDigest, true);
+      await check(GUARD_PROFILE_ID, CREATE_ROW_KEY, true);
       const old = scenarioOf(GUARD_PROFILE_ID, 'CREATE');
       // 取り消しの口が誤りになる形: 後の時刻で承認し直した（今の時刻の取り消しは、最後の変更より前の時刻なので拒まれる）。
       await reapproveLater(GUARD_PROFILE_ID, old.scenarioId);
@@ -1976,7 +1980,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('keeps the checks and refuses the start when the facts for the approval cannot be read', async () => {
       await setUpProfile(FACTS_PROFILE_ID);
       await discover(FACTS_PROFILE_ID, createOnlyDocumentOf(CREATE));
-      await check(FACTS_PROFILE_ID, CREATE.identityDigest, true);
+      await check(FACTS_PROFILE_ID, CREATE_ROW_KEY, true);
       const old = scenarioOf(FACTS_PROFILE_ID, 'CREATE');
       expect(old.state).toBe('APPROVED');
       const targetFile = `${rootOf().root}/local/targets/${FACTS_PROFILE_ID}.json`;
@@ -1990,7 +1994,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       const after = scenarioOf(FACTS_PROFILE_ID, 'CREATE');
       expect(after.state).toBe('APPROVED');
       expect(after.revision).toBe(old.revision);
-      expect(await rowOf(FACTS_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKED' });
+      expect(await rowOf(FACTS_PROFILE_ID, CREATE_ROW_KEY)).toMatchObject({ state: 'CHECKED' });
     });
 
     // OP-T fix round 2（I-2）: 1 つの登録に、承認済みの更新が 2 つ結び付く（更新の送る中身の形が変わり、チェックし直して新しい更新ができた）。行に出ていない更新は、
@@ -1998,7 +2002,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('revokes the approved updates of a checked screen other than the one the row shows', async () => {
       await setUpProfile(UPDATES_PROFILE_ID);
       await discover(UPDATES_PROFILE_ID, documentOf());
-      await check(UPDATES_PROFILE_ID, CREATE.identityDigest, true);
+      await check(UPDATES_PROFILE_ID, CREATE_ROW_KEY, true);
       const create = scenarioOf(UPDATES_PROFILE_ID, 'CREATE');
       const oldUpdate = scenarioOf(UPDATES_PROFILE_ID, 'UPDATE');
       expect([create.state, oldUpdate.state]).toEqual(['APPROVED', 'APPROVED']);
@@ -2012,7 +2016,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
           ? { ...page, record: { ...page.record, candidates: [changedUpdate] } }
           : page)),
       });
-      await check(UPDATES_PROFILE_ID, CREATE.identityDigest, true);
+      await check(UPDATES_PROFILE_ID, CREATE_ROW_KEY, true);
       const approvedUpdatesOf = () => withControlData((database) => listScenarios(database, UPDATES_PROFILE_ID))
         .filter(({ current, state: scenarioState }) => current.kind === 'UPDATE' && scenarioState === 'APPROVED')
         .map(({ scenarioId }) => scenarioId);
@@ -2024,7 +2028,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       // 行に出ていない（古い形の）更新は取り消され、行が出している更新だけが承認済みで残る（書き込みの段の対象は、この 1 つだけ）。
       expect(approvedUpdatesOf()).toEqual([newUpdateId]);
       expect(scenarioOf(UPDATES_PROFILE_ID, 'CREATE').state).toBe('APPROVED');
-      expect(await rowOf(UPDATES_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKED' });
+      expect(await rowOf(UPDATES_PROFILE_ID, CREATE_ROW_KEY)).toMatchObject({ state: 'CHECKED' });
     });
 
     it('rebuilds the steps of a form screen when the check is put again (OP-S, the form shape)', async () => {

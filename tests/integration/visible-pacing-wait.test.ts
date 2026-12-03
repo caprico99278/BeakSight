@@ -1,6 +1,7 @@
 // DEF-236（設計書 `doc/design/2026-11-09-beaksight-visible-pacing-wait-design.md` 3.1・7 章）: 監査の読み込みの境目（Desktop → 幅の走査の各幅 → Mobile → 次の
-// ページ）で、証拠を集め終えた後に、前の画面を閉じずに見せたまま読み込みの間隔を待つ。本物の監査の流れ（`executeAuditRun`。factory・Guard・Page Auditor）で、
-// 2 ページを監査する。
+// ページ）で、証拠を集め終えた後に、前の画面を閉じずに見せたまま待ちの口を呼ぶ。DEF-338: 実際に間隔を待つのは、次のページの前だけ（同じページの中の境目は
+// 待ち 0）。本物の監査の流れ（`executeAuditRun`。factory・Guard・Page Auditor）で、2 ページを監査する。
+// - DEF-371: 間隔は、テストの時計（待つ代わりに時計を進める）で数える。実際の監査の長さに頼らずに、次のページの前に必ず待ちが残る。
 // - 待ちの間に、画面が自然に出す通信の代わりに、テストが画面のスクリプト（`window.__pacingWaitActivity`）を呼ぶ（鍵の更新・読み取り・DELETE・WebSocket）。
 // - SD-2（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.4）: 待ちの間の DELETE はサーバに届き、止めた記録にも Finding にもならないこと。
 // - `pacingWaitMs` が待った時間を含むこと、待ちの後の `beforeNavigation` が待たないこと、token の受け継ぎで使い回しがないこと、最後のページの後に待たないこと。
@@ -16,7 +17,7 @@ import { wait } from '../../src/core/deadline.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import type { RunSummary } from '../../src/core/contracts.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
-import { createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
+import { createNavigationPacer, type NavigationLoadKind, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { hasSuccessStorageKey } from '../../src/worker/login-stage-checks.js';
 import { chromiumRunsOf, launchCliChromium, launchHeadlessChromium, testContextsOf } from '../helpers/chromium.js';
@@ -28,8 +29,8 @@ const LAUNCHERS: readonly (readonly [string, () => Promise<Browser>])[] = chromi
   ['the CLI Chromium', () => launchCliChromium()],
 ]);
 const PAGES = 2;
-/** 読み込みの間隔（ms）。証拠を集め終えた後に、残りを待つ。 */
-const INTERVAL_MS = 2_500;
+/** 読み込みの間隔（ms。テストの時計の値で、実際には待たない）。1 ページの監査より十分に長く、証拠を集め終えた後に必ず残りがある。 */
+const INTERVAL_MS = 600_000;
 /** 待ちの間の通信の後、止めた DELETE と WebSocket の記録が残るまでの間（テストの包みが待ちの中で待つ）。 */
 const ACTIVITY_SETTLE_MS = 400;
 /** Run の後に、遅れて届く要求を待つ時間（数え直す）。 */
@@ -38,8 +39,8 @@ const RUN_TIMEOUT_MS = 240_000;
 
 /** テストの包みが記録する、pacer の呼び出し。 */
 type PacerCall =
-  | { readonly kind: 'before'; readonly waitedMs: number; readonly openAppPages: number }
-  | { readonly kind: 'due'; readonly waitedMs: number; readonly openAppPages: number; readonly liveContexts: number; readonly activity: boolean };
+  | { readonly kind: 'before'; readonly load: NavigationLoadKind | undefined; readonly waitedMs: number; readonly openAppPages: number }
+  | { readonly kind: 'due'; readonly load: NavigationLoadKind | undefined; readonly waitedMs: number; readonly openAppPages: number; readonly liveContexts: number; readonly activity: boolean };
 
 /** SPEC-1: 要求の数は成果物に書かないので、ビューポートの状態だけを比べる。 */
 interface ViewportFacts {
@@ -84,14 +85,16 @@ describe.each(LAUNCHERS)('DEF-236: the audit waits for the next load with the pr
       .flatMap((context) => context.pages())
       .filter((page) => !page.isClosed() && page.url().startsWith(`${started.appOrigin}${PACING_WAIT_PATHS.pagePrefix}`));
     const liveContexts = (): number => (browser === null ? 0 : testContextsOf(browser).filter((context) => context.pages().some((page) => !page.isClosed())).length);
-    const inner = createNavigationPacer({ minIntervalMs: intervalMs, now: () => Date.now(), sleep: wait });
+    // DEF-371: 間隔の待ちは、実際に待たずに間隔の部品の時計だけを進める（Run の時計は実際の時刻のまま。期限の計算が実際の時刻と混ざるため）。
+    let skippedMs = 0;
+    const inner = createNavigationPacer({ minIntervalMs: intervalMs, now: () => Date.now() + skippedMs, sleep: async (ms) => { skippedMs += ms; } });
     const pacer: NavigationPacer = {
-      beforeNavigation: async () => {
-        const waitedMs = await inner.beforeNavigation();
-        calls.push({ kind: 'before', waitedMs, openAppPages: appPages().length });
+      beforeNavigation: async (lane, load) => {
+        const waitedMs = await inner.beforeNavigation(lane, load);
+        calls.push({ kind: 'before', load, waitedMs, openAppPages: appPages().length });
         return waitedMs;
       },
-      waitUntilNextNavigationDue: async () => {
+      waitUntilNextNavigationDue: async (lane, load) => {
         const shown = appPages();
         const contexts = liveContexts();
         let ran = false;
@@ -100,11 +103,11 @@ describe.each(LAUNCHERS)('DEF-236: the audit waits for the next load with the pr
           ran = await (shown[0] as Page).evaluate(async () => (window as unknown as { __pacingWaitActivity: () => Promise<boolean> }).__pacingWaitActivity())
             .catch(() => false);
         }
-        const waitedMs = await inner.waitUntilNextNavigationDue();
+        const waitedMs = await inner.waitUntilNextNavigationDue(lane, load);
         if (ran) {
           await wait(ACTIVITY_SETTLE_MS);
         }
-        calls.push({ kind: 'due', waitedMs, openAppPages: shown.length, liveContexts: contexts, activity: ran });
+        calls.push({ kind: 'due', load, waitedMs, openAppPages: shown.length, liveContexts: contexts, activity: ran });
         return waitedMs;
       },
       snapshot: () => inner.snapshot(),
@@ -190,7 +193,7 @@ describe.each(LAUNCHERS)('DEF-236: the audit waits for the next load with the pr
       .toEqual({ endReason: 'COMPLETED', audited: PAGES });
     expect(paced.run.safety.invariantViolationCount).toBe(0);
 
-    // 待ちは、読み込みの境目ごとに 1 回（最後のページの後には待たない）。待ちの間は、前の画面が開いたまま（Context は 1 つ）。
+    // 待ちの口は、読み込みの境目ごとに 1 回（最後のページの後には呼ばない）。その間は、前の画面が開いたまま（Context は 1 つ）。
     const auditLoads = paced.pages.reduce((total, page) => total + 2 + page.stressWidths, 0);
     const dues = paced.calls.filter((call): call is Extract<PacerCall, { kind: 'due' }> => call.kind === 'due');
     expect(dues).toHaveLength(auditLoads - 1);
@@ -209,6 +212,12 @@ describe.each(LAUNCHERS)('DEF-236: the audit waits for the next load with the pr
       .toEqual(paced.calls.filter((call) => call.kind === 'before').map(() => 0));
     // pacingWaitMs は、待ちの長さを含む。
     const dueWaitMs = dues.reduce((total, call) => total + call.waitedMs, 0);
+    // DEF-338・DEF-371: 間隔を待つのは、次のページの前だけ。同じページの中の境目と読み込みは、まったく待たない。
+    const nextPageDues = dues.filter(({ load }) => load === 'NEXT_SCREEN');
+    expect(nextPageDues).toHaveLength(PAGES - 1);
+    expect(nextPageDues.filter(({ waitedMs }) => waitedMs === 0)).toEqual([]);
+    expect(dues.filter(({ load }) => load === undefined)).toEqual([]);
+    expect(paced.calls.filter(({ load, waitedMs }) => load === 'WITHIN_SCREEN' && waitedMs !== 0)).toEqual([]);
     expect(dueWaitMs).toBeGreaterThan(0);
     expect(paced.run.load.pacingWaitMs).toBeGreaterThanOrEqual(dueWaitMs);
 

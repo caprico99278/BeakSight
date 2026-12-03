@@ -57,6 +57,8 @@ export interface DiscoveryPageTimeBreakdown {
 export interface PageTimeDebug {
   readonly log: DebugTimingLog;
   readonly stateId: string;
+  /** PERF-06 の D5: この画面の作業のレーン（行ごとに付ける。省略は付けない）。 */
+  readonly lane?: number;
 }
 
 /** 1 画面（待ち行列の 1 つの状態）の時間を測る口。 */
@@ -126,14 +128,17 @@ export function createPageTimeRecorder(now: () => number, debug: PageTimeDebug |
     totals[MS_KEYS[part]] += Math.max(0, ms);
   };
 
+  /** DBG-1: 行の画面の印（状態の ID と、PERF-06 の D5 の作業のレーン）。 */
+  const screenOf = (debugOf: PageTimeDebug): { readonly stateId: string; readonly lane?: number } =>
+    (debugOf.lane === undefined ? { stateId: debugOf.stateId } : { stateId: debugOf.stateId, lane: debugOf.lane });
   /** DBG-1: 区分の測りごとの 1 行（入れ子も 1 行ずつ）。 */
   const debugPart = <T>(part: PageTimePart, work: () => PromiseLike<T>): (() => PromiseLike<T>) => (debug === null
     ? work
-    : () => debug.log.measure('DISCOVERY_PART', () => ({ stateId: debug.stateId, part }), work));
+    : () => debug.log.measure('DISCOVERY_PART', () => ({ ...screenOf(debug), part }), work));
 
   return {
     point<T>(point: Extract<DebugTimingPoint, 'PRESS' | 'STATE_REBUILD' | 'REREAD'>, work: () => PromiseLike<T>): Promise<T> {
-      return debug === null ? Promise.resolve(work()) : debug.log.measure(point, () => ({ stateId: debug.stateId }), work);
+      return debug === null ? Promise.resolve(work()) : debug.log.measure(point, () => screenOf(debug), work);
     },
     async measure<T>(part: PageTimePart, measured: () => PromiseLike<T>, timedOut?: (value: T) => boolean): Promise<T> {
       const work = debugPart(part, measured);
@@ -183,7 +188,7 @@ export function createPageTimeRecorder(now: () => number, debug: PageTimeDebug |
     noting: debug !== null,
     note(entry: ScreenNote): void {
       if (debug === null) return;
-      debug.log.record(() => ({ point: entry.point, stateId: debug.stateId, part: entry.part, counts: { ...entry.counts } }));
+      debug.log.record(() => ({ point: entry.point, ...screenOf(debug), part: entry.part, counts: { ...entry.counts } }));
     },
     countReload(): void {
       if (counted()) totals.reloads += 1;
@@ -195,7 +200,7 @@ export function createPageTimeRecorder(now: () => number, debug: PageTimeDebug |
         const parts = PAGE_TIME_PARTS.reduce((sum, part) => sum + totals[MS_KEYS[part]], 0) + totals.stageEndMs;
         totals.otherMs = Math.max(0, totals.totalMs - parts);
         // DBG-1: 締めた内訳を、測りの記録にも 1 行足す。
-        debug?.log.record(() => ({ point: 'DISCOVERY_PAGE', stateId: debug.stateId, counts: { ...totals } }));
+        if (debug !== null) debug.log.record(() => ({ point: 'DISCOVERY_PAGE', ...screenOf(debug), counts: { ...totals } }));
       }
       return Object.freeze({ ...totals });
     },

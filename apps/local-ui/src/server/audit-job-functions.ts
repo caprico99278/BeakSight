@@ -75,6 +75,7 @@ import type {
   RunAuditSendSummary,
   RunAuthenticationSummary,
   RunExecutionEndReason,
+  RunProgressPageWork,
   RunProgressReport,
   RunStatus,
 } from '../../../../src/core/contracts.js';
@@ -929,6 +930,9 @@ const ESTIMATED_JOB_KINDS: ReadonlySet<string> = new Set([WORKER_AUDIT_JOB_KIND,
  * PL-2（13 章の 11。DEF-192: 2026-11-04 改）: 作業が終わるまでの見積もり（ms。0 以上）。残りのページの数（`pagesTotal` − 読み終えたページ）× 1 ページにかかった
  * 実際の時間と、時間の上限の残り（時間の上限 − 経過）の、小さい方。DPROG (b): 1 ページの時間は、このワーカーの実行で進んだページの数と、その経過で求める
  * （基準 `baseline` は、その実行から最初に受けた進み。続きの実行で、前の実行の分を入れない）。進んだページがまだなければ `null`（最初の 1 回だけでは求めない）。
+ * DEF-332（設計書 `2026-11-30-beaksight-def-331-nested-press-once-per-page-design.md` 2.4）: 点検は、ワーカーが送る画面の作業の時間 `pageWork` で求める。m = 読み終えた
+ * 画面の作業の時間の平均、並びの度合い =（読み終えた分 + 途中の分）÷ 経過、残りの仕事 = m × 残りの画面 − 途中の画面ごとの min(経過, m)、見積もり = 残りの仕事 ÷ 並びの度合い。
+ * この実行で読み終えた画面がまだなければ `null`（再開の後も同じ）。`pageWork` がない（操作さがし・見るだけの確かめ・前の版）ときは、上の求め方。
  * 求め方はここだけ（点検と操作さがしが共有する。画面は分に直して描くだけ）。サーバだけの関数。
  */
 export const progressRemainingMs = createServerOnlyFn((input: Readonly<{
@@ -937,15 +941,30 @@ export const progressRemainingMs = createServerOnlyFn((input: Readonly<{
   elapsedMs: number;
   maxRuntimeMs: number | undefined;
   baseline: AuditJobProgressBaseline;
+  /** DEF-332: 点検のワーカーが送る画面の作業の時間（ほかの段と前の版は持たない）。 */
+  pageWork?: RunProgressPageWork | undefined;
 }>): number | null => {
+  const pagesRemaining = Math.max(0, input.pagesTotal - input.pagesFinished);
+  // L14: 時間の上限を指定していなければ、残りのページの時間だけで見積もる。
+  const withinRuntime = (byPages: number): number => Math.max(0, input.maxRuntimeMs === undefined ? byPages : Math.min(byPages, input.maxRuntimeMs - input.elapsedMs));
+  const { pageWork } = input;
+  if (pageWork !== undefined) {
+    if (pageWork.finishedPages <= 0) {
+      return null;
+    }
+    const meanMs = pageWork.finishedWorkMs / pageWork.finishedPages;
+    const remainingWorkMs = Math.max(0, pageWork.inProgressMs.reduce((left, spentMs) => left - Math.min(spentMs, meanMs), meanMs * pagesRemaining));
+    const workedMs = pageWork.inProgressMs.reduce((sum, spentMs) => sum + spentMs, pageWork.finishedWorkMs);
+    // 残りの仕事 ÷ 並びの度合い（`workedMs` ÷ 経過）。まだ作業の時間がなければ、残りの仕事も 0。
+    const byWork = workedMs === 0 ? 0 : remainingWorkMs * input.elapsedMs / workedMs;
+    return Number.isFinite(workedMs) && Number.isFinite(byWork) ? withinRuntime(byWork) : null;
+  }
   const pagesRead = input.pagesFinished - input.baseline.pagesFinished;
   if (pagesRead <= 0) {
     return null;
   }
   const pageMs = Math.max(0, input.elapsedMs - input.baseline.elapsedMs) / pagesRead;
-  const byPages = Math.max(0, input.pagesTotal - input.pagesFinished) * pageMs;
-  // L14: 時間の上限を指定していなければ、残りのページの時間だけで見積もる。
-  return Math.max(0, input.maxRuntimeMs === undefined ? byPages : Math.min(byPages, input.maxRuntimeMs - input.elapsedMs));
+  return withinRuntime(pagesRemaining * pageMs);
 });
 
 /**
@@ -987,7 +1006,7 @@ const progressEstimateOf = (detail: JobDetailFacts, limits: EstimateLimits | nul
   // L14: ページの上限を指定していなければ、見つけたページの数まで。
   const pagesTotal = Math.max(pagesFinished, progress.maxPages === undefined ? progress.pagesDiscovered : Math.min(progress.pagesDiscovered, progress.maxPages));
   const remainingMs = progressRemainingMs({
-    pagesFinished, pagesTotal, elapsedMs: progress.elapsedMs, maxRuntimeMs: limits.maxRuntimeMs, baseline: limits.baseline,
+    pagesFinished, pagesTotal, elapsedMs: progress.elapsedMs, maxRuntimeMs: limits.maxRuntimeMs, baseline: limits.baseline, pageWork: progress.pageWork,
   });
   // DSEED2: 分母が見つけた画面そのものの間だけ、ワーカーの分け方を添える。
   const split = progress.pagesDiscoveredSplit === undefined || pagesTotal !== progress.pagesDiscovered ? {} : { pagesTotalSplit: progress.pagesDiscoveredSplit };

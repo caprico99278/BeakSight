@@ -330,6 +330,8 @@ export function createHarnessPage(harness: GuardHarness, options: {
   readonly closeError?: Error;
   readonly closeGate?: Promise<void>;
   readonly url?: string;
+  /** PERF-AUTH T4: このページを開いた page（ポップアップの opener。省略は `null`）。 */
+  readonly opener?: Page;
   readonly onEvent?: (event: string, handler: (...arguments_: unknown[]) => void) => void;
   readonly onOffEvent?: (event: string, handler: (...arguments_: unknown[]) => void) => void;
 } = {}): Page {
@@ -343,8 +345,13 @@ export function createHarnessPage(harness: GuardHarness, options: {
     isClosed: () => closed,
     url: () => options.url ?? 'about:blank',
     mainFrame: () => mainFrame,
+    opener: async () => options.opener ?? null,
     on(event: string, handler: (...arguments_: unknown[]) => void): Page {
       options.onEvent?.(event, handler);
+      // DEF-319: 閉じの事象は `on` でも受ける（本物の Page と同じ）。
+      if (event === 'close') {
+        closeHandlers.add(handler as () => void);
+      }
       return page as unknown as Page;
     },
     once(event: string, handler: () => void): Page {

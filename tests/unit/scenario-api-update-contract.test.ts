@@ -307,6 +307,23 @@ describe('T41a: the binding of the ledger id to the filter', () => {
 describe('T41a: the templated identity digest of the page path (a candidate without a form)', () => {
   const pageButton = (path: string, submitterText = '保存'): DiscoveryCandidate => buttonOf(path, undefined, submitterText);
 
+  it('is taken from a form without an action (its own page by GET), and from no other form (DEF-367)', () => {
+    const formOf = (path: string, overrides: Record<string, unknown> = {}): DiscoveryCandidate => ({
+      ...buttonOf(path, undefined),
+      ...sampleForm({ page: { origin: SAMPLE_ORIGIN, path }, formMethod: 'GET', action: { origin: SAMPLE_ORIGIN, path, queryNames: [] }, fields: [sampleField('name')], ...overrides }),
+    });
+    const first = pagePathTemplatedIdentityDigestOf(formOf('/admin/members/1/edit'));
+    expect(first).toMatch(/^sha256:[a-f0-9]{64}$/u);
+    expect(pagePathTemplatedIdentityDigestOf(formOf('/admin/members/2/edit'))).toBe(first);
+    expect(discoveryIndexEntryOf(formOf('/admin/members/1/edit')).templatedIdentityDigests).toContain(first);
+    for (const overrides of [
+      { formMethod: 'POST' }, { action: { origin: SAMPLE_ORIGIN, path: '/admin/members/1', queryNames: [] } },
+      { action: { origin: SAMPLE_ORIGIN, path: '/admin/members/1/edit', queryNames: ['q'] } }, { action: { origin: 'https://other.example.invalid', path: '/admin/members/1/edit', queryNames: [] } },
+    ]) {
+      expect(pagePathTemplatedIdentityDigestOf(formOf('/admin/members/1/edit', overrides)), JSON.stringify(overrides)).toBeNull();
+    }
+  });
+
   it('is the same for two pages that differ only by the last id, and differs when the structure differs', () => {
     const first = pagePathTemplatedIdentityDigestOf(pageButton('/admin/members/1/edit'));
     expect(first).toMatch(/^sha256:[a-f0-9]{64}$/u);
@@ -475,6 +492,10 @@ describe('T41a: the approval validity of an API UPDATE by the templated identity
     ['the rule digest changed', updateScenario(), { templatedCandidates: [{ ...TEMPLATED_FACT, ruleDigest: SHAPE_B }] }, ['CANDIDATE_CHANGED']],
     ['the shape changed', updateScenario(), { templatedCandidates: [{ ...TEMPLATED_FACT, shapeDigests: [SHAPE_B] }] }, ['CANDIDATE_SHAPE_CHANGED']],
     ['the candidate row has no shapes', updateScenario(), { templatedCandidates: [{ ...TEMPLATED_FACT, shapeDigests: null }] }, ['CANDIDATE_SHAPES_UNAVAILABLE']],
+    // DEF-357: 別のレコードの同じ型の画面で型を見た候補があれば、その候補で決める（型を見ていない候補と混ぜない。並びによらない）。
+    ['the shape changed on another record page (an unseen candidate first)', updateScenario(), {
+      templatedCandidates: [{ ...TEMPLATED_FACT, shapeDigests: null }, { ...TEMPLATED_FACT, shapeDigests: [SHAPE_B] }],
+    }, ['CANDIDATE_SHAPE_CHANGED']],
     ['the fields of the keys changed', updateScenario(), {
       templatedCandidates: [{ ...TEMPLATED_FACT, keyFieldDigests: [apiKeyFieldsDigestOf(SHAPE_A, [NAME_FIELD])] }],
     }, ['CANDIDATE_FIELDS_CHANGED']],

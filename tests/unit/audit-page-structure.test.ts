@@ -3,7 +3,8 @@
 // - 同じページの両方のビューポートのリンクの記録を、http 以外の scheme のリンクの数で 2 回数えない（Desktop の記録を使い、なければ Mobile）。
 import { describe, expect, it } from 'vitest';
 import type { CollectedDomEvidence, InteractionCandidateEvidence, LayoutEvidence, LinkEvidence } from '../../src/core/evidence-types.js';
-import { auditPageContentDigestOf, auditPageOutcomeOf, auditPageTemplateKeyOf } from '../../src/orchestration/audit-page-structure.js';
+import { auditPageContentDigestOf, auditPageFamilyKeyOf, auditPageOutcomeOf, auditPageTemplateKeyOf } from '../../src/orchestration/audit-page-structure.js';
+import type { StyleSources } from '../../src/evidence/style-sources.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { EMPTY_STRESS_LAYOUT } from '../helpers/fake-audit-load-ports.js';
 import { PAGE_1, auditRun, dom, fixtureUrl, page, record } from '../helpers/audit-run-fixture.js';
@@ -91,5 +92,71 @@ describe('DUP: the template key and the content digest of a page', () => {
 
   it('gives no content digest without the layout (the content cannot be compared)', () => {
     expect(auditPageContentDigestOf(customerDom('太郎'), null)).toBeNull();
+  });
+});
+
+// DEF-403（設計書 `2026-12-02-beaksight-def-403-same-family-pages-design.md` 1 章の 1）: 家族の鍵は、path の親と段の数・query の名前・枠の種類・入力欄・
+// 見出しの段の種類の集合・状態の語。最後の段の語と、見出しの並びと数は入れない。
+describe('DEF-403: the family key of a page', () => {
+  const familyDom = (levels: readonly number[], regions: readonly ('main' | 'navigation')[] = ['main']) =>
+    dom(1, PAGE_1, 'desktop', `本文 ${levels.join(' ')}`, {
+      headings: levels.map((level, index) => ({ level, text: `段 ${String(index)}`, truncated: false })),
+      visibleText: {
+        source: 'BODY_FALLBACK', text: `本文 ${levels.join(' ')}`, truncated: false, nodeLimitReached: false, ariaHiddenText: '', omittedRegionCount: 0,
+        regions: regions.map((kind) => ({ kind, text: '本文', ariaHidden: false, truncated: false })),
+      },
+    }).payload;
+  const candidate = (name: string, tagName: string): InteractionCandidateEvidence => ({
+    candidateId: `interaction-candidate:${name}`, ordinal: 0, tagName, role: null, accessibleName: name,
+    textFingerprint: `sha256:${name}`, ariaExpanded: null, ariaControls: null, ariaSelected: null, controlledVisible: null, controlledHidden: null,
+    formAssociated: false, formMethod: null, formAction: null, href: null, hrefKind: 'NONE', download: false, type: null,
+    disabled: false, visible: true, destructiveAction: false, boundingBox: { x: 0, y: 0, width: 10, height: 10 },
+  } as InteractionCandidateEvidence);
+  const buttons = [candidate('一つ目', 'button'), candidate('二つ目', 'button')];
+  const styles: StyleSources = {
+    stylesheetUrls: [fixtureUrl('/assets/site.css?v=1')], scriptUrls: ['https://cdn.example.org/lib.js'], inlineStyleTexts: ['main { padding: 16px; }'],
+  };
+  const keyOf = (
+    path: string,
+    levels: readonly number[] = [1, 2, 3],
+    regions?: readonly ('main' | 'navigation')[],
+    candidates: readonly InteractionCandidateEvidence[] = buttons,
+    sources: StyleSources | null = styles,
+  ): string | null => auditPageFamilyKeyOf(familyDom(levels, regions), fixtureUrl(path), candidates, sources);
+
+  it('gives the same family key to pages under the same parent that differ only in the last word of the path and the number of their headings', () => {
+    expect(keyOf('/notes/alpha', [1, 2, 2, 3])).toBe(keyOf('/notes/beta', [1, 3, 2, 3, 2, 2]));
+    expect(keyOf('/notes/alpha/')).toBe(keyOf('/notes/beta/'));
+    // 候補の形の種類が同じなら、数だけ違っても同じ。
+    expect(keyOf('/notes/alpha', [1, 2, 3], ['main'], [candidate('一つ目', 'button')])).toBe(keyOf('/notes/beta'));
+  });
+
+  it('gives another family key when the kinds of the candidate shapes differ, and no family key to a page right under the top', () => {
+    expect(keyOf('/notes/alpha', [1, 2, 3], ['main'], [...buttons, candidate('リンク', 'a')])).not.toBe(keyOf('/notes/beta'));
+    expect(keyOf('/alpha.html')).toBeNull();
+    expect(keyOf('/alpha/')).toBeNull();
+    expect(keyOf('/notes/alpha')).not.toBeNull();
+  });
+
+  // CSS と script の出どころ: 同じ（query の値・並び・重なりだけ違う）→ 同じ、外部の CSS・script やインラインの style が違う → 別、読めない → null。
+  it('gives the same family key only to pages with the same style sheets, scripts and inline styles, and none when they cannot be read', () => {
+    const base = keyOf('/notes/beta');
+    const same: StyleSources = {
+      stylesheetUrls: [fixtureUrl('/assets/site.css?v=2'), fixtureUrl('/assets/site.css?v=3')], scriptUrls: ['https://cdn.example.org/lib.js'],
+      inlineStyleTexts: ['main { padding: 16px; }'],
+    };
+    expect(keyOf('/notes/alpha', [1, 2, 3], ['main'], buttons, same)).toBe(base);
+    expect(keyOf('/notes/alpha', [1, 2, 3], ['main'], buttons, { ...styles, stylesheetUrls: [fixtureUrl('/assets/other.css')] })).not.toBe(base);
+    expect(keyOf('/notes/alpha', [1, 2, 3], ['main'], buttons, { ...styles, scriptUrls: ['https://cdn.example.org/lib2.js'] })).not.toBe(base);
+    expect(keyOf('/notes/alpha', [1, 2, 3], ['main'], buttons, { ...styles, inlineStyleTexts: ['main { padding: 8px; }'] })).not.toBe(base);
+    expect(keyOf('/notes/alpha', [1, 2, 3], ['main'], buttons, null)).toBeNull();
+  });
+
+  it('gives another family key when the parent, the number of the path segments, the landmarks or the kinds of heading levels differ', () => {
+    const base = keyOf('/notes/alpha');
+    expect(keyOf('/guides/alpha')).not.toBe(base);
+    expect(keyOf('/notes/more/alpha')).not.toBe(base);
+    expect(keyOf('/notes/alpha', [1, 2, 3], ['main', 'navigation'])).not.toBe(base);
+    expect(keyOf('/notes/alpha', [1, 2])).not.toBe(base);
   });
 });

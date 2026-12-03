@@ -135,9 +135,15 @@ const interactionsOf = (outcome: PageAuditOutcome) => outcome.result.evidence.fl
 /** 主の読み込みの数（ビューポートごとに 1 回。確かめ直しと開いた状態の読み取りは読み込みでない）。 */
 const mainLoadsOf = (outcome: PageAuditOutcome): number => outcome.result.evidence
   .filter((record) => record.type === 'dom' && record.capture?.phase !== 'recheck' && record.capture?.phase !== 'opened-state').length;
-/** 届いた要求が、画面の読み込み（主の読み込みと、押下ごとの使い捨ての Context の 1 回）だけか。 */
+/**
+ * 使い捨ての Context で読み込み直した押下か。DEF-314（Passive の記録だけで押さないと決まる見えない候補は読み込み直さない）と DEF-317（同じ Run で結果の決まった
+ * 候補は使い回す。`reusedFrom`）の記録は、読み込みを送らない。この画面の組で Passive の記録だけで決まるのは、見えない候補（`NOT_VISIBLE`）だけ。
+ */
+const reloadedForPress = (payload: ReturnType<typeof interactionsOf>[number]): boolean =>
+  payload.reusedFrom === undefined && !(payload.status === 'REJECTED_UNSAFE' && payload.reason === 'NOT_VISIBLE');
+/** 届いた要求が、画面の読み込み（主の読み込みと、読み込み直した押下ごとの使い捨ての Context の 1 回）だけか。 */
 const onlyLoads = (path: string, outcome: PageAuditOutcome): readonly string[] =>
-  Array.from({ length: mainLoadsOf(outcome) + interactionsOf(outcome).length }, () => `GET ${path}`);
+  Array.from({ length: mainLoadsOf(outcome) + interactionsOf(outcome).filter(reloadedForPress).length }, () => `GET ${path}`);
 
 describe.each(BOTH_CHROMIUM_LAUNCHERS)('AUD-2: presses around modal dialogs (%s)', (_name, launch) => {
   const sharedBrowser = useSharedRunBrowser(launch);

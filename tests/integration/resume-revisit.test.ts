@@ -183,6 +183,8 @@ describe('EV-5: resuming a run stopped by the time limit reads the partly finish
     const pages = resumed.pages.filter(({ pageUrl }) => new URL(pageUrl).pathname === CUT_PATH);
     expect(pages).toHaveLength(1);
     expect(pages[0]?.viewports.mobile.status).not.toBe('SKIPPED');
+    // SWAP-3: 採った読み直しは、この実行の番号。
+    expect(pages[0]?.executionIndex).toBe(1);
     expect(resumed.run.executions.at(-1)?.endReason).toBe('COMPLETED');
     await expectSchemaValid(resumed);
   });

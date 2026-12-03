@@ -7,6 +7,9 @@
 // - `openWalControlDatabase`: 目印の検索の対照のための、WAL の SQLite（自動の checkpoint をしないので、書いた行は WAL のファイルに残る）。
 import { DatabaseSync } from 'node:sqlite';
 import { dateOfCompactUtcTimestamp } from '../../src/control/job/auto-login-limits.js';
+import type { ControlDatabase } from '../../src/control/store/control-database.js';
+import type { SqliteConnection } from '../../src/control/store/sqlite-module.js';
+import { withWriteTransaction } from '../../src/control/store/transaction.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 
 /** 管理データを書くときに、画面のサーバの書き込みを待つ上限（ms）。 */
@@ -33,6 +36,34 @@ export const shiftAutoLoginAttemptsBack = (databasePath: string, profileId: stri
   } finally {
     database.close();
   }
+};
+
+/**
+ * DEF-351: 前の版で、照合のないまま承認した更新の形にする（今の承認の口は拒むので、今の版の照合の READ を外し、最後の承認の digest をその版に合わせる）。
+ * `digestNow` は、外した後の今の版の承認の digest。
+ */
+export const dropApprovedUpdateVerification = (database: ControlDatabase, scenarioId: string, digestNow: () => string): void => {
+  const changedDocument = (connection: SqliteConnection, table: string, where: string, change: (document: Record<string, unknown>) => void): void => {
+    const row = connection.prepare(`SELECT document FROM ${table} WHERE ${where}`).get(scenarioId) as { readonly document: string };
+    const document = JSON.parse(row.document) as Record<string, unknown>;
+    change(document);
+    connection.prepare(`UPDATE ${table} SET document = ? WHERE ${where}`).run(JSON.stringify(document), scenarioId);
+  };
+  withWriteTransaction(database, (connection) => {
+    const current = `rowid = (SELECT r.rowid FROM scenario_revisions r JOIN scenarios s ON s.scenario_id = r.scenario_id AND s.revision = r.revision
+      WHERE s.scenario_id = ?)`;
+    changedDocument(connection, 'scenario_revisions', current, (document) => {
+      document['verification'] = { ...(document['verification'] as object), readVerification: null };
+    });
+  });
+  const digest = digestNow();
+  withWriteTransaction(database, (connection) => {
+    const where = 'receipt_id = (SELECT last_approval_receipt_id FROM scenarios WHERE scenario_id = ?)';
+    changedDocument(connection, 'approval_receipts', where, (document) => {
+      document['approvalDigest'] = digest;
+    });
+    connection.prepare(`UPDATE approval_receipts SET approval_digest = ? WHERE ${where}`).run(digest, scenarioId);
+  });
 };
 
 /** WAL の SQLite を作り、`value` を 1 行書く（自動の checkpoint をしない。閉じるまで、行は WAL のファイルにある）。閉じる関数を返す。 */

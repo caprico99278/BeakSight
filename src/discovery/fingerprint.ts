@@ -36,6 +36,7 @@ import { isRecordIdLikePathSegment, lastRecordIdLikePathSegmentIndexOf } from '.
 import { createSha256Fingerprint } from '../core/ids.js';
 import { PATH_TEMPLATE_ID_SEGMENT } from '../core/record-id-path-pattern.js';
 import { compareCodeUnits } from '../core/text.js';
+import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
 import {
   FIELD_CONSTRAINT_NAMES,
   type CandidateDigests,
@@ -298,19 +299,27 @@ export const templatedIdentityDigestForRecordIdOf = (candidate: DiscoveredCandid
 /**
  * T41a（Task 41 の設計書 3.1 の「画面の path を型にした識別の digest」）: form のない候補（送信先のない画面のボタン。API の候補）の、画面の path の最後の
  * ID の区切り（core の `lastRecordIdLikePathSegmentIndexOf`。probe の分類が filter の値と比べる ID と同じ決まり）を `{id}` にした識別の digest（純粋）。
- * ID だけが違う 2 つの画面の候補で同じになる。入力は、識別の digest の並びの画面の path を型にした形（送信先は null）。送信先のある候補と、画面の path に
+ * ID だけが違う 2 つの画面の候補で同じになる。入力は、識別の digest の並びの画面の path を型にした形（送信先は null。DEF-367: 送信先を書かない form は、同じ型の
+ * 送信先）。ほかの送信先のある候補と、画面の path に
  * ID のない候補は null。発見の索引の型にした digest の一覧に入れ（印が違うので form の digest と当たらない）、API の UPDATE のシナリオが持つ。
  */
 export const pagePathTemplatedIdentityDigestOf = (candidate: DiscoveredCandidate): string | null => {
-  const segment = candidate.action === null ? lastRecordIdLikePathSegmentIndexOf(candidate.page.path) : null;
+  const segment = candidate.action === null || isSelfGetForm(candidate) ? lastRecordIdLikePathSegmentIndexOf(candidate.page.path) : null;
   if (segment === null) {
     return null;
   }
+  const template = replacedPathOf(segmentsOf(candidate.page.path), segment, PATH_TEMPLATE_ID_SEGMENT);
   return createSha256Fingerprint(JSON.stringify([
-    CANDIDATE_PAGE_TEMPLATE_IDENTITY_DIGEST_FORMAT,
-    ...identityItemsOf(candidate, replacedPathOf(segmentsOf(candidate.page.path), segment, PATH_TEMPLATE_ID_SEGMENT), null),
+    CANDIDATE_PAGE_TEMPLATE_IDENTITY_DIGEST_FORMAT, ...identityItemsOf(candidate, template, candidate.action === null ? null : template),
   ]));
 };
+
+/**
+ * DEF-367: 送信先を書かない `<form>`（スクリプトが送信を受け持つ画面のふつうの形）の候補か。ブラウザは送信先を自分の画面の URL の GET とみなすので、送信先のない
+ * 画面のボタンと同じく、画面の path だけを型にできる（送信先も同じ path）。
+ */
+const isSelfGetForm = ({ action, page, formMethod, methodOverride }: DiscoveredCandidate): boolean =>
+  action !== null && isOriginInAllowedOrigins([page.origin], action.origin) && action.path === page.path && action.queryNames.length === 0 && formMethod === 'GET' && methodOverride === null;
 
 /**
  * LU-11（設計書 `2026-11-02-beaksight-list-row-update-design.md` 5.4 の 4、D5）: 送信先のある候補（form）の、送信先の path の**最後の区切り**が番号の形

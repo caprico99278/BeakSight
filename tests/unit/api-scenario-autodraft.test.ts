@@ -12,7 +12,9 @@ import {
   AUTO_DRAFT_BLOCKERS,
   AUTO_DRAFT_READ_CHECK_PLACEHOLDER_EXPECTATIONS,
   autoDraftBlockerOf,
+  apiUpdatePlansForCreateOf,
   autoDraftReadCheckChoiceOf,
+  sameTableEditPageTemplatesOf,
   apiAutoDraftPlanOf,
   apiAutoDraftRowsOf,
   apiUpdateAutoDraftInputOf,
@@ -270,6 +272,20 @@ describe('FM2b: the plan of the automatic drafts', () => {
     expect(other.creates.map(({ status }) => status)).toEqual(['NEW']);
   });
 
+  it('changes first a key the saved create sends, also when the create row already has a scenario (DEF-359, B9)', () => {
+    const fields: readonly SubmissionProbeInputField[] = [
+      { name: 'alias', selector: '#alias', type: 'text', marker: 1 }, { name: 'name', selector: '#name', type: 'text', marker: 0 },
+    ];
+    const update = buttonOf(EDIT_PATH, observedSubmissionProbeOf({
+      shapes: [shapeOf(EDIT_PATH, 'PATCH', `${API}${MEMBERS}?id=eq.1&select=*`, { alias: MARKERS[1], name: MARKERS[0] })],
+      nonReadRequestCount: 1, readRequestCount: 0, unrecordedShapeCount: 0,
+    }, { filledFieldCount: 2, skippedFieldCount: 0 }, fields));
+    const scenarios: readonly AutoDraftScenarioFact[] = [{
+      scenarioId: 'scenario-a', kind: 'CREATE', state: 'APPROVED', candidateIdentityDigest: CREATE.identityDigest, shapeDigest: shapeDigestOf(CREATE),
+    }];
+    expect(planOf([CREATE, update], scenarios).updates[0]).toMatchObject({ status: 'NEW', changedFieldNames: ['name'], ground: 'SENT_BY_CREATE' });
+  });
+
   it('rejects every row with a stale discovery (the drafts would not pass the check)', () => {
     const plan = planOf([CREATE, UPDATE], [], { ...CONTEXT, profileRevisions: { discoveryJob: 1, current: 2 } });
     expect(plan.creates).toEqual([{ status: 'REJECTED', row: expect.objectContaining({ kind: 'CREATE' }), reason: 'SCENARIO_API_DISCOVERY_PROFILE_STALE' }]);
@@ -370,6 +386,26 @@ describe('FM2b: the READ of the verification of a create draft', () => {
 
   // OP-REV6 の I-1: 一覧の画面には前の登録が並ぶので、一覧の画面は、送る欄に実行のたびに違う値になる欄（値の生成の持ち主の判定）があるときだけ推す。期待もその欄と
   // 比べる（人の名前が最初の欄でも、名前とは比べない）。そのような欄がなければ、次の候補（よくある形）に回す。
+  it('does not choose the edit page of the same table, whose values are in the input fields, while another page can verify (REV-WRITE1 I-1)', () => {
+    const edit = buttonOf('/admin/members/1', probeOf(shapeOf('/admin/members/1', 'PATCH', `${API}${MEMBERS}?id=eq.1&select=*`, MEMBER_BODY)));
+    const editPageTemplates = sameTableEditPageTemplatesOf(CREATE, [CREATE, edit, GROUP_UPDATE], CONTEXT);
+    expect(editPageTemplates).toEqual(['/admin/members/{id}']);
+    const input = { createPagePath: NEW_PATH, readPagePaths: ['/admin/members/1', '/admin/members/2'], definitions: [], auditLinkPaths: ['/admin/members'] };
+    expect(autoDraftReadCheckChoiceOf({ ...input, editPageTemplates })).toMatchObject({ template: { value: '/admin/members' } });
+    expect(autoDraftReadCheckChoiceOf(input)).toMatchObject({ template: { value: '/admin/members/{id}' } });
+    // ほかに答え合わせの画面がなければ、今までどおり使う。
+    expect(autoDraftReadCheckChoiceOf({ ...input, auditLinkPaths: [], editPageTemplates })).toMatchObject({ template: { value: '/admin/members/{id}' } });
+  });
+
+  it('counts the keys of the create itself only as the sent keys of its update (REV-WRITE1 M-1)', () => {
+    const request = { method: 'POST', origin: API, pathShape: MEMBERS } as ScenarioApiSpec['request'];
+    const plansOf = (fieldNames: readonly string[]) => apiUpdatePlansForCreateOf(
+      { profileId: PROFILE_ID, candidates: [CREATE, UPDATE, GROUP_UPDATE], context: CONTEXT }, { fieldNames, api: { request } as ScenarioApiSpec },
+    );
+    expect(plansOf(['name'])).toMatchObject([{ row: { candidate: { identityDigest: UPDATE.identityDigest } }, ground: 'SENT_BY_CREATE' }]);
+    expect(plansOf(['email'])).toMatchObject([{ row: { candidate: { identityDigest: UPDATE.identityDigest } }, ground: 'OTHER_FIELD' }]);
+  });
+
   it('chooses the list page only with a field unique to each run, and compares the expectation with it (OP-REV6 I-1)', () => {
     const input = {
       createPagePath: NEW_PATH, readPagePaths: [], definitions: [], auditLinkPaths: ['/admin/members'], fieldNames: ['name', 'email'],

@@ -19,6 +19,7 @@ import { normalizeUrl } from '../crawl/normalize-url.js';
 import { CoverageQueue, type CoverageQueueSnapshot } from '../discovery/coverage-queue.js';
 import { stateLocationKeyOf } from '../discovery/state-keys.js';
 import type { IdAllocator } from './id-allocator.js';
+import type { PageWorkId } from './page-work.js';
 import { SITE_UNAVAILABLE_SKIP_REASON } from './site-availability.js';
 
 /**
@@ -67,32 +68,66 @@ export interface PageReferenceRecord {
   readonly pageId: PageId;
   readonly depth: PageReferenceDepth;
   readonly contentDigest: string | null;
+  /**
+   * DEF-403（設計書 `2026-12-02-beaksight-def-403-same-family-pages-design.md`）: 家族の鍵（`FULL` の画面の、家族の最初のものが FAMILY の 1 件目。前の版の
+   * 保存と、作れなかった画面にはない）。
+   */
+  readonly familyKey?: string;
 }
 
 const isPageReferenceRecord = (value: unknown): value is PageReferenceRecord => {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { templateKey, pageId, depth, contentDigest } = value as Record<string, unknown>;
+  const { templateKey, pageId, depth, contentDigest, familyKey } = value as Record<string, unknown>;
   return typeof templateKey === 'string' && isSha256Fingerprint(templateKey) && typeof pageId === 'string' && isPageId(pageId)
-    && (PAGE_REFERENCE_DEPTHS as readonly unknown[]).includes(depth) && (contentDigest === null || (typeof contentDigest === 'string' && isSha256Fingerprint(contentDigest)));
+    && (PAGE_REFERENCE_DEPTHS as readonly unknown[]).includes(depth) && (contentDigest === null || (typeof contentDigest === 'string' && isSha256Fingerprint(contentDigest)))
+    && (familyKey === undefined || (typeof familyKey === 'string' && isSha256Fingerprint(familyKey)));
 };
 
-/** COV-4 の区切り 3: 開いた状態の中で押す組（その状態の構造の鍵、候補の ID、同じ ID の中の順番）。 */
+/**
+ * COV-4 の区切り 3: 開いた状態の中で押す組（その状態の構造の鍵、候補の ID、文書の中の順番）。REV-338 の I-1: 同じ組かは、構造の鍵の代わりに入れ子を広げる鍵
+ * `expandKey`（`openedExpansionOf`）で見る（構造の鍵は、組の持ち主を見るためだけに使う。前の版の記録にはない）。
+ */
 export interface OpenedPressKey {
   readonly structureKey: string;
+  readonly expandKey?: string;
   readonly candidateId: string;
   readonly ordinal: number;
 }
 
-const openedPressKeyText = (key: OpenedPressKey): string => JSON.stringify([key.structureKey, key.candidateId, key.ordinal]);
+/** 押す組が同じかを見る文（唯一の形）。 */
+export const openedPressKeyText = (key: OpenedPressKey): string => JSON.stringify([key.expandKey ?? key.structureKey, key.candidateId, key.ordinal]);
 
-const isOpenedPressKey = (value: unknown): value is OpenedPressKey => {
+/** PERF-03 の S7: 予約の持ち主（作業の取った順。作り直しでも変わらない）。形の違う作業は `RangeError`。 */
+const reservationOrderOf = (work: PageWorkId): number => {
+  if (work === null || typeof work !== 'object' || !isNonNegativeSafeInteger(work.order)) {
+    throw new RangeError('opened state reservation needs a page work ID');
+  }
+  return work.order;
+};
+
+/** 予約の表（鍵から、作業の取った順ごとの値）に足す・外す（外した予約があれば真）。 */
+const reserve = <T>(reservations: Map<string, Map<number, T>>, key: string, order: number, value: T): void => {
+  reservations.set(key, (reservations.get(key) ?? new Map<number, T>()).set(order, value));
+};
+const unreserve = <T>(reservations: Map<string, Map<number, T>>, key: string, order: number): boolean => {
+  const owners = reservations.get(key);
+  if (owners?.delete(order) !== true) {
+    return false;
+  }
+  if (owners.size === 0) {
+    reservations.delete(key);
+  }
+  return true;
+};
+
+const isOpenedPressKey =(value: unknown): value is OpenedPressKey => {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { structureKey, candidateId, ordinal } = value as Record<string, unknown>;
-  return typeof structureKey === 'string' && isSha256Fingerprint(structureKey) && typeof candidateId === 'string' && candidateId.length > 0
+  const { structureKey, expandKey, candidateId, ordinal } = value as Record<string, unknown>;
+  return typeof structureKey === 'string' && isSha256Fingerprint(structureKey) && (expandKey === undefined || isSha256Fingerprint(expandKey)) &&typeof candidateId === 'string' && candidateId.length > 0
     && isNonNegativeSafeInteger(ordinal);
 };
 
@@ -257,10 +292,22 @@ export class CrawlFrontier {
   readonly #entriesByStateId = new Map<string, MutableEntry>();
   /** COV-4: `next` で渡し、まだ `completePage` を受けていない状態の ID。 */
   readonly #reading = new Set<string>();
-  /** COV-4 の区切り 3: 監査した開いた状態の構造の鍵（受け付けた順）。 */
-  readonly #openedStructureKeys = new Set<string>();
+  /**
+   * COV-4 の区切り 3: 監査した開いた状態の構造の鍵（受け付けた順）と、その持ち主の画面（DEF-330: その画面の読み直しでは受け付け直す。I-2: 2 つ以上ありうる。
+   * 分からなければ空。`snapshot` には書かず、再開では保存済みの画面の記録から作り直す。組の持ち主は、その構造の持ち主）。
+   */
+  readonly #openedStructureKeys = new Map<string, Set<PageId>>();
   /** COV-4 の区切り 3: 開いた状態の中で押した組（受け付けた順）。 */
   readonly #openedPresses = new Map<string, OpenedPressKey>();
+  /**
+   * PERF-03 の S7（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 3 章）: 作業が予約した、確定していない開いた状態の構造の鍵と押す組
+   * （鍵・組の文から、作業の取った順ごとの値）。後の作業には渡さないが（I-2: 前の作業は、後の作業の予約があっても受け付けられる）、`snapshot` には書かない
+   * （確定で上の 2 つに移し、作り直しで外す）。
+   */
+  readonly #reservedStructureKeys = new Map<string, Map<number, PageId>>();
+  readonly #reservedPresses = new Map<string, Map<number, OpenedPressKey>>();
+  /** I-2: 作業（取った順）ごとの、前の作業の確定していない予約を見て受け付けなかった構造の鍵と組の文（`openedRefusalsHold` が照らす。決着で消す）。 */
+  readonly #openedRefusals = new Map<number, { readonly structures: Set<string>; readonly presses: Set<string> }>();
   /** DUP: 同じ作りの 1 回目と、点検を終えた画面の中身の表（ページの ID ごとに 1 件。受け付けた順）。 */
   readonly #pageReferences = new Map<PageId, PageReferenceRecord>();
   /** L14: 深さの上限。`undefined` は上限なし（利用者が指定したときだけ効く）。 */
@@ -308,7 +355,7 @@ export class CrawlFrontier {
       throw new RangeError('crawl frontier snapshot has opened structure keys that are not fingerprint digests');
     }
     for (const key of openedKeys as readonly string[]) {
-      frontier.#openedStructureKeys.add(key);
+      frontier.#openedStructureKeys.set(key, new Set());
     }
     const presses: unknown = snapshot.openedPresses ?? [];
     if (!Array.isArray(presses) || !presses.every(isOpenedPressKey)) {
@@ -362,7 +409,7 @@ export class CrawlFrontier {
         skipReason: skipReason === null ? null : { code: skipReason.code, detail: skipReason.detail },
       })),
       coverage: this.#queue.snapshot(),
-      openedStructureKeys: [...this.#openedStructureKeys],
+      openedStructureKeys: [...this.#openedStructureKeys.keys()],
       openedPresses: [...this.#openedPresses.values()].map((press) => ({ ...press })),
       pageReferences: [...this.#pageReferences.values()].map((reference) => ({ ...reference })),
     });
@@ -379,55 +426,196 @@ export class CrawlFrontier {
     this.#pageReferences.set(reference.pageId, Object.freeze({ ...reference }));
   }
 
-  /** DUP: 作りの鍵の 1 回目（最初に受け付けた `FULL` の画面。なければ `null`）。 */
-  pageReferenceOf(templateKey: string): PageId | null {
-    for (const reference of this.#pageReferences.values()) {
-      if (reference.templateKey === templateKey && reference.depth === 'FULL') {
-        return reference.pageId;
-      }
-    }
-    return null;
-  }
-
-  /** DUP: 同じ作りで、表示の中身の要約が同じ、点検を終えた画面（最初に受け付けたもの。なければ `null`）。 */
-  samePageOf(templateKey: string, contentDigest: string): PageId | null {
-    for (const reference of this.#pageReferences.values()) {
-      if (reference.templateKey === templateKey && reference.contentDigest === contentDigest) {
-        return reference.pageId;
-      }
-    }
-    return null;
+  /** DUP: 同じ作りの表（受け付けた順）。表に聞く判定は `page-audit-plan.ts` の `samenessAnswersAmong`（PERF-03 の S10 の見込みの表と 1 か所）。 */
+  pageReferences(): readonly PageReferenceRecord[] {
+    return [...this.#pageReferences.values()];
   }
 
   /**
    * COV-4 の区切り 3（入れ子の開いた状態。設計者の判断 2026-11-10）: 開いた状態の中で押す組を受け付ける。Run の全体で初めての組なら記録して真（押す）、見た組
    * なら偽。押した組は `snapshot` に残る（再開の後も押し直さない）。形の違う値は `RangeError`。
+   * PERF-03 の S7: `work` を渡すと、その作業の予約にする（I-2: 論理の順で後の作業には偽。`snapshot` には `confirmOpenedReservations` の後に残る）。
    */
-  acceptOpenedPress(press: OpenedPressKey): boolean {
+  acceptOpenedPress(press: OpenedPressKey, work?: PageWorkId): boolean {
     if (!isOpenedPressKey(press)) {
       throw new RangeError('opened press must have a fingerprint structure key, a candidate ID and a non-negative ordinal');
     }
+    const order = work === undefined ? null : reservationOrderOf(work);
     const text = openedPressKeyText(press);
-    if (this.#openedPresses.has(text)) {
+    // 読み直しで受け付け直せるかは、前に受け付けたときの構造の持ち主で見る（読み直しでは文が変わって、別の構造の鍵になりうる）。
+    const known = this.#openedPresses.get(text);
+    if ((known !== undefined && !this.#rereadsOpened(known.structureKey, work))
+      || this.#reservedEarlier(this.#reservedPresses.get(text), order, () => this.#refusalsOf(order).presses.add(text))) {
       return false;
     }
-    this.#openedPresses.set(text, Object.freeze({ structureKey: press.structureKey, candidateId: press.candidateId, ordinal: press.ordinal }));
+    const accepted = Object.freeze({
+      structureKey: press.structureKey, ...(press.expandKey === undefined ? {} : { expandKey: press.expandKey }), candidateId: press.candidateId, ordinal: press.ordinal,
+    });
+    if (order === null) {
+      this.#openedPresses.set(text, accepted);
+    } else {
+      reserve(this.#reservedPresses, text, order, accepted);
+    }
     return true;
+  }
+
+  /**
+   * I-2（設計書 `doc/design/2026-11-30-beaksight-def-331-nested-press-once-per-page-design.md` の変更履歴）: 作業 `order` から見て、自分か前の作業の予約があるか（後の作業の
+   * 予約だけなら偽）。前の作業の予約なら `refused` を呼ぶ。作業のない呼び出し（`null`）は、どの予約でも真。
+   */
+  #reservedEarlier(reserved: ReadonlyMap<number, unknown> | undefined, order: number | null, refused: () => void): boolean {
+    if (reserved === undefined) {
+      return false;
+    }
+    if (order === null || reserved.has(order)) {
+      return true;
+    }
+    const earlier = [...reserved.keys()].some((owner) => owner < order);
+    if (earlier) {
+      refused();
+    }
+    return earlier;
+  }
+
+  #refusalsOf(order: number | null): { readonly structures: Set<string>; readonly presses: Set<string> } {
+    const refusals = (order === null ? undefined : this.#openedRefusals.get(order)) ?? { structures: new Set<string>(), presses: new Set<string>() };
+    if (order !== null) {
+      this.#openedRefusals.set(order, refusals);
+    }
+    return refusals;
+  }
+
+  /**
+   * I-2: 確定のときの照らし。`work` が、前の作業の予約を見て受け付けなかった構造と組が、どれも確定したか。前の作業が作り直し・捨てで外していれば偽（その証拠は残って
+   * いないので、`work` も作り直して受け付け直す。DEF-325 の照らしと同じ）。
+   */
+  openedRefusalsHold(work: PageWorkId): boolean {
+    const refusals = this.#openedRefusals.get(reservationOrderOf(work));
+    return refusals === undefined
+      || ([...refusals.structures].every((key) => this.#openedStructureKeys.has(key)) && [...refusals.presses].every((text) => this.#openedPresses.has(text)));
   }
 
   /**
    * COV-4 の区切り 3（設計者の判断 2026-11-10）: 開いた状態の構造の鍵を受け付ける。Run の全体で初めての鍵なら記録して真（その状態を監査する）、見た鍵なら偽。
    * 見た鍵は `snapshot` に残り、再開の後も同じ状態を 2 回監査しない。digest でない値は `RangeError`。
+   * PERF-03 の S7: `work` を渡すと、その作業の予約にする（I-2: 論理の順で後の作業には偽。`snapshot` には `confirmOpenedReservations` の後に残る）。
    */
-  acceptOpenedStructure(structureKey: string): boolean {
+  acceptOpenedStructure(structureKey: string, work?: PageWorkId): boolean {
     if (!isSha256Fingerprint(structureKey)) {
       throw new RangeError('opened structure key must be a fingerprint digest');
     }
-    if (this.#openedStructureKeys.has(structureKey)) {
+    const order = work === undefined ? null : reservationOrderOf(work);
+    if ((this.#openedStructureKeys.has(structureKey) && !this.#rereadsOpened(structureKey, work))
+      || this.#reservedEarlier(this.#reservedStructureKeys.get(structureKey), order, () => this.#refusalsOf(order).structures.add(structureKey))) {
       return false;
     }
-    this.#openedStructureKeys.add(structureKey);
+    if (order === null || work === undefined) {
+      this.#openedStructureKeys.set(structureKey, new Set());
+    } else {
+      reserve(this.#reservedStructureKeys, structureKey, order, work.pageId);
+    }
     return true;
+  }
+
+  /**
+   * M-3: `work` が受け付けた構造の鍵の予約だけを外す（その開いた状態の確かめが、記録を残さずに終わった）。ほかにその鍵を持つ作業も確定もなければ真（`releaseOpenedReservations`
+   * の返す鍵と同じ扱い）。
+   */
+  releaseOpenedStructure(structureKey: string, work: PageWorkId): boolean {
+    return unreserve(this.#reservedStructureKeys, structureKey, reservationOrderOf(work)) && !this.holdsOpenedStructure(structureKey);
+  }
+
+  /** DEF-330: `work` が、確定した構造の鍵の持ち主の画面の読み直し（EV-5）か（読み直しだけが、自分の画面の鍵と組を受け付け直す）。 */
+  #rereadsOpened(structureKey: string, work: PageWorkId | undefined): boolean {
+    return work !== undefined && work.revisit !== null && this.#openedStructureKeys.get(structureKey)?.has(work.pageId) === true;
+  }
+
+  /**
+   * PERF-03 の S7: 作業の予約（開いた状態の構造の鍵と押す組）を確定する（予約した順に `snapshot` に残る）。結果を残す作業だけが呼ぶ（DEF-330: 捨てる作業は
+   * `releaseOpenedReservations`）。DEF-330: 前の結果を置き換えた読み直しなら、その画面の鍵と組のうち受け付け直さなかったもの（証拠が置き換わって残っていない）は
+   * 外す（後の画面が受け付けられる）。外した構造の鍵を返す。
+   */
+  confirmOpenedReservations(work: PageWorkId): ReadonlySet<string> {
+    const order = reservationOrderOf(work);
+    const dropped = new Set<string>();
+    this.#openedRefusals.delete(order);
+    if (work.revisit !== null) {
+      // ほかにも持ち主の画面がある鍵とその組は、その画面の証拠が残るので外さない。
+      for (const [text, press] of this.#openedPresses) {
+        const owners = this.#openedStructureKeys.get(press.structureKey);
+        if (owners?.size === 1 && owners.has(work.pageId) && this.#reservedPresses.get(text)?.has(order) !== true) {
+          this.#openedPresses.delete(text);
+        }
+      }
+      for (const [key, owners] of this.#openedStructureKeys) {
+        if (this.#reservedStructureKeys.get(key)?.has(order) !== true && owners.delete(work.pageId) && owners.size === 0) {
+          this.#openedStructureKeys.delete(key);
+          dropped.add(key);
+        }
+      }
+    }
+    for (const [key, reserved] of [...this.#reservedStructureKeys]) {
+      const pageId = reserved.get(order);
+      if (pageId !== undefined && unreserve(this.#reservedStructureKeys, key, order)) {
+        this.#openedStructureKeys.set(key, (this.#openedStructureKeys.get(key) ?? new Set<PageId>()).add(pageId));
+      }
+    }
+    for (const [text, reserved] of [...this.#reservedPresses]) {
+      const press = reserved.get(order);
+      if (press !== undefined && unreserve(this.#reservedPresses, text, order)) {
+        this.#openedPresses.set(text, press);
+      }
+    }
+    return dropped;
+  }
+
+  /**
+   * PERF-03 の S7: 作業の確定していない予約を外す（作り直し・結果を捨てる作業。後の作業が受け付けられる。確定した鍵と組は失わない）。外した構造の鍵のうち、確定した
+   * 鍵でも、ほかの作業の予約でもないものを返す（DEF-330: その構造を「見た」とした結果は使い回さない）。
+   */
+  releaseOpenedReservations(work: PageWorkId): ReadonlySet<string> {
+    const order = reservationOrderOf(work);
+    const released = new Set<string>();
+    this.#openedRefusals.delete(order);
+    for (const key of [...this.#reservedStructureKeys.keys()]) {
+      if (this.releaseOpenedStructure(key, work)) {
+        released.add(key);
+      }
+    }
+    for (const text of [...this.#reservedPresses.keys()]) {
+      unreserve(this.#reservedPresses, text, order);
+    }
+    return released;
+  }
+
+  /**
+   * DEF-330: 再開の初めに、確定した構造の鍵の持ち主を、保存済みの画面の記録（`owners`。鍵から、その構造を監査した画面）から作り直す。どの画面の記録にもない鍵
+   * （前の版が捨てた試行の分など。証拠が Run に残っていない）とその組は外し、受け付け直せるようにする。
+   */
+  adoptOpenedStructureOwners(owners: ReadonlyMap<string, ReadonlySet<PageId>>): void {
+    for (const key of this.#openedStructureKeys.keys()) {
+      const pages = owners.get(key);
+      if (pages === undefined) {
+        this.#openedStructureKeys.delete(key);
+      } else {
+        this.#openedStructureKeys.set(key, new Set(pages));
+      }
+    }
+    for (const [text, { structureKey }] of this.#openedPresses) {
+      if (!this.#openedStructureKeys.has(structureKey)) {
+        this.#openedPresses.delete(text);
+      }
+    }
+  }
+
+  /** DEF-330: 構造の鍵が受け付けられているか（確定・予約を問わない）。 */
+  holdsOpenedStructure(structureKey: string): boolean {
+    return this.#openedStructureKeys.has(structureKey) || this.#reservedStructureKeys.has(structureKey);
+  }
+
+  /** DEF-330: 確定した構造の鍵の持ち主の画面（鍵がないか、持ち主が分からなければ空）。 */
+  openedStructureOwners(structureKey: string): ReadonlySet<PageId> {
+    return this.#openedStructureKeys.get(structureKey) ?? new Set();
   }
 
   /** 発見した URL の数（開始の URL を含む。設計書 5.6.5 の `discoveredPageCount`）。 */

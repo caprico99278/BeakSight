@@ -4,15 +4,16 @@
 // - 表示の文言は `src/presentation/messages.ts`（`SETUP_LOCAL_TEXT`、`CONTROL_STORE_FAILURE_DESCRIPTIONS`）が持つ。ここは組み立てて出すだけ。
 // - 失敗は、理由ごとの日本語の説明と取るべき手順を標準エラーに出し、0 でない終了コード（`FAILURE_EXIT_CODE`）で終える。
 //   利用者のファイルを消さない・上書きしない・移さない（`openControlDatabase` の決まり）。
-// - 本番の入口（`node dist/control/setup-local.js`）は、リポジトリの root を自分の場所（`dist/control/` の 2 つ上）から決め、
+// - 本番の入口（`node dist/control/setup-local.js`。SWAP-1: 今の版の同じ入口を読む）は、リポジトリの root を自分の場所から決め、
 //   場所は `resolveControlDatabasePath` だけで決める。データの場所を変える引数や環境変数は作らない。
 // - 監査の CLI（`src/cli/`）は、このファイルを読み込まない（`tests/architecture/cli-control-boundary.test.ts`）。
 // - T26e（Task 26 の設計書 4.1 の「起動のとき」）: 管理データの準備ができた後に、資格情報のフォルダ（`local/secrets/`）に残った書きかけの一時の
 //   ファイルを消し（`removeTemporaryFiles`）、暗号化が使えるか（`checkProtection`）を 1 回確かめて、結果を出す（値は出さない）。使えなくても
 //   終了コードは変えない（自動ログインが始められないだけ）。フォルダがなければ何も作らない。資格情報のファイルの部品は `createCredentialStore`。
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { FAILURE_EXIT_CODE, SUCCESS_EXIT_CODE } from '../cli/exit-codes.js';
+import { buildLocationOf } from '../core/build-versions.js';
 import { formatCount } from '../presentation/format.js';
 import {
   CONTROL_STORE_FAILURE_DESCRIPTIONS,
@@ -194,8 +195,10 @@ export const credentialStorageLines = (preparation: CredentialStoragePreparation
 const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
 if (isMain) {
-  // リポジトリの root は、この入口の場所（`dist/control/` の 2 つ上）から決める（今の作業のフォルダに依存しない）。
-  const repoRoot = fileURLToPath(new URL('../../', import.meta.url));
+  // リポジトリの root は、この入口の場所から決める（今の作業のフォルダに依存しない）。版の中（`builds/<buildId>/dist/control/`。SWAP-1）なら、版の置き場の
+  // 1 つ上。版の外の出力なら、`dist/control/` の 2 つ上。
+  const version = buildLocationOf(import.meta.url);
+  const repoRoot = version === null ? fileURLToPath(new URL('../../', import.meta.url)) : dirname(version.buildsDirectory);
   const result = runSetupLocal({
     repoRoot,
     output: {

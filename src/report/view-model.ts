@@ -55,7 +55,7 @@ import {
 import { createLinkChecksCollector, type LinkChecksView } from './link-checks.js';
 import { performanceObservationsOfPage, type PerformanceObservationView } from './performance-observations.js';
 import { ruleVerificationBasisOf, type RuleVerificationBasis } from '../audit/rule-verification-basis.js';
-import { pageArtifactRelativePath } from '../core/artifact-layout.js';
+import { openedStateIndexOfScreenshotPath, pageArtifactRelativePath } from '../core/artifact-layout.js';
 import { DEFAULT_AUDIT_SEND_POLICY, hasAuditSendWebSocketCaution } from '../core/audit-send-policy.js';
 import { BEAKSIGHT_BLOCK_RELATIONS, type BeakSightBlockRelation } from '../core/beaksight-block-relation.js';
 import {
@@ -104,6 +104,7 @@ import {
   type SafetyEventKind,
   type SafetyEventsEvidence,
   type SafetyEvidenceScope,
+  type FullPagePieceEvidence,
   type ScreenshotCaptureType,
   type WebVitalsEvidence,
 } from '../core/evidence-types.js';
@@ -297,8 +298,8 @@ export interface RunExecutionsView {
    * バンドルの行と、バンドルを書くときの名前の両方が、この値を使う（どの実行かは、`lastEndReason` と同じく、ここで 1 回だけ決める）。
    */
   readonly lastFinishedAt: string;
-  /** 実行の記録の値の写し（`RunSummary.executions` の順のまま）。終わり方のラベルと説明は、描画する側がカタログで引く。 */
-  readonly items: readonly [RunExecution, ...RunExecution[]];
+  /** 実行の記録の値の写し（`RunSummary.executions` の順のまま。SWAP-3: 版の ID は除く）。終わり方のラベルと説明は、描画する側がカタログで引く。 */
+  readonly items: readonly [Omit<RunExecution, 'buildId'>, ...Omit<RunExecution, 'buildId'>[]];
 }
 
 /**
@@ -582,6 +583,10 @@ export interface ScreenshotView {
   readonly missing: boolean;
   /** AUD-3d: 幅の走査の幅の viewport の画像なら、その幅（px）。主の画像は `null`。 */
   readonly stressWidth: number | null;
+  /** DEF-376: 分けて撮った全体の画像の 1 枚なら、その位置（記録のまま）。分けなかった画像にはない。 */
+  readonly piece?: FullPagePieceEvidence;
+  /** DEF-375 の M-9: 押して変わった部分を撮った画像（`reveal` に `OPENED_STATE` がある）なら、何番目の開いた状態か。ほかの画像にはない。 */
+  readonly openedStatePart?: number;
 }
 
 /** Finding（写し）と、その Evidence の参照（`evidenceRefs` の順）と、関係づくスクリーンショット。 */
@@ -1249,17 +1254,18 @@ const overviewView = (
  * 実行の記録の表示（R6）。実行の回数と再開の回数を数えるのは、ここだけである。最初の実行の後の実行が、再開である。
  * この起動の終わり方（最後の実行の終わり方。中断した Run の再開の設計書 4.8 の 2026-10-08 の追補。R9）と、最後の実行の終わりの時刻
  * （CCX-19。CC-048）を決めるのも、ここだけである（どれが最後の実行かは、core の `lastRunExecutionOf` で選ぶ。PRE42-CC 組 UI-K）。
- * 記録の値は、写して持つ（入力を凍結しない）。
+ * 記録の値は、写して持つ（入力を凍結しない）。SWAP-3: 版の ID（`buildId`）は、報告に出さないので除く。
  */
 const executionsView = (executions: RunSummary['executions']): RunExecutionsView => {
   const [first, ...resumedExecutions] = executions;
   const lastExecution = lastRunExecutionOf(executions) ?? first;
+  const shown = ({ buildId: _buildId, ...execution }: RunExecution): RunExecutionsView['items'][number] => structuredClone(execution);
   return {
     count: executions.length,
     resumeCount: resumedExecutions.length,
     lastEndReason: lastExecution.endReason,
     lastFinishedAt: lastExecution.finishedAt,
-    items: structuredClone(executions),
+    items: [shown(first), ...resumedExecutions.map(shown)],
   };
 };
 
@@ -1383,6 +1389,9 @@ function indexPageEvidence(
       relatedFindingIds: [...relatedFindingIds(record.evidenceId)],
     });
     if (record.type === 'screenshot') {
+      const openedStatePart = record.payload.reveal?.targets.some(({ purpose }) => purpose === 'OPENED_STATE') === true
+        ? openedStateIndexOfScreenshotPath(record.payload.relativePath)
+        : null;
       screenshots.push({
         evidenceId: record.evidenceId,
         pageId: record.payload.pageId,
@@ -1391,6 +1400,8 @@ function indexPageEvidence(
         relativePath: record.payload.relativePath,
         // AUD-3d: 幅の走査の幅の画像の幅（主の画像は `null`）。
         stressWidth: record.payload.stressWidth ?? null,
+        ...(record.payload.piece === undefined ? {} : { piece: record.payload.piece }),
+        ...(openedStatePart === null ? {} : { openedStatePart }),
       });
     } else if (record.type === 'interaction' && retryAttempt === null) {
       const { payload } = record;
@@ -2198,6 +2209,8 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
       relatedFindingIds: [...screenshotFindingIds(draft.evidenceId)],
       missing: missingPaths.has(draft.relativePath),
       stressWidth: draft.stressWidth,
+      ...(draft.piece === undefined ? {} : { piece: draft.piece }),
+      ...(draft.openedStatePart === undefined ? {} : { openedStatePart: draft.openedStatePart }),
     };
     screenshotViews.set(draft, view);
     return view;

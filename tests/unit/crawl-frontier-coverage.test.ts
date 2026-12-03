@@ -12,6 +12,7 @@ import { createPageId, createSha256Fingerprint } from '../../src/core/ids.js';
 import { normalizeUrl } from '../../src/crawl/normalize-url.js';
 import { CrawlFrontier, type CrawlPageEdge, type StoredCrawlFrontierSnapshot } from '../../src/orchestration/crawl-frontier.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
+import { samenessAnswersAmong } from '../../src/orchestration/page-audit-plan.js';
 
 const ORIGIN = 'https://example.com';
 const ALL_QUERY: ReadonlySet<string> = new Set();
@@ -145,17 +146,17 @@ describe('DUP: the table of the first pages of each template', () => {
 
   it('takes the first fully audited page of a template, finds an audited page of the same content, and keeps them after a resume', () => {
     const frontier = new CrawlFrontier(undefined, new IdAllocator());
-    expect(frontier.pageReferenceOf(TEMPLATE)).toBeNull();
+    expect(samenessAnswersAmong(frontier.pageReferences()).referenceOf(TEMPLATE)).toBeNull();
     frontier.acceptPageReference({ templateKey: TEMPLATE, pageId: page(1), depth: 'FULL', contentDigest: CONTENT });
     frontier.acceptPageReference({ templateKey: TEMPLATE, pageId: page(2), depth: 'FULL', contentDigest: null });
     frontier.acceptPageReference({ templateKey: TEMPLATE, pageId: page(3), depth: 'LIGHT', contentDigest: OTHER });
     const options = { maxDepth: undefined, allocator: new IdAllocator(), allowedQueryParameters: new Set<string>(), requeueSkipReasonCodes: NO_REQUEUE };
     const restored = CrawlFrontier.restore(JSON.parse(JSON.stringify(frontier.snapshot())) as StoredCrawlFrontierSnapshot, options);
-    for (const table of [frontier, restored]) {
-      expect(table.pageReferenceOf(TEMPLATE)).toBe(page(1));
-      expect(table.samePageOf(TEMPLATE, CONTENT)).toBe(page(1));
-      expect(table.samePageOf(TEMPLATE, OTHER)).toBe(page(3));
-      expect(table.samePageOf(TEMPLATE, createSha256Fingerprint('unknown'))).toBeNull();
+    for (const table of [frontier, restored].map((owner) => samenessAnswersAmong(owner.pageReferences()))) {
+      expect(table.referenceOf(TEMPLATE)).toBe(page(1));
+      expect(table.sameContentAs(TEMPLATE, CONTENT)).toBe(page(1));
+      expect(table.sameContentAs(TEMPLATE, OTHER)).toBe(page(3));
+      expect(table.sameContentAs(TEMPLATE, createSha256Fingerprint('unknown'))).toBeNull();
     }
   });
 });

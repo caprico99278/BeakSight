@@ -214,7 +214,7 @@ describe('site load text', () => {
   // PL-R（plain UI の設計書 14 章、5 章）: 報告だけの文言を、画面と同じやさしい言葉にした（項目と並びは変えない）。
   it('names every item of the site load subsection of the HTML report in Japanese', () => {
     expect(HTML_REPORT_TEXT.summary.loadNote).toBe(
-      'BeakSight が点検したサイトに送った要求の記録です。ページの読み込みは、いちばん短い間隔より長く空けて行いました。',
+      'BeakSight が点検したサイトに送った要求の記録です。それぞれの処理が次の画面へ移るときは、いちばん短い間隔より長く空けました。',
     );
     expect(HTML_REPORT_TEXT.summary.load).toEqual({
       minNavigationInterval: 'ページの読み込みの、いちばん短い間隔',

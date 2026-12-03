@@ -5,10 +5,22 @@
  *   そのため関数で受け、決まった順に呼び、当たったら後のものを呼ばない（前の if の並びと同じ呼び方）。
  * - 始めない条件に当たった読み込みでは、読み込みの間隔の待ち（`beforeNavigation`）を呼ばない（DEF-209）。呼ぶ側は、この関数の答えを見てから待つ。
  */
-import type { EvidenceType, IncompleteReason, IncompleteReasonCode, PageAuditResult, PageAuditStage, PageId, ViewportProfile } from '../core/contracts.js';
+import {
+  VIEWPORT_PROFILES,
+  type EvidenceType,
+  type IncompleteReason,
+  type IncompleteReasonCode,
+  type PageAuditResult,
+  type PageAuditStage,
+  type PageId,
+  type ViewportProfile,
+} from '../core/contracts.js';
+import { derivePageAuditStatus } from '../core/status.js';
 import { isRunTimeLimitReason } from './resume-revisit.js';
 import { AUTH_SESSION_LOST_SKIP_REASON } from './authenticated-run.js';
 import { SITE_UNAVAILABLE_SKIP_REASON } from './site-availability.js';
+import type { PageReferenceRecord } from './crawl-frontier.js';
+import type { DialogFocusEvidence, FocusCheckEvidence, ScrollPosition } from '../core/evidence-types.js';
 
 /** 違反を検出したため、始めなかったページとビューポートの理由（`detail` は `null`。C18f）。Run Coordinator も使う。 */
 export const SAFETY_VIOLATION_ABORT_REASON: IncompleteReason = Object.freeze({ code: 'SAFETY_VIOLATION_ABORT' satisfies IncompleteReasonCode, detail: null });
@@ -107,8 +119,10 @@ export function waitsWithPageShown(facts: {
  * - `FULL`: しっかり点検する（今までの全部の段）。
  * - `LIGHT`: 同じ作り（作りの鍵が同じ）の 2 つ目以降で、データだけが違う画面。文字のはみ出しや重なりの確かめに絞る。
  * - `SAME`: 同じ作りで、表示の中身もしっかり点検した画面と同じ。Desktop の layout と links の後の段をしない。
+ * - `FAMILY`（DEF-403。設計書 `2026-12-02-beaksight-def-403-same-family-pages-design.md`）: 作りの鍵では `FULL` だが、家族の鍵（同じ親の下の同じ作り）の
+ *   しっかり点検した 1 件目がある画面。幅の走査とフォーカスの確かめを 1 件目に任せ、ほかの段（ボタンの確かめを含む）は `FULL` と同じに行う。
  */
-export const PAGE_AUDIT_DEPTHS = Object.freeze(['FULL', 'LIGHT', 'SAME'] as const);
+export const PAGE_AUDIT_DEPTHS = Object.freeze(['FULL', 'LIGHT', 'SAME', 'FAMILY'] as const);
 export type PageAuditDepth = (typeof PAGE_AUDIT_DEPTHS)[number];
 
 /** DUP: 深さで決まる段（Desktop の主の読み込み・DOM・layout・links は、どの深さでも行う）。設定で止めた段は、設定のとおり行わない。 */
@@ -120,7 +134,12 @@ export interface PageAuditDepthStages {
   /** Desktop の幅の走査。 */
   readonly stressSweep: boolean;
   readonly interactions: boolean;
+  /** Tab と直の focus のフォーカスの確かめ（画面の外の要素・スクロールの領域）。 */
   readonly focusCheck: boolean;
+  /**
+   * DEF-403: 窓を開くボタンの確かめ（FRET。ボタンの確かめに数える）。`focusCheck` が真なら、その中で行う。`focusCheck` が偽で、これが真なら、これだけを行う。
+   */
+  readonly dialogFocus: boolean;
   /** そのビューポートを始めるか（偽は、理由 `SAME_CONTENT_AS_EARLIER_PAGE` の `SKIPPED`。Desktop は深さを決めるビューポートなので、いつも始める）。 */
   readonly viewport: boolean;
   /** Rule に渡す記録の種類（`null` は全部）。 */
@@ -128,10 +147,12 @@ export interface PageAuditDepthStages {
 }
 
 const ALL_STAGES: PageAuditDepthStages = Object.freeze({
-  afterLayout: true, accessibility: true, performance: true, stressSweep: true, interactions: true, focusCheck: true, viewport: true, ruleEvidenceTypes: null,
+  afterLayout: true, accessibility: true, performance: true, stressSweep: true, interactions: true, focusCheck: true, dialogFocus: true, viewport: true,
+  ruleEvidenceTypes: null,
 });
 const NO_STAGES: PageAuditDepthStages = Object.freeze({
-  afterLayout: false, accessibility: false, performance: false, stressSweep: false, interactions: false, focusCheck: false, viewport: true, ruleEvidenceTypes: null,
+  afterLayout: false, accessibility: false, performance: false, stressSweep: false, interactions: false, focusCheck: false, dialogFocus: false, viewport: true,
+  ruleEvidenceTypes: null,
 });
 /** 軽い点検: layout とその証拠（画像・reveal・確かめ直し）は残す。axe は Desktop だけ（設計者の判断 2026-11-18。安いので）。 */
 const LIGHT_STAGES: Readonly<Record<ViewportProfile, PageAuditDepthStages>> = Object.freeze({
@@ -147,6 +168,37 @@ const SAME_STAGES: Readonly<Record<ViewportProfile, PageAuditDepthStages>> = Obj
   mobile: Object.freeze({ ...NO_STAGES, viewport: false }),
 });
 
+/**
+ * DEF-403: 同じ家族の 2 件目から。幅の走査と Tab のフォーカスの確かめだけを 1 件目に任せる（どちらのビューポートも）。窓を開くボタンの確かめ
+ * （`dialogFocus`）はボタンの確かめとして行う。
+ */
+const FAMILY_STAGES: PageAuditDepthStages = Object.freeze({ ...ALL_STAGES, stressSweep: false, focusCheck: false });
+
+/**
+ * DEF-403: フォーカスの確かめを家族の 1 件目（`delegatedTo`）に任せた画面の、窓を開くボタンの確かめだけの記録。フォーカスの項目は確かめていないので空にし、
+ * 任せた印（`tabCheck: 'DELEGATED'`）を付ける（空の項目を「問題なし」と読ませない）。押す物がなければ記録しない（`null`）。
+ */
+export function delegatedFocusEvidenceOf(facts: {
+  readonly viewportSize: { readonly width: number; readonly height: number };
+  readonly scrollPosition: ScrollPosition | null;
+  readonly delegatedTo: PageId;
+  readonly dialogFocus: DialogFocusEvidence;
+}): FocusCheckEvidence | null {
+  if (facts.dialogFocus.pressableCount === 0) {
+    return null;
+  }
+  return Object.freeze({
+    status: 'COMPLETE',
+    viewportWidth: facts.viewportSize.width,
+    viewportHeight: facts.viewportSize.height,
+    scrollPosition: facts.scrollPosition ?? Object.freeze({ scrollX: 0, scrollY: 0 }),
+    items: Object.freeze([]),
+    tabCheck: 'DELEGATED',
+    delegatedTo: facts.delegatedTo,
+    dialogFocus: facts.dialogFocus,
+  });
+}
+
 /** DUP: 深さとビューポートの段の表（段の唯一の決め所。REV-DUP の M-6）。 */
 export function pageAuditStagesOf(depth: PageAuditDepth, profile: ViewportProfile): PageAuditDepthStages {
   switch (depth) {
@@ -156,6 +208,8 @@ export function pageAuditStagesOf(depth: PageAuditDepth, profile: ViewportProfil
       return LIGHT_STAGES[profile];
     case 'SAME':
       return SAME_STAGES[profile];
+    case 'FAMILY':
+      return FAMILY_STAGES;
   }
 }
 
@@ -183,7 +237,8 @@ const isReasonOfStages = (reason: IncompleteReason, stages: ReadonlySet<PageAudi
   reason.detail !== null && [...stages].some((stage) => reason.detail === stage || reason.detail?.startsWith(`${stage}:`) === true);
 
 /**
- * DUP: 決めた深さ。`sameAs` は、`LIGHT` なら同じ作りのしっかり点検した 1 回目、`SAME` なら表示の中身が同じ点検した画面（`FULL` は `null`）。
+ * DUP: 決めた深さ。`sameAs` は、`LIGHT` なら同じ作りのしっかり点検した 1 回目、`SAME` なら表示の中身が同じ点検した画面、`FAMILY` なら同じ家族のしっかり
+ * 点検した 1 件目（`FULL` は `null`）。
  */
 export interface PageAuditDepthDecision {
   readonly depth: PageAuditDepth;
@@ -194,20 +249,26 @@ export interface PageAuditDepthDecision {
 export interface PageSamenessAnswers {
   readonly referenceOf: (templateKey: string) => PageId | null;
   readonly sameContentAs: (templateKey: string, contentDigest: string) => PageId | null;
+  /** DEF-403: 家族の鍵のしっかり点検した 1 件目（ない口は、家族を使わない）。 */
+  readonly familyReferenceOf?: (familyKey: string) => PageId | null;
 }
 
 /**
  * DUP: ページの深さ。作りの鍵が分からない・しっかり点検した 1 回目がない → `FULL`。1 回目がある → 中身の要約が同じ点検した画面があれば `SAME`、なければ（中身の
- * 要約が分からないときも）`LIGHT`。中身は 1 回目があるときだけ比べる。
+ * 要約が分からないときも）`LIGHT`。中身は 1 回目があるときだけ比べる。DEF-403: `FULL` になる画面で、家族の鍵のしっかり点検した 1 件目があれば `FAMILY`。
  */
 export function pageAuditDepthOf(facts: PageSamenessAnswers & {
   readonly templateKey: string | null;
   readonly contentDigest: string | null;
+  /** DEF-403: 家族の鍵（作れなければ `null`。渡さなければ家族を使わない）。 */
+  readonly familyKey?: string | null;
 }): PageAuditDepthDecision {
   const { templateKey, contentDigest } = facts;
   const reference = templateKey === null ? null : facts.referenceOf(templateKey);
   if (templateKey === null || reference === null) {
-    return Object.freeze({ depth: 'FULL', sameAs: null });
+    const familyKey = facts.familyKey ?? null;
+    const familyReference = familyKey === null ? null : facts.familyReferenceOf?.(familyKey) ?? null;
+    return Object.freeze(familyReference === null ? { depth: 'FULL', sameAs: null } : { depth: 'FAMILY', sameAs: familyReference });
   }
   const sameAs = contentDigest === null ? null : facts.sameContentAs(templateKey, contentDigest);
   return Object.freeze(sameAs === null ? { depth: 'LIGHT', sameAs: reference } : { depth: 'SAME', sameAs });
@@ -254,6 +315,14 @@ export function samenessAnswersOf(table: PageSamenessAnswers, previous: PageAudi
     return Object.freeze({ referenceOf: () => null, sameContentAs: () => null });
   }
   const { sameAs } = previous;
+  if (previous.depth === 'FAMILY') {
+    // DEF-403: FAMILY の読み直しは FAMILY のまま（1 件目は、表になければ前の記録の画面）。
+    return Object.freeze({
+      referenceOf: () => null,
+      sameContentAs: () => null,
+      familyReferenceOf: (familyKey: string) => table.familyReferenceOf?.(familyKey) ?? sameAs,
+    });
+  }
   return Object.freeze({
     referenceOf: (templateKey: string) => table.referenceOf(templateKey) ?? sameAs,
     sameContentAs: () => (previous.depth === 'SAME' ? sameAs : null),
@@ -267,6 +336,80 @@ export interface PageSamenessDecision extends PageAuditDepthDecision {
   readonly templateKey: string | null;
   /** 中身の要約（layout がなければ `null`）。 */
   readonly contentDigest: string | null;
+  /** DEF-403: 家族の鍵（作れなければ `null`。前の形の決めにはない）。 */
+  readonly familyKey?: string | null;
+}
+
+/**
+ * DUP: 同じ作りの表（受け付けた順の記録）に聞く口（判定の唯一の決め所。表の持ち主は `CrawlFrontier`）。作りの鍵の 1 回目は、その鍵で最初に受け付けた `FULL` の
+ * 画面。中身が同じ画面は、同じ鍵・同じ中身の要約で最初に受け付けた画面（`FULL` か `LIGHT`）。
+ */
+export function samenessAnswersAmong(records: readonly PageReferenceRecord[]): PageSamenessAnswers {
+  return Object.freeze({
+    referenceOf: (templateKey: string) =>
+      records.find((record) => record.templateKey === templateKey && record.depth === 'FULL')?.pageId ?? null,
+    sameContentAs: (templateKey: string, contentDigest: string) =>
+      records.find((record) => record.templateKey === templateKey && record.contentDigest === contentDigest)?.pageId ?? null,
+    // DEF-403: 家族の 1 件目は、その家族の鍵で最初に受け付けた `FULL` の画面。
+    familyReferenceOf: (familyKey: string) =>
+      records.find((record) => record.familyKey === familyKey && record.depth === 'FULL')?.pageId ?? null,
+  });
+}
+
+/**
+ * DUP: 確定のときに同じ作りの表へ入れる記録（作りの鍵がなく、または省いた画面（`SAME`）なら `null`）。表に入れるのは、このほかに結果が 1 回目と認められる
+ * （`acceptsAsSamenessReference`）ときだけ。DEF-403: `FAMILY` の画面は、幅とフォーカスを確かめていないので入れない（作りの 1 回目にも家族の 1 件目にも
+ * ならない）。`FULL` の記録には家族の鍵を添える。
+ */
+export function pageReferenceRecordOf(decision: PageSamenessDecision): PageReferenceRecord | null {
+  const { templateKey, depth, pageId, contentDigest, familyKey } = decision;
+  if (templateKey === null || depth === 'SAME' || depth === 'FAMILY') {
+    return null;
+  }
+  return Object.freeze({ templateKey, pageId, depth, contentDigest, ...(familyKey === undefined || familyKey === null ? {} : { familyKey }) });
+}
+
+/**
+ * PERF-03 の S10（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 2 章。案 C）: 作業の決め所の答え。確定済みの表（`table`）の後に、
+ * 実行中の先行（論理の順）が公開した決めを、表に認められる見込みで足す。まだ決めていない先行（`null`）は、違う鍵と見込む（足さない）。先行がなければ
+ * （P=1 と、確定のとき）、確定済みの表だけの答え（直列と同じ）。
+ */
+export function expectedSamenessAnswersOf(
+  table: readonly PageReferenceRecord[],
+  predecessors: readonly (PageSamenessDecision | null)[],
+): PageSamenessAnswers {
+  const expected = predecessors.flatMap((decision) => {
+    const record = decision === null ? null : pageReferenceRecordOf(decision);
+    return record === null ? [] : [record];
+  });
+  return samenessAnswersAmong(expected.length === 0 ? table : [...table, ...expected]);
+}
+
+/**
+ * PERF-03 の S10（設計者の判断 2026-11-25 の案 B）: 違反があり、確定のときの照らしが違った試行のページの結果。違反の証拠と指摘を残すため確定し、作り直しを
+ * 違反で始めなかったので、ページと Desktop のビューポートに `SAFETY_VIOLATION_ABORT`（`detail` は `null`）を足して、`AUDITED` なら `PARTIAL` にする（1 回目とも
+ * 認めない。`acceptsAsSamenessReference`）。
+ */
+export function violationAbortedSamenessResultOf<T extends Pick<PageAuditResult, 'status' | 'incompleteReasons' | 'viewports'>>(result: T): T {
+  const withAbort = (reasons: readonly IncompleteReason[]): readonly IncompleteReason[] =>
+    reasons.some(({ code }) => code === SAFETY_VIOLATION_ABORT_REASON.code) ? reasons : [...reasons, SAFETY_VIOLATION_ABORT_REASON];
+  const { desktop } = result.viewports;
+  const viewports = {
+    ...result.viewports,
+    desktop: { ...desktop, status: desktop.status === 'AUDITED' ? 'PARTIAL' : desktop.status, incompleteReasons: withAbort(desktop.incompleteReasons) },
+  };
+  return {
+    ...result,
+    status: derivePageAuditStatus(VIEWPORT_PROFILES.map((profile) => viewports[profile].status)),
+    incompleteReasons: withAbort(result.incompleteReasons),
+    viewports,
+  };
+}
+
+/** PERF-03 の S10: 確定のときの照らし。本物の表の答え（`answers`）で決め直して、深さと `sameAs` が、作業の決めと同じか。 */
+export function samenessDecisionHolds(decision: PageSamenessDecision, answers: PageSamenessAnswers): boolean {
+  const again = pageAuditDepthOf({ ...answers, templateKey: decision.templateKey, contentDigest: decision.contentDigest, familyKey: decision.familyKey ?? null });
+  return again.depth === decision.depth && again.sameAs === decision.sameAs;
 }
 
 /**
@@ -274,5 +417,7 @@ export interface PageSamenessDecision extends PageAuditDepthDecision {
  * 読んだ後に聞く。`decided` は、Desktop で深さを決めたときに 1 回だけ呼ぶ。
  */
 export interface PageSamenessPort extends PageSamenessAnswers {
+  /** DEF-403: 家族の 1 件目（口は必ず答える）。 */
+  readonly familyReferenceOf: (familyKey: string) => PageId | null;
   readonly decided: (decision: PageSamenessDecision) => void;
 }

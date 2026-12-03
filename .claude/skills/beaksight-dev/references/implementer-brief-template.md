@@ -147,6 +147,7 @@ Agentツールでは `subagent_type: "general-purpose"` と `model: "opus"` を�
 # 守ること
 
 - リポジトリのファイルを変えない。実験のファイルはscratchpadの `<パス>` に置く。
+- ソースの写しを作るときは、`node_modules` をリポジトリへの junction にする（実物を写さない）。片付けるときは junction だけを外し、中身ごと消さない。報告に、写しの置き場所と片付け方を書く。
 - Git は表示だけ。commit、push、HEADに戻す操作は禁止。
 - `local/` と `artifacts/` を読まない。実在の外部のサイトにアクセスしない（127.0.0.1だけ。中継を作るなら上流も127.0.0.1だけ）。Chromiumはheadlessだけ。依存を変えない。`npm run build`、`npm run verify` は実行しない。ほかのサブエージェントを起動しない。
 - 並行で動いている実装者がいれば、その範囲（`src/` の途中の変更の影響を受けうること）を書く。

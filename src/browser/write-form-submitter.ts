@@ -1548,7 +1548,8 @@ export async function submitWriteForm(
       if (pressed === 'STOPPED') {
         stoppedAtPress = true;
       }
-      if (pressed !== 'PRESSED') {
+      // DEF-369: 押した後に止めた印を読めなかった（`UNKNOWN`。送信で文書が替わるなど）ときは、押した後として扱い、送ったかは下で Guard の送信の報告だけで決める。
+      if (pressed !== 'PRESSED' && pressed !== 'UNKNOWN') {
         throw new SignaledElementMissing();
       }
     });
@@ -1559,8 +1560,9 @@ export async function submitWriteForm(
         ? { ok: true, outcome: 'SUBMITTED' }
         : { ok: false, reason: 'SUBMIT_FAILED', clickAttempted: true };
     }
-    // LU-SFIX3-A: 押す時点の確かめの受け手が事象を止めた（ページの要素の受け手に届いていない）。押さなかった扱い。
-    if (stoppedAtPress) {
+    // LU-SFIX3-A: 押す時点の確かめの受け手が事象を止めた（ページの要素の受け手に届いていない）。押さなかった扱い。DEF-369: ただし、Guard の送信の報告が
+    // 送った側（止める前の事象などでページが送った）なら、押していないと言わない（下の `SUBMIT_FAILED`）。
+    if (stoppedAtPress && windowMonitors.get(form)?.submissionReport().submission === 'NOT_SENT') {
       return { ok: false, reason: 'FORM_CHANGED', clickAttempted: false };
     }
     if (!clickAttempted) {

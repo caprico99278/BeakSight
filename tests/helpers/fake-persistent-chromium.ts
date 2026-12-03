@@ -37,6 +37,9 @@ export interface FakePersistentChromiumOptions {
   readonly routeFails?: boolean;
 }
 
+/** DEF-396: `Emulation.getScreenInfos` が返す主の画面（作業領域は `availLeft`・`availTop`・`availWidth`・`availHeight`）。 */
+export const FAKE_SCREEN_INFO = Object.freeze({ availLeft: 0, availTop: 0, availWidth: 1600, availHeight: 900, isPrimary: true });
+
 /** 内部の窓への移動の、`calls` の中の書き方（`data:` の URL は長いので）。 */
 export const FAKE_INTERNAL_WINDOW_CALL = 'internal-window';
 
@@ -130,6 +133,9 @@ export function fakePersistentChromium(options: FakePersistentChromiumOptions = 
           calls.push(`cdp:${method}${params?.bounds?.windowState === undefined ? '' : `:${params.bounds.windowState}`}`);
           if (options.cdpFails === true) {
             throw new Error(`${method} failed`);
+          }
+          if (method === 'Emulation.getScreenInfos') {
+            return { screenInfos: [FAKE_SCREEN_INFO] };
           }
           return method === 'Browser.getWindowForTarget' ? { windowId: 7 } : {};
         },

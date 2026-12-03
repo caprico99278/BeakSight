@@ -290,8 +290,8 @@ describe('the Run cache and resource delivery through the Page Auditor (L5b)', (
 
     const interactions = evidenceOf(outcome, 'interaction', 'desktop');
     expect(interactions.length).toBeGreaterThan(0);
-    // 書き込みを止めたので、押下の結果は BLOCKED_BY_SAFETY（止めた事象のある押下。前と同じ扱い）。
-    expect(interactions.map((record) => record.payload.status).every((status) => status === 'BLOCKED_BY_SAFETY')).toBe(true);
+    // DEF-318（設計書 2 章の 3）: 書き込みは止めて記録するが、押下の結果は止めの印にしない（観察した変化で判定する）。
+    expect(interactions.map((record) => record.payload.status).some((status) => status === 'BLOCKED_BY_SAFETY')).toBe(false);
     const blocked = evidenceOf(outcome, 'safety', 'desktop').filter((record) => record.payload.scope === 'INTERACTION')
       .flatMap((record) => record.payload.blockedInteractionRequests);
     expect(blocked).toContainEqual(expect.objectContaining({ method: 'POST', url: `${allowed.origin}/__mutation`, reason: 'INTERACTION_FROZEN' }));

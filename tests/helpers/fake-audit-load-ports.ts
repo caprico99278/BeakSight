@@ -18,6 +18,7 @@ import type {
   AuditInteractionInput,
   AuditInteractionOutcome,
   AuditLoadPorts,
+  AuditPassiveLoad,
   AuditPassiveOpening,
   AuditResizedStressLayoutOptions,
   AuditStressLayoutOptions,
@@ -27,12 +28,26 @@ import type {
   PageRuleEvaluator,
 } from '../../src/orchestration/page-auditor.js';
 import type { PageNavigationResult } from '../../src/orchestration/page-navigation.js';
+import type { TabAuditPageKit, TabAuditViewBinding } from '../../src/orchestration/tab-audit-load-ports.js';
+import type { ResourceDeliveryRole } from '../../src/browser/resource-delivery.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import type { LayoutEvidence, StressLayoutEvidence } from '../../src/core/evidence-types.js';
 import { createTestConfig, type TestConfigOverrides } from './test-config.js';
 
 /** 偽の page の名前（Passive は `desktop`・`mobile`、幅の走査は `stress-<幅>`、開いた状態は `opened`）。 */
 export type FakeViewName = ViewportProfile | `stress-${number}` | 'opened';
+
+/** PERF-AUTH T7: 偽のタブ（タブ版の読み込みの口の page。名前は役割と幅から決める）。 */
+export interface FakeTabPage {
+  readonly name: FakeViewName;
+  readonly width: number;
+}
+
+/** PERF-AUTH T7: 偽のタブを作る（`PRIMARY` は Passive の `desktop`・`mobile`、ほかは幅の走査の `stress-<幅>`）。 */
+export const fakeTabPageOf = (viewport: Viewport, role: ResourceDeliveryRole): FakeTabPage => Object.freeze({
+  name: role === 'PRIMARY' ? (viewport.width >= 1024 ? 'desktop' : 'mobile') : `stress-${viewport.width}` as const,
+  width: viewport.width,
+});
 
 /** 場面ごとの差し込み。省略した所は、どれも成功の答え。 */
 export interface FakeAuditScript {
@@ -44,6 +59,8 @@ export interface FakeAuditScript {
   readonly stressLayoutError?: () => unknown;
   /** Passive の読み込みの観測（省略は 200 の OK）。 */
   readonly load?: (profile: ViewportProfile) => MainFrameLoadObservation;
+  /** DEF-324: Passive の読み込みで移った先の URL（302 の先など。page の今の URL と最終の URL になる。省略は移らない）。 */
+  readonly landedUrl?: (profile: ViewportProfile) => string;
   /** 幅の読み込みの観測（省略は 200 の OK）。 */
   readonly stressLoad?: (width: number) => MainFrameLoadObservation;
   /** page の操作を差し替える（collector の失敗・PARTIAL など）。`emit` で crash を起こせる。`emit.url` は、その page の今の URL。 */
@@ -58,8 +75,8 @@ export interface FakeAuditScript {
   readonly stressLayout?: (width: number, mode: 'RESIZED' | 'LOADED') => LayoutEvidence | null;
   /** Interaction の候補 1 つの結果（省略は `VERIFIED`）。 */
   readonly interaction?: (input: AuditInteractionInput) => Promise<AuditInteractionOutcome> | AuditInteractionOutcome;
-  /** 見つける Interaction の候補の ID（省略は候補なし）。 */
-  readonly candidates?: (name: FakeViewName) => readonly string[];
+  /** 見つける Interaction の候補の ID か、候補の事実そのもの（省略は候補なし）。 */
+  readonly candidates?: (name: FakeViewName) => readonly (string | InteractionCandidate)[];
 }
 
 const OK_LOAD: MainFrameLoadObservation = Object.freeze({ navigationOutcome: 'OK', httpStatus: 200, failureDetail: null });
@@ -90,7 +107,8 @@ export const fakeCandidate = (candidateId: string): InteractionCandidate => samp
 
 /** 確かめた候補の見本の結果。 */
 export const verifiedInteraction = (candidateId: string): InteractionAuditResult => sample<InteractionAuditResult>({
-  candidateId, status: 'VERIFIED', reason: 'OBSERVABLE_STATE_CHANGED', reasonDetail: null, safety: new SafetyLedger().snapshot(),
+  candidateId, status: 'VERIFIED', reason: 'OBSERVABLE_STATE_CHANGED', reasonDetail: null, notVerifiableKind: null,
+  lifecycle: { status: 'CLOSED', reason: null, reasonDetail: null }, safety: new SafetyLedger().snapshot(),
 });
 
 const navigationOf = (url: string, observation: MainFrameLoadObservation): PageNavigationResult => sample<PageNavigationResult>({
@@ -110,18 +128,20 @@ export interface FakeAuditLoad {
   readonly ledgers: Map<FakeViewName, SafetyLedger>;
   /** FRET: 偽の page の口の呼び出しと読み込みの順（`<名前>:<口>`。読み込みは `<名前>:navigate`）。 */
   readonly calls: string[];
+  /** PERF-AUTH T7: タブ版の読み込みの口に渡す、偽のタブの page の口（Ledger と許可の印は口が結ぶ）。 */
+  readonly tabKit: TabAuditPageKit<FakeTabPage>;
 }
 
 export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAuditLoad {
   const events: string[] = [];
   const calls: string[] = [];
   const ledgers = new Map<FakeViewName, SafetyLedger>();
-  const viewOf = (name: FakeViewName, width: number | null, url: () => string): AuditView => {
-    const ledger = new SafetyLedger();
+  const viewOf = (name: FakeViewName, width: number | null, url: () => string, tab?: TabAuditViewBinding): AuditView => {
+    const ledger = tab?.ledger ?? new SafetyLedger();
     ledgers.set(name, ledger);
     const crashListeners = new Set<() => void>();
     const overrides = script.view?.(name, { crash: () => crashListeners.forEach((listener) => listener()), url }) ?? {};
-    const candidates = (script.candidates?.(name) ?? []).map(fakeCandidate);
+    const candidates = (script.candidates?.(name) ?? []).map((given) => (typeof given === 'string' ? fakeCandidate(given) : given));
     const view: AuditView = {
       url,
       isClosed: () => false,
@@ -136,6 +156,7 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
       waitForSettled: async () => SETTLED,
       controlledScroll: async () => sample({ status: 'COMPLETE', restoration: { status: 'RESTORED' } }),
       readMediaQueryConditionTexts: async () => [],
+      readStyleSources: async () => null,
       attachDataActivity: () => sample({ dataRequestActivity: () => NO_DATA_ACTIVITY, detach: () => undefined }),
       collectDomEvidence: async () => sample({ headings: [] }),
       collectLayoutEvidence: async () => sample({ status: 'COMPLETE' }),
@@ -154,6 +175,9 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
       discoverInteractionCandidates: async () => ({ candidates, completeness: 'COMPLETE', domWorkUsed: 0 }),
       dismissNotificationFrames: async () => sample({ readStatus: 'READ', frames: [], pressCount: 0, navigated: false, truncated: false }),
       readModalCandidateOrdinals: async () => null,
+      readCoveredCandidates: async () => [],
+      readSameCoverCandidates: async () => [],
+      readCandidatePlaces: async () => null,
       loadFacts: () => null,
       pressNavigations: () => 0,
       pressNavigationTargets: () => [],
@@ -166,6 +190,7 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
         events.push(`shown-wait:${name}`);
         return null;
       },
+      navigationPermitSource: () => tab?.navigationPermitSource ?? ledger,
       ...overrides,
     };
     // FRET: 口の呼び出しの順を残す（値と振る舞いは変えない）。
@@ -178,6 +203,28 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
     return Object.freeze(logged);
   };
   const handleOf = <T>(value: T): CollectorHandle<T> => ({ snapshot: async () => value, detach: () => undefined });
+  // Passive の読み込み（Context 版の口とタブ版の口の共通）。
+  const passiveLoadOf = (profile: ViewportProfile, width: number, tab?: TabAuditViewBinding): AuditPassiveLoad => {
+    let currentUrl = 'about:blank';
+    const view = viewOf(profile, width, () => currentUrl, tab);
+    return {
+      view,
+      installPerformance: async () => undefined,
+      navigate: async (url) => {
+        events.push(`navigate:${profile}`);
+        calls.push(`${profile}:navigate`);
+        const observation = script.load?.(profile) ?? OK_LOAD;
+        currentUrl = script.landedUrl?.(profile) ?? url;
+        return navigationOf(currentUrl, observation);
+      },
+      attachNetwork: () => sample<NetworkCollectorHandle>({
+        snapshot: async () => sample({ requests: [] }),
+        dataRequestActivity: () => NO_DATA_ACTIVITY,
+        detach: () => undefined,
+      }),
+      attachConsole: () => handleOf(sample({ messages: [] })),
+    };
+  };
   const ports: AuditLoadPorts = {
     openPassive: async (viewport: Viewport): Promise<AuditPassiveOpening> => {
       const profile: ViewportProfile = viewport.width >= 1024 ? 'desktop' : 'mobile';
@@ -200,30 +247,8 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
         case 'OPENED':
           break;
       }
-      let currentUrl = 'about:blank';
-      const view = viewOf(profile, viewport.width, () => currentUrl);
-      return {
-        status: 'OPENED',
-        ledger: view.ledger(),
-        close,
-        load: {
-          view,
-          installPerformance: async () => undefined,
-          navigate: async (url) => {
-            events.push(`navigate:${profile}`);
-            calls.push(`${profile}:navigate`);
-            const observation = script.load?.(profile) ?? OK_LOAD;
-            currentUrl = url;
-            return navigationOf(url, observation);
-          },
-          attachNetwork: () => sample<NetworkCollectorHandle>({
-            snapshot: async () => sample({ requests: [] }),
-            dataRequestActivity: () => NO_DATA_ACTIVITY,
-            detach: () => undefined,
-          }),
-          attachConsole: () => handleOf(sample({ messages: [] })),
-        },
-      };
+      const load = passiveLoadOf(profile, viewport.width);
+      return { status: 'OPENED', ledger: load.view.ledger(), close, load };
     },
     stressSessions: () => {
       const opened: SafetyLedger[] = [];
@@ -308,7 +333,13 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
         : await script.interaction(input);
     },
   };
-  return { ports, events, ledgers, calls };
+  const tabKit: TabAuditPageKit<FakeTabPage> = {
+    passiveLoadOf: (page, tab) => passiveLoadOf(page.name === 'desktop' ? 'desktop' : 'mobile', page.width, tab),
+    viewOf: (page, tab) => viewOf(page.name, page.width, () => 'https://site.test/', tab),
+    collectStressLayout: ports.collectStressLayout,
+    collectResizedStressLayout: ports.collectResizedStressLayout,
+  };
+  return { ports, events, ledgers, calls, tabKit };
 }
 
 /** 間隔の待ちを `events` に `pacer` と残す pacer（待たない）。 */

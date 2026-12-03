@@ -105,6 +105,27 @@ describe('FM2d: the IPC contract of the chained run', () => {
     expect(validateParentToWorkerMessage({ protocol: WORKER_PROTOCOL_VERSION, type: 'CHAIN_END', reason: 'x' }).ok).toBe(false);
   });
 
+  // PERF-06 L4（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章・4 章）: 操作のさがしの段だけが、2 本目のログインの印（`laneLogin: true`）を持てる。
+  it('accepts the lane login mark only as true and only for the discovery stage', () => {
+    const next = (jobKind: string, extra: Record<string, unknown>): Record<string, unknown> => ({
+      protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-2', jobKind, ...extra,
+    });
+    expect(validateParentToWorkerMessage(next('DISCOVERY', { laneLogin: true })).ok).toBe(true);
+    expect(validateParentToWorkerMessage(next('DISCOVERY', { laneLogin: false })).ok).toBe(false);
+    expect(errorsOf(validateParentToWorkerMessage(next('READ_CHECK', { readChecks: READ_CHECKS, laneLogin: true }))))
+      .toEqual(['/laneLogin is allowed only for DISCOVERY']);
+  });
+
+  // PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: READ の段だけが、2 系列の持ち越しの印（`laneSeries: true`。値は持たない）を持てる。
+  it('accepts the lane series mark only as true and only for the READ check stage', () => {
+    const next = (jobKind: string, extra: Record<string, unknown>): Record<string, unknown> => ({
+      protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-2', jobKind, ...extra,
+    });
+    expect(validateParentToWorkerMessage(next('READ_CHECK', { readChecks: READ_CHECKS, laneSeries: true })).ok).toBe(true);
+    expect(validateParentToWorkerMessage(next('READ_CHECK', { readChecks: READ_CHECKS, laneSeries: false })).ok).toBe(false);
+    expect(errorsOf(validateParentToWorkerMessage(next('DISCOVERY', { laneSeries: true })))).toEqual(['/laneSeries is allowed only for READ_CHECK']);
+  });
+
   it('accepts FINISHED with the incomplete reason codes only (codes without the details, without repeats)', () => {
     const finished = (codes: unknown): Record<string, unknown> => ({
       protocol: WORKER_PROTOCOL_VERSION,

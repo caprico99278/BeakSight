@@ -8,7 +8,7 @@ BeakSight を開発する人のための、npm のスクリプト、ローカル
 
 | コマンド | 内容 |
 | --- | --- |
-| `npm run build` | `dist/` を消してから TypeScript をビルドし、`schemas/` を `dist/schemas` に写します（消した src のファイルの出力を `dist/` に残さないためです。管理画面のサーバや監査が動いている間は流さないでください）。 |
+| `npm run build` | 監査の本体を、新しい版のフォルダ `builds/<版>/` に作り、今の版（`builds/current.json`）にします。管理画面のサーバや監査が動いている間に流してもよいです（動いているものは、始めた版を使い続けます。「[版ごとの組み立て](#版ごとの組み立て)」）。 |
 | `npm run typecheck` | 型チェックだけを行います（ファイルは出力しません）。 |
 | `npm test` | ルートのテスト（`tests/` の unit・integration・heavy の project）を、既定の Chromium で 1 回ずつ実行します。画面のテストと CLI の回は含みません。 |
 | `npm run test:unit` | 単体のテストと、部品のテスト（`tests/unit`、`tests/component`）を実行します。 |
@@ -18,14 +18,33 @@ BeakSight を開発する人のための、npm のスクリプト、ローカル
 | `npm run test:safety` | 安全の一覧を既定の Chromium で実行し、続けて CLI の回の一覧を CLI の Chromium で実行します。 |
 | `npm run test:full` | 全部の組（ルートの全部、CLI の回、画面のテスト）を順に実行します（`build` と `build:ui` の後）。 |
 | `npm run verify` | `typecheck`、`build`、`build:ui`、`typecheck:ui`、`test:full` を順に実行します（全部を確かめます）。 |
-| `npm run build:ui` | 管理画面をビルドします（`apps/local-ui/dist/`）。 |
+| `npm run build:ui` | 管理画面を、同じ形でビルドします（`apps/local-ui/builds/<版>/`）。 |
 | `npm run typecheck:ui` | 管理画面のコードの型チェックを行います（`build:ui` の後）。 |
-| `npm run test:ui` | 管理画面とそのサーバのテスト（`apps/local-ui/tests/`）を実行します（`build:ui` と `build` の後。画面から動かす監査のテストは、監査の本体のビルドの出力 `dist/` を使います）。 |
+| `npm run test:ui` | 管理画面とそのサーバのテスト（`apps/local-ui/tests/`）を実行します（`build:ui` と `build` の後。どちらも、今の版を使います）。 |
 | `npm run verify:ui` | `build:ui`、`typecheck:ui`、`test:ui` を順に実行します。 |
 | `npm run verify:all` | `verify` と同じです（全部を確かめます）。 |
-| `npm run ui` | 監査の本体（`build`。画面から動かす監査のワーカーが使う `dist/`）と管理画面（`build:ui`）を順にビルドしてから、管理画面を起動します（「[管理画面（ローカル）](local-ui.md)」）。`npm run ui -- --port 4400` で port を指定できます。 |
+| `npm run ui` | 監査の本体（`build`。画面から動かす監査のワーカー）と管理画面（`build:ui`）を、今のソースからビルド済みでなければビルドしてから、管理画面を起動します（「[起動のときのビルドの省略](#起動のときのビルドの省略)」「[管理画面（ローカル）](local-ui.md)」）。`npm run ui -- --port 4400` で port を指定できます。 |
 | `npm run ui:dev` | 管理画面の開発のサーバを起動します。 |
 | `npm run setup:local` | ビルドしてから、管理データ（`local-data/beaksight-control.sqlite`）を準備します。何回実行してもよいです（「[管理データの準備](local-setup.md)」）。 |
+
+## 版ごとの組み立て
+
+- `npm run build` と `npm run build:ui` は、出力を毎回新しいフォルダに作り終えてから、版の名前（出力の中身の SHA-256）に変えます。同じソースを同じ置き場所でビルドすれば同じ版になり、前の版をそのまま使います。途中で失敗しても、今の版は変わりません。
+- 動いている管理画面のサーバは、起動のときの版（画面と監査のワーカー）を使い続けます。新しい版は、管理画面を起動し直すと使われます。動いている CLI の監査も、始めた版を最後まで使います。監査のワーカーだけは、次の「入れ替えてよい」の印の付いた版に、起動し直さずに替わります。
+- `npm run build -- --swappable` は、その版に「動いている版から入れ替えてよい」の印を付けます（`builds/current.json` の `swappableFrom`）。付けるのは、保存の形・指摘の決まり・巡回の範囲などの意味が変わらない変更だけにしてください。管理画面から新しく始める作業は、印があり、保存の schema・指摘の決まり・ワーカーとの契約・依存の digest が、動いている版・新しい版・管理画面の版で同じときだけ、新しい版のワーカーで始まります。どれかを満たさなければ、今までの版で始まり、理由が管理画面のサーバのコンソールに 1 回だけ出ます。digest の対象は、`schemas/`・`src/audit/`・`src/config/`・`src/control/worker-protocol.ts`・`src/orchestration/run-checkpoint.ts`・`package.json`・`package-lock.json` です。管理画面の束（`npm run build:ui`）も同じ対象で求めるので、これらを変えたときは管理画面の起動し直しが要ります。
+- 動いている作業のうち、ログインなしの点検（まとめて実行の点検の段を含みます）は、同じ条件を満たすと、画面の区切りで新しい版に替わります（「[点検の途中の版の入れ替え](resume.md#点検の途中の版の入れ替え)」）。ほかの作業は、始めた版のままです。
+- 新しい版のワーカーが準備を終える前に倒れたときは、同じ作業を、動いていた版で 1 回だけ起こし直します。倒れた版は、管理画面を起動し直すまで使いません。管理画面が使い始めた版は、管理画面を終えるまで消えません。開発のサーバ（`npm run ui:dev`）は、起動のときの版のまま替わりません。
+- 使われていない古い版は、次のビルドの終わりに消えます。動いているものが使っている版と、消せない版は残ります。`builds/` を手で消すときは、管理画面と監査を止めてからにしてください。
+- `dist/cli/index.js` と `dist/control/setup-local.js` は、今の版の同じ入口を読むだけの入口です（タスク スケジューラなどに登録したコマンドは、そのまま使えます）。`dist/` と `apps/local-ui/dist/` に残った、前の形のビルドの出力のほかのファイルは使いません。
+
+### 起動のときのビルドの省略
+
+- `npm run ui`（`BeakSight.cmd`・`beaksight.sh` も同じ）は、監査の本体と管理画面のそれぞれで、今のソースからビルドした版が今の版で、壊れていなければ、ビルドしません。1 つでも確かめられなければビルドします。`npm run build` と `npm run build:ui` は、いつもビルドします。
+- 確かめるのは、ビルドの入力の SHA-256 が記録（`builds/build-inputs.json`、`apps/local-ui/builds/build-inputs.json`）と同じこと、記録の版が今の版（`current.json`）と同じこと、版の中身が版の名前と合うこと、`dist/` の入口が正しいこと（監査の本体だけ）です。
+- 監査の本体の入力は、`src/`・`schemas/`・`tsconfig*.json`・`package.json`・`package-lock.json`・`node_modules/.package-lock.json`（入っている依存の記録）・`tools/build/` と、Node.js の版、リポジトリの場所です。管理画面の入力は、これに加えて `apps/local-ui/` の全部です（`builds/`・`dist/`・`node_modules/`・`tests/`・`vitest.config.ts` と、ビルドが作る `src/routeTree.gen.ts` を除く）。
+- 入力は、ビルドの前後の 2 回求め、同じときだけ記録します（途中で変わった・読めないときは記録せず、次の起動でビルドします）。記録を消せば、次の起動でビルドします。
+- 環境変数と、`node_modules/` の中のファイルを手で直したことは見分けません。そのときは `npm run build` と `npm run build:ui` を実行してください。
+- 省いたときは、版・「入れ替えてよい」の印・使用中の印・古い版の片付けは、何も変わりません。
 
 ## ローカルでの検証の手順
 

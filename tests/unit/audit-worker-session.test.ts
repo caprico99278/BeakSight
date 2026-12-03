@@ -67,6 +67,8 @@ const PROGRESS: RunProgressReport = Object.freeze({
     withheldOtherOrigins: 0,
   },
   recentPerMinute: { allowedOrigins: 4, otherOrigins: 0 },
+  // DEF-332: 点検の進みの、画面の作業の時間（任意）もそのまま送る。
+  pageWork: { finishedWorkMs: 90, finishedPages: 1, inProgressMs: [5] },
 });
 
 const ranOutcome = (exitCode: number = EXIT_CODES.COMPLETE): AuditRunOutcome => ({
@@ -181,7 +183,7 @@ function startHarness(options: {
       }
       return Promise.resolve({
         output: { directory: OUTPUT_DIRECTORY },
-        ...(options.minNavigationIntervalMs === undefined ? {} : { crawl: { minNavigationIntervalMs: options.minNavigationIntervalMs } }),
+        crawl: options.minNavigationIntervalMs === undefined ? {} : { minNavigationIntervalMs: options.minNavigationIntervalMs },
       } as AuditConfig);
     },
     executeAuditRun: (_config, dependencies, runOptions, observer) => {

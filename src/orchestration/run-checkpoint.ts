@@ -55,6 +55,8 @@ export interface RunCheckpointExecution {
   readonly environment: RunEnvironment;
   /** DEF-200: ログインし直して自動で始めた実行の印と回数（`run.json` の実行の記録と同じ。ほかは持たない）。 */
   readonly automaticRelogin?: RunExecutionAutomaticRelogin;
+  /** SWAP-3: この実行が動いていた版の ID（`run.json` の実行の記録と同じ。版のフォルダの外と、前の版の保存は持たない。再開の版の照らしには使わない）。 */
+  readonly buildId?: string;
 }
 
 /**

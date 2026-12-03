@@ -50,6 +50,7 @@ import {
   type DiscoverySiteRequest,
 } from '../helpers/discovery-site-fixture.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
+import { beforeNavigationOf, type NavigationLoadKind } from '../../src/crawl/navigation-pacer.js';
 import { createTestNavigationPacer, forwardingNavigationPacer } from '../helpers/navigation-pacer.js';
 import { TEST_FACTORY_OPTIONS, createTestConfig } from '../helpers/test-config.js';
 import { TEST_SHORT_SETTLE_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
@@ -68,10 +69,16 @@ const pathOf = (path: string): string => path.split('?')[0] ?? path;
  * 読み込みの間隔の確かめ（`discovery-run.test.ts` と同じ方式）: 読み込みの開始（pacer の記録）の間隔が設定の値以上（許容なし）で、開始の数と
  * サーバに届いた管理画面の HTML の要求の数が同じで、k 番目の要求は k 番目の開始の後に届く。
  */
-const expectPaced = (starts: readonly number[], documents: readonly { readonly at: number }[], intervalMs: number): void => {
+const expectPaced = (
+  starts: readonly number[], loads: readonly (NavigationLoadKind | undefined)[], documents: readonly { readonly at: number }[], intervalMs: number,
+): void => {
   expect(starts).toHaveLength(documents.length);
-  starts.slice(1).forEach((start, index) => {
-    expect(start - (starts[index] ?? Number.NaN), `interval before navigation ${index + 1}`).toBeGreaterThanOrEqual(intervalMs);
+  // DEF-340: 間隔は次の画面の前だけ（同じ画面の READ の URL は待たない）。種類のない読み込みはない。
+  expect(loads).toHaveLength(starts.length);
+  expect([...new Set(loads)].sort()).toEqual(['NEXT_SCREEN', 'WITHIN_SCREEN']);
+  starts.forEach((start, index) => {
+    if (index === 0 || loads[index] !== 'NEXT_SCREEN') return;
+    expect(start - (starts[index - 1] ?? Number.NaN), `interval before navigation ${index}`).toBeGreaterThanOrEqual(intervalMs);
   });
   documents.forEach((request, index) => {
     expect(request.at, `request ${index} reaches the server after its start`).toBeGreaterThanOrEqual(starts[index] ?? Number.NaN);
@@ -186,6 +193,7 @@ interface Run {
   readonly text: string;
   readonly sessionLost: readonly string[];
   readonly starts: readonly number[];
+  readonly loads: readonly (NavigationLoadKind | undefined)[];
 }
 
 /**
@@ -200,6 +208,7 @@ const runReadChecks = async (readChecks: readonly WorkerStartReadCheck[], overri
   const config: AuditConfig = { ...shared, output: { ...shared.output, directory: join(outputDirectory, `job-${readCheckJobCount}`) } };
   const sessionLost: string[] = [];
   const starts: number[] = [];
+  const loads: (NavigationLoadKind | undefined)[] = [];
   const pacer = createTestNavigationPacer(config);
   const outcome = await executeReadCheckRun({
     config,
@@ -212,8 +221,9 @@ const runReadChecks = async (readChecks: readonly WorkerStartReadCheck[], overri
     stopSignal: new AbortController().signal,
     // RB-11（TEST-TIME-B）: ループバックの fixture なので、読む前の落ち着きの待ちを短くする（本番の値は `production-wait-values`）。
     settlePolicy: discoverySettlePolicyOf(TEST_SHORT_SETTLE_OBSERVATION_WINDOWS),
-    navigationPacer: forwardingNavigationPacer(pacer, async () => {
-      const waitedMs = await pacer.beforeNavigation();
+    navigationPacer: forwardingNavigationPacer(pacer, async (lane, load) => {
+      const waitedMs = await beforeNavigationOf(pacer, lane, load);
+      loads.push(load);
       starts.push(pacer.snapshot().lastNavigationStartedAtMs ?? Number.NaN);
       return waitedMs;
     }),
@@ -230,7 +240,7 @@ const runReadChecks = async (readChecks: readonly WorkerStartReadCheck[], overri
   expect((await validateArtifact('read-evidence', document)).ok).toBe(true);
   // AS-b: 結果の記録に、実効の監査の段の送信の扱いを残す（このファイルの設定は既定の読み取りだけ）。
   expect(document.auditSendPolicy).toBe('READ_ONLY');
-  return { outcome, document, text, sessionLost, starts };
+  return { outcome, document, text, sessionLost, starts, loads };
 };
 
 const executed = (document: ReadEvidenceDocument, readCheckId: string): ReadCheckExecutedEvidence => {
@@ -390,7 +400,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow (%s)', 
     expect(readUrls.map((url) => url.searchParams.get('q') ?? url.searchParams.get('status') ?? url.searchParams.get('id')))
       .toEqual(['りんご', 'りんご', 'closed', 'ぶどう', 'A-2', 'A-2', 'A-1']);
     expect(requests.filter(({ path }) => path.includes('authenticity_token') || path.includes('scope='))).toEqual([]);
-    expectPaced(run.starts, documents, NAVIGATION_INTERVAL_MS);
+    expectPaced(run.starts, run.loads, documents, NAVIGATION_INTERVAL_MS);
 
     // 秘密と表の全体: 成果物に出ない（表の各行の目印も出ない）。
     expect(leaked(run.text)).toEqual([]);

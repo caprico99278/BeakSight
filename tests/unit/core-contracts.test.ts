@@ -664,6 +664,8 @@ describe('C8: evidence payload types', () => {
       'MALFORMED_CANDIDATE',
       'DESTRUCTIVE_ACTION_SKIPPED',
       'AI_ACTION_SKIPPED',
+      'COMMIT_ACTION_SKIPPED',
+      'TOGGLE_ACTION_SKIPPED',
     ]);
     expect(Object.isFrozen(INTERACTION_REJECTION_REASONS)).toBe(true);
     expectTypeOf<InteractionRejectionReason>().toEqualTypeOf<ValueOf<typeof INTERACTION_REJECTION_REASONS>>();
@@ -858,6 +860,8 @@ describe('F07 M5: page identity, viewport, and URL rejection reason types', () =
       readonly endReason: CoreContracts.RunExecutionEndReason;
       // DEF-200（意図して足した期待）: ログインし直して自動で始めた実行の印と回数（任意）。
       readonly automaticRelogin?: CoreContracts.RunExecutionAutomaticRelogin;
+      // SWAP-3（意図して足した期待）: この実行が動いていた版の ID（任意）。
+      readonly buildId?: string;
     }>();
   });
 });

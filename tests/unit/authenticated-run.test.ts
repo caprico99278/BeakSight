@@ -17,6 +17,8 @@ import {
   isOutsideRunAuditScope,
   isRunNavigationBlocked,
   isSessionLostUrl,
+  pageWorkParallelismOf,
+  type PageWorkParallelismFacts,
   RUN_NAVIGATION_BLOCK_SCOPES,
   runCheckpointAuthenticationOf,
   sessionLostUrlAt,
@@ -276,5 +278,38 @@ describe('NL-2: the Run without a login does not judge the session loss', () => 
     const none = runCheckpointAuthenticationOf(noLogin);
     expect(none).not.toEqual(runCheckpointAuthenticationOf({ ...noLogin, sessionLostPathPrefix: '/' }));
     expect(none).toEqual(runCheckpointAuthenticationOf({ ...noLogin }));
+  });
+});
+
+// PERF-AUTH T8（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 4 章・5 章）: 点検の段の並列度の適格の唯一の判定。
+describe('PERF-AUTH T8: the eligibility of the parallel page works of the inspection stage', () => {
+  const scriptLogin = { approvedServiceOrigins: [], auditReadRequests: [], scriptLogin: { origin: ORIGIN, path: '/api/token', requiredQuery: [] } };
+  const eligible = { automatedRelogin: true, auditStage: scriptLogin };
+  const facts = (overrides: Partial<PageWorkParallelismFacts> = {}): PageWorkParallelismFacts => ({
+    requested: 2, authentication: eligible, automaticReloginCount: 0, auditSendPolicy: 'PASS_EXCEPT_DELETE', lanePacer: true, tabOwnerGiven: true, ...overrides,
+  });
+
+  it('keeps the authenticated Run in one lane unless the tab owner is given (DEF-338)', () => {
+    expect(pageWorkParallelismOf(facts({ tabOwnerGiven: false }))).toEqual({ parallelism: 1, tabOwner: false });
+    expect(pageWorkParallelismOf(facts({ tabOwnerGiven: false, authentication: null }))).toEqual({ parallelism: 2, tabOwner: false });
+  });
+
+  it('runs the authenticated Run with the tab owner only when every condition holds, and the other Runs as today', () => {
+    expect(pageWorkParallelismOf(facts())).toEqual({ parallelism: 2, tabOwner: true });
+    expect(pageWorkParallelismOf(facts({ auditSendPolicy: 'READ_ONLY' }))).toEqual({ parallelism: 2, tabOwner: true });
+    expect(pageWorkParallelismOf(facts({ requested: 1 }))).toEqual({ parallelism: 1, tabOwner: false });
+    expect(pageWorkParallelismOf(facts({ authentication: null }))).toEqual({ parallelism: 2, tabOwner: false });
+  });
+
+  it('keeps one lane after a relogin in the stage, without the automated relogin, the script login or a lane pacer', () => {
+    for (const ineligible of [
+      facts({ automaticReloginCount: 1 }),
+      facts({ authentication: { automatedRelogin: false, auditStage: scriptLogin } }),
+      facts({ authentication: { auditStage: scriptLogin } }),
+      facts({ authentication: { automatedRelogin: true } }),
+      facts({ lanePacer: false }),
+    ]) {
+      expect(pageWorkParallelismOf(ineligible)).toEqual({ parallelism: 1, tabOwner: false });
+    }
   });
 });

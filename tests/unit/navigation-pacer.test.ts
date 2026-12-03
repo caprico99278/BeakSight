@@ -5,6 +5,10 @@ import { describe, expect, it } from 'vitest';
 import {
   createNavigationPacer,
   MAX_SLEEPS_PER_NAVIGATION,
+  NavigationPacerHaltedError,
+  navigationPacerForLane,
+  wrapNavigationPacer,
+  type LaneNavigationPacer,
   type NavigationPacer,
   type NavigationPacerSnapshot,
 } from '../../src/crawl/navigation-pacer.js';
@@ -80,7 +84,7 @@ async function flush(): Promise<void> {
   await new Promise<void>((resolve) => setImmediate(resolve));
 }
 
-function pacerWith(time: FakeTime, minIntervalMs = INTERVAL_MS, initial?: NavigationPacerSnapshot): NavigationPacer {
+function pacerWith(time: FakeTime, minIntervalMs = INTERVAL_MS, initial?: NavigationPacerSnapshot): LaneNavigationPacer {
   return createNavigationPacer({
     minIntervalMs,
     now: time.now,
@@ -681,5 +685,205 @@ describe('NavigationPacer.waitUntilNextNavigationDue (DEF-236)', () => {
     await expect(time.settle(due)).resolves.toBe(INTERVAL_MS);
     await expect(time.settle(next)).resolves.toBe(0);
     expect(pacer.snapshot()).toEqual({ navigationCount: 2, totalWaitMs: INTERVAL_MS, lastNavigationStartedAtMs: START_MS + INTERVAL_MS });
+  });
+});
+
+// PERF-03 S4（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 4 章）: 許可にレーンを付け、決着まで次の許可を計算しない。
+describe('NavigationPacer lanes (PERF-03 S4)', () => {
+  it('keeps the interval between the sends even when the lanes send in the reverse order of their permits', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    const sends: number[] = [];
+    const lane = async (id: number, startAfterMs: number, sendAfterMs: number): Promise<void> => {
+      await time.sleep(startAfterMs);
+      await pacer.beforeNavigation(id);
+      await time.sleep(sendAfterMs);
+      sends.push(time.nowMs);
+      pacer.recordDocumentRequestSent(id);
+      pacer.settleNavigationPermit(id);
+    };
+    // レーン 1 は Context を作るのが遅く、レーン 2 の許可の後に送りうる（今の形では送る間隔が 400 ms になる）。
+    await time.settle(Promise.all([lane(1, 0, INTERVAL_MS + 500), lane(2, 10, 100)]));
+    expect(sends[1]! - sends[0]!).toBeGreaterThanOrEqual(INTERVAL_MS);
+  });
+
+  it('lets a released permit (not sent) or the next call of the same lane give the turn to the other lane', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    await time.settle(pacer.beforeNavigation(1));
+    const other = pacer.beforeNavigation(2);
+    pacer.releaseNavigationPermit(1);
+    await expect(time.settle(other)).resolves.toBe(INTERVAL_MS);
+    // レーン 2 は送らないまま、次の呼び出しで前の許可を決着させる。
+    await expect(time.settle(pacer.beforeNavigation(2))).resolves.toBe(INTERVAL_MS);
+  });
+
+  it('reserves the next permit of the lane that waited with its page shown, so that it does not wait twice', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    const log: string[] = [];
+    const a = async (): Promise<void> => {
+      await pacer.beforeNavigation(1);
+      pacer.recordDocumentRequestSent(1);
+      await time.sleep(1_000);
+      await pacer.waitUntilNextNavigationDue(1);
+      await time.sleep(50);
+      log.push(`A:${await pacer.beforeNavigation(1)}`);
+      pacer.recordDocumentRequestSent(1);
+      pacer.settleNavigationPermit(1);
+    };
+    const b = async (): Promise<void> => {
+      await time.sleep(1_500);
+      log.push(`B:${await pacer.beforeNavigation(2)}`);
+      pacer.recordDocumentRequestSent(2);
+      pacer.settleNavigationPermit(2);
+    };
+    await time.settle(Promise.all([a(), b()]));
+    expect(log[0]).toBe('A:0');
+  });
+
+  // PERF-03 S6: Guard は 1 回の main frame の読み込みで、送った時と応答を受けた時の 2 回知らせる。遅れた知らせ（決着の後）は、ほかのレーンの許可を
+  // 決着させず、間隔を遅い方へ動かすだけ。
+  it('does not let a late notice of a load settle the permit of another lane, and only moves the interval later', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    await time.settle(pacer.beforeNavigation(1));
+    pacer.recordDocumentRequestSent(1);
+    pacer.settleNavigationPermit(1);
+    const second = pacer.beforeNavigation(2);
+    await time.settle(second);
+    const started: number[] = [];
+    const third = pacer.beforeNavigation(3).then(() => {
+      started.push(time.nowMs);
+    });
+    time.advance(50);
+    const responseAtMs = time.nowMs;
+    pacer.recordDocumentRequestSent(1);
+    pacer.settleNavigationPermit(1);
+    await flush();
+    expect(started).toEqual([]);
+    pacer.recordDocumentRequestSent(2);
+    pacer.settleNavigationPermit(2);
+    await time.settle(third);
+    expect(started[0]! - responseAtMs).toBeGreaterThanOrEqual(INTERVAL_MS);
+  });
+
+  // PERF-03 fix round 1（C-1a）: リダイレクトの各歩の送信では許可を決着させず、main frame の読み込みの確定（最後の応答）で決着させる。予約は確定でも
+  // 決着しない（待つ間の画面の自分の読み込み）。
+  it('keeps the interval from every redirect step of a lane, settling its permit only when its load settles', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    const sends: number[] = [];
+    const send = (lane: number): void => {
+      sends.push(time.nowMs);
+      pacer.recordDocumentRequestSent(lane);
+    };
+    const redirecting = async (): Promise<void> => {
+      await pacer.beforeNavigation(1);
+      send(1);
+      // 302 の応答（間隔より遅い）の後に 2 歩目を送り、最後の応答で読み込みが確定する。
+      await time.sleep(INTERVAL_MS + 500);
+      pacer.recordDocumentRequestSent(1);
+      send(1);
+      await time.sleep(100);
+      pacer.recordDocumentRequestSent(1);
+      pacer.settleNavigationPermit(1);
+    };
+    const other = async (): Promise<void> => {
+      await time.sleep(10);
+      await pacer.beforeNavigation(2);
+      send(2);
+      pacer.settleNavigationPermit(2);
+    };
+    await time.settle(Promise.all([redirecting(), other()]));
+    const ordered = [...sends].sort((left, right) => left - right);
+    expect(ordered.slice(1).map((sentAtMs, index) => sentAtMs - ordered[index]!).filter((gapMs) => gapMs < INTERVAL_MS)).toEqual([]);
+
+    // 予約は確定の知らせで決着しない（ほかのレーンは予約を持つレーンの次の呼び出しを待つ）。
+    await time.settle(pacer.waitUntilNextNavigationDue(1));
+    const waiting = pacer.beforeNavigation(2);
+    let granted = false;
+    void waiting.then(() => {
+      granted = true;
+    });
+    pacer.settleNavigationPermit(1);
+    await flush();
+    expect(granted).toBe(false);
+    pacer.releaseNavigationPermit(1);
+    await time.settle(waiting);
+  });
+
+  // fix round 2（N-1）: 許可は、許可の後にそのレーンで最初に main frame の文書の要求を送った Context の確定だけで決着する。同じレーンで開いたままの画面
+  // （許可の前に送った自分の移動の応答・後から送った移動）の確定の知らせでは決着しない。
+  it('settles the permit only by the load of the context that first sent after the permit', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    const shown = {};
+    const loading = {};
+    await time.settle(pacer.beforeNavigation(1));
+    let granted = false;
+    const other = pacer.beforeNavigation(2).then(() => {
+      granted = true;
+    });
+    // 開いたままの画面が、許可の前に始めた自分の移動の応答を受けた。
+    pacer.recordDocumentRequestSent(1);
+    pacer.settleNavigationPermit(1, shown);
+    await flush();
+    // ほかのレーンの許可は計算されない（待ちも始まらない）。
+    expect(time.sleeps).toEqual([]);
+    // 許可の読み込みが送り、その後に開いたままの画面も送って応答を受けた。
+    pacer.bindNavigationPermit(1, loading);
+    pacer.recordDocumentRequestSent(1);
+    pacer.bindNavigationPermit(1, shown);
+    pacer.settleNavigationPermit(1, shown);
+    await flush();
+    expect(time.sleeps).toEqual([]);
+    pacer.recordDocumentRequestSent(1);
+    pacer.settleNavigationPermit(1, loading);
+    await time.settle(other);
+    expect(granted).toBe(true);
+  });
+
+  // PERF-04（PERF-03 の 3 回目のレビューの Minor）: 許可を受ける側（Page Auditor）が、これから読む Context を明示して結ぶ。許可から自分の Context が送るまでの
+  // 間に、同じレーンの開いたままの画面が自分で移っても、その画面には結ばれず、その確定の知らせで決着しない。
+  it('binds the permit of a lane-bound caller only to the context it names, not to a shown page that navigates by itself first', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    const laneBound = navigationPacerForLane(pacer, () => 1);
+    const shown = {};
+    const loading = {};
+    await time.settle(laneBound.beforeNavigation());
+    let granted = false;
+    const other = pacer.beforeNavigation(2).then(() => {
+      granted = true;
+    });
+    // 許可の読み込みの Context を作る間に、開いたままの画面が自分で移って送り、読み込みが確定した（Guard の結びと決着の知らせ）。
+    pacer.bindNavigationPermit(1, shown);
+    pacer.recordDocumentRequestSent(1);
+    pacer.settleNavigationPermit(1, shown);
+    await flush();
+    expect(granted).toBe(false);
+    expect(time.sleeps).toEqual([]);
+    // 許可を受けた側が、作った Context を明示して結び、その Context が送って確定した。
+    laneBound.bindNavigationPermit(loading);
+    pacer.bindNavigationPermit(1, loading);
+    pacer.recordDocumentRequestSent(1);
+    pacer.settleNavigationPermit(1, loading);
+    await time.settle(other);
+    expect(granted).toBe(true);
+  });
+
+  it('gives no permit after halt until resume', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    await time.settle(pacer.beforeNavigation(1));
+    const queued = pacer.beforeNavigation(2);
+    pacer.halt();
+    await expect(queued).rejects.toBeInstanceOf(NavigationPacerHaltedError);
+    await expect(pacer.beforeNavigation(3)).rejects.toBeInstanceOf(NavigationPacerHaltedError);
+    await expect(pacer.waitUntilNextNavigationDue(1)).rejects.toBeInstanceOf(NavigationPacerHaltedError);
+    pacer.resume();
+    await expect(time.settle(pacer.beforeNavigation(3))).resolves.toBe(INTERVAL_MS);
+    expect(pacer.snapshot().navigationCount).toBe(2);
   });
 });

@@ -8,6 +8,7 @@
 //   幅に依らない条件（`print`・`orientation`・`min-height` など）と、読めない単位（vw など）は使わない。数に上限は置かない（サイトの CSS に合わせる）。
 // - 幅の走査に足すのは Page Auditor（`src/orchestration/page-auditor.ts` の幅の決め方）。読み込みの数は幅の数だけ増える（読み込みの間隔は今までどおり守る）。
 import type { Page } from 'playwright';
+import type { StyleSources } from './style-sources.js';
 
 /** em・rem を CSS ピクセルに直す値（ブラウザの既定の文字の大きさ）。 */
 const CSS_PIXELS_PER_EM = 16;
@@ -85,6 +86,23 @@ export const breakpointSideWidthsOf = (conditions: readonly string[]): readonly 
     }
   }
   return Object.freeze([...widths].sort((left, right) => left - right));
+};
+
+/**
+ * DEF-403（`style-sources.ts`）: 文書の中の CSS と script の出どころ（外部の stylesheet と script の URL、インラインの `<style>` の中身）を読む（読むだけ。
+ * 要求は出さない）。失敗したら `null`。
+ */
+export const readStyleSources = async (page: Page): Promise<StyleSources | null> => {
+  try {
+    return await page.evaluate(() => ({
+      stylesheetUrls: Array.from(document.querySelectorAll('link[rel~="stylesheet" i][href]'))
+        .map((element) => (element as HTMLLinkElement).href),
+      scriptUrls: Array.from(document.querySelectorAll('script[src]')).map((element) => (element as HTMLScriptElement).src),
+      inlineStyleTexts: Array.from(document.querySelectorAll('style')).map((element) => element.textContent ?? ''),
+    }));
+  } catch {
+    return null;
+  }
 };
 
 /**

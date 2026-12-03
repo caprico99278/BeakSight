@@ -390,6 +390,10 @@ export const BEFORE_HIDE_SCREENSHOT_DIRECTORY = 'before-hide';
 /** COV-4 の区切り 3: 見るだけの点検の操作で開いた状態の画像のディレクトリの名前の頭（`state-<番号>`。番号は 1 から）。 */
 export const OPENED_STATE_SCREENSHOT_DIRECTORY_PREFIX = 'state-';
 
+/** DEF-375 の M-9: 画像の相対パス（`screenshotRelativePath`）の、開いた状態の番号（開いた状態の画像でなければ `null`）。 */
+export const openedStateIndexOfScreenshotPath = (relativePath: string): number | null =>
+  relativePath.split('/').map((segment) => numberedDirectoryIndexOf(segment, OPENED_STATE_SCREENSHOT_DIRECTORY_PREFIX)).find((index) => index !== null) ?? null;
+
 /** スクリーンショットのファイルの名前（撮り方ごと）。 */
 export const SCREENSHOT_FILE_NAMES = Object.freeze({
   VIEWPORT: 'viewport.png',
@@ -510,6 +514,24 @@ export function screenshotRelativePath(
     PAGES_ARTIFACT_DIRECTORY, pageId, ...revisitDirectory, ...retryDirectory, viewport, ...stressDirectory, ...openedStateDirectory, ...stageDirectory, SCREENSHOT_FILE_NAMES[captureType],
   ].join('/');
 }
+
+/** DEF-376: 縦に長いページの全体の画像を分けた、2 枚目からの画像を置くディレクトリの名前の接頭辞（`part-<何枚目か>`。1 枚目は今までの所）。 */
+export const FULL_PAGE_PART_DIRECTORY_PREFIX = 'part-';
+
+/** DEF-376: 全体の画像のパス `path`（区切りは `/`）の、`part` 枚目（1 から）の画像のパス。1 枚目は `path` のまま、2 枚目からはファイルの前に `part-<n>/` を置く。 */
+export function fullPagePartRelativePath(path: string, part: number): string {
+  if (!isPositiveSafeInteger(part)) {
+    throw new RangeError(`full-page part must be a positive safe integer: ${String(part)}`);
+  }
+  if (part === 1) {
+    return path;
+  }
+  const fileAt = path.lastIndexOf('/') + 1;
+  return `${path.slice(0, fileAt)}${FULL_PAGE_PART_DIRECTORY_PREFIX}${String(part)}/${path.slice(fileAt)}`;
+}
+
+/** DEF-376: `part-<n>`（2 以上）のディレクトリの名前か。 */
+export const isFullPagePartDirectoryName = (name: string): boolean => (numberedDirectoryIndexOf(name, FULL_PAGE_PART_DIRECTORY_PREFIX) ?? 0) >= 2;
 
 /**
  * AUD-2（5.2）: 通知の枠を隠す前に撮った viewport の画像の、Run のディレクトリからの相対パス（主の画像・幅の画像と同じ並びで、ファイルの前に

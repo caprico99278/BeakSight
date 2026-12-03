@@ -137,6 +137,8 @@ export {
   autoDraftReadCheckChoiceOf,
   autoDraftReadVerificationOf,
   isAutoDraftListPageChoice,
+  isSameTableApiUpdateOf,
+  sameTableEditPageTemplatesOf,
   autoDraftScenarioIdOf,
 } from './approval/api-scenario-autodraft.js';
 export type {
@@ -167,12 +169,15 @@ export {
   // OP-F（M-3）: 行の「知らせを送ることがある」の 1 行と、更新の知らせをチェックが確かめたかの判定（1 か所）。
   updateNotifyConfirmedByCheckOf,
   writeScreenMayNotifyOf,
+  // DEF-358: 一覧の行の鍵（1 か所）。
+  writeScreenRowKeyOf,
 } from './approval/autodraft-shared.js';
 export type { AutoDraftDefinitionFact, FormAutoDraftRow } from './approval/autodraft-shared.js';
 export { UPDATE_VERIFICATION_COPY_UNAVAILABLE_REASONS, updateVerificationCopyOf } from './approval/update-verification-copy.js';
 export type { UpdateVerificationCopy, UpdateVerificationCopyUnavailableReason } from './approval/update-verification-copy.js';
 
-export { APPROVAL_INVALIDITY_REASONS } from './approval/approval-validity.js';
+// DEF-356・DEF-357: 最後の発見で確かめられなかっただけの承認は、取り消さない（一覧の行と、まとめて実行の始めの守りが使う）。
+export { APPROVAL_INVALIDITY_REASONS, isApprovalOnlyNotSeen } from './approval/approval-validity.js';
 export type { ApprovalInvalidityReason, ApprovalValidity } from './approval/approval-validity.js';
 
 export { APPROVAL_DIGEST_ITEMS, approvalDigestDifferencesOf } from './approval/approval-digest.js';
@@ -199,6 +204,9 @@ export {
   readApprovalReceipts,
   readScenario,
   readScenarioApprovalStatus,
+  readUpdateVerificationRejection,
+  readUpdateVerificationRejections,
+  scenarioApprovalStatusReader,
   // T38f: 下書きの確かめの文脈（作成の画面が、保存と同じ文脈で選べる項目と候補の誤りを求める）。
   readScenarioDraftContext,
   readScenarioRevisions,
@@ -235,7 +243,10 @@ export {
   formUpdateAutoDraftOf,
   humanRulesAttachedOf,
   replaceHumanRules,
+  approveUpdateForChain,
+  updateForCreateStateReader,
+  updatesToRedraftOf,
 } from './approval/update-autodraft.js';
 // LU-7 fix round 3: 一覧の行の更新の、台帳の登録の毎回違う欄（開始の画面が、許可の発行と同じ唯一の判定に渡す。LU-8 で公開した読み出し）。
 export { readLedgerUniqueEachRunFieldNames } from './approval/scenario-facts.js';
-export type { AutoDraftClock, InferredRulesAttachment, UpdateAutoDraftFacts, UpdateAutoDraftOutcome } from './approval/update-autodraft.js';
+export type { AutoDraftClock, InferredRulesAttachment, UpdateAutoDraftFacts, UpdateAutoDraftOutcome, UpdateForCreateState } from './approval/update-autodraft.js';

@@ -25,6 +25,7 @@ import {
   withoutTrailingPathSeparator as withoutTrailingSeparator,
   type ReadCheckExpectation,
 } from '../../discovery/read-check-contracts.js';
+import { pagePathTemplateOptionsOf } from '../../discovery/fingerprint.js';
 import { ROW_COUNT_AT_LEAST_EXPECTATION_KIND } from '../../core/read-check-expectation-kinds.js';
 import { submissionProbeKeyFieldsOf, submissionProbeWriteOf, type SubmissionProbeRecord } from '../../discovery/submission-probe-contracts.js';
 import {
@@ -40,6 +41,7 @@ import {
   autoDraftDefinitionChoiceOf,
   formAutoDraftRowsOf,
   isAutoDraftRecordIdSegment,
+  writeScreenRowKeyOf,
   type AutoDraftDefinitionFact,
 } from './autodraft-shared.js';
 import { draftValueOf, type DraftValue, type DraftValueGround, type DraftValueOrigin } from './draft-value-origin.js';
@@ -47,6 +49,7 @@ import { externalDeliveryKindsOf } from '../data-rules/external-delivery-words.j
 import {
   apiKeyFieldOf,
   chooseUpdateChangedField,
+  updateChangedFieldOrderOf,
   updateChangedValueVaries,
   type UpdateChangedFieldFact,
   type UpdateChangedFieldGround,
@@ -59,6 +62,7 @@ import {
   SCENARIO_API_RECORD_ID_SOURCES,
   UPDATE_SCENARIO_KIND,
   API_SCENARIO_TRANSPORT,
+  scenarioApiKeyFieldsOfProbe,
   scenarioTransportOf,
   type ReadCheckReference,
   type ScenarioContent,
@@ -159,6 +163,8 @@ export interface AutoDraftPlanInput {
   /** 下書きの確かめの文脈（保存と同じ。発見の Run の情報とほかのシナリオの事実）。 */
   readonly context: ScenarioDraftContext;
   readonly scenarios: readonly AutoDraftScenarioFact[];
+  /** REV-WRITE1 の I-3: 計画する登録の行の鍵（`writeScreenRowKeyOf`。渡すと、その登録だけを計画し、更新は計画しない。省けばすべて）。 */
+  readonly onlyCreateRowKey?: string;
 }
 
 /** 更新の作成の画面で前もって選ぶ値。 */
@@ -441,6 +447,27 @@ const newSameTableCreatePageKeyNamesOf = (
   }))];
 };
 
+/**
+ * 2 つの API の形の候補の要求が同じ表へ送るか（判定は台帳の結び付けと同じ 1 か所 `apiLedgerTableMatchOf`。送り先が分からない候補は偽）。DEF-355: 一覧の行の更新の
+ * 有無も、この判定で同じ表に絞る。
+ */
+export const isSameTableApiUpdateOf = (create: DiscoveryCandidate, update: DiscoveryCandidate, origins: ApiShapeOriginLists): boolean => {
+  const createTarget = create.submissionProbe === undefined ? null : apiRequestTargetOfProbe(create.submissionProbe, origins);
+  const updateTarget = update.submissionProbe === undefined ? null : apiRequestTargetOfProbe(update.submissionProbe, origins);
+  return createTarget !== null && updateTarget !== null && apiLedgerTableMatchOf(createTarget, updateTarget) !== null;
+};
+
+/**
+ * OP-2・DEF-359: 更新と同じ表の登録が送る鍵（登録は欄に対応する鍵をすべて送る）。既に書き込みの手順がある登録（チェックした後は必ずこれ）も数える。
+ */
+const sameTableCreateKeysOf = (row: AutoDraftRow, creates: readonly AutoDraftCreatePlan[], origins: ApiShapeOriginLists): ReadonlySet<string> =>
+  new Set(creates.flatMap((plan) => {
+    const probe = plan.row.candidate.submissionProbe;
+    return plan.status === 'REJECTED' || probe === undefined || !isSameTableApiUpdateOf(plan.row.candidate, row.candidate, origins)
+      ? []
+      : scenarioApiKeyFieldsOfProbe(probe).map(({ key }) => key);
+  }));
+
 /** 更新の行の計画（保存しない。作れない理由は、型の入口の判定と案の部品の判定）。OP-2: 変える鍵は規則 F で決める。 */
 const updatePlanOf = (
   input: AutoDraftPlanInput,
@@ -472,23 +499,45 @@ const updatePlanOf = (
 export const apiAutoDraftPlanOf = (input: AutoDraftPlanInput): AutoDraftPlan => {
   const rows = apiAutoDraftRowsOf(input.candidates);
   const stale = isAutoDraftDiscoveryStale(input.context);
-  const creates = rows.filter(({ kind }) => kind === CREATE_SCENARIO_KIND).map((row): AutoDraftCreatePlan => {
+  const { onlyCreateRowKey } = input;
+  const creates = rows.filter(({ kind, candidate, shapeDigest }) => kind === CREATE_SCENARIO_KIND
+    && (onlyCreateRowKey === undefined || writeScreenRowKeyOf(candidate.identityDigest, shapeDigest) === onlyCreateRowKey)).map((row): AutoDraftCreatePlan => {
     const existing = existingScenarioIdOf(row, input.scenarios);
     if (existing !== null) {
       return { status: 'EXISTING', row, scenarioId: existing };
     }
     return stale ? { status: 'REJECTED', row, reason: STALE_REASON } : createPlanOf(input, row, rows);
   });
-  // OP-2: 登録で送る鍵（同じ計画の API の登録の行。登録は欄に対応する鍵をすべて送る）。
-  const createKeys = new Set(creates.flatMap((plan) => (plan.status === 'NEW' ? (plan.draft['fieldNames'] as readonly string[] | undefined) ?? [] : [])));
-  const updates = rows.filter(({ kind }) => kind === UPDATE_SCENARIO_KIND).map((row): AutoDraftUpdatePlan => {
+  const updates = rows.filter(({ kind }) => kind === UPDATE_SCENARIO_KIND && onlyCreateRowKey === undefined).map((row): AutoDraftUpdatePlan => {
     const existing = existingScenarioIdOf(row, input.scenarios);
     if (existing !== null) {
       return { status: 'EXISTING', row, scenarioId: existing };
     }
-    return stale ? { status: 'REJECTED', row, reason: STALE_REASON } : updatePlanOf(input, row, createKeys, creates);
+    return stale ? { status: 'REJECTED', row, reason: STALE_REASON } : updatePlanOf(input, row, sameTableCreateKeysOf(row, creates, input.context), creates);
   });
   return Object.freeze({ creates: Object.freeze(creates), updates: Object.freeze(updates) });
+};
+
+/**
+ * REV-WRITE1 の I-3・M-1: 登録 1 つ（保存した登録のシナリオ）に結ぶ更新の行の計画。同じ表（`apiLedgerTableMatchOf`）の更新の行だけを見て、登録で送った鍵は、その
+ * 登録の送る鍵だけにする。既にあるシナリオは見ない（呼ぶ側が、その登録に結ぶ更新と照らす）。
+ */
+export const apiUpdatePlansForCreateOf = (
+  input: Omit<AutoDraftPlanInput, 'scenarios'>,
+  create: Pick<ScenarioContent, 'fieldNames' | 'api'>,
+): readonly AutoDraftUpdatePlan[] => {
+  const request = create.api?.request;
+  const stale = isAutoDraftDiscoveryStale(input.context);
+  return request === undefined ? [] : apiAutoDraftRowsOf(input.candidates).flatMap((row): readonly AutoDraftUpdatePlan[] => {
+    const probe = row.candidate.submissionProbe;
+    const target = row.kind !== UPDATE_SCENARIO_KIND || probe === undefined ? null : apiRequestTargetOfProbe(probe, input.context);
+    if (target === null || apiLedgerTableMatchOf(request, target) === null) {
+      return [];
+    }
+    return [stale
+      ? { status: 'REJECTED', row, reason: STALE_REASON }
+      : updatePlanOf({ ...input, scenarios: [] }, row, new Set(create.fieldNames), [])];
+  });
 };
 
 /**
@@ -572,6 +621,22 @@ export const listShownFieldNamesOf = (
     : Object.freeze((ledgerRead?.expectations ?? []).flatMap((expectation) => (expectation.kind === TEXT_CONTAINS_KIND ? [expectation.fieldName] : [])));
 };
 
+/**
+ * DEF-351（設計書 `2026-11-30-beaksight-selected-write-guarantee-design.md` の束 1）: 別の編集の画面の更新を、登録と同じ一覧の画面で照合するときの、変える鍵と保つ
+ * 鍵の候補（試す順）。一覧に出ると分かっている鍵（台帳が比べる欄 `listShownFieldNamesOf`）を先に、ほかは規則 F の順。一覧には前の登録が並ぶので、実行のたびに違う
+ * 値を作れるかは、呼ぶ側が下書きの照合の判定（許可の発行と同じ）で確かめ、通る最初のものを使う（どれも通らなければ作らない）。
+ */
+export const listVerifiedUpdateItemsOf = <Item extends Extract<AutoDraftUpdatePlan, { readonly status: 'NEW' }>>(
+  item: Item,
+  listShownFieldNames: readonly string[],
+): readonly Item[] => {
+  const shown = item.changedFieldFacts.filter(({ name }) => listShownFieldNames.includes(name));
+  const names = [...new Set([...updateChangedFieldOrderOf(shown), ...updateChangedFieldOrderOf(item.changedFieldFacts)])];
+  return names.map((changed) => ({
+    ...item, changedFieldNames: [changed], keepFieldNames: item.changedFieldFacts.map(({ name }) => name).filter((name) => name !== changed),
+  }));
+};
+
 /** LU-7: 規則 F で変える鍵を決めた更新の行から、保存する下書きを作る入力。 */
 export interface ApiUpdateAutoDraftInput {
   readonly profileId: string;
@@ -636,7 +701,11 @@ export const apiUpdateAutoDraftInputOf = (input: ApiUpdateAutoDraftInput): Reado
  * 区切り（PL-6b: 自動の下書きの共通の判定 `isAutoDraftRecordIdSegment`。core の `isRecordIdLikePathSegment`）を 1 つだけ足した、読めた画面の path があれば、その区切りを `{id}` にした型（登録の画面の path の直下を先に
  * 見る）。型の決まり（`isReadCheckPageTemplatePath`。前に固定の区切りが要る）に合わなければ null。
  */
-export const inferredReadPageTemplateOf = (createPagePath: string, readPagePaths: readonly string[]): DraftValue<string> | null => {
+export const inferredReadPageTemplateOf = (
+  createPagePath: string,
+  readPagePaths: readonly string[],
+  excludedTemplates: readonly string[] = [],
+): DraftValue<string> | null => {
   const own = withoutTrailingSeparator(createPagePath);
   const parent = own.slice(0, own.lastIndexOf(PATH_SEPARATOR));
   for (const prefix of [own, parent]) {
@@ -651,7 +720,7 @@ export const inferredReadPageTemplateOf = (createPagePath: string, readPagePaths
       return !segment.includes(PATH_SEPARATOR) && isAutoDraftRecordIdSegment(segment);
     });
     const template = `${prefix}${PATH_SEPARATOR}${RECORD_ID_PLACEHOLDER}`;
-    if (found && isReadCheckPageTemplatePath(template)) {
+    if (found && isReadCheckPageTemplatePath(template) && !excludedTemplates.includes(template)) {
       return draftValueOf(template, 'READ_PAGE_TEMPLATE_FROM_READ_PATH');
     }
   }
@@ -748,6 +817,22 @@ export type AutoDraftReadCheckOutcome = (typeof AUTO_DRAFT_READ_CHECK_OUTCOMES)[
 /** 取り消していない READ の確かめの定義 1 件（照合の READ の選び方に要るものだけ。PL-6b: 形はフォームの形と共通 `AutoDraftDefinitionFact`）。 */
 export type AutoDraftReadCheckFact = AutoDraftDefinitionFact;
 
+/**
+ * REV-WRITE1 の I-1: 登録と同じ表の、別の編集の画面（開き手のない更新の候補の画面）の path の型（重なりなし）。編集の画面は値を入力の欄に入れるので、登録の照合の
+ * READ（「本文が含む」）の画面に推さない。
+ */
+export const sameTableEditPageTemplatesOf = (
+  create: DiscoveryCandidate,
+  candidates: readonly DiscoveryCandidate[],
+  origins: ApiShapeOriginLists,
+): readonly string[] => Object.freeze([...new Set(candidates.flatMap((candidate) => {
+  const probe = candidate.submissionProbe;
+  return probe !== undefined && probe.opener === undefined && submissionProbeWriteOf(probe.result)?.kind === UPDATE_SCENARIO_KIND
+    && isSameTableApiUpdateOf(create, candidate, origins)
+    ? pagePathTemplateOptionsOf(candidate.page.path, isAutoDraftRecordIdSegment)
+    : [];
+}))]);
+
 /** 照合の READ の定義の選び方（既にある定義を使う・作る・作らない）。 */
 export type AutoDraftReadCheckChoice =
   | { readonly kind: 'EXISTING'; readonly template: DraftValue<string>; readonly reference: ReadCheckReference }
@@ -772,6 +857,8 @@ export const autoDraftReadCheckChoiceOf = (input: {
    * 形より先に、その画面を選ぶ（`listReadPageOf`）。省けば空。
    */
   readonly auditLinkPaths?: readonly string[];
+  /** REV-WRITE1 の I-1: 同じ表の編集の画面の path の型（`sameTableEditPageTemplatesOf`。省けば空）。 */
+  readonly editPageTemplates?: readonly string[];
   /**
    * OP-REV6 の I-1: 送る欄（鍵の順）と、そのうち実行のたびに違う値になる欄（値の生成の持ち主の判定 `uniqueEachRunFieldNamesOf`）。一覧の画面には前の登録が並ぶので、
    * 送る欄にそのような欄があるときだけ、一覧の画面を推す（なければ次の候補へ）。どちらかを省いたとき（入力の規則がまだない確認の一覧）は、送る欄で絞らない。
@@ -782,9 +869,12 @@ export const autoDraftReadCheckChoiceOf = (input: {
   const unique = input.uniqueEachRunFieldNames;
   const listUsable = unique === undefined || input.fieldNames === undefined || input.fieldNames.some((name) => unique.includes(name));
   // OP-R（R1）: 選ぶ順は、読めた画面から推した `{id}` の型 → 点検の段のリンクにある一覧の画面 → よくある詳細の画面の形（データのないときだけ）。
-  const template = inferredReadPageTemplateOf(input.createPagePath, input.readPagePaths)
+  // REV-WRITE1 の I-1: 編集の画面の型は、値が入力の欄に入り「本文が含む」が一致しないので推さない（ほかに答え合わせの画面がないときだけ、最後に使う。本文にも値を出す
+  // 編集の画面があるため）。
+  const template = inferredReadPageTemplateOf(input.createPagePath, input.readPagePaths, input.editPageTemplates)
     ?? (listUsable ? listReadPageOf(input.createPagePath, input.auditLinkPaths ?? []) : null)
-    ?? (input.withoutData === true ? commonReadPageTemplateOf(input.createPagePath) : null);
+    ?? (input.withoutData === true ? commonReadPageTemplateOf(input.createPagePath) : null)
+    ?? inferredReadPageTemplateOf(input.createPagePath, input.readPagePaths);
   if (template === null) {
     return { kind: 'NOT_INFERRED' };
   }

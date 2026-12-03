@@ -119,6 +119,7 @@ export const BOTH_CHROMIUM_LEAK_CHECK_FILES: readonly string[] = Object.freeze([
   'tests/integration/guard-submission-observation.test.ts', // 凍結の後の probe の押下で、事前確認を含め何も届かない
   'tests/integration/guard-popup-close-race.test.ts', // Context を閉じる途中と CDP の付いていないポップアップの要求が届かない
   'tests/integration/guard-worker-websocket.test.ts', // Worker の中の WebSocket の Upgrade が届かない
+  'tests/integration/guard-oopif-detached-preflight.test.ts', // DEF-028: 事前確認の間に消えた OOPIF の PUT が、通した要求の記録なしに届かない（READ_ONLY では届かない）
   // 発見（TEST-SLIM D2）
   'tests/integration/discovery-submission-probe.test.ts', // 凍結の probe の押下で書き込み・削除・敵対的な保存・行の編集の送信が届かない
   'tests/integration/entry-check-run.test.ts', // 許可 Origin の外へ移るログインで、外の Origin に何も届かない
@@ -126,6 +127,7 @@ export const BOTH_CHROMIUM_LEAK_CHECK_FILES: readonly string[] = Object.freeze([
   'tests/integration/discovery-coverage-safety.test.ts', // 網羅の押下と移り先の読み込みの POST・beacon・目印が届かない
   'tests/integration/discovery-token-refresh.test.ts', // 凍結の間、入力の値・危険な語・DELETE を運ぶ更新が届かない
   'tests/integration/discovery-token-refresh-disguise.test.ts', // 見せかけの token の更新が届かず、押下で書いた値が次の画面へ渡らない
+  'tests/integration/interaction-auth-service-access.test.ts', // AUTH-B1: 認証つきの隔離 Context から、サービスの Origin へ読み取りでない要求・未確認の更新が届かない
   'tests/integration/discovery-run.test.ts', // 読み取りでない要求・読まないパス・ログインの画面・ページ自身の beacon と POST が届かず、秘密が成果物に出ない
   'tests/integration/discovery-screen-watch.test.ts', // DEF-289: 動くボタンを force で押す・作り直された要素を押し直す・読み込み直して続きを押す間に、読み取りでない要求が届かない
   // SLIM-1（X3）: 部品の export（`probe-scene-site.ts` の `PROBE_SCENE_LAUNCHERS`、`isolated-interaction-cases.ts` の DEF-045 の組）を通して 2 つの Chromium で流していた
@@ -173,7 +175,9 @@ export const CONTRACT_PATH_TEST_FILES: readonly string[] = Object.freeze(['tests
 
 /** 遅い組: 一時ビルドの本番（CLI・ワーカー）を子の process で動かす端から端のテスト（Gate の条件 `BUILT_PRODUCT`）。 */
 export const SLOW_BUILT_PRODUCT_TEST_FILES: readonly string[] = Object.freeze([
+  'tests/integration/audit-version-handover.test.ts',
   'tests/integration/audit-worker.test.ts',
+  'tests/integration/build-version-swap.test.ts',
   'tests/integration/cli.test.ts',
   'tests/integration/control-audit-jobs-worker.test.ts',
   'tests/integration/setup-local-built.test.ts',
@@ -244,6 +248,7 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
   'tests/integration/guard-canceled-document.test.ts',
   'tests/integration/guard-external-cancel.test.ts',
   'tests/integration/guard-login-stage.test.ts',
+  'tests/integration/guard-oopif-detached-preflight.test.ts',
   'tests/integration/guard-page-errors.test.ts',
   'tests/integration/guard-popup-close-race.test.ts',
   'tests/integration/guard-response-received-failures.test.ts',
@@ -251,6 +256,7 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
   'tests/integration/guard-unload-requests.test.ts',
   'tests/integration/guard-worker-websocket.test.ts',
   'tests/integration/guard-write-stage.test.ts',
+  'tests/integration/interaction-auth-service-access.test.ts',
   'tests/integration/isolated-element-bridge.test.ts',
   'tests/integration/isolated-interaction-audit.test.ts',
   'tests/integration/isolated-reads-forgery.test.ts',
@@ -291,9 +297,13 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
  */
 export const SLOW_LONG_TEST_FILES: readonly string[] = Object.freeze([
   'tests/integration/arr-3-array-rows-write.test.ts', // 152 秒
+  'tests/integration/auth-tab-parallel.test.ts', // 188〜209 秒（PERF-AUTH T9: 点検の段だけのジョブ 4 回と、帰属・違反の直接の Run 2 回）
+  'tests/integration/discovery-lane-login.test.ts', // 725〜800 秒（PERF-06 L7: 点検 → 操作のさがし → READ のまとめて実行を 11 回）
+  'tests/integration/discovery-parallel.test.ts', // 165〜173 秒（PERF-06 D8: 公開の画面の組の操作のさがしを P=1・P=2・止めと再開で 4 回）
   'tests/integration/form-list-row-update-run.test.ts', // 130 秒
   'tests/integration/notification-dismissal.test.ts', // 354 秒
   'tests/integration/page-auditor.test.ts', // 178 秒
+  'tests/integration/parallel-page-audit.test.ts', // 303 秒（PERF-03・PERF-05: 17 画面の Run を P=1 と P=2 で 1 回ずつ）
   'tests/integration/write-create-run.test.ts', // 192 秒
 ]);
 

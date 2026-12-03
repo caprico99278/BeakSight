@@ -63,6 +63,15 @@
       "description": "Optional (T37a; Task 37 design 3.1): the detail of the end. session-key: the session was taken as lost because the key of the login state disappeared (endReason AUTH_SESSION_LOST). SERVICE_UNAUTHORIZED (DEF-233): the session was taken as lost because an approved service origin answered 401 and the page could not be drawn (endReason AUTH_SESSION_LOST). Absent otherwise.",
       "enum": ["session-key", "SERVICE_UNAUTHORIZED"]
     },
+    "discoveryLanes": {
+      "description": "Optional (PERF-06 L6; auth lane login design 2): the lane decision of the discovery, present only when the stage started with a second login and a decision was made (the version stays 1.1). Not shown on the screen or in the report. The value list is owned by src/discovery/discovery-result.ts (DISCOVERY_LANES_DECISIONS).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["decision"],
+      "properties": {
+        "decision": { "enum": ["P2", "P1_SINGLE_SESSION", "P1_LANE_LOGIN_FAILED", "P1_NOT_ELIGIBLE"] }
+      }
+    },
     "authentication": {
       "description": "Optional (T37a; Task 37 design 3.1): the counts of the audit stage of the job (the same counts as run.json). Counts only; never a URL or a value.",
       "$ref": "urn:beaksight:schema:run:1.0#/$defs/auditStageCounts"

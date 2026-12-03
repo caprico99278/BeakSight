@@ -231,6 +231,18 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     };
   };
 
+  /** 更新の照合の READ（`{id}` の型の画面。DEF-351: 照合のない更新は承認しない）。定義を作り、検証の指定を返す。 */
+  const updateVerificationOf = (opened: ControlDatabase): Record<string, unknown> => {
+    expect(createReadCheck(opened, {
+      readCheckId: 'rc-api-update', profileId: PROFILE_ID, at: CREATED_AT,
+      definition: { targetPagePath: '/admin/members/{id}', parameters: {}, expectations: [{ kind: 'ROW_COUNT_AT_LEAST', count: 1 }] },
+    }).ok).toBe(true);
+    return {
+      resultJudgement: null, recordId: null,
+      readVerification: { readCheckId: 'rc-api-update', revision: 1, bindings: [], expectations: [{ kind: 'TEXT_CONTAINS', fieldName: 'name' }] },
+    };
+  };
+
   it('saves the CREATE and UPDATE API scenarios, writes the candidate with its probe as the evidence, and issues no grant', async () => {
     const document = documentOf('first');
     const create = saveButtonOf(document, SPA_APP_PATHS.memberNew);
@@ -311,9 +323,12 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     const [filter] = update.submissionProbe?.shape?.filters ?? [];
     expect(createScenario(opened, {
       scenarioId: 'scenario-api-update',
-      draft: draftOf(update, {
-        filterName: filter?.name ?? null, ledger: { targetCreateScenarioId: 'scenario-api-create', formPathTemplate: '/admin/members/{id}/edit' },
-      }),
+      draft: {
+        ...draftOf(update, {
+          filterName: filter?.name ?? null, ledger: { targetCreateScenarioId: 'scenario-api-create', formPathTemplate: '/admin/members/{id}/edit' },
+        }),
+        verification: updateVerificationOf(opened),
+      },
       discovery: first,
       at: CREATED_AT,
     })).toMatchObject({ ok: true });
@@ -620,8 +635,9 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     expect(unbound.ok ? [] : [unbound.reason, ...(unbound.draftErrors ?? []).map(({ code }) => code)])
       .toEqual(['SCENARIO_DRAFT_INVALID', 'SCENARIO_API_FILTER_NOT_BOUND_TO_LEDGER_ID']);
 
-    expect(createScenario(opened, { scenarioId: 'scenario-api-update', draft: updateDraftOf('scenario-api-create'), discovery: document, at: CREATED_AT }))
-      .toMatchObject({ ok: true });
+    expect(createScenario(opened, {
+      scenarioId: 'scenario-api-update', draft: { ...updateDraftOf('scenario-api-create'), verification: updateVerificationOf(opened) }, discovery: document, at: CREATED_AT,
+    })).toMatchObject({ ok: true });
     const saved = readScenario(opened, 'scenario-api-update')?.current;
     expect(saved).toMatchObject({ kind: 'UPDATE', transport: 'API', fieldNames: ['name'], update: null });
     expect(saved?.api?.keyFields.map(({ key }) => key)).toEqual(['name']);

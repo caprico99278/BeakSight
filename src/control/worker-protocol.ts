@@ -76,6 +76,7 @@ import { SEARCH_CHECK_TEXT_VALUES, type SearchCheckCombo } from '../discovery/se
 import { PATH_TEMPLATE_ID_SEGMENT, concretePathOfTemplate } from '../discovery/fingerprint.js';
 import {
   readListPagePathOf,
+  readListPagePathOfEditTemplate,
   hasGeneratedValueExpectation,
   isReadCheckPageTemplatePath,
   isSendableField,
@@ -156,8 +157,10 @@ import { isAcceptedTargetConfigPath } from './profile-policy.js';
  * WSO で 9 に上げた（段の並びに「チェックした画面だけ」の点検の段 1 つを足し、`START` の `chain` に読む画面 `checkedScreenPages` を足したため）。
  * RCA-5・RCA-6（検索の確かめの設計書 2.5）で 10 に上げた（READ の確かめの段の `START`・`NEXT_STAGE`・`RELOGIN_STAGE` に検索の確かめの組 `searchChecks` を足し、
  * 定義の一覧を空にできるようにし、DEF-235 の番号 `recordIds` を外し、件数の要約に組の数と誤りの数を足したため）。
+ * PERF-06 L6 で 11 に上げた（L4 の `NEXT_STAGE.laneLogin` と L3 の子 → 親の `LANE_CHECKED` を足したため。設計者の判断で L5・L6 の後に 1 回だけ）。
+ * SWAP-2 B2（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）で 12 に上げた（親 → 子の `HANDOVER`、`START.resumeRunId`、`FINISHED.handedOver` を足したため）。
  */
-export const WORKER_PROTOCOL_VERSION = 'beaksight-worker-message/10';
+export const WORKER_PROTOCOL_VERSION = 'beaksight-worker-message/12';
 
 /**
  * OP-1: ログインの段の後に、ワーカーが親の登録の返事（`CREDENTIAL_SAVE_ALLOWED`・`LOGIN_REGISTERED`・`LOGIN_REGISTRATION_SKIPPED`）を待つ上限（ms。1 分）。
@@ -174,6 +177,8 @@ export const PARENT_TO_WORKER_MESSAGE_TYPES = Object.freeze([
   'CREDENTIAL_SAVE_ALLOWED', 'LOGIN_REGISTERED', 'LOGIN_REGISTRATION_SKIPPED',
   // DEF-200: ログインの切れの後に、自動ログインでログインし直して、同じ段を新しいジョブで続ける（`RELOGIN_STAGE`）。
   'RELOGIN_STAGE',
+  // SWAP-2 B2: 点検の段を画面の区切りで止め、新しい版のワーカーに引き継ぐ（`HANDOVER`）。
+  'HANDOVER',
 ] as const);
 export type ParentToWorkerMessageType = (typeof PARENT_TO_WORKER_MESSAGE_TYPES)[number];
 
@@ -194,6 +199,8 @@ export const WORKER_TO_PARENT_MESSAGE_TYPES = Object.freeze([
   'WRITE_SUBMISSION',
   // OP-1: 受け取った資格情報を保存したか（値を持たない）。
   'CREDENTIAL_SAVED',
+  // PERF-06 L3: 2 本目のログインのあった操作のさがしの段で、1 本目の系列の最初の作業が無事だったか（自動ログインを止めるかの判断に使う）。
+  'LANE_CHECKED',
 ] as const);
 export type WorkerToParentMessageType = (typeof WORKER_TO_PARENT_MESSAGE_TYPES)[number];
 
@@ -274,6 +281,9 @@ export type WorkerNextStageJobKind = (typeof WORKER_NEXT_STAGE_JOB_KINDS)[number
 /** OP-2: 次の段が書き込みの段か。 */
 export const isWorkerChainWriteStageJobKind = (kind: string): kind is WorkerChainWriteStageJobKind =>
   (WORKER_CHAIN_WRITE_STAGE_JOB_KINDS as readonly string[]).includes(kind);
+
+/** SWAP-2 B2: 引き継ぎの印（`FINISHED.handedOver`）が要る理由のコード（契約の確かめとワーカーが使う）。 */
+export const HANDED_OVER_REASON_CODE = 'RUN_INTERRUPTED' satisfies IncompleteReasonCode;
 
 /**
  * FM2d: まとめて実行のワーカーが、途中の段の `FINISHED` を送ってから、親の `NEXT_STAGE` か `CHAIN_END` を待つ上限（ms）。過ぎたら、次の段を始めずに、
@@ -777,6 +787,11 @@ export interface WorkerStartMessage extends WorkerMessageBase<'START'> {
    * （`createNavigationPacer` の `initial`）に渡し、読み込みの間隔（`crawl.minNavigationIntervalMs`）を空ける。省略は待たない。
    */
   readonly previousNavigationAtMs?: number;
+  /**
+   * SWAP-2 B2（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 続ける Run の ID（監査のジョブの `startNew: false` だけが持てる。連鎖の有無を問わない）。
+   * その Run の続きでなければ、ワーカーは新しい Run を始めず、保存も変えずに終える（`RESUME_UNAVAILABLE`。版が違えば `VERSION_MISMATCH`）。省略は今のまま。
+   */
+  readonly resumeRunId?: RunId;
 }
 
 /** FM2d: まとめて実行の段の並び（`START` の `chain`）。 */
@@ -1204,6 +1219,17 @@ export interface WorkerNextStageMessage extends WorkerMessageBase<'NEXT_STAGE'> 
    * 消費し、値を作り、送る前の記録を書いてから載せる。ワーカーは、`START` の確かめ（承認したサービスの Origin を含む）と同じ確かめをしてから使う。
    */
   readonly write?: WorkerStartWrite | WorkerStartApiWrite;
+  /**
+   * PERF-06 L4（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 操作のさがしの段で、2 本目のログインを 1 回送ってよい印（操作のさがしの段だけ。
+   * 真だけ）。親は、自動ログインの上限の判定と開始の前の確かめを通し、試しの記録つきの行を作ったときだけ付ける。省略は 2 本目なし（P=1）。
+   */
+  readonly laneLogin?: true;
+  /**
+   * PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: READ の確かめの段で、前の操作のさがしの段が持ち越した 2 系列の状態を
+   * 使ってよい印（READ の確かめの段だけ。真だけ。値は持たない）。親は、2 本目のログインの印を付けた操作のさがしの段の次だけに付ける。ワーカーは、操作のさがしの段が
+   * 判断 `P2` で 2 系列とも切れずに持ち越したときだけ使う（新しいログインはしない）。省略は 1 系列（P=1）。
+   */
+  readonly laneSeries?: true;
 }
 
 /** FM2d: まとめて実行の次の段を始めない（親 → 子。項目なし）。ワーカーは、終えた段の終了コードで終える。 */
@@ -1242,6 +1268,15 @@ export interface WorkerReloginStageMessage extends WorkerMessageBase<'RELOGIN_ST
   readonly bouncedSearchCheckKey?: string;
 }
 
+/**
+ * SWAP-2 B2（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 点検の段を画面の区切りで止め、新しい版のワーカーに引き継ぐ（親 → 子。`STOP` と別）。
+ * ワーカーは、今の点検の段のジョブの ID が同じときだけ受け、違えば黙って無視する（段の終わりとの行き違い）。`START` の前は契約の違反。受けても、引き継いでよい
+ * 区切り（`RunHandoverPort`）が来なければ、今のまま進む。
+ */
+export interface WorkerHandoverMessage extends WorkerMessageBase<'HANDOVER'> {
+  readonly jobId: string;
+}
+
 export type ParentToWorkerMessage =
   | WorkerStartMessage
   | WorkerStopMessage
@@ -1249,6 +1284,7 @@ export type ParentToWorkerMessage =
   | WorkerLoginConfirmedMessage
   | WorkerNextStageMessage
   | WorkerChainEndMessage
+  | WorkerHandoverMessage
   | WorkerReloginStageMessage
   | WorkerCredentialSaveAllowedMessage
   | WorkerLoginRegisteredMessage
@@ -1404,6 +1440,11 @@ export interface WorkerFinishedMessage extends WorkerMessageBase<'FINISHED'> {
    * なし）。まとめて実行のワーカーが、Run を実行した段の `FINISHED` に載せる。親は、次の段へ進むかの判定（`stage-chain-policy.ts`）に使う。
    */
   readonly incompleteReasonCodes?: readonly IncompleteReasonCode[];
+  /**
+   * SWAP-2 B2: 引き継ぎのために画面の区切りで止めた（真だけ）。`RAN` で、理由のコードに `RUN_INTERRUPTED` があるときだけ（連鎖でない点検も、この印のあるときは
+   * `incompleteReasonCodes` を一緒に持つ）。ワーカーは、次の段を待たずに終える。
+   */
+  readonly handedOver?: true;
 }
 
 /** 入口の確かめのジョブの件数の要約（`src/control/entry-check.ts` の `EntryCheckSummary` そのもの。T43c）。URL・セレクタ・値を持たない。 */
@@ -1459,6 +1500,15 @@ export interface WorkerWriteSubmissionMessage extends WorkerMessageBase<'WRITE_S
   readonly blockReason: ActionBlockReason | null;
 }
 
+/**
+ * PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 8 章の 1）: `laneLogin` の印のあった操作のさがしの段で、1 本目の系列の最初の作業を
+ * 今の切れの検知で確かめた結果（無事なら真）。`RUN_STARTED` の後に 1 回だけ。親は、2 本目のログインが送ったのに成功しなかったとき、自動ログインを止めるかを
+ * これで決める（真なら止めない。偽・届かないまま段が終わる・確かめの前の切れなら止める）。値を持たない。
+ */
+export interface WorkerLaneCheckedMessage extends WorkerMessageBase<'LANE_CHECKED'> {
+  readonly firstLaneAlive: boolean;
+}
+
 export type WorkerToParentMessage =
   | WorkerReadyMessage
   | WorkerRunStartedMessage
@@ -1471,7 +1521,8 @@ export type WorkerToParentMessage =
   | WorkerFailedMessage
   | WorkerWriteRecheckRequestMessage
   | WorkerWriteSubmissionMessage
-  | WorkerCredentialSavedMessage;
+  | WorkerCredentialSavedMessage
+  | WorkerLaneCheckedMessage;
 
 /** 検証の結果。受けるときは深く凍結した写し、拒むときは英語の技術的な誤りの一覧（1 件以上）。 */
 export type WorkerMessageValidation<Message> =
@@ -1734,6 +1785,9 @@ const parentRuleErrors = (message: ParentToWorkerMessage): readonly string[] => 
   if (message.type === 'LOGIN_REGISTERED') {
     return loginRegisteredRuleErrors(message);
   }
+  if (message.type === 'HANDOVER') {
+    return WORKER_JOB_ID_PATTERN.test(message.jobId) ? [] : [`/jobId must match ${WORKER_JOB_ID_PATTERN.source}`];
+  }
   if (message.type !== 'START') {
     return [];
   }
@@ -1761,6 +1815,15 @@ const parentRuleErrors = (message: ParentToWorkerMessage): readonly string[] => 
   // PRE42-BN: プロファイルの名前（バンドルのファイル名だけに使う）は、監査のジョブだけが持てる（長さはスキーマが確かめる）。
   if (message.profileName !== undefined && message.jobKind !== WORKER_AUDIT_JOB_KIND) {
     errors.push(`/profileName is not allowed for ${message.jobKind}`);
+  }
+  // SWAP-2 B2: 続ける Run の指定は、新しく始めない監査のジョブだけが持てる。
+  if (message.resumeRunId !== undefined) {
+    if (message.jobKind !== WORKER_AUDIT_JOB_KIND || message.startNew) {
+      errors.push(`/resumeRunId is allowed only for ${WORKER_AUDIT_JOB_KIND} without /startNew`);
+    }
+    if (!isRunId(message.resumeRunId)) {
+      errors.push('/resumeRunId must be a run id');
+    }
   }
   // OP-1: ログインの直後の登録は、まとめて実行の手動のログインだけ（自動ログインの指定と一緒に持てない）。受け取りの根は絶対パス。
   const loginRegistration = message.authentication?.loginRegistration;
@@ -1828,13 +1891,15 @@ const isChainStageSequence = (stages: readonly string[]): boolean =>
 
 /**
  * OP-2: 書き込みの段の `NEXT_STAGE` を、その段の `START` の形にする（ワーカーが、`START` と同じ確かめ `validateParentToWorkerMessage` で、承認したサービスの
- * Origin を含めて確かめる。まとめて実行の印と READ の定義は外す）。書き込みの段でなければ null。
+ * Origin を含めて確かめる。まとめて実行の印と READ の定義と続ける Run の指定は外す）。書き込みの段でなければ null。
  */
 export const nextStageWriteStartOf = (start: WorkerStartMessage, next: WorkerNextStageMessage): WorkerStartMessage | null => {
   if (!isWorkerChainWriteStageJobKind(next.jobKind) || next.write === undefined) {
     return null;
   }
-  const { chain: _chain, readChecks: _readChecks, showJobBrowser: _shown, auditSendPolicy: _policy, profileName: _name, ...rest } = start;
+  const {
+    chain: _chain, readChecks: _readChecks, showJobBrowser: _shown, auditSendPolicy: _policy, profileName: _name, resumeRunId: _resumeRunId, ...rest
+  } = start;
   const authentication = start.authentication === undefined
     ? undefined
     : (({ loginRegistration: _registration, ...kept }) => kept)(start.authentication);
@@ -1898,6 +1963,14 @@ const nextStageRuleErrors = (message: WorkerNextStageMessage): readonly string[]
     errors.push(`/write is allowed only for ${WORKER_WRITE_JOB_KINDS.join(' and ')}`);
   }
   errors.push(...readCheckStageRuleErrors(message.jobKind, message));
+  // PERF-06 L4: 2 本目のログインの印は、操作のさがしの段だけ。
+  if (message.laneLogin !== undefined && message.jobKind !== WORKER_DISCOVERY_JOB_KIND) {
+    errors.push(`/laneLogin is allowed only for ${WORKER_DISCOVERY_JOB_KIND}`);
+  }
+  // PERF-07 の R5: 2 系列の持ち越しの印は、READ の確かめの段だけ。
+  if (message.laneSeries !== undefined && message.jobKind !== WORKER_READ_CHECK_JOB_KIND) {
+    errors.push(`/laneSeries is allowed only for ${WORKER_READ_CHECK_JOB_KIND}`);
+  }
   return errors;
 };
 
@@ -2064,11 +2137,16 @@ const apiWriteRuleErrors = (write: WorkerStartApiWrite, origins: { readonly appr
   // OP-R（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.9 の R1。T37d の判断 5 を改めた）: API の登録に限って、書き込みの画面（登録の画面）の 1 つ上の
   // 一覧の画面の path（唯一の判定 `readListPagePathOf`）も受ける（送る値なし。下の生成した値と比べる期待の確かめは同じ）。
   // LU-7 fix round 3（一覧の行の更新の設計書 5.5 の 7、K3）: 一覧の行の更新は、書き込みの画面（一覧の画面。`update.listRow` の有無は下の更新の規則が縛る）も受ける。
-  const listPagePath = update === undefined ? readListPagePathOf(write.formPage.path) : update.listRow !== undefined ? write.formPage.path : null;
+  // DEF-351: 別の編集の画面の更新は、台帳の編集の画面の型の一覧の画面（`readListPagePathOfEditTemplate`）も受ける。
+  const listPagePath = update === undefined
+    ? readListPagePathOf(write.formPage.path)
+    : update.listRow !== undefined
+      ? write.formPage.path
+      : api.ledger === null ? null : readListPagePathOfEditTemplate(api.ledger.formPathTemplate);
   if (definition.targetPagePath !== undefined && (
     !(isReadCheckPageTemplatePath(definition.targetPagePath) || (listPagePath !== null && definition.targetPagePath === listPagePath))
     || targetPage === null || !isOriginInAllowedOrigins([write.formPage.origin], targetPage.origin))) {
-    errors.push('/write/readVerification/definition must target a READ candidate or a page path template (or the list page one above the create page, or the list page of a list row update) on the origin of the page of the write');
+    errors.push('/write/readVerification/definition must target a READ candidate or a page path template (or the list page one above the create page, or the list page of an update) on the origin of the page of the write');
   }
   // T40R-fix-B（I-2 (a)）: `{id}` の型の照合の READ は、生成した値と比べる期待を 1 つ以上持つ（保存の確かめと同じ `hasGeneratedValueExpectation`）。
   // T40R2-fix（M-1）: 比べる値は、送る値（生成した値。null を除く）のどれか（書き写した文字ではない）。実行のたびに変わる欄かは、入力の規則を読める
@@ -2683,6 +2761,11 @@ const workerRuleErrors = (message: WorkerToParentMessage): readonly string[] => 
       if (message.incompleteReasonCodes !== undefined && kind !== OUTCOME_KIND_WITH_DISCOVERY_SUMMARY) {
         errors.push(`/incompleteReasonCodes is allowed only for the outcome kind ${OUTCOME_KIND_WITH_DISCOVERY_SUMMARY}`);
       }
+      // SWAP-2 B2: 引き継ぎの印は、Run を実行した結果で、画面の区切りで止めた理由があるときだけ。
+      if (message.handedOver !== undefined
+        && (kind !== OUTCOME_KIND_WITH_DISCOVERY_SUMMARY || message.incompleteReasonCodes?.includes(HANDED_OVER_REASON_CODE) !== true)) {
+        errors.push(`/handedOver is allowed only for the outcome kind ${OUTCOME_KIND_WITH_DISCOVERY_SUMMARY} with the reason ${HANDED_OVER_REASON_CODE}`);
+      }
       return errors;
     }
     case 'FAILED':
@@ -2707,6 +2790,7 @@ const workerRuleErrors = (message: WorkerToParentMessage): readonly string[] => 
     case 'HEARTBEAT':
     case 'RUN_FINALIZING':
     case 'WRITE_RECHECK_REQUEST':
+    case 'LANE_CHECKED':
       return [];
   }
 };

@@ -12,6 +12,8 @@
 // - 終わり: 取り出せる状態がない（`isFinished`）。
 // - 押す辺の採否（`acceptPress`）: （構造の鍵・候補の識別・状態の中の順番）がまだ見ていないときだけ真（真のときに記録する）。共通の枠の候補も、
 //   「前の画面で押した」ことでは飛ばさない（構造の鍵が違えば別の組）。
+//   PERF-06 の D2: 操作のさがしの輪は、押した組を `DiscoveryRunMemory`（`src/discovery/discovery-run-memory.ts`）で作業ごとに予約し、確定した組だけをここへ
+//   入れる（書き出しの `pressed` は確定した組だけ。捨てた作業の押下は、再開で押し直す）。ここの `acceptPress` は確定の記録と読み戻しの口。
 // - 終わりのない続き（設計書 3.2 の 4）: 読んだ状態の辺のうち、その状態に来た辺と同じ種類で、行き先の場所の形（Origin・path・query の名前の集合・
 //   frame・開いた枠の印。query の値だけが違う）が同じ辺を「続き」とする。続きで来た状態（鎖の 2 つ目から）を読んで、新しい構造の鍵も、続きでない辺の
 //   新しい状態も出なければ、その鎖を閉じる（続きの辺を入れない）。閉じた理由と、入れなかった続きの数を記録する。
@@ -405,8 +407,8 @@ const pairOf = (locationKey: string, structureKey: string): string => JSON.strin
 const inPageStateIdOf = (locationKey: string, structureKey: string): string =>
   createSha256Fingerprint(JSON.stringify([COVERAGE_IN_PAGE_STATE_ID_FORMAT, locationKey, structureKey]));
 
-const pressKeyText = (key: CoveragePressKey): string => JSON.stringify([key.structureKey, key.candidateIdentityDigest, key.ordinal]);
-
+/** 押す辺の鍵の文字列（押した組の見分けの唯一の作り。PERF-06 の `DiscoveryRunMemory` も使う）。 */
+export const coveragePressKeyText = (key: CoveragePressKey): string => JSON.stringify([key.structureKey, key.candidateIdentityDigest, key.ordinal]);
 const checkPressStep = (step: CoveragePressStep): void => {
   if (!isSha256Fingerprint(step.candidateIdentityDigest)) {
     throw new RangeError('coverage press candidate must be a fingerprint digest');
@@ -543,14 +545,25 @@ export class CoverageQueue {
     return this.#addState(resolved, depth, 0, options.preferred === true, null);
   }
 
-  /** 次に読む状態（作り直しを先に渡す。取り出した待ちの状態は `READING` になる）。なければ `undefined`。 */
-  next(): CoverageQueueItem | undefined {
-    const rebuildId = this.#rebuild.shift();
+  /**
+   * 次に読む状態（作り直しを先に渡す。取り出した待ちの状態は `READING` になる）。なければ `undefined`。
+   * PERF-06 の D3: `canTake`（取り出しの条件。省略はすべて取れる）に合わない状態は飛ばし、待ちの順の位置は保つ（作り直しは飛ばさず、先頭が合わなければ渡さない）。
+   * 取れる状態がなければ、終わっていなくても `undefined`（「今は取れない」。`isFinished` で見分ける）。
+   */
+  next(canTake?: (item: CoverageQueueItem) => boolean): CoverageQueueItem | undefined {
+    const rebuildId = this.#rebuild[0];
     if (rebuildId !== undefined) {
+      const item = this.#item(this.#state(rebuildId), true);
+      if (canTake !== undefined && !canTake(item)) {
+        return undefined;
+      }
+      this.#rebuild.shift();
       this.#rebuilding.add(rebuildId);
-      return this.#item(this.#state(rebuildId), true);
+      return item;
     }
-    const index = this.#nextPendingIndex();
+    const index = canTake === undefined
+      ? this.#nextPendingIndex()
+      : this.#pending.findIndex((id) => this.#state(id).url !== null && canTake(this.#item(this.#state(id), false)));
     if (index < 0) {
       return undefined;
     }
@@ -624,7 +637,7 @@ export class CoverageQueue {
   acceptPress(key: CoveragePressKey): boolean {
     checkStructureKey(key.structureKey);
     checkPressStep(key);
-    const text = pressKeyText(key);
+    const text = coveragePressKeyText(key);
     if (this.#pressed.has(text)) {
       return false;
     }
@@ -636,7 +649,7 @@ export class CoverageQueue {
   hasPressed(key: CoveragePressKey): boolean {
     checkStructureKey(key.structureKey);
     checkPressStep(key);
-    return this.#pressed.has(pressKeyText(key));
+    return this.#pressed.has(coveragePressKeyText(key));
   }
 
   /** 書き出し（深く凍結した、JSON にできる値。伏せる前の URL を含まない。待ち行列は変えない）。 */

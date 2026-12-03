@@ -24,6 +24,18 @@ export interface NavigationPacerSnapshot {
 }
 
 /**
+ * DEF-338（設計書 `2026-11-30-beaksight-def-338-interval-between-pages-design.md` 2 章）: 読み込みの種類（点検の段の Page Auditor と、DEF-340 から、操作さがし・
+ * 見るだけの確かめ・書き込みの段の `createScreenNavigationPacers` が渡す）。間隔はレーンごとに数え、ほかのレーンの読み込みと待ちを待たない。
+ * - `NEXT_SCREEN`: レーンが次の画面へ移る読み込み。そのレーンの最後の読み込みの開始・要求・応答の遅い時刻から `minIntervalMs` 以上空ける（そのレーンの最初の
+ *   読み込みは、引き継いだ記録（再開・前の段）から空ける。なければ待たない）。
+ * - `WITHIN_SCREEN`: 同じ画面の中の読み込み（Mobile・幅の走査・ボタンの確かめ。DEF-340: 同じ画面の読み直し・たどり・候補と READ の URL・1 件の書き込みの中）。
+ *   間隔を待たない。
+ * 渡さない呼び出し（robots.txt・sitemap.xml・ログイン・入口の確かめ）と、不調・減速の後（`useRunWideInterval`・
+ * `raiseMinimumInterval`）のすべての呼び出しは、Run 全体の決まり（前の読み込みから空け、許可は同時に 1 つ）のまま。
+ */
+export type NavigationLoadKind = 'NEXT_SCREEN' | 'WITHIN_SCREEN';
+
+/**
  * ページの読み込みの間隔を守る部品（サイトへの負荷の制御の設計書 3.1、4.1。この意味の owner）。
  * Run Coordinator が Run の初めに1つだけ作り、ページの読み込みを始めるすべての部品に渡す。ほかの部品は、読み込みの直前に
  * `beforeNavigation()` を呼ぶだけで、独自に待たない。
@@ -36,21 +48,24 @@ export interface NavigationPacer {
    * 前の読み込みの開始と、最後に main frame の文書の要求を送った時刻（`recordDocumentRequestSent`）の遅い方から、`minIntervalMs` 以上たつまで
    * 待ち、今回の読み込みの開始を記録する（待ちの上限は `createNavigationPacer` を参照）。送った時刻の記録のない読み込み（まだ送っていない、
    * Guard を通らない）は、開始の時刻だけで数える。待った時間（ms。0 以上の整数）を返す。呼び出し側は、待った時間を期限から除く（設計書 4.4）。
+   * DEF-338: 種類（`load`）を渡した読み込みは、`NavigationLoadKind` の決まりで待つ。
    */
-  beforeNavigation(): Promise<number>;
+  beforeNavigation(lane?: number, load?: NavigationLoadKind): Promise<number>;
   /**
    * DEF-236（設計書 `2026-11-09-beaksight-visible-pacing-wait-design.md` 3.1 の 3）: 次の読み込みを始めてよい目標の時刻（`beforeNavigation` と同じ式）まで
    * 待つだけの口。読み込みとして記録しない（回数も開始の時刻も変えない）。待った時間（ms。0 以上の整数）を記録の待った時間の合計（`totalWaitMs`）に
    * 足して返す。呼ぶ側は、前の画面を閉じずに見せたまま待つ（証拠を集め終えた後、閉じる前）。待ちの後の `beforeNavigation()` は、ほぼ待たない
    * （待つ間に送った時刻が記録されたなら、その分だけ待つ）。`beforeNavigation()` と同じ鎖で、呼ばれた順に 1 つずつ処理する。
+   * DEF-338: 種類（`load`。この後の読み込みの種類）を渡せば、その決まりで待つ（`WITHIN_SCREEN` は待たない。どちらも予約はしない）。
    */
-  waitUntilNextNavigationDue(): Promise<number>;
+  waitUntilNextNavigationDue(lane?: number, load?: NavigationLoadKind): Promise<number>;
   /** これまでの読み込みの回数、待った時間の合計、最後の読み込みの開始の時刻（凍結した値）。 */
   snapshot(): NavigationPacerSnapshot;
   /**
    * 最小の間隔を `minIntervalMs` に上げる（サイトが応答しないときに Run を止める設計書 3.6.2。確かめ直しで通った後の減速）。次の
    * `beforeNavigation()` から、新しい間隔で待つ（最後の読み込みの開始から数える）。今の間隔より大きくない値は無視する（下げない）。
    * 0 以上の安全な整数でなければ `RangeError` を投げる（間隔は変えない）。上げた間隔は記録（`snapshot`）に入れない（保存の形を変えない）。
+   * DEF-338: 上げたら、種類のある読み込みも Run 全体の決まりに戻す（`useRunWideInterval` と同じ）。
    */
   raiseMinimumInterval(minIntervalMs: number): void;
   /**
@@ -62,8 +77,76 @@ export interface NavigationPacer {
    * 送った時刻は記録（`snapshot`）に入れない（保存の形を変えない。再開の直後の最初の読み込みは、この実行の開始の時刻からも間隔を空ける）。
    * `now()` が 0 以上の安全な整数を返さなければ `RangeError` を投げる（記録は変えない）。
    */
-  recordDocumentRequestSent(): void;
+  recordDocumentRequestSent(lane?: number): void;
 }
+
+/**
+ * PERF-03 S4（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 4 章）: ページの作業を並べるときの許可の口。
+ * - 許可（`beforeNavigation(lane)` が返した後）と予約（`waitUntilNextNavigationDue(lane)` が待ち終えた後）は、同時に 1 つだけ持てる。持つ間は、ほかの
+ *   レーンの呼び出しは目標の時刻を計算せずに待つ（呼ばれた順）。持つレーンの次の呼び出しは、待たずに番を受け取る（予約はここで使う。二重に待たない）。
+ * - 許可は (a) そのレーンの main frame の読み込みの確定（リダイレクトの最後の応答。`settleNavigationPermit(lane)`。PERF-03 fix round 1 の C-1a: 送信の
+ *   `recordDocumentRequestSent` では決着しない）、(b) 送らずに終わった・失敗した・取り消した読み込み、(c) そのレーンの次の呼び出し、(d) レーンの終わり、で
+ *   決着する（(b) と (d) は `releaseNavigationPermit(lane)`）。予約は (a) では決着しない（待つ間の画面の自分の読み込み）。
+ * - レーンを渡さない呼び出しはレーン 0（今の呼び出し。1 つのレーンだけなら、今とまったく同じ振る舞い）。間隔（`raiseMinimumInterval` を含む）は全体で 1 つ。
+ */
+export interface LaneNavigationPacer extends NavigationPacer {
+  /** そのレーンの許可か予約を決着させる（送らずに終わった・レーンが終わった）。持っていなければ何もしない。 */
+  releaseNavigationPermit(lane: number): void;
+  /**
+   * PERF-03 fix round 1（C-1a）: そのレーンの main frame の読み込みが確定した（リダイレクトの最後の応答を受けた）ので、許可を決着させる。予約は決着させない
+   * （待つ間の画面の自分の読み込み）。持っていなければ何もしない。呼ぶのは Guard（`PassiveRequestGuardOptions.onMainFrameLoadSettled`）だけ。
+   */
+  settleNavigationPermit(lane: number, source?: object): void;
+  /**
+   * fix round 2（N-1）: そのレーンの許可を、`source`（main frame の文書の要求を送った Context の印）に結ぶ。許可の後に最初に送った Context だけが結ばれ
+   * （結んだ後と、許可を持たないときは何もしない）、`settleNavigationPermit` はその Context の確定の知らせだけで決着する（同じレーンで開いたままの画面の
+   * 自分の移動では決着しない）。呼ぶのは Guard（`PassiveRequestGuardOptions.onMainFrameRequestContinued`）だけ。
+   */
+  bindNavigationPermit(lane: number, source: object): void;
+  /**
+   * PERF-04（PERF-03 の 3 回目のレビューの Minor）: 次にそのレーンに出す許可（この後の `beforeNavigation(lane)`）を、呼ぶ側の明示の結び
+   * （`bindNavigationPermitExplicitly`）でだけ結ぶ。その許可は Guard の結び（`bindNavigationPermit`）を受けず、結ぶまでどの確定の知らせでも決着しない
+   * （許可から自分の Context が送るまでの間に、同じレーンの開いたままの画面が自分で移っても、その画面に結ばれない）。印は、その呼び出しが受け付けられた
+   * ときに使われる。
+   */
+  expectExplicitNavigationPermitBinding(lane: number): void;
+  /** PERF-04: そのレーンの許可を `source`（これから読む Context の印）に結ぶ（前の結びを置き換える）。許可を持たなければ何もしない。 */
+  bindNavigationPermitExplicitly(lane: number, source: object): void;
+  /**
+   * 許可を出すのをやめる（確かめ直しの owner だけが呼ぶ。設計書 6 章）。待っている呼び出しと、`resume()` までの呼び出しは `NavigationPacerHaltedError` で
+   * reject する（読み込みとして記録しない）。持たれていた許可・予約は外す（止まった作業は捨てる）。
+   */
+  halt(): void;
+  /** `halt()` をやめる（確かめ直しの owner だけが呼ぶ）。 */
+  resume(): void;
+  /**
+   * DEF-338（設計書 2 章の 4）: サイトの不調（429・503 などの応答・時間切れ・接続の失敗）を見つけた。この後は、種類のある読み込み（画面の中も）も Run 全体の
+   * 決まり（全レーン合わせて間隔を空け、許可は同時に 1 つ）で待つ。この実行の間は戻さない。待っている途中の読み込みにも、待ち終えたときに当てる。
+   */
+  useRunWideInterval(): void;
+  /** DEF-340: 今、種類のある読み込みも Run 全体の決まりで待つか（段の終わりに次の段へ持ち越す。`recordRunStageCarry`）。 */
+  usesRunWideInterval(): boolean;
+}
+
+/** `halt()` の後に許可を求めた（PERF-03 S4）。 */
+export class NavigationPacerHaltedError extends Error {
+  constructor() {
+    super('NavigationPacer is halted');
+    this.name = 'NavigationPacerHaltedError';
+  }
+}
+
+/** レーンを渡さない呼び出しのレーン。 */
+const DEFAULT_LANE = 0;
+
+/** 間隔の起点（最後の読み込みの開始と、最後に main frame の文書の要求を送った時刻。まだなければ `null`）。 */
+interface NavigationOrigins {
+  readonly startedAtMs: number | null;
+  readonly sentAtMs: number | null;
+}
+
+/** 起点なし（待たない）。 */
+const NO_ORIGINS: NavigationOrigins = Object.freeze({ startedAtMs: null, sentAtMs: null });
 
 /** `createNavigationPacer` の入力。 */
 export interface NavigationPacerOptions {
@@ -78,6 +161,8 @@ export interface NavigationPacerOptions {
    * 再開の直後の最初の読み込みも、`lastNavigationStartedAtMs` から最小の間隔以上空ける。
    */
   readonly initial?: NavigationPacerSnapshot;
+  /** DEF-338: 始めから Run 全体の決まりで待つか（前の段が上げた間隔を持ち越した段。`nextStageNavigationPacerOf`）。省略は偽。 */
+  readonly runWideInterval?: boolean;
 }
 
 /**
@@ -93,14 +178,15 @@ export interface NavigationPacerOptions {
  *   1回の待ちが間隔より長くならない）。`sleep` を呼ぶのは `MAX_SLEEPS_PER_NAVIGATION` 回までとし、達したら目標に届いて
  *   いなくても待ちをやめる。待った後の `now()` を、今回の開始の時刻として記録する。待った時間は `max(0, 開始の時刻 − 呼ばれた時刻)`。
  * - `minIntervalMs` が 0 なら、`sleep` を呼ばない。
- * - 重ねて呼ばれた場合も、呼ばれた順に1つずつ処理する（前の呼び出しの完了を待つ鎖にする）。
+ * - 重ねて呼ばれた場合も、呼ばれた順に1つずつ処理する（前の呼び出しの完了を待つ）。レーンを使うときは、持たれている許可・予約の決着も待つ
+ *   （`LaneNavigationPacer`。PERF-03 S4）。
  * - 待ちが失敗した（`sleep` が reject した）呼び出しは、読み込みとして記録しない。その失敗は、その呼び出しの reject になる。
  *
  * 不正な入力: `minIntervalMs` と `initial` の値が 0 以上の安全な整数でない（`lastNavigationStartedAtMs` は `null` も可）なら
  * `RangeError`、`now` と `sleep` が関数でない、`initial` がオブジェクトでないなら `TypeError` を投げる。
  * `now()` が 0 以上の安全な整数を返さない場合は、その呼び出しが `RangeError` で reject する（記録は変えない）。
  */
-export function createNavigationPacer(options: NavigationPacerOptions): NavigationPacer {
+export function createNavigationPacer(options: NavigationPacerOptions): LaneNavigationPacer {
   if (!isRecord(options)) {
     throw new TypeError('NavigationPacer options must be an object');
   }
@@ -116,8 +202,33 @@ export function createNavigationPacer(options: NavigationPacerOptions): Navigati
   let state: NavigationPacerSnapshot = Object.freeze({ ...validatedInitial(initial) });
   // 最後に main frame の文書の要求を送った時刻（DEF-100 fix）。まだなければ `null`。記録（`state`）には入れない。
   let lastRequestSentAtMs: number | null = null;
-  // 前の呼び出しの完了（成功か失敗か）。次の呼び出しは、これを待ってから始める。
-  let previous: Promise<unknown> = Promise.resolve();
+  // DEF-338: レーンごとの最後の読み込みの開始と、最後に送った時刻（種類のある読み込みが読む。記録のないレーンは、引き継いだ記録）と、種類のある読み込みも
+  // Run 全体の決まりで待つか。
+  const initialOrigins: NavigationOrigins = { startedAtMs: state.lastNavigationStartedAtMs, sentAtMs: null };
+  const originsByLane = new Map<number, NavigationOrigins>();
+  const laneOriginsOf = (lane: number): NavigationOrigins => originsByLane.get(lane) ?? initialOrigins;
+  const runOrigins = (): NavigationOrigins => ({ startedAtMs: state.lastNavigationStartedAtMs, sentAtMs: lastRequestSentAtMs });
+  let runWideInterval = options.runWideInterval === true;
+  // PERF-03 S4: 持たれている許可か予約（同時に 1 つ）。決着するまで、ほかのレーンの呼び出しは始めない。
+  // fix round 2（N-1）: `source` は、許可の後にそのレーンで最初に送った Context の印（まだなければ `undefined`）。
+  let holder: { readonly lane: number; readonly kind: 'PERMIT' | 'RESERVATION'; source?: object } | null = null;
+  // PERF-04: 明示の結びを待つ許可を求めたレーン（`expectExplicitNavigationPermitBinding`。次の `beforeNavigation(lane)` の受け付けで使う）。
+  const explicitBindingLanes = new Set<number>();
+  // 処理中の呼び出しがあるか（呼び出しは 1 つずつ処理する）。
+  let running = false;
+  // `halt()` の間か。`haltCount` は、処理中の呼び出しが待つ間に `halt()` があったかを見分ける。
+  let halted = false;
+  let haltCount = 0;
+  // 番を待つ呼び出し（呼ばれた順）。
+  const waiting: {
+    readonly lane: number;
+    readonly kind: 'PERMIT' | 'RESERVATION';
+    /** PERF-04: 明示の結びを待つ許可か。 */
+    readonly explicit: boolean;
+    readonly step: () => Promise<number>;
+    readonly resolve: (value: number) => void;
+    readonly reject: (error: unknown) => void;
+  }[] = [];
 
   const currentTimeMs = (): number => {
     const value = now();
@@ -130,24 +241,24 @@ export function createNavigationPacer(options: NavigationPacerOptions): Navigati
   /**
    * 今の記録での、待ちの目標の時刻（`createNavigationPacer` の説明の式）。起点がなければ（1回目）、`null`。
    * 時計が後ろに戻って、呼ばれた時刻が起点より前になっても、呼ばれた時刻（と送った時刻の遅い方）から `minIntervalMs` を超えて待たない。
+   * DEF-338: 起点（`origins`）は、Run 全体かそのレーンのもの。
    */
-  const targetStartAtMsOf = (calledAtMs: number): number | null => {
-    const { lastNavigationStartedAtMs } = state;
-    const origins = [lastNavigationStartedAtMs, lastRequestSentAtMs].filter((value): value is number => value !== null);
+  const targetStartAtMsOf = (calledAtMs: number, { startedAtMs, sentAtMs }: NavigationOrigins): number | null => {
+    const origins = [startedAtMs, sentAtMs].filter((value): value is number => value !== null);
     if (origins.length === 0) {
       return null;
     }
-    const capAtMs = Math.max(calledAtMs, lastRequestSentAtMs ?? calledAtMs) + minIntervalMs;
+    const capAtMs = Math.max(calledAtMs, sentAtMs ?? calledAtMs) + minIntervalMs;
     return Math.min(Math.max(...origins) + minIntervalMs, capAtMs);
   };
 
-  /** 目標の時刻まで待ち、呼ばれた時刻と待ち終えた時刻を返す（`pace` と `waitUntilDue` が共有する。記録は変えない）。 */
-  const sleepUntilDue = async (): Promise<{ readonly calledAtMs: number; readonly endedAtMs: number }> => {
+  /** 目標の時刻まで待ち、呼ばれた時刻と待ち終えた時刻を返す（すべての待ちが共有する。記録は変えない）。起点は待ち直しのたびに読む。 */
+  const sleepUntilDue = async (originsOf: () => NavigationOrigins): Promise<{ readonly calledAtMs: number; readonly endedAtMs: number }> => {
     const calledAtMs = currentTimeMs();
     let endedAtMs = calledAtMs;
     if (minIntervalMs > 0) {
       for (let sleepCount = 0; sleepCount < MAX_SLEEPS_PER_NAVIGATION; sleepCount += 1) {
-        const targetStartAtMs = targetStartAtMsOf(calledAtMs);
+        const targetStartAtMs = targetStartAtMsOf(calledAtMs, originsOf());
         if (targetStartAtMs === null || endedAtMs >= targetStartAtMs) {
           break;
         }
@@ -160,37 +271,154 @@ export function createNavigationPacer(options: NavigationPacerOptions): Navigati
     return { calledAtMs, endedAtMs };
   };
 
-  const pace = async (): Promise<number> => {
-    const { calledAtMs, endedAtMs: startedAtMs } = await sleepUntilDue();
-    const waitedMs = Math.max(0, startedAtMs - calledAtMs);
+  /** 待つ間に `halt()` があったら、記録せずに reject する。 */
+  const throwIfHaltedSince = (haltCountAtStart: number): void => {
+    if (halted || haltCount !== haltCountAtStart) {
+      throw new NavigationPacerHaltedError();
+    }
+  };
+
+  /** 読み込みの開始を記録する（Run 全体とレーン）。 */
+  const recordStart = (lane: number, startedAtMs: number, waitedMs: number): void => {
     state = Object.freeze({
       navigationCount: state.navigationCount + 1,
       totalWaitMs: state.totalWaitMs + waitedMs,
       lastNavigationStartedAtMs: startedAtMs,
     });
+    originsByLane.set(lane, { ...laneOriginsOf(lane), startedAtMs });
+  };
+
+  const pace = async (lane: number): Promise<number> => {
+    const haltCountAtStart = haltCount;
+    const { calledAtMs, endedAtMs: startedAtMs } = await sleepUntilDue(runOrigins);
+    throwIfHaltedSince(haltCountAtStart);
+    const waitedMs = Math.max(0, startedAtMs - calledAtMs);
+    recordStart(lane, startedAtMs, waitedMs);
     return waitedMs;
+  };
+
+  /** 待った時間だけを合計に足す（読み込みとして記録しない）。 */
+  const addWait = (waitedMs: number): void => {
+    state = Object.freeze({ ...state, totalWaitMs: state.totalWaitMs + waitedMs });
   };
 
   // DEF-236: 目標の時刻まで待つだけ（読み込みとして記録しない。待った時間だけを合計に足す）。
   const waitUntilDue = async (): Promise<number> => {
-    const { calledAtMs, endedAtMs } = await sleepUntilDue();
+    const haltCountAtStart = haltCount;
+    const { calledAtMs, endedAtMs } = await sleepUntilDue(runOrigins);
+    throwIfHaltedSince(haltCountAtStart);
     const waitedMs = Math.max(0, endedAtMs - calledAtMs);
-    state = Object.freeze({ ...state, totalWaitMs: state.totalWaitMs + waitedMs });
+    addWait(waitedMs);
     return waitedMs;
   };
 
-  const chained = (step: () => Promise<number>): Promise<number> => {
-    const current = previous.then(step);
-    previous = current.catch(() => undefined);
-    return current;
+  /** DEF-338: 種類のある読み込みの、そのレーンの待ち（`WITHIN_SCREEN` は待たない）。許可の列に並ばず、許可・予約を持たない。 */
+  const waitInLane = async (lane: number, load: NavigationLoadKind): Promise<{ readonly endedAtMs: number; readonly waitedMs: number }> => {
+    const haltCountAtStart = haltCount;
+    // 同じレーンの前の許可・予約（種類を渡さない呼び出しのもの）は、そのレーンの次の呼び出しで決着する（(c)）。
+    releasePermitOf(lane);
+    const { calledAtMs, endedAtMs } = await sleepUntilDue(load === 'WITHIN_SCREEN' ? () => NO_ORIGINS : () => laneOriginsOf(lane));
+    throwIfHaltedSince(haltCountAtStart);
+    return { endedAtMs, waitedMs: Math.max(0, endedAtMs - calledAtMs) };
   };
 
-  return Object.freeze({
-    beforeNavigation(): Promise<number> {
-      return chained(pace);
+  const paceInLane = async (lane: number, load: NavigationLoadKind): Promise<number> => {
+    const explicit = explicitBindingLanes.delete(lane);
+    const { endedAtMs, waitedMs } = await waitInLane(lane, load);
+    if (runWideInterval) {
+      // 待つ間に不調が見つかった: Run 全体の決まりで待ち直す。
+      addWait(waitedMs);
+      return waitedMs + await enqueue(lane, 'PERMIT', () => pace(lane), explicit);
+    }
+    recordStart(lane, endedAtMs, waitedMs);
+    return waitedMs;
+  };
+
+  const waitUntilDueInLane = async (lane: number, load: NavigationLoadKind): Promise<number> => {
+    const { waitedMs } = await waitInLane(lane, load);
+    addWait(waitedMs);
+    return waitedMs;
+  };
+
+  /**
+   * 次の呼び出しを始める（処理中がなく、止めていないとき）。許可か予約が持たれていれば、そのレーンの呼び出しだけを始める（(c) の決着）。
+   * 1 つのレーンだけなら、いつも先頭を始める（今の、呼ばれた順の鎖と同じ）。
+   */
+  const pump = (): void => {
+    if (running || halted) return;
+    const held = holder;
+    const index = held === null ? 0 : waiting.findIndex((call) => call.lane === held.lane);
+    const next = index < 0 ? undefined : waiting.splice(index, 1)[0];
+    if (next === undefined) return;
+    running = true;
+    holder = null;
+    next.step().then(
+      (value) => {
+        running = false;
+        // PERF-04: 明示の結びを待つ許可は、どの Context にも結ばれていない印を置く（Guard の結びを受けず、結ぶまで決着しない）。
+        holder = next.explicit ? { lane: next.lane, kind: next.kind, source: EXPLICIT_BINDING_PENDING } : { lane: next.lane, kind: next.kind };
+        next.resolve(value);
+        pump();
+      },
+      (error: unknown) => {
+        running = false;
+        next.reject(error);
+        pump();
+      },
+    );
+  };
+
+  /** そのレーンの許可か予約を決着させる（持っていなければ何もしない）。 */
+  const releasePermitOf = (lane: number): void => {
+    if (holder?.lane === lane) {
+      holder = null;
+      pump();
+    }
+  };
+
+  // PERF-04: 明示の結びの印は、そのレーンの次の許可の呼び出しで使う（断られても外す）。
+  const enqueue = (
+    lane: number,
+    kind: 'PERMIT' | 'RESERVATION',
+    step: () => Promise<number>,
+    explicit: boolean = kind === 'PERMIT' && explicitBindingLanes.delete(lane),
+  ): Promise<number> => {
+    if (halted) {
+      return Promise.reject(new NavigationPacerHaltedError());
+    }
+    return new Promise<number>((resolve, reject) => {
+      waiting.push({ lane, kind, explicit, step, resolve, reject });
+      pump();
+    });
+  };
+
+  return Object.freeze<LaneNavigationPacer>({
+    beforeNavigation(lane: number = DEFAULT_LANE, load?: NavigationLoadKind): Promise<number> {
+      return load === undefined || runWideInterval ? enqueue(lane, 'PERMIT', () => pace(lane)) : paceInLane(lane, load);
     },
-    waitUntilNextNavigationDue(): Promise<number> {
-      return chained(waitUntilDue);
+    waitUntilNextNavigationDue(lane: number = DEFAULT_LANE, load?: NavigationLoadKind): Promise<number> {
+      return load === undefined || runWideInterval ? enqueue(lane, 'RESERVATION', waitUntilDue) : waitUntilDueInLane(lane, load);
+    },
+    releaseNavigationPermit(lane: number): void {
+      releasePermitOf(lane);
+    },
+    useRunWideInterval(): void {
+      runWideInterval = true;
+    },
+    usesRunWideInterval(): boolean {
+      return runWideInterval;
+    },
+    halt(): void {
+      halted = true;
+      haltCount += 1;
+      holder = null;
+      for (const call of waiting.splice(0)) {
+        call.reject(new NavigationPacerHaltedError());
+      }
+    },
+    resume(): void {
+      halted = false;
+      pump();
     },
     snapshot(): NavigationPacerSnapshot {
       return state;
@@ -201,14 +429,54 @@ export function createNavigationPacer(options: NavigationPacerOptions): Navigati
       }
       if (raisedMinIntervalMs > minIntervalMs) {
         minIntervalMs = raisedMinIntervalMs;
+        runWideInterval = true;
       }
     },
-    recordDocumentRequestSent(): void {
+    // PERF-03 fix round 1（C-1a）: 送信（リダイレクトの各歩を含む）では許可を決着させない（間隔の起点だけを進める。DEF-338: Run 全体とレーンの起点）。
+    recordDocumentRequestSent(lane: number = DEFAULT_LANE): void {
       const sentAtMs = currentTimeMs();
       lastRequestSentAtMs = lastRequestSentAtMs === null ? sentAtMs : Math.max(lastRequestSentAtMs, sentAtMs);
+      const origins = laneOriginsOf(lane);
+      originsByLane.set(lane, { ...origins, sentAtMs: Math.max(origins.sentAtMs ?? sentAtMs, sentAtMs) });
+    },
+    // (a) の決着: main frame の読み込みの確定。許可だけ（予約は、待つ間の画面の自分の読み込みでは決着しない）。
+    // fix round 2（N-1）: 結んだ Context（結ぶ前は印なし）の確定の知らせだけで決着する。
+    settleNavigationPermit(lane: number, source?: object): void {
+      if (holder?.lane === lane && holder.kind === 'PERMIT' && holder.source === source) {
+        holder = null;
+        pump();
+      }
+    },
+    bindNavigationPermit(lane: number, source: object): void {
+      if (holder?.lane === lane && holder.kind === 'PERMIT' && holder.source === undefined) {
+        holder.source = source;
+      }
+    },
+    expectExplicitNavigationPermitBinding(lane: number): void {
+      explicitBindingLanes.add(lane);
+    },
+    bindNavigationPermitExplicitly(lane: number, source: object): void {
+      if (holder?.lane === lane && holder.kind === 'PERMIT') {
+        holder.source = source;
+      }
     },
   });
 }
+
+/** 包んだ pacer の `beforeNavigation` を、渡されたレーンと種類のまま呼ぶ（渡さなければ、今どおり引数なし）。 */
+export const beforeNavigationOf = (pacer: NavigationPacer, lane: number | undefined, load: NavigationLoadKind | undefined): Promise<number> => {
+  if (load !== undefined) return pacer.beforeNavigation(lane, load);
+  return lane === undefined ? pacer.beforeNavigation() : pacer.beforeNavigation(lane);
+};
+
+/** 包んだ pacer の `waitUntilNextNavigationDue` を、渡されたレーンと種類のまま呼ぶ（渡さなければ、今どおり引数なし）。 */
+const waitUntilNextNavigationDueOf = (pacer: NavigationPacer, lane: number | undefined, load: NavigationLoadKind | undefined): Promise<number> => {
+  if (load !== undefined) return pacer.waitUntilNextNavigationDue(lane, load);
+  return lane === undefined ? pacer.waitUntilNextNavigationDue() : pacer.waitUntilNextNavigationDue(lane);
+};
+
+/** PERF-04: 明示の結びを待つ許可の印（どの Context の印とも一致しない）。 */
+const EXPLICIT_BINDING_PENDING: object = Object.freeze({});
 
 /**
  * 1 回の読み込みの前に、間隔とは別に待つ時間の上限（ms。DEF-141）。承認したサービスの Origin への要求の 1 分あたりの上限の窓
@@ -242,10 +510,18 @@ export interface AdditionalNavigationWaitOptions {
  * - 記録（`snapshot`）、間隔の上げ方（`raiseMinimumInterval`）、送った時刻の記録（`recordDocumentRequestSent`）は、包んだ部品のまま（保存の形を変えない。
  *   口の待ちは、包んだ部品の待ちの記録に入らない。回数と時間は、呼ぶ側が `onWait` で記録する）。
  */
+export function withAdditionalNavigationWait(pacer: LaneNavigationPacer, options: AdditionalNavigationWaitOptions): LaneNavigationPacer;
+export function withAdditionalNavigationWait(pacer: NavigationPacer, options: AdditionalNavigationWaitOptions): NavigationPacer;
+/**
+ * PERF-03 S4: 鎖はレーンごと（ほかのレーンの許可の決着を待つのは包んだ部品。1 本の鎖にすると、予約を持つレーンの呼び出しが、その決着を待つほかのレーンの
+ * 後ろに並んで進まなくなる）。レーンを渡さない呼び出しはレーン 0 の鎖（今と同じ）。レーンの口（`releaseNavigationPermit`・`halt`・`resume`）は、包んだ部品が
+ * 持つときだけ渡す。
+ */
 export function withAdditionalNavigationWait(pacer: NavigationPacer, options: AdditionalNavigationWaitOptions): NavigationPacer {
   const { source, sleep, onWait } = options;
-  let previous: Promise<unknown> = Promise.resolve();
-  const pace = async (): Promise<number> => {
+  const previousByLane = new Map<number, Promise<unknown>>();
+  // レーンは渡されたまま包んだ部品へ渡す（渡さない呼び出しは、今どおり引数なし）。
+  const pace = async (lane: number | undefined, load: NavigationLoadKind | undefined): Promise<number> => {
     const waitMs = source.waitBeforeNextLoadMs();
     if (!isNonNegativeSafeInteger(waitMs) || waitMs > MAX_ADDITIONAL_NAVIGATION_WAIT_MS) {
       throw new RangeError('the additional wait before a navigation must be an integer of milliseconds within one minute');
@@ -254,20 +530,220 @@ export function withAdditionalNavigationWait(pacer: NavigationPacer, options: Ad
       onWait(waitMs);
       await sleep(waitMs);
     }
-    return waitMs + await pacer.beforeNavigation();
+    return waitMs + await beforeNavigationOf(pacer, lane, load);
   };
-  return Object.freeze({
-    beforeNavigation(): Promise<number> {
-      const current = previous.then(pace);
-      previous = current.catch(() => undefined);
+  // DEF-236: 見せたままの待ちは、包んだ部品の間隔だけ（口の待ちは、今どおり次の `beforeNavigation()` で待つ）。
+  return wrapNavigationPacer(pacer, {
+    beforeNavigation(lane?: number, load?: NavigationLoadKind): Promise<number> {
+      const key = lane ?? DEFAULT_LANE;
+      const current = (previousByLane.get(key) ?? Promise.resolve()).then(() => pace(lane, load));
+      previousByLane.set(key, current.catch(() => undefined));
       return current;
     },
-    // DEF-236: 見せたままの待ちは、包んだ部品の間隔だけ（口の待ちは、今どおり次の `beforeNavigation()` で待つ）。
-    waitUntilNextNavigationDue: (): Promise<number> => pacer.waitUntilNextNavigationDue(),
+  });
+}
+
+/** PERF-AUTH T6: 飛んでいるサイトの token の更新が 0 になる事象の口（`TokenRefreshGate`）。 */
+export interface TokenRefreshIdleSource {
+  /** 飛んでいる更新が 0 になったら解決する（今 0 ならすぐ）。reject しない。 */
+  whenIdle(): Promise<void>;
+}
+
+/**
+ * PERF-AUTH T6（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 3 章。`withAdditionalNavigationWait` と同じ形）: 許可（包んだ部品の
+ * `beforeNavigation`）を受けた後、BeakSight 自身の文書の要求を送る前に、飛んでいるサイトの token の更新が 0 になる事象（`gate.whenIdle()`）を待つ。
+ * - 待つ間に `halt()` があれば `NavigationPacerHaltedError` で reject する（`halt` はこの包みを通して呼ぶ。包んだ部品の許可は、その `halt` で外れる）。
+ * - 待ちの長さは足さない（上限は今の L0 の見張り。届かなければ今のサイトの不調の道）。返す待った時間は包んだ部品の値のまま。
+ * - ほかの口（予約・記録・レーンの口）は包んだ部品のまま（`wrapNavigationPacer`）。
+ */
+export function withTokenRefreshGate(pacer: LaneNavigationPacer, gate: TokenRefreshIdleSource): LaneNavigationPacer {
+  let haltCount = 0;
+  let halted = false;
+  const haltWaiters = new Set<() => void>();
+  const permit = async (lane: number | undefined, load: NavigationLoadKind | undefined): Promise<number> => {
+    const waited = await beforeNavigationOf(pacer, lane, load);
+    const haltCountAtPermit = haltCount;
+    let wake: (() => void) | undefined;
+    const haltSignal = new Promise<void>((resolve) => {
+      wake = resolve;
+      haltWaiters.add(resolve);
+    });
+    try {
+      if (!halted) await Promise.race([gate.whenIdle(), haltSignal]);
+    } finally {
+      if (wake !== undefined) haltWaiters.delete(wake);
+    }
+    if (halted || haltCount !== haltCountAtPermit) {
+      throw new NavigationPacerHaltedError();
+    }
+    return waited;
+  };
+  return wrapNavigationPacer(pacer, {
+    beforeNavigation: (lane?: number, load?: NavigationLoadKind): Promise<number> => permit(lane, load),
+    halt: (): void => {
+      halted = true;
+      haltCount += 1;
+      pacer.halt();
+      const waiters = [...haltWaiters];
+      haltWaiters.clear();
+      for (const wakeWaiter of waiters) wakeWaiter();
+    },
+    resume: (): void => {
+      halted = false;
+      pacer.resume();
+    },
+  });
+}
+
+/** レーンの口を持つ pacer か。 */
+export const isLaneNavigationPacer = (pacer: NavigationPacer): pacer is LaneNavigationPacer => {
+  const candidate = pacer as Partial<LaneNavigationPacer>;
+  return typeof candidate.releaseNavigationPermit === 'function' && typeof candidate.settleNavigationPermit === 'function'
+    && typeof candidate.bindNavigationPermit === 'function'
+    && typeof candidate.expectExplicitNavigationPermitBinding === 'function' && typeof candidate.bindNavigationPermitExplicitly === 'function'
+    && typeof candidate.halt === 'function' && typeof candidate.resume === 'function'
+    && typeof candidate.useRunWideInterval === 'function' && typeof candidate.usesRunWideInterval === 'function';
+};
+
+/**
+ * DEF-340（設計書 2 章の 4・5 章）: 読み込みの応答がサイトの不調（429・503 など・時間切れ・接続の失敗）だった。この後は、種類のある読み込みも Run 全体の決まりで待つ
+ * （レーンの口を持たない pacer は、もともと種類を見ないので何もしない）。
+ */
+export const noteSiteUnavailable = (pacer: NavigationPacer): void => {
+  if (isLaneNavigationPacer(pacer)) {
+    pacer.useRunWideInterval();
+  }
+};
+
+/** 1 つの Context の Guard に渡す、許可の結びと決着の口（`navigationPermitHooksOf`）。 */
+export interface NavigationPermitHooks {
+  /** Guard の `onMainFrameRequestContinued`（この Context が main frame の文書の要求を送った）。 */
+  readonly bind: () => void;
+  /** Guard の `onMainFrameLoadSettled`（この Context の main frame の読み込みが確定した）。 */
+  readonly settle: () => void;
+}
+
+/**
+ * PERF-03 fix round 1（C-1a）・fix round 2（N-1）: 1 つの Context の Guard に渡す口。`pacer` がレーンの口（`bindNavigationPermit`・`settleNavigationPermit`）を
+ * 持てば、`lane`（`undefined` はレーン 0）の許可を、この Context の印 `source` で結び・決着させる口を、持たなければ `undefined` を返す。Context ごとに 1 回呼ぶ。
+ * PERF-04: 印は Context そのもの（許可を受ける側が、読む Context を明示して結ぶ `LaneBoundNavigationPacer.bindNavigationPermit` と同じ印）。
+ */
+export function navigationPermitHooksOf(
+  pacer: Pick<NavigationPacer, 'recordDocumentRequestSent'>,
+  lane: number | undefined,
+  source: object,
+): NavigationPermitHooks | undefined {
+  const candidate = pacer as Partial<Pick<LaneNavigationPacer, 'bindNavigationPermit' | 'settleNavigationPermit'>>;
+  const { bindNavigationPermit: bind, settleNavigationPermit: settle } = candidate;
+  if (typeof bind !== 'function' || typeof settle !== 'function') {
+    return undefined;
+  }
+  const laneOf = lane ?? DEFAULT_LANE;
+  return Object.freeze({
+    bind: (): void => bind.call(pacer, laneOf, source),
+    settle: (): void => settle.call(pacer, laneOf, source),
+  });
+}
+
+/**
+ * PERF-03 S6: pacer を包む部品（`withAdditionalNavigationWait`・`intervalTrackingNavigationPacer`・`runScopedNavigationPacer`）の共通の形。`overrides` に
+ * 挙げた口のほかは、包んだ部品へそのまま渡す（レーンは渡されたまま。渡さない呼び出しは、今どおり引数なし）。レーンの口（`releaseNavigationPermit`・
+ * `halt`・`resume`）は、包んだ部品が持つときだけ渡す（包みでレーンの決着が消えないため）。
+ */
+export function wrapNavigationPacer(pacer: LaneNavigationPacer, overrides: Partial<LaneNavigationPacer>): LaneNavigationPacer;
+export function wrapNavigationPacer(pacer: NavigationPacer, overrides: Partial<NavigationPacer>): NavigationPacer;
+export function wrapNavigationPacer(pacer: NavigationPacer, overrides: Partial<LaneNavigationPacer>): NavigationPacer {
+  const base: NavigationPacer = {
+    beforeNavigation: (lane?: number, load?: NavigationLoadKind): Promise<number> => beforeNavigationOf(pacer, lane, load),
+    waitUntilNextNavigationDue: (lane?: number, load?: NavigationLoadKind): Promise<number> => waitUntilNextNavigationDueOf(pacer, lane, load),
     snapshot: (): NavigationPacerSnapshot => pacer.snapshot(),
     raiseMinimumInterval: (minIntervalMs: number): void => pacer.raiseMinimumInterval(minIntervalMs),
-    recordDocumentRequestSent: (): void => pacer.recordDocumentRequestSent(),
+    recordDocumentRequestSent: (lane?: number): void => (
+      lane === undefined ? pacer.recordDocumentRequestSent() : pacer.recordDocumentRequestSent(lane)
+    ),
+    ...overrides,
+  };
+  if (!isLaneNavigationPacer(pacer)) {
+    return Object.freeze(base);
+  }
+  return Object.freeze<LaneNavigationPacer>({
+    ...base,
+    releaseNavigationPermit: (lane: number): void => pacer.releaseNavigationPermit(lane),
+    settleNavigationPermit: (lane: number, source?: object): void => pacer.settleNavigationPermit(lane, source),
+    bindNavigationPermit: (lane: number, source: object): void => pacer.bindNavigationPermit(lane, source),
+    expectExplicitNavigationPermitBinding: (lane: number): void => pacer.expectExplicitNavigationPermitBinding(lane),
+    bindNavigationPermitExplicitly: (lane: number, source: object): void => pacer.bindNavigationPermitExplicitly(lane, source),
+    halt: (): void => pacer.halt(),
+    resume: (): void => pacer.resume(),
+    useRunWideInterval: (): void => pacer.useRunWideInterval(),
+    usesRunWideInterval: (): boolean => pacer.usesRunWideInterval(),
+    // PERF-AUTH T6: レーンの口の上書き（`withTokenRefreshGate` の `halt`・`resume`）。
+    ...overrides,
   });
+}
+
+/**
+ * PERF-03 S6: 1 つのレーンに結んだ pacer の口（Page Auditor が使う）。`lane()` が `undefined` なら、今の呼び出し（レーンを渡さない）。
+ * - `releaseNavigationPermit()`: そのレーン（`undefined` はレーン 0）の許可・予約を決着させる。レーンの口を持たない pacer では何もしない。
+ * - PERF-04: `beforeNavigation()` の許可は、`bindNavigationPermit(source)`（これから読む Context の印）で明示して結ぶ（Guard の結びを受けない）。結ぶまで、
+ *   確定の知らせでは決着しない（送らずに終えた読み込みは今どおり `releaseNavigationPermit()`）。
+ */
+export interface LaneBoundNavigationPacer {
+  readonly beforeNavigation: () => Promise<number>;
+  readonly waitUntilNextNavigationDue: () => Promise<number>;
+  readonly releaseNavigationPermit: () => void;
+  readonly bindNavigationPermit: (source: object) => void;
+}
+
+/**
+ * PERF-03 S6: `pacer` を、呼ぶたびに `lane()` で読むレーンに結ぶ（`LaneBoundNavigationPacer`）。DEF-338: 読み込みの種類（`load`）にも結ぶ（省略は種類なし。許可の
+ * 結びと決着は、どの種類で結んだ口からでも同じ）。
+ */
+export function navigationPacerForLane(pacer: NavigationPacer, lane: () => number | undefined, load?: NavigationLoadKind): LaneBoundNavigationPacer {
+  return Object.freeze({
+    beforeNavigation: (): Promise<number> => {
+      const current = lane();
+      // PERF-04: 許可は呼ぶ側が明示して結ぶ（レーンの口を持つ pacer だけ）。
+      if (isLaneNavigationPacer(pacer)) {
+        pacer.expectExplicitNavigationPermitBinding(current ?? DEFAULT_LANE);
+      }
+      return beforeNavigationOf(pacer, current, load);
+    },
+    bindNavigationPermit: (source: object): void => {
+      if (isLaneNavigationPacer(pacer)) {
+        pacer.bindNavigationPermitExplicitly(lane() ?? DEFAULT_LANE, source);
+      }
+    },
+    waitUntilNextNavigationDue: (): Promise<number> => waitUntilNextNavigationDueOf(pacer, lane(), load),
+    releaseNavigationPermit: (): void => {
+      if (isLaneNavigationPacer(pacer)) {
+        pacer.releaseNavigationPermit(lane() ?? DEFAULT_LANE);
+      }
+    },
+  });
+}
+
+/**
+ * DEF-340（設計書 5 章。操作さがし・見るだけの確かめ・書き込みの段が共用する、読み込みの種類の唯一の決め方）: 作業のレーンと画面の印から、その作業の読み込みの口を作る
+ * 部品。レーンが最後に読み込んだ画面の印と同じなら `WITHIN_SCREEN`、違えば（最初も）`NEXT_SCREEN`（許可を受けた読み込みだけを数える）。見せたままの待ち
+ * （`waitUntilNextNavigationDue`）は、次の画面の前だけ呼ぶ（`NEXT_SCREEN`）。レーン `undefined` は、レーンを渡さない呼び出し（P=1）。
+ */
+export function createScreenNavigationPacers(pacer: NavigationPacer): (lane: number | undefined, screen: unknown) => LaneBoundNavigationPacer {
+  const lastScreenByLane = new Map<number, unknown>();
+  return (lane, screen) => {
+    const key = lane ?? DEFAULT_LANE;
+    const next = navigationPacerForLane(pacer, () => lane, 'NEXT_SCREEN');
+    const within = navigationPacerForLane(pacer, () => lane, 'WITHIN_SCREEN');
+    return Object.freeze({
+      ...next,
+      beforeNavigation: async (): Promise<number> => {
+        const sameScreen = lastScreenByLane.has(key) && lastScreenByLane.get(key) === screen;
+        const waitedMs = await (sameScreen ? within : next).beforeNavigation();
+        lastScreenByLane.set(key, screen);
+        return waitedMs;
+      },
+    });
+  };
 }
 
 /** 引き継ぐ記録を確かめる。省略した場合は、0 から始める記録を返す。 */

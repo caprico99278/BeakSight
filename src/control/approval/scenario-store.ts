@@ -62,7 +62,7 @@ import type { DiscoveryDocument } from '../../discovery/discovery-result.js';
 import { candidateOfDiscoveryDocument, candidateOfDiscoveryDocumentByShape } from '../discovery-candidate-lookup.js';
 import { evaluateRuleSet } from '../data-rules/field-evaluation.js';
 import { readVerificationVaryingRejectionOf } from '../data-rules/varying-values.js';
-import type { FieldRuleProblem } from '../data-rules/rule-contracts.js';
+import type { FieldRuleProblem, RuleSetRevision } from '../data-rules/rule-contracts.js';
 import { latestRuleSetIn, latestRuleSetReferenceIn } from '../data-rules/rule-set-facts.js';
 import { isProfileOperationAllowed } from '../execution-policy.js';
 import type { DiscoveryCandidateIndexView } from '../job/discovery-index-store.js';
@@ -146,6 +146,7 @@ import {
   type ScenarioContent,
   type ScenarioKind,
   type ScenarioKindFact,
+  type ScenarioReadCheckDefinitionFact,
   type ScenarioVerificationRecordId,
   type ScenarioRevision,
   type ScenarioState,
@@ -184,7 +185,8 @@ export type { ApprovalExternalFacts, ScenarioRevisionView, ScenarioView } from '
  * - `SCENARIO_NOT_FOUND`・`SCENARIO_REVISION_CONFLICT`: シナリオがない・画面が読んだ版と今の版が違う。
  * - `SCENARIO_APPROVAL_DIGEST_MISMATCH`: 画面から来た承認の digest が、サーバで今の事実から求め直した値と違う（古い画面）。
  * - `SCENARIO_SIDE_EFFECTS_UNCONFIRMED`: 副作用の確認に、まだ確かめていない項目がある。
- * - `SCENARIO_NOT_APPROVABLE`: 今の事実では承認できない（再承認の判定の理由は `invalidityReasons`）。
+ * - `SCENARIO_NOT_APPROVABLE`: 今の事実では承認できない（再承認の判定の理由は `invalidityReasons`。DEF-351: 確かめられない更新（`readUpdateVerificationRejection`）は
+ *   理由なし）。
  * - `SCENARIO_NOT_APPROVED`: 撤回する承認がない（承認済みでない、撤回済み）。
  * - `SCENARIO_FACTS_CHANGED`: 確かめの間に、プロファイルの発見のジョブが記録された（読み直してやり直す）。
  * - LG-3（2026-10-24 のテストの組の設計 3.7.2）: T31b の `SCENARIO_UPDATE_SPEC_MISSING`（UPDATE の指定の前に保存した UPDATE の版）は捨てた。その版は
@@ -632,6 +634,53 @@ export const readScenario = (database: ControlDatabase, scenarioId: string): Sce
     return row === undefined ? null : scenarioViewOf(connection, row);
   });
 
+/** DEF-351: 更新の今の版を確かめられない理由（`updateVerificationRejectionIn`。承認の口と同じ判定）。シナリオがない・更新でない・確かめられるなら null。 */
+export const readUpdateVerificationRejection = (database: ControlDatabase, scenarioId: string): ExecutionGrantRejectionReason | null =>
+  withReadTransaction(database, (connection) => {
+    const row = scenarioRowOf(connection, scenarioId);
+    const view = row === undefined ? null : scenarioViewOf(connection, row);
+    return row === undefined || view === null ? null : updateVerificationRejectionIn(connection, row.profile_id, view.current, view.evidence);
+  });
+
+/**
+ * DEF-351: プロファイルの、確かめられない更新の id と理由（`readUpdateVerificationRejection` と同じ判定。一覧の行をまとめて求めるときに、事実を 1 回だけ読む）。
+ */
+export const readUpdateVerificationRejections = (database: ControlDatabase, profileId: string): ReadonlyMap<string, ExecutionGrantRejectionReason> =>
+  withReadTransaction(database, (connection) => {
+    const facts = verificationFactsIn(connection, profileId);
+    return new Map((connection.prepare(SELECT_PROFILE_SCENARIOS_SQL).all(profileId) as unknown as ScenarioRow[]).flatMap((row) => {
+      const view = scenarioViewOf(connection, row);
+      const rejection = updateVerificationRejectionIn(connection, profileId, view.current, view.evidence, facts);
+      return rejection === null ? [] : [[row.scenario_id, rejection] as const];
+    }));
+  });
+
+/** 見るだけの確かめの定義の事実（下書きの確かめが使うもの。`validateScenarioDraft` に渡す）。 */
+export const readScenarioReadCheckFacts = (database: ControlDatabase, profileId: string): readonly ScenarioReadCheckDefinitionFact[] =>
+  withReadTransaction(database, (connection) => readCheckFactsIn(connection, profileId));
+
+/**
+ * 承認の状態を、シナリオごとに求める読み出し（`readScenarioApprovalStatus` と同じ判定。一覧の行をまとめて求めるときに、発見の索引を 1 回だけ読む）。シナリオがない・
+ * 別のプロファイルなら null。
+ */
+export const scenarioApprovalStatusReader = (
+  database: ControlDatabase,
+  profileId: string,
+  external: ApprovalExternalFacts,
+  now: Date,
+): ((scenarioId: string) => ScenarioApprovalStatus | null) => {
+  const facts = requireExternal(external);
+  const snapshot = discoverySnapshotOf(database, profileId);
+  return (scenarioId) => withReadTransaction(database, (connection) => {
+    const row = scenarioRowOf(connection, scenarioId);
+    if (row === undefined || row.profile_id !== profileId) {
+      return null;
+    }
+    const state = approvalStateIn(connection, database, row, snapshot, facts, now);
+    return deepFreeze({ scenario: state.scenario, approvalDigest: state.approvalDigest, validity: state.validity });
+  });
+};
+
 /** プロファイルのシナリオの一覧（作った順）。 */
 export const listScenarios = (database: ControlDatabase, profileId: string): readonly ScenarioView[] =>
   withReadTransaction(database, (connection) => Object.freeze(
@@ -780,6 +829,10 @@ const approveIn = (database: ControlDatabase, connection: SqliteConnection, inpu
   if (blocking.length > 0) {
     return rejected('SCENARIO_NOT_APPROVABLE', { invalidityReasons: blocking });
   }
+  // DEF-351: 照合の指定・台帳で許可の発行が必ず拒む更新は、承認しない。
+  if (updateVerificationRejectionIn(connection, row.profile_id, scenario, shown.evidence) !== null) {
+    return rejected('SCENARIO_NOT_APPROVABLE');
+  }
   assertUnusedReceiptId(connection, input.receiptId);
   // MI-6: 確認を入れた版は、確かめがすべて通った後に書く（拒むときは、版も記録も書かない）。承認は、書いた版の行に記録する。
   if (unconfirmed) {
@@ -887,20 +940,9 @@ export const readScenarioApprovalStatus = (
   external: ApprovalExternalFacts,
   now: Date,
 ): ScenarioApprovalStatus | null => {
-  const facts = requireExternal(external);
+  requireExternal(external);
   const profileId = profileIdOfScenario(database, scenarioId);
-  if (profileId === null) {
-    return null;
-  }
-  const snapshot = discoverySnapshotOf(database, profileId);
-  return withReadTransaction(database, (connection) => {
-    const row = scenarioRowOf(connection, scenarioId);
-    if (row === undefined) {
-      return null;
-    }
-    const state = approvalStateIn(connection, database, row, snapshot, facts, now);
-    return deepFreeze({ scenario: state.scenario, approvalDigest: state.approvalDigest, validity: state.validity });
-  });
+  return profileId === null ? null : scenarioApprovalStatusReader(database, profileId, external, now)(scenarioId);
 };
 
 // ===============================================================================================================
@@ -1143,16 +1185,29 @@ const UPDATE_KIND = UPDATE_SCENARIO_KIND;
  * UPDATE のシナリオの、今の対象のレコードの ID（T31e。参照した CREATE のシナリオの `VERIFIED` の登録の最新の 1 件。呼び出し側のトランザクションの中で
  * 読む）。UPDATE でない・UPDATE の指定がないシナリオは null。
  */
-/**
- * 台帳（参照した CREATE のシナリオ）の今の版の登録の ID の取り方（T31R-fix-1 の I-2。下書きの確かめと同じ事実 `scenarioKindFactsIn` から読む。
- * 台帳がない・未指定なら null）。
- */
-const ledgerRecordIdIn = (connection: SqliteConnection, profileId: string, ledgerScenarioId: string): ScenarioVerificationRecordId | null =>
-  ledgerFactIn(connection, profileId, ledgerScenarioId)?.recordId ?? null;
+/** 更新の照合と台帳の確かめに使うプロファイルの事実（同じトランザクションの中で読む。たくさんの版を確かめるときに 1 回だけ読む）。 */
+interface VerificationFacts {
+  /** 台帳の今の版の事実（T41b。下書きの確かめと同じ `scenarioKindFactsIn`。API の登録の応答の鍵の取り方を含む。なければ undefined）。 */
+  readonly ledgerOf: (ledgerScenarioId: string) => ScenarioKindFact | undefined;
+  /** 見るだけの確かめの定義の画面の path（画面の定義でない・ないときは null）。 */
+  readonly readPagePathOf: (readCheckId: string | undefined) => string | null;
+}
 
-/** 台帳の今の版の事実（T41b。下書きの確かめと同じ `scenarioKindFactsIn`。API の登録の応答の鍵の取り方を含む。なければ undefined）。 */
-const ledgerFactIn = (connection: SqliteConnection, profileId: string, ledgerScenarioId: string): ScenarioKindFact | undefined =>
-  scenarioKindFactsIn(connection, profileId).find(({ scenarioId }) => scenarioId === ledgerScenarioId);
+/** 初めて要るときに 1 回だけ読む。 */
+const verificationFactsIn = (connection: SqliteConnection, profileId: string): VerificationFacts => {
+  let ledgers: ReadonlyMap<string, ScenarioKindFact> | null = null;
+  let readPaths: ReadonlyMap<string, string | null> | null = null;
+  return {
+    ledgerOf: (ledgerScenarioId) => {
+      ledgers ??= new Map(scenarioKindFactsIn(connection, profileId).map((fact) => [fact.scenarioId, fact]));
+      return ledgers.get(ledgerScenarioId);
+    },
+    readPagePathOf: (readCheckId) => {
+      readPaths ??= new Map(readCheckFactsIn(connection, profileId).map((fact) => [fact.readCheckId, fact.pagePath ?? null]));
+      return readCheckId === undefined ? null : readPaths.get(readCheckId) ?? null;
+    },
+  };
+};
 
 /**
  * API の UPDATE の台帳の結び付きの誤り（T41b の発行の確かめ直しを、T41e-2 で開始の画面の読み出しと共用するために取り出した）: 台帳の今の登録の ID の取り方に、
@@ -1162,18 +1217,76 @@ const apiUpdateLedgerRejectionIn = (
   connection: SqliteConnection,
   profileId: string,
   scenario: ScenarioRevision,
+  facts: VerificationFacts = verificationFactsIn(connection, profileId),
 ): ReturnType<typeof apiUpdateLedgerBindingRejectionOf> => {
   const apiLedger = scenario.kind === UPDATE_KIND ? scenario.api?.ledger ?? null : null;
   if (apiLedger === null || scenario.api === undefined) {
     return null;
   }
-  const fact = ledgerFactIn(connection, profileId, apiLedger.targetCreateScenarioId);
+  const fact = facts.ledgerOf(apiLedger.targetCreateScenarioId);
   // T41R-fix-B: 台帳が同じ表（同じ API の Origin と path の型）の API の登録であることも、同じ部品で確かめ直す（台帳がなければ、送り先が分からないので拒む）。
   const { request } = scenario.api;
   return apiUpdateLedgerBindingRejectionOf(
     { filterName: scenario.api.filterName, formPathTemplate: apiLedger.formPathTemplate, origin: request.origin, pathShape: request.pathShape },
     { recordId: fact?.recordId ?? null, apiRecordId: fact?.apiRecordId ?? null, apiRequest: fact?.apiRequest ?? null },
   );
+};
+
+/** 照合の READ が毎回違う値と比べるかの誤り（許可の発行と、DEF-351 の更新の承認が使う。唯一の判定 `readVerificationVaryingRejectionOf` に管理データの事実を渡す）。 */
+const varyingRejectionIn = (
+  facts: VerificationFacts,
+  scenario: ScenarioRevision,
+  evidence: DiscoveryCandidate,
+  ruleSet: RuleSetRevision,
+): ReturnType<typeof readVerificationVaryingRejectionOf> => {
+  // OP-REV6 の I-1: 一覧の画面の照合の READ は、実行のたびに違う値になる欄と比べる期待が要る（判定は同じ部品。定義の画面の path を渡す）。
+  const readTargetPagePath = facts.readPagePathOf(scenario.verification.readVerification?.readCheckId);
+  // LU-7 fix round 2: 一覧の行の更新は、行を選ぶ欄が台帳の登録の今の入力の規則で毎回違う欄かで判定する（書き込みの開始と同じ唯一の判定）。
+  const listRowLedgerId = scenario.api?.ledger?.listRow === undefined ? null : scenario.api.ledger.targetCreateScenarioId;
+  const ledgerUnique = listRowLedgerId === null ? null : facts.ledgerOf(listRowLedgerId)?.uniqueEachRunFieldNames ?? null;
+  return readVerificationVaryingRejectionOf(ruleSet, scenario, evidence, readTargetPagePath, ledgerUnique);
+};
+
+/**
+ * DEF-351（設計書 `2026-11-30-beaksight-selected-write-guarantee-design.md` 1 章の 5）: 更新を確かめられない理由（許可の発行が拒む照合の指定・台帳の理由と同じ判定。
+ * 更新でない・確かめられるなら null）。照合のない更新は承認しない（許可が毎回拒まれ、チェック済みのまま永久に送られないため）。入力の規則をまだ付けていない版は、
+ * 毎回違う値かを見ない（規則を付けると版が上がり、承認し直しになる）。
+ */
+const updateVerificationRejectionIn = (
+  connection: SqliteConnection,
+  profileId: string,
+  scenario: ScenarioRevision,
+  evidence: DiscoveryCandidate,
+  facts: VerificationFacts = verificationFactsIn(connection, profileId),
+): ExecutionGrantRejectionReason | null => {
+  if (scenario.kind !== UPDATE_KIND) {
+    return null;
+  }
+  if (missingVerificationItemsOf(scenario.verification, scenario).length > 0) {
+    return 'VERIFICATION_SPEC_MISSING';
+  }
+  const rules = scenario.inputRuleReference === null ? null : latestRuleSetIn(connection, scenario.scenarioId);
+  const varying = rules === null ? null : varyingRejectionIn(facts, scenario, evidence, rules.ruleSet);
+  return varying ?? updateLedgerRejectionIn(connection, profileId, scenario, facts);
+};
+
+/** 更新の台帳の今の登録の ID の取り方に、更新の型が結び付くか（許可の発行と、DEF-351 の更新の承認。フォームと API の形。結び付けば null）。 */
+const updateLedgerRejectionIn = (
+  connection: SqliteConnection,
+  profileId: string,
+  scenario: ScenarioRevision,
+  facts: VerificationFacts,
+): ExecutionGrantRejectionReason | null => {
+  // T31R-fix-1 の I-2: 下書きの保存の後に台帳の登録の ID の取り方が変わっていたら、path の型の `{id}` の位置が今の取り方に結び付くかを確かめ直す
+  // （下書きの確かめと同じ判定。外れれば何も書かない）。
+  if (scenario.kind === UPDATE_KIND && scenario.update !== null && !isUpdatePathBoundToLedger(
+    scenario.update.actionPathTemplate, facts.ledgerOf(scenario.update.targetCreateScenarioId)?.recordId ?? null,
+  )) {
+    return 'SCENARIO_UPDATE_PATH_NOT_BOUND_TO_LEDGER_ID';
+  }
+  // T41b（Task 41 の設計書 3.2）: API の UPDATE も、台帳の今の登録の ID の取り方に、filter の名前と更新の画面の path の型が結び付くかを確かめ直す
+  // （下書きの確かめと同じ唯一の判定 `apiUpdateLedgerBindingRejectionOf`。外れれば何も書かない）。T41e-2: 開始の画面と同じ部品（`apiUpdateLedgerRejectionIn`）。
+  return apiUpdateLedgerRejectionIn(connection, profileId, scenario, facts);
 };
 
 // T41R2-fix-B: UPDATE のシナリオの台帳の参照の決まり（`updateLedgerScenarioIdOf`）は、同じ台帳のシナリオの集まりと共用するため `scenario-contracts.ts` へ移した。
@@ -1277,13 +1390,8 @@ const issueIn = (database: ControlDatabase, connection: SqliteConnection, input:
   }
   // T40R2-fix（Task 40 の設計書 7 章の「T40R2」の行の M-1）: API のシナリオの送る値を持たない照合の READ は、実行のたびに変わる値と比べる期待が要る。
   // 入力の規則（毎回同じ値になる欄か）は、シナリオの保存の時にはまだないので、規則を確かめるここで判定する（開始の画面も同じ判定を出す）。
-  // OP-REV6 の I-1: 一覧の画面の照合の READ は、実行のたびに違う値になる欄と比べる期待が要る（判定は同じ部品。定義の画面の path を渡す）。
-  const readCheckId = scenario.verification.readVerification?.readCheckId;
-  const readTargetPagePath = readCheckFactsIn(connection, row.profile_id).find((fact) => fact.readCheckId === readCheckId)?.pagePath ?? null;
-  // LU-7 fix round 2: 一覧の行の更新は、行を選ぶ欄が台帳の登録の今の入力の規則で毎回違う欄かで判定する（書き込みの開始と同じ唯一の判定）。
-  const listRowLedgerId = scenario.api?.ledger?.listRow === undefined ? null : scenario.api.ledger.targetCreateScenarioId;
-  const ledgerUnique = listRowLedgerId === null ? null : ledgerFactIn(connection, row.profile_id, listRowLedgerId)?.uniqueEachRunFieldNames ?? null;
-  const varyingRejection = readVerificationVaryingRejectionOf(latestRules.ruleSet, scenario, state.scenario.evidence, readTargetPagePath, ledgerUnique);
+  const facts = verificationFactsIn(connection, row.profile_id);
+  const varyingRejection = varyingRejectionIn(facts, scenario, state.scenario.evidence, latestRules.ruleSet);
   if (varyingRejection !== null) {
     return grantRejected(varyingRejection);
   }
@@ -1311,16 +1419,8 @@ const issueIn = (database: ControlDatabase, connection: SqliteConnection, input:
   if (!isWriteConcurrencyAvailable(live.length + inFlight)) {
     return grantRejected('GRANT_WRITE_CONCURRENCY_EXCEEDED');
   }
-  // T31R-fix-1 の I-2: 下書きの保存の後に台帳の登録の ID の取り方が変わっていたら、path の型の `{id}` の位置が今の取り方に結び付くかを確かめ直す
-  // （下書きの確かめと同じ判定。外れれば何も書かない）。
-  if (scenario.kind === UPDATE_KIND && scenario.update !== null && !isUpdatePathBoundToLedger(
-    scenario.update.actionPathTemplate, ledgerRecordIdIn(connection, row.profile_id, scenario.update.targetCreateScenarioId),
-  )) {
-    return grantRejected('SCENARIO_UPDATE_PATH_NOT_BOUND_TO_LEDGER_ID');
-  }
-  // T41b（Task 41 の設計書 3.2）: API の UPDATE も、台帳の今の登録の ID の取り方に、filter の名前と更新の画面の path の型が結び付くかを確かめ直す
-  // （下書きの確かめと同じ唯一の判定 `apiUpdateLedgerBindingRejectionOf`。外れれば何も書かない）。T41e-2: 開始の画面と同じ部品（`apiUpdateLedgerRejectionIn`）。
-  const bindingRejection = apiUpdateLedgerRejectionIn(connection, row.profile_id, scenario);
+  // T31R-fix-1 の I-2・T41b: 更新の台帳の結び付きを確かめ直す（DEF-351: 更新の承認と同じ部品）。
+  const bindingRejection = updateLedgerRejectionIn(connection, row.profile_id, scenario, facts);
   if (bindingRejection !== null) {
     return grantRejected(bindingRejection);
   }

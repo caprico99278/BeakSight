@@ -11,6 +11,7 @@
 // - OP-2 の修正の 1 回目（判断 1）: 画面の一覧の行の「メールなどを送ることがある」の印（`autoDraftScreenMayNotifyOf`）。送る欄にメール・電話の欄があるか
 //   （外部到達の語の owner `externalDeliveryKindsOf`・`externalDeliveryKindsOfName` の判定。副作用の確認 `NO_EXTERNAL_NOTIFICATION` に当たる欄）。
 import { isRecordIdLikePathSegment } from '../../core/api-request-shape.js';
+import { createSha256Fingerprint } from '../../core/ids.js';
 import type { DiscoveryCandidate } from '../../discovery/candidate-contracts.js';
 import {
   actionPathRecordIdTemplateOf,
@@ -21,6 +22,16 @@ import {
 import { submissionProbeWriteOf } from '../../discovery/submission-probe-contracts.js';
 import { externalDeliveryKindsOf, externalDeliveryKindsOfName } from '../data-rules/external-delivery-words.js';
 import { CREATE_SCENARIO_KIND, UPDATE_SCENARIO_KIND, type ReadCheckReference, type ScenarioKind } from './scenario-contracts.js';
+
+/** DEF-358: 行の鍵のもとの、識別の digest と型の digest の区切り（どちらの digest にも現れない）。 */
+const ROW_KEY_SEPARATOR = '\u0000';
+
+/**
+ * DEF-358（設計書 `2026-11-30-beaksight-selected-write-guarantee-design.md` の束 1）: 一覧「登録・更新を試せる画面」の行の鍵。行の単位は、候補の識別と送信の型の組
+ * なので、API の形の行は 2 つの digest から作る（1 つのボタンで型が 2 つの行を分ける）。フォームの形（型の digest がない）は、識別の digest のまま。
+ */
+export const writeScreenRowKeyOf = (identityDigest: string, shapeDigest: string | null): string =>
+  (shapeDigest === null ? identityDigest : createSha256Fingerprint(`${identityDigest}${ROW_KEY_SEPARATOR}${shapeDigest}`));
 
 /** 自動の下書きが ID とみなす path の区切りか（core の唯一の判定）。 */
 export const isAutoDraftRecordIdSegment = (segment: string): boolean => isRecordIdLikePathSegment(segment);

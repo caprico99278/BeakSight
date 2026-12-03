@@ -72,6 +72,11 @@
             "additionalProperties": false,
             "required": ["count"],
             "properties": { "count": { "type": "integer", "minimum": 1, "maximum": 2 } }
+          },
+          "buildId": {
+            "description": "Optional (SWAP-3; doc/design/2026-11-30-beaksight-live-version-swap-design.md 3): the ID of the build that this execution ran. Absent when it did not run in a build folder and in the run.json written before (the version stays).",
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
           }
         }
       }

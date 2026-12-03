@@ -75,6 +75,7 @@ import {
   isApiWriteCheckTarget,
   isAuditSendDangerousWebSocket,
   isFrozenReadAdmissible,
+  isFrozenReadPreflightAdmissible,
   isFrozenTokenRefreshAdmissible,
   isReadMethod,
   isSpeculativeRequestHeaders,
@@ -87,6 +88,7 @@ import {
   type AuditStageAdmission,
   type AuditStageBlockReason,
   type AuditStagePolicy,
+  type FrozenReadDestinations,
   type LoginPostEndpoint,
   type LoginStageAdmission,
   type ManualLoginPassThroughReason,
@@ -102,7 +104,20 @@ import {
   type SubmissionEndpoint,
   type SubmissionStageBlockReason,
 } from './request-policy.js';
-import type { InvariantViolationInput, SafetyLedger } from './safety-ledger.js';
+import {
+  contextPressEffectOf,
+  isPressEffectActive,
+  popupPressEffectOf,
+  pressCountOwnersOf,
+  type PressEffect,
+  releaseAllPressesOf,
+  releaseHoldBy,
+  tabPressStateOf,
+  type TabPressState,
+  type TabPressTable,
+  updateTabPress,
+} from './guard-tab-state.js';
+import { type InvariantViolationInput, SafetyLedger } from './safety-ledger.js';
 import type { FrozenRefreshReference } from '../core/session-key-values.js';
 import { observeCreatedWebSockets, type ObservedWebSocket } from './audit-send-websocket-observer.js';
 import { openRelayedWebSocket, relayHandshakeHeadersOf, type RelayedWebSocket } from './websocket-relay.js';
@@ -372,6 +387,18 @@ export interface PassiveRequestGuardOptions {
    */
   readonly onMainFrameDocumentSent?: (() => void) | undefined;
   /**
+   * PERF-03 fix round 1（C-1a）: page の main frame の読み込みが確定した（Response の段階の一時停止を受け、それがリダイレクトの応答でない。応答の失敗を含む）
+   * 知らせの口。ある場合だけ、`onMainFrameDocumentSent` の後に、同期で呼ぶ。factory は、作業のレーンの許可を決着させる口
+   * （`LaneNavigationPacer.settleNavigationPermit`）を渡す。例外は違反 `GUARD_DOCUMENT_SENT_RECORD_FAILED` に記録し、Guard の処理は続ける。
+   */
+  readonly onMainFrameLoadSettled?: (() => void) | undefined;
+  /**
+   * PERF-03 fix round 2（N-1）: page の main frame の文書の要求を、Request の段階で許して進めた（`onMainFrameDocumentSent` の送った時点と同じ時点。応答の時点と
+   * 書き込みの段の送り手では呼ばない）知らせの口。ある場合だけ、同期で呼ぶ。factory は、作業のレーンの許可をこの Context に結ぶ口
+   * （`LaneNavigationPacer.bindNavigationPermit`）を渡す。例外は違反 `GUARD_DOCUMENT_SENT_RECORD_FAILED` に記録し、Guard の処理は続ける。
+   */
+  readonly onMainFrameRequestContinued?: (() => void) | undefined;
+  /**
    * T37b（Task 37 の設計書 3.2 の「Guard の観察の形」）: 送らずに観察する probe の口（`src/safety/submission-observation.ts`）。factory が PRIMARY の
    * Passive の Context ごとに 1 つ渡す（ほかの Guard に付いた口は `TypeError`）。口が有効の間（`begin` から `end`）だけ、凍結の段（`FROZEN_ACTIVE`）の
    * CDP の要求の層で、承認した API の Origin への事前確認を満たし、止めた要求（今どおり止めて記録する）を口に渡す。省略した場合と、口が無効の間は、
@@ -382,12 +409,13 @@ export interface PassiveRequestGuardOptions {
    * L10 の後の安全の側の設計の変更（設計者の判断）: 凍結の段（`FROZEN_ACTIVE`）で、凍結の読み取りの判定（`isFrozenReadAdmissible`）に当たる読み取りを、監査の段と同じ
    * 判定にかけて通すか。factory が Isolated Interaction Context の Guard に真を渡す（押した後に fetch でデータが届いて開く部品を確かめるため）。観察の口
    * （`submissionObservation`）のある Guard は、この印がなくても通す（DEF-208-1）。書き込み・削除・資格情報・main frame の移動は、今どおり凍結で止める
-   * （判定の部品は同じ）。token の更新と事前確認は、観察の口のある Guard だけが通す（この印では通さない）。ログインの段と書き込みの段の指定とは、一緒に受けない。
+   * （判定の部品は同じ）。token の更新と事前確認は、観察の口か比べの相手の口（AUTH-B1 の `frozenTokenRefreshReference`）のある Guard だけが通す（この印だけでは通さない）。ログインの段と書き込みの段の指定とは、一緒に受けない。
    */
   readonly admitFrozenReads?: true | undefined;
   /**
    * DEF-233 fix round 3（SREV-233 の確かめ直しの N-1）: 凍結の段で通すサイトの token の更新の比べの相手（凍結の前に通して確かめた更新の本文の形と header、今の鍵の値。
    * factory が作る）。観察の口のある Guard だけが使う。省略・null・例外は、凍結の段の更新を通さない。
+   * AUTH-B1: 認証つきの Run の Isolated Interaction Context の Guard（`admitFrozenReads` があり、観察の口がない）にも渡す。
    */
   readonly frozenTokenRefreshReference?: (() => FrozenRefreshReference | null) | undefined;
   /**
@@ -564,6 +592,8 @@ export function isGuardAuditSend(value: unknown): value is GuardAuditSend {
  *   送らない（判定の口の `serviceOriginRequestsWithheld`。`SERVICE_ORIGIN_REVISIT` で止める）。凍結の段は、今どおりすべてを止める。
  *   T44b（Task 44 の設計書 3.1 の P1-1）: factory は、監査の段の送信の扱い `PASS_EXCEPT_DELETE` の Context（幅の走査の `REVISIT` を含む）にも真を渡す
  *   （Interaction の Context は今どおり偽）。
+ * - `serviceOriginReadsOnly`（AUTH-B1）: 登録した呼び出しは通さないまま、承認したサービスの Origin への読み取りと token の更新の形だけを送る（判定の口の
+ *   `serviceOriginReadsOnly`）。factory が、`PASS_EXCEPT_DELETE` の認証つきの Run の Isolated Interaction Context だけに渡す。
  * - `serviceRequestBudget`: 承認したサービスの Origin への要求の上限の部品（実行で 1 つ。`src/crawl/service-request-budget.ts`）。ある Context だけ、
  *   CDP の層で通す前に数え、断られた要求を `SERVICE_REQUEST_LIMIT_REACHED` で止めて Safety Ledger に記録する。T35R-fix: 数えるのは、判定が通した要求の
  *   うち、印（`auditStageAdmission`）があるものに加えて、URL が承認したサービスの Origin のもの全部（守りを重ねる）。
@@ -584,6 +614,7 @@ export interface GuardAuditStage {
     readonly requiredQuery: readonly RequiredQueryParameter[];
   };
   readonly readRequestsAllowed: boolean;
+  readonly serviceOriginReadsOnly?: true | undefined;
   readonly serviceRequestBudget?: { tryConsume(): boolean } | undefined;
   readonly monitor?: AuditStageMonitor | undefined;
 }
@@ -627,6 +658,8 @@ interface AuditStageState {
 }
 
 const auditStageStates = new WeakMap<AuditStageMonitor, AuditStageState>();
+/** PERF-06 L2: Guard が書くときに、同じ数を写す作業の記録（`AuditStageMonitor.recordingAlsoTo` で作った記録だけ）。 */
+const auditStageWorkCopies = new WeakMap<AuditStageMonitor, AuditStageMonitor>();
 
 /**
  * スクリプトで送るログインの監査の段の記録（T35b。Run で 1 つを作り、factory の指定 `auditStageMonitor` で、その Run のすべての Context の Guard に
@@ -641,6 +674,17 @@ export class AuditStageMonitor {
       serviceOriginNonReadBlocked: 0,
       allowedOriginDataRequestsBlocked: 0,
     });
+  }
+
+  /**
+   * PERF-06 L2（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 4 章の L2）: Guard に渡す記録で、Guard が書くと Run の記録 `run` に数え（数そのものは
+   * `run` と同じ）、同じ数を作業の記録 `work` にも足す。数え方は Guard の 1 か所のまま（作業の側で数え直さない）。
+   */
+  static recordingAlsoTo(run: AuditStageMonitor, work: AuditStageMonitor): AuditStageMonitor {
+    const recording = new AuditStageMonitor();
+    auditStageStates.set(recording, auditStageStateOf(run));
+    auditStageWorkCopies.set(recording, work);
+    return recording;
   }
 
   snapshot(): AuditStageMonitorSnapshot {
@@ -667,6 +711,12 @@ function auditStageStateOf(monitor: AuditStageMonitor): AuditStageState {
     throw new TypeError('Audit stage monitor has no state');
   }
   return state;
+}
+
+/** PERF-06 L2: Guard が書く監査の段の数（記録の数と、作業の記録があればその数。`AuditStageMonitor.recordingAlsoTo`）。 */
+function auditStageWriteStatesOf(monitor: AuditStageMonitor): readonly AuditStageState[] {
+  const work = auditStageWorkCopies.get(monitor);
+  return work === undefined ? [auditStageStateOf(monitor)] : [auditStageStateOf(monitor), auditStageStateOf(work)];
 }
 
 /**
@@ -1679,7 +1729,9 @@ class AuditReadAdmission {
         requiredQuery: Object.freeze(scriptLogin.requiredQuery.map(({ name, value }) => Object.freeze({ name: String(name), value: String(value) }))),
       }),
       // T35R-fix（T35R の C-1）: 最初の読み込みでない Context（幅の走査と Interaction）は、サービスの Origin へ送らない（真でなければ送らない。fail-closed）。
-      serviceOriginRequestsWithheld: stage.readRequestsAllowed !== true,
+      // AUTH-B1: 認証つきの Run の Isolated Interaction Context は、読み取り（と token の更新の形）だけを送る。
+      serviceOriginRequestsWithheld: stage.readRequestsAllowed !== true && stage.serviceOriginReadsOnly !== true,
+      serviceOriginReadsOnly: stage.serviceOriginReadsOnly === true,
     });
     // L11: 登録した読み取りの手続きの呼び出しは、最初の読み込みの Context では回数を数えずに通す（`REGISTERED_REQUEST_ALWAYS_ADMITTED`）。幅の走査と
     // Interaction の Context は、今どおり通さない（0）。
@@ -1709,8 +1761,9 @@ class AuditReadAdmission {
   admitAtCdp(method: string, url: string, _admission: Extract<AuditStageAdmission, { readonly kind: 'AUDIT_READ_REQUEST' }>): void {
     // L11: 残りは減らさない（何回でも通す）。通した数だけを記録する。
     if (this.monitor !== undefined) {
-      const state = auditStageStateOf(this.monitor);
-      state.registeredReadRequestsAllowed = saturatingIncrement(state.registeredReadRequestsAllowed);
+      for (const state of auditStageWriteStatesOf(this.monitor)) {
+        state.registeredReadRequestsAllowed = saturatingIncrement(state.registeredReadRequestsAllowed);
+      }
     }
     this.#routeTickets.place(method, url);
   }
@@ -2326,6 +2379,7 @@ class OopifTargetChannel implements GuardCdpChannel {
   readonly #pending = new Map<number, { readonly resolve: (value: unknown) => void; readonly reject: (error: unknown) => void }>();
   #lastId = 0;
   #closed = false;
+  #detachedFromTarget = false;
 
   constructor(parent: GuardCdpChannel, sessionId: string, onEvent: (method: string, params: unknown) => void) {
     this.#parent = parent;
@@ -2338,6 +2392,19 @@ class OopifTargetChannel implements GuardCdpChannel {
   /** session が閉じたか（target が消えたか、Guard が後片付けをしたか）。 */
   get closed(): boolean {
     return this.#closed;
+  }
+
+  /**
+   * DEF-028: この session の target が外れたか（Guard が `Target.detachedFromTarget` を受けた。親の target が外れた入れ子の session も含む）。
+   * Guard の後片付けだけで閉じた session は偽（命令の失敗の文言だけでは、外れたと決めない）。
+   */
+  get detachedFromTarget(): boolean {
+    return this.#detachedFromTarget;
+  }
+
+  /** DEF-028: target が外れた印を付ける（`Target.detachedFromTarget` を受けたとき、閉じる前に呼ぶ）。 */
+  markDetachedFromTarget(): void {
+    this.#detachedFromTarget = true;
   }
 
   #send(method: string, params: object | undefined): Promise<unknown> {
@@ -2458,6 +2525,52 @@ interface CloseAttemptResult {
 
 type CloseAttemptSource = 'OWNER_CLOSE' | 'SAFETY_INVALIDATION';
 
+/** PERF-AUTH T3: 押したタブの持ち物の、押下の期間の数（前は Context に 1 つ。意味は変えない）。 */
+interface TabPressCounts {
+  /**
+   * fix round 3（設計書 3.2.2 の 4）: 押す期間の main frame の移動（`AUDIT` は止めずに数える。RB-14a）と、押す期間に開いたポップアップの数
+   * （`notificationPressNavigationsOf` で読む）。呼ぶ側は、1 以上のビューポート（幅）を測らない。
+   */
+  notificationPressNavigations: number;
+  /**
+   * RB-14a（X11）: 見るだけの点検の押す期間に、止めずに数えた main frame の移動の行き先（`notificationPressNavigationTargetsOf` で読む。記録には書かない）。
+   * 呼ぶ側は、セッションの切れの判定に使う（前は、止めた移動の記録の行き先で見た）。
+   */
+  readonly notificationPressNavigationTargets: string[];
+  /**
+   * FRET fix round 4（2026-11-26）: 止めの続きのある（押した）page が、閉じる前の離れる手順を始めた（`announcePageLeave`）。真の後に通した読み取りでない要求は、
+   * Ledger の通した要求の記録の `afterDialogPressLeave` に数える。PERF-AUTH T2: 入れるのは、離れる page 自身に hold があったときだけ。
+   */
+  dialogPressLeaving: boolean;
+  /** FRET fix round 4: 押す期間に、押す前から開いていた WebSocket の接続が送った frame の数（止めない。`scrollKeyPressGuardOf` の `webSocketFramesSent` で読む）。 */
+  dialogPressWebSocketFrames: number;
+  /** fix round 5: 押す期間の外の、止めの続き（hold）の間に、前から開いていた接続が送った frame の数（止めない。`webSocketFramesSentAfterPress` で読む）。 */
+  dialogPressHoldWebSocketFrames: number;
+  /** REV-EV4: キーの押下の期間に止めた main frame の移動とポップアップの数（`scrollKeyPressGuardOf` の `blocked` で読む）。FRET: 押す期間に止めた要求も数える。 */
+  scrollKeyPressBlocks: number;
+}
+
+/** PERF-AUTH T3: 1 つの帰属（自分のタブ・Context・どのタブか分からない要求）。 */
+interface GuardTab {
+  readonly ledger: SafetyLedger;
+  /** 監査の段の登録した読み取りの手続きの数え方（役割 `readRequestsAllowed` ごと）。監査の段の口のない Guard は `undefined`。 */
+  readonly auditReadAdmission: AuditReadAdmission | undefined;
+  readonly resourceDelivery: GuardResourceDelivery | undefined;
+  readonly onMainFrameDocumentSent: (() => void) | undefined;
+  readonly onMainFrameRequestContinued: (() => void) | undefined;
+  readonly onMainFrameLoadSettled: (() => void) | undefined;
+  readonly counts: TabPressCounts;
+}
+
+const newTabPressCounts = (): TabPressCounts => ({
+  notificationPressNavigations: 0,
+  notificationPressNavigationTargets: [],
+  dialogPressLeaving: false,
+  dialogPressWebSocketFrames: 0,
+  dialogPressHoldWebSocketFrames: 0,
+  scrollKeyPressBlocks: 0,
+});
+
 interface GuardState {
   phase: GuardPhase;
   readonly context: BrowserContext;
@@ -2491,60 +2604,136 @@ interface GuardState {
   /** DEF-276-relay: 中継している文書の WebSocket（握手の途中を含む）を切る口。凍結と閉じ（`freezeEgress`）で、すべて呼ぶ。 */
   readonly webSocketRelayCuts: Set<() => void>;
   /**
-   * DEF-210（通知の枠の設計書 3.2.1）: 通知の枠の閉じる押下の期間の扱い（押す期間でなければ `null`）。`beginNotificationPress` が入れ、`endNotificationPress` と
-   * 凍結（`activateInteractionFreeze`）が外す。判定の口（CDP の層と route の層）に、`notificationPress` として渡す。
+   * PERF-AUTH T2（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 2 章）: タブ（page）ごとの押下と hold の表（`guard-tab-state.ts`）。持ち主は
+   * 押した page で、効き目は Context の全タブの和（`pressEffectOf`）。外すのは持ち主の page 自身の口（押下の終わり・自身の読み込み・離れる手順）と凍結だけ。
+   * Context に page が 1 つのときは、前の Context の項目と同じ振る舞い。各項目の意味:
+   * - `notificationPress`（DEF-210。通知の枠の設計書 3.2.1）: 通知の枠の閉じる押下の期間の扱い。`beginNotificationPress` が入れ、`endNotificationPress` と
+   *   凍結（`activateInteractionFreeze`）が外す。判定の口（CDP の層と route の層）に、`notificationPress` として渡す。
+   * - `scrollKeyPress`（REV-EV4。設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.4）: 横にスクロールする領域のキーの押下の期間か（`begin` が入れ、
+   *   `end` と凍結が外す）。判定の口に `scrollKeyPress` として渡し、その期間の main frame の移動とポップアップを止める（違反にしない）。
+   * - `dialogPress`（FRET。設計書 `2026-11-24-beaksight-dialog-focus-return-design.md` の設計変更履歴の 2026-11-25）: キーの押下の期間のうち、窓を開くボタンの
+   *   押す期間か（`pressPeriod` が入れ、外す。凍結とキーの押下の期間の終わりも外す）。判定の口に `scrollKeyPress: 'DIALOG_PRESS'` として渡し、読み取りでない
+   *   要求も止める。
+   * - `dialogPressHold`（FRET 2026-11-25 fix round 1 の判断）: 窓を開くボタンの確かめが押した後、押した page 自身の次の読み込み（`announceOwnMainFrameNavigation`）・
+   *   閉じる前の離れる手順（`announcePageLeave`。fix round 3）・凍結まで、押す期間の止め（`DIALOG_PRESS`）を続けるか（`holdPressStop` が入れる）。止めた要求は
+   *   今の止めの記録のまま Ledger に残る。
    */
-  notificationPress: NotificationPressMode | null;
+  tabPresses: TabPressTable<Page>;
   /**
-   * fix round 3（設計書 3.2.2 の 4）: 押す期間の main frame の移動（`AUDIT` は止めずに数える。RB-14a）と、押す期間に開いたポップアップの数
-   * （`notificationPressNavigationsOf` で読む）。呼ぶ側は、1 以上のビューポート（幅）を測らない。
+   * PERF-AUTH T3: 自分のタブ（`openGuardTab` で作った page）の帰属（Ledger・役割・届け方・main frame の知らせ・押下の数）。結ぶのは `onPage` だけ（T4）。
    */
-  notificationPressNavigations: number;
+  readonly tabs: WeakMap<Page, GuardTab>;
+  /** PERF-AUTH T3: 結んだ自分のタブの帰属の一覧（page は持たない。どのタブか分からない要求の厳しい側の印に使う）。 */
+  readonly boundTabs: Set<GuardTab>;
   /**
-   * RB-14a（X11）: 見るだけの点検の押す期間に、止めずに数えた main frame の移動の行き先（`notificationPressNavigationTargetsOf` で読む。記録には書かない）。
-   * 呼ぶ側は、セッションの切れの判定に使う（前は、止めた移動の記録の行き先で見た）。
+   * PERF-AUTH T3: 自分のタブを 1 つでも作り始めたか。偽の間（今のすべての道）は、どの page の要求も `contextTab`（今の振る舞い）。真になった後は、自分のタブで
+   * ない page と、どの page か分からない要求は `unknownTab`（Context の Ledger、REVISIT。厳しい側）。
    */
-  notificationPressNavigationTargets: string[];
-  /**
-   * REV-EV4（設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.4）: 横にスクロールする領域のキーの押下の期間か（`beginScrollKeyPress` が入れ、
-   * `endScrollKeyPress` と凍結が外す）。判定の口に `scrollKeyPress` として渡し、その期間の main frame の移動とポップアップを止める（違反にしない）。
-   */
-  scrollKeyPress: boolean;
-  /**
-   * FRET（設計書 `2026-11-24-beaksight-dialog-focus-return-design.md` の設計変更履歴の 2026-11-25）: キーの押下の期間のうち、窓を開くボタンの押す期間（Enter を
-   * 押してから、窓を閉じて落ち着くまで）か（`scrollKeyPressGuardOf` の `pressPeriod` が入れ、外す。凍結とキーの押下の期間の終わりも外す）。判定の口に
-   * `scrollKeyPress: 'DIALOG_PRESS'` として渡し、読み取りでない要求も止める。
-   */
-  dialogPress: boolean;
-  /**
-   * FRET（2026-11-25 fix round 1 の判断）: 窓を開くボタンの確かめが 1 つでも押した後、その Context の page を閉じるまで（BeakSight 自身の次の読み込み
-   * `announceOwnMainFrameNavigation`・閉じる前の離れる手順 `announcePageLeave`（fix round 3）・凍結で外す）、押す期間の止め（`DIALOG_PRESS`）を続けるか（`scrollKeyPressGuardOf` の `holdPressStop` が入れる）。FRET は
-   * ビューポートの点検の最後の段なので、その後の点検の証拠には混ざらない。止めた要求は今の止めの記録のまま Ledger に残る。
-   */
-  dialogPressHold: boolean;
-  /**
-   * FRET fix round 4（2026-11-26）: 止めの続きのある（押した）page が、閉じる前の離れる手順を始めた（`announcePageLeave`）。真の後に通した読み取りでない要求は、
-   * Ledger の通した要求の記録の `afterDialogPressLeave` に数える。
-   */
-  dialogPressLeaving: boolean;
-  /**
-   * FRET fix round 4: 押す期間に、押す前から開いていた WebSocket の接続が送った frame の数（止めない。`scrollKeyPressGuardOf` の `webSocketFramesSent` で読む）。
-   */
-  dialogPressWebSocketFrames: number;
-  /** fix round 5: 押す期間の外の、止めの続き（hold）の間に、前から開いていた接続が送った frame の数（止めない。`webSocketFramesSentAfterPress` で読む）。 */
-  dialogPressHoldWebSocketFrames: number;
-  /** REV-EV4: キーの押下の期間に止めた main frame の移動とポップアップの数（`scrollKeyPressGuardOf` の `blocked` で読む）。FRET: 押す期間に止めた要求も数える。 */
-  scrollKeyPressBlocks: number;
+  tabMode: boolean;
+  /** PERF-AUTH T3: 自分のタブを作らない Context の帰属（取り付けの指定のとおり。今の振る舞い）。 */
+  readonly contextTab: GuardTab;
+  /** PERF-AUTH T3: 自分のタブを作った Context の、自分のタブでない page とどの page か分からない要求の帰属。 */
+  readonly unknownTab: GuardTab;
+  /** PERF-AUTH T4: 作っている途中の自分のタブ（`onPage` が最初に見た page を `claimed` に入れる）。なければ `null`。 */
+  pendingTab: { readonly tab: GuardTab; claimed: Page | null } | null;
+  /** PERF-AUTH T4: 押下・hold・段階・タブの作成が変わったときに起こす待ち手（`openGuardTab` の事象の待ち）。 */
+  readonly changeWaiters: Set<() => void>;
+  /** PERF-AUTH T4: 自分のタブを作ってよい Guard か（Passive の点検の Context だけ）。 */
+  readonly ownTabsAllowed: boolean;
+  /** PERF-AUTH T3: 自分のタブの帰属を作る（取り付けの指定の監査の段の口に、タブの役割を当てる）。 */
+  createTab(binding: GuardTabBinding): GuardTab;
   /**
    * COV-2c（SREV-COV の C-1）: 凍結の段で、1 回だけ通してよい main frame の文書の移動の行き先（fragment を外した URL。`admitFrozenMainFrameDocument` が入れ、
    * 返した口が外す）。なければ `null`（今どおり凍結の段の main frame の移動はすべて止める）。
    */
   frozenMainFrameDocument: FrozenMainFrameDocumentAdmission | null;
+  /**
+   * DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2.2 章）: Isolated Interaction Context の凍結の段で、押下が開こうとした同一サイト
+   * （許可 Origin）の窓の文書の URL（開いた順。窓の中身は route の層が止めたまま読み込まない）。`sameSitePopupUrlsOf` が読む。
+   */
+  readonly sameSitePopupUrls: string[];
   ensurePageGuard(page: Page): PageGuardRecord;
 }
 
 const guardStates = new WeakMap<BrowserContext, GuardState>();
 const ownerClosingPages = new WeakSet<Page>();
+
+/** PERF-AUTH T2: Context の押下と hold の効き目（全タブの和）。 */
+const pressEffectOf = (guardState: GuardState): PressEffect => contextPressEffectOf(guardState.tabPresses.values());
+
+/** PERF-AUTH T2: 持ち主の page の押下の行だけを変える（ほかの page の押下と hold は変えない）。 */
+const updatePagePress = (guardState: GuardState, page: Page, change: (state: TabPressState) => TabPressState): void => {
+  guardState.tabPresses = updateTabPress(guardState.tabPresses, page, change);
+  wakeGuardWaiters(guardState);
+};
+
+/**
+ * DEF-319: 自分のタブを作る Context で、離れる移動（about:blank）が確定したタブか閉じたタブの、押下と hold の行をすべて外し、待ち手を起こす。押下の期間を
+ * 終える口のない押下（見るだけの点検の通知の閉じる押下）が、閉じたタブに残って和で効き続けないため。自分のタブを作らない Context（P=1）は何もしない。
+ */
+const releaseTabPressesOf = (guardState: GuardState, page: Page): void => {
+  if (!guardState.tabMode) return;
+  const { table, released } = releaseAllPressesOf(guardState.tabPresses, page);
+  if (!released) return;
+  guardState.tabPresses = table;
+  wakeGuardWaiters(guardState);
+};
+
+/** PERF-AUTH T4: 押下・hold・段階・タブの作成の変化を待つ待ち手を起こす（待ち手は条件を確かめ直す）。 */
+function wakeGuardWaiters(guardState: GuardState): void {
+  const waiters = [...guardState.changeWaiters];
+  guardState.changeWaiters.clear();
+  for (const wake of waiters) wake();
+}
+
+/** PERF-AUTH T3: page の帰属（自分のタブ、自分のタブを作らない Context なら `contextTab`、ほかは `unknownTab`）。`null` は、どの page か分からない。 */
+function tabOf(guardState: GuardState, page: Page | null): GuardTab {
+  const bound = page === null ? undefined : guardState.tabs.get(page);
+  if (bound !== undefined) return bound;
+  return guardState.tabMode ? guardState.unknownTab : guardState.contextTab;
+}
+
+/** PERF-AUTH T3: 要求の page の帰属（page を引けなければ、どの page か分からない要求。投げない）。 */
+function requestTabOf(guardState: GuardState, request: Request): GuardTab {
+  let page: Page | null;
+  try {
+    page = request.frame().page();
+  } catch {
+    page = null;
+  }
+  return tabOf(guardState, page);
+}
+
+/**
+ * PERF-AUTH T3: 押下の期間の数を足す帰属（押したタブの持ち物。`pressCountOwnersOf`）。自分のタブを作らない Context は、今どおり `contextTab` に足す。
+ */
+function pressCountTabsOf(guardState: GuardState, page: Page | null): GuardTab[] {
+  if (!guardState.tabMode) return [guardState.contextTab];
+  const known = page !== null && guardState.tabs.has(page) ? page : null;
+  return pressCountOwnersOf(guardState.tabPresses, known).map((owner) => tabOf(guardState, owner));
+}
+
+/** PERF-AUTH T3: 押下の期間の数を、押したタブに足す。 */
+function countPress(guardState: GuardState, page: Page | null, count: (counts: TabPressCounts) => void): void {
+  for (const tab of pressCountTabsOf(guardState, page)) count(tab.counts);
+}
+
+/**
+ * PERF-AUTH T3: この page 自身の押下（数えた移動の印に使う）。自分のタブを作らない Context は、今どおり Context の和。
+ */
+function ownPressEffectOf(guardState: GuardState, page: Page): PressEffect {
+  return guardState.tabMode ? contextPressEffectOf([tabPressStateOf(guardState.tabPresses, page)]) : pressEffectOf(guardState);
+}
+
+/**
+ * PERF-AUTH T3: 通した送信の記録の `afterDialogPressLeave` の印。page が分かればその帰属の印、自分のタブを作った Context でどの page か分からなければ、
+ * どれかの自分のタブの印（厳しい側。印を付ける）。
+ */
+function dialogPressLeavingOf(guardState: GuardState, page: Page | null): boolean {
+  const tab = tabOf(guardState, page);
+  if (tab !== guardState.unknownTab) return tab.counts.dialogPressLeaving;
+  return tab.counts.dialogPressLeaving || [...guardState.boundTabs].some((known) => known.counts.dialogPressLeaving);
+}
 
 /**
  * BN-a（設計書 `2026-10-23-beaksight-bundle-beaksight-block-noise-design.md` 3.1）: 止めた事象の時点の唯一の決め方。Guard の段階が閉じる途中・無効化・閉じた後か、
@@ -3399,6 +3588,34 @@ const DETACHED_OOPIF_TARGET_FAILURE_TEXTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * DEF-028: target が外れたかを判定にかける、Guard の一時停止の要求への命令の種類。
+ * - `CONTINUE_REQUEST`: Request の段階で、許した要求を続ける（`continueAllowedRequest`）。
+ * - `FULFILL_PASSED_PREFLIGHT`: 本番の要求を今の判定が通す CORS の事前確認を満たす（転送の経路か、本番の要求が読み取りの method）。
+ * - `BLOCKING_OR_RESPONSE`: 止める命令（`failRequest`）、Response の段階の続ける命令、Worker の `continueResponse` など、上のどれでもないもの。
+ */
+type DetachableGuardCommand = 'CONTINUE_REQUEST' | 'FULFILL_PASSED_PREFLIGHT' | 'BLOCKING_OR_RESPONSE';
+
+/**
+ * DEF-028（設計書 `2026-11-26-beaksight-def-028-detached-frame-preflight-design.md` 2 章）: Guard の命令の失敗が、OOPIF の target が先に外れたための失敗で、
+ * 違反にせず記録だけにしてよいか（判定の 1 か所）。target が外れると、Chromium は止めていた要求を解き放つ（両方の Chromium で確かめた）。
+ * - 文言が `DETACHED_OOPIF_TARGET_FAILURE_TEXTS` のどれかでなければ偽。
+ * - `CONTINUE_REQUEST`: 真（CDPX の今までの扱い。許した要求なので、届いても安全の決まりに反しない）。
+ * - `FULFILL_PASSED_PREFLIGHT`: その session の target が外れた（Guard が `Target.detachedFromTarget` を受けた。`channelDetached`）ときだけ真（文言の一致だけでは
+ *   決めない。fail-closed）。本番の要求は今の判定が通すものなので、解き放たれて届いても安全の決まりに反しない。
+ * - `BLOCKING_OR_RESPONSE`: 偽（止めるはずの要求が解き放たれて届く本物の道。違反のまま）。
+ */
+function isDetachedTargetCommandFailure(command: DetachableGuardCommand, message: string, channelDetached: boolean): boolean {
+  if (!DETACHED_OOPIF_TARGET_FAILURE_TEXTS.has(message)) return false;
+  if (command === 'CONTINUE_REQUEST') return true;
+  return command === 'FULFILL_PASSED_PREFLIGHT' && channelDetached;
+}
+
+/** DEF-028: `channel` が、target が外れた（Guard が `Target.detachedFromTarget` を受けた）OOPIF の session か。page の session は偽。 */
+function isDetachedOopifChannel(channel: GuardCdpChannel): boolean {
+  return channel instanceof OopifTargetChannel && channel.detachedFromTarget;
+}
+
+/**
  * CDPX: Guard が許した（ALLOW）要求を続ける命令を送り、失敗を扱う（Request の段階と Response の段階の、すべての `continueRequest` の失敗の判定の 1 か所）。
  * - Request の段階で、OOPIF の target が先に外れた失敗（`DETACHED_OOPIF_TARGET_FAILURE_TEXTS`）は、違反にせず数だけ記録する。target が外れると、Chromium は
  *   止めていた要求を、続けたのと同じに解き放つ（両方の Chromium で確かめた）。許した要求なので、届いても安全の決まりに反しない。
@@ -3417,7 +3634,8 @@ async function continueAllowedRequest(
     await continueRequest();
   } catch (error) {
     const message = errorMessage(error);
-    if (stage === 'REQUEST' && DETACHED_OOPIF_TARGET_FAILURE_TEXTS.has(message)) {
+    // DEF-028: 外れた失敗の判定は `isDetachedTargetCommandFailure` の 1 か所（続ける命令は、文言だけで決める今までの扱い）。
+    if (isDetachedTargetCommandFailure(stage === 'REQUEST' ? 'CONTINUE_REQUEST' : 'BLOCKING_OR_RESPONSE', message, false)) {
       ledger.recordDetachedTargetContinue();
       onDetachedContinue?.();
       return;
@@ -4168,6 +4386,8 @@ async function invalidateContext(context: BrowserContext, _ledger: SafetyLedger)
   const guardState = guardStates.get(context);
   if (guardState === undefined || guardState.phase === 'CLOSED') return;
   guardState.phase = invalidatingPhase(guardState.phase);
+  // PERF-AUTH T4: タブの作成の待ち手を起こす（段階を確かめ直して投げる）。
+  wakeGuardWaiters(guardState);
   await ensureCloseAttempt(guardState, 'SAFETY_INVALIDATION');
 }
 
@@ -4301,7 +4521,8 @@ export interface GuardRequestInput {
   /**
    * T37b（Task 37 の設計書 3.2 の「Guard の観察の形」）: 送らずに観察する probe の口が有効の間に、凍結の段の CORS の事前確認を Guard が満たしてよいか
    * （承認した API の Origin への事前確認か）。CDP の要求の層だけが、口のある Guard で渡す。段階が `FROZEN_ACTIVE` で、持ち主が閉じ始めた page でなく、
-   * 要求の事実があるときだけ、その要求で 1 回だけ呼ぶ。省略（口がない）と偽は、今どおり凍結の段で止める。
+   * 要求の事実があるときだけ、その要求で 1 回だけ呼ぶ。省略（口がない）と偽は、今どおり凍結の段で止める。DEF-318: Isolated Interaction Context の Guard も、読み取りの
+   * 事前確認（`isFrozenReadPreflightAdmissible`）で渡す。
    */
   readonly frozenPreflight?: ((request: GuardRequestIdentity) => boolean) | undefined;
   /**
@@ -4443,8 +4664,12 @@ export function announcePageLeave(page: Page): void {
   const guardState = guardStates.get(page.context());
   if (guardState !== undefined) {
     // FRET fix round 4: 押した page の離れる手順の間に通した読み取りでない要求を、記録で見分けられるようにする（止めない。限界の記録）。
-    guardState.dialogPressLeaving ||= guardState.dialogPressHold;
-    guardState.dialogPressHold = false;
+    // PERF-AUTH T2: 外すのは、離れる page 自身の hold だけ（同じ Context のほかの page の hold は外さない）。
+    // PERF-AUTH T3: 印は、離れる page の帰属の持ち物。
+    const { table, released } = releaseHoldBy(guardState.tabPresses, page);
+    tabOf(guardState, page).counts.dialogPressLeaving ||= released;
+    guardState.tabPresses = table;
+    wakeGuardWaiters(guardState);
   }
 }
 
@@ -4473,9 +4698,11 @@ export function announceOwnMainFrameNavigation(page: Page): void {
   const state = mainFrameNavigationStateOf(page);
   state.ownNavigationPending = true;
   // FRET（2026-11-25 fix round 1 の判断）: BeakSight 自身の次の読み込みの前に、窓を開くボタンの押した後の止めの続きを外す（読み込みと、その後の点検は今の扱い）。
+  // PERF-AUTH T2: 外すのは、読み込む page 自身の hold だけ（同じ Context のほかの page の hold は外さない）。
   const guardState = guardStates.get(page.context());
   if (guardState !== undefined) {
-    guardState.dialogPressHold = false;
+    guardState.tabPresses = releaseHoldBy(guardState.tabPresses, page).table;
+    wakeGuardWaiters(guardState);
   }
 }
 
@@ -4925,24 +5152,26 @@ function recordBlockedDecision(
   if (decision.category === 'REQUEST' && auditMonitor !== undefined) {
     // T35b: スクリプトで送るログインの監査の段で止めた要求を、詳しい理由ごと（と、承認したサービスの Origin への要求の上限で止めた数）に数える
     // （Safety Ledger には、今どおり止めた理由だけを書く）。
-    const state = auditStageStateOf(auditMonitor);
-    if (decision.auditStageBlock !== undefined) {
-      state.blockedByReason[decision.auditStageBlock] = saturatingIncrement(state.blockedByReason[decision.auditStageBlock]);
-      // T37d: 登録していない読み取りでない要求のうち、宛先が承認したサービスの Origin のものも数える（判定は変えない）。
-      if (decision.auditStageBlock === 'UNREGISTERED_NON_READ' && auditServiceOrigins !== undefined && hasAllowedOrigin(url, auditServiceOrigins)) {
-        state.serviceOriginNonReadBlocked = saturatingIncrement(state.serviceOriginNonReadBlocked);
-      } else if (
-        // T37R-fix-B（M-5）: 宛先が許可 Origin で、種類が `fetch`・`xhr` の読み取りでない要求も数える（計測の送信は数えない。判定は変えない）。
-        decision.auditStageBlock === 'UNREGISTERED_NON_READ'
-        && auditAllowedOrigins !== undefined
-        && hasAllowedOrigin(url, auditAllowedOrigins)
-        && request.resourceType !== undefined
-        && AUDIT_STAGE_DATA_REQUEST_RESOURCE_TYPES.has(request.resourceType)
-      ) {
-        state.allowedOriginDataRequestsBlocked = saturatingIncrement(state.allowedOriginDataRequestsBlocked);
+    // PERF-06 L2: 作業の記録があれば、同じ数をそこにも足す（`auditStageWriteStatesOf`）。
+    for (const state of auditStageWriteStatesOf(auditMonitor)) {
+      if (decision.auditStageBlock !== undefined) {
+        state.blockedByReason[decision.auditStageBlock] = saturatingIncrement(state.blockedByReason[decision.auditStageBlock]);
+        // T37d: 登録していない読み取りでない要求のうち、宛先が承認したサービスの Origin のものも数える（判定は変えない）。
+        if (decision.auditStageBlock === 'UNREGISTERED_NON_READ' && auditServiceOrigins !== undefined && hasAllowedOrigin(url, auditServiceOrigins)) {
+          state.serviceOriginNonReadBlocked = saturatingIncrement(state.serviceOriginNonReadBlocked);
+        } else if (
+          // T37R-fix-B（M-5）: 宛先が許可 Origin で、種類が `fetch`・`xhr` の読み取りでない要求も数える（計測の送信は数えない。判定は変えない）。
+          decision.auditStageBlock === 'UNREGISTERED_NON_READ'
+          && auditAllowedOrigins !== undefined
+          && hasAllowedOrigin(url, auditAllowedOrigins)
+          && request.resourceType !== undefined
+          && AUDIT_STAGE_DATA_REQUEST_RESOURCE_TYPES.has(request.resourceType)
+        ) {
+          state.allowedOriginDataRequestsBlocked = saturatingIncrement(state.allowedOriginDataRequestsBlocked);
+        }
+      } else if (decision.reason === 'SERVICE_REQUEST_LIMIT_REACHED') {
+        state.serviceRequestLimitBlocked = saturatingIncrement(state.serviceRequestLimitBlocked);
       }
-    } else if (decision.reason === 'SERVICE_REQUEST_LIMIT_REACHED') {
-      state.serviceRequestLimitBlocked = saturatingIncrement(state.serviceRequestLimitBlocked);
     }
   }
   if (decision.category === 'LOGIN_STAGE' || decision.category === 'WRITE_STAGE') {
@@ -5163,10 +5392,11 @@ function requireActiveGuardState(context: BrowserContext, allowed: readonly Guar
 export function beginNotificationPress(page: Page, mode: NotificationPressMode): boolean {
   try {
     const guardState = requireActiveGuardState(page.context(), ['PASSIVE_ACTIVE']);
-    if (guardState.pageGuards.get(page)?.status !== 'READY') {
+    // PERF-AUTH T4: 自分のタブを作っている間は、新しい押下を始めない（呼ぶ側は押さない）。
+    if (guardState.pageGuards.get(page)?.status !== 'READY' || guardState.pendingTab !== null) {
       return false;
     }
-    guardState.notificationPress = mode;
+    updatePagePress(guardState, page, (state) => ({ ...state, notificationPress: mode }));
     return true;
   } catch {
     return false;
@@ -5174,22 +5404,97 @@ export function beginNotificationPress(page: Page, mode: NotificationPressMode):
 }
 
 /**
+ * PERF-AUTH T3（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 2 章）: 自分のタブ（`openGuardTab` で作る page）の帰属。
+ * - `ledger`: このタブの Safety Ledger（このタブの要求の記録と違反。どのタブか分からない要求は Context の Ledger）。
+ * - `readRequestsAllowed`: このタブの役割（`GuardAuditStage.readRequestsAllowed` と同じ意味。最初の読み込み `PRIMARY` か、送信の扱いが `PASS_EXCEPT_DELETE`
+ *   なら真、幅の走査の `REVISIT` は偽）。監査の段の口のない Guard では使わない。
+ * - `resourceDelivery`: このタブの、許可したナビゲーションでない要求の届け方（省略は、許可した要求をすべてネットワークに送る）。
+ * - `onMainFrameDocumentSent`・`onMainFrameRequestContinued`・`onMainFrameLoadSettled`: このタブの main frame の知らせ（意味は
+ *   `PassiveRequestGuardOptions` の同じ名前の口）。`onMainFrameDocumentSent` を省略すると、Context の口（読み込みの間隔の記録）を呼ぶ。
+ */
+export interface GuardTabBinding {
+  readonly ledger: SafetyLedger;
+  readonly readRequestsAllowed: boolean;
+  readonly resourceDelivery?: GuardResourceDelivery | undefined;
+  readonly onMainFrameDocumentSent?: (() => void) | undefined;
+  readonly onMainFrameRequestContinued?: (() => void) | undefined;
+  readonly onMainFrameLoadSettled?: (() => void) | undefined;
+}
+
+/**
+ * PERF-AUTH T4（設計書 2 章の「自分のタブとポップアップの見分け」）: Guard の付いた Context に、自分のタブを 1 つ作る（`create` は `context.newPage()` を
+ * 呼ぶ口）。どのタブも押下の期間でも hold でもなくなるのを事象で待ち（秒の値なし）、作っている間は新しい押下を始めない。作っている間に Guard が見た最初の
+ * page を自分のタブとし（`binding` を結ぶ）、`create` が返した page と違えば、Context を無効にして投げる（fail-closed）。
+ */
+export async function openGuardTab(context: BrowserContext, binding: GuardTabBinding, create: () => Promise<Page>): Promise<Page> {
+  const guardState = requireActiveGuardState(context, ['PASSIVE_ACTIVE']);
+  if (!guardState.ownTabsAllowed) {
+    throw new TypeError('Passive request guard own tabs are allowed only for a passive audit context');
+  }
+  if (!isRecord(binding) || !(binding.ledger instanceof SafetyLedger) || typeof binding.readRequestsAllowed !== 'boolean') {
+    throw new TypeError('Passive request guard own tab binding is malformed');
+  }
+  // 1 つずつ作る。どのタブも押下の期間でも hold でもなくなるのを、事象で待つ（秒の値なし）。
+  for (;;) {
+    if (guardState.phase !== 'PASSIVE_ACTIVE') {
+      throw new Error('Passive request guard context was invalidated');
+    }
+    if (guardState.pendingTab === null && !isPressEffectActive(pressEffectOf(guardState))) break;
+    await new Promise<void>((resolve) => {
+      guardState.changeWaiters.add(resolve);
+    });
+  }
+  const pending: { readonly tab: GuardTab; claimed: Page | null } = { tab: guardState.createTab(binding), claimed: null };
+  guardState.tabMode = true;
+  guardState.pendingTab = pending;
+  let created: Page | undefined;
+  let failure: { readonly error: unknown } | undefined;
+  try {
+    created = await create();
+  } catch (error) {
+    failure = { error };
+  } finally {
+    guardState.pendingTab = null;
+    wakeGuardWaiters(guardState);
+  }
+  if (failure !== undefined && pending.claimed === null) {
+    throw failure.error;
+  }
+  if (failure !== undefined || pending.claimed !== created) {
+    // fail-closed: Guard が自分のタブとした page と、作った page が違う（ポップアップの取り違えの恐れ）。
+    const message = failure === undefined
+      ? 'Passive request guard own tab does not match the created page'
+      : `Passive request guard own tab creation failed after a page was claimed: ${errorMessage(failure.error)}`;
+    guardState.ledger.recordInvariantViolation({ code: 'GUARD_OWN_TAB_MISMATCH', message });
+    await invalidateContext(context, guardState.ledger);
+    throw new Error(message);
+  }
+  return pending.claimed;
+}
+
+/**
  * fix round 3（設計書 3.2.2 の 4）: 押す期間の main frame の移動と、押す期間に開いたポップアップの数（Context を閉じた後も読める）。Guard がなければ 0。
+ * PERF-AUTH T3: この page の帰属の数（押したタブの持ち物）。
  */
 export function notificationPressNavigationsOf(page: Page): number {
-  return guardStates.get(page.context())?.notificationPressNavigations ?? 0;
+  const guardState = guardStates.get(page.context());
+  return guardState === undefined ? 0 : tabOf(guardState, page).counts.notificationPressNavigations;
 }
 
 /** RB-14a（X11）: 見るだけの点検の押す期間に、止めずに数えた main frame の移動の行き先（Context を閉じた後も読める）。Guard がなければ空。 */
 export function notificationPressNavigationTargetsOf(page: Page): readonly string[] {
-  return [...(guardStates.get(page.context())?.notificationPressNavigationTargets ?? [])];
+  const guardState = guardStates.get(page.context());
+  return guardState === undefined ? [] : [...tabOf(guardState, page).counts.notificationPressNavigationTargets];
 }
 
-/** DEF-210: 通知の枠の閉じる押下の期間を終える（見るだけの点検。操作さがしは凍結で終わる）。Guard がなければ何もしない。例外を投げない。 */
+/**
+ * DEF-210: 通知の枠の閉じる押下の期間を終える（見るだけの点検。操作さがしは凍結で終わる）。Guard がなければ何もしない。例外を投げない。
+ * PERF-AUTH T2: 終えるのは、この page の押下だけ。
+ */
 export function endNotificationPress(page: Page): void {
   const guardState = guardStates.get(page.context());
   if (guardState !== undefined) {
-    guardState.notificationPress = null;
+    updatePagePress(guardState, page, (state) => ({ ...state, notificationPress: null }));
   }
 }
 
@@ -5210,29 +5515,32 @@ export function scrollKeyPressGuardOf(page: Page): {
 } {
   return {
     // fix round 5: 押した後の止めの続き（hold）の間に、前から開いていた接続が送った frame の数（止めない）。
-    webSocketFramesSentAfterPress: () => guardStates.get(page.context())?.dialogPressHoldWebSocketFrames ?? 0,
+    // PERF-AUTH T3: 数は、この page の帰属の持ち物（押したタブ）。
+    webSocketFramesSentAfterPress: () => countsOfPage(page)?.dialogPressHoldWebSocketFrames ?? 0,
     // FRET fix round 4: 押す期間に、押す前から開いていた WebSocket の接続が送った frame の数（止めない。観察のある Context だけ数える）。
-    webSocketFramesSent: () => guardStates.get(page.context())?.dialogPressWebSocketFrames ?? 0,
+    webSocketFramesSent: () => countsOfPage(page)?.dialogPressWebSocketFrames ?? 0,
+    // PERF-AUTH T2: どの口も、この page（持ち主）の押下の行だけを入れ外しする。
     pressPeriod: (on: boolean) => {
       const guardState = guardStates.get(page.context());
       if (guardState !== undefined) {
-        guardState.dialogPress = on && guardState.scrollKeyPress;
+        updatePagePress(guardState, page, (state) => ({ ...state, dialogPress: on && state.scrollKeyPress }));
       }
     },
-    // FRET（2026-11-25 fix round 1 の判断）: キーの押下の期間の中で呼ぶと、押す期間の止めを、BeakSight 自身の次の読み込み（か凍結・Context を閉じる）まで続ける。
+    // FRET（2026-11-25 fix round 1 の判断）: キーの押下の期間の中で呼ぶと、押す期間の止めを、この page 自身の次の読み込み（か離れる手順・凍結・Context を閉じる）まで続ける。
     holdPressStop: () => {
       const guardState = guardStates.get(page.context());
-      if (guardState !== undefined && guardState.scrollKeyPress) {
-        guardState.dialogPressHold = true;
+      if (guardState !== undefined) {
+        updatePagePress(guardState, page, (state) => ({ ...state, dialogPressHold: state.dialogPressHold || state.scrollKeyPress }));
       }
     },
     begin: () => {
       try {
         const guardState = requireActiveGuardState(page.context(), ['PASSIVE_ACTIVE']);
-        if (guardState.pageGuards.get(page)?.status !== 'READY') {
+        // PERF-AUTH T4: 自分のタブを作っている間は、新しい押下を始めない（呼ぶ側は押さない）。
+        if (guardState.pageGuards.get(page)?.status !== 'READY' || guardState.pendingTab !== null) {
           return false;
         }
-        guardState.scrollKeyPress = true;
+        updatePagePress(guardState, page, (state) => ({ ...state, scrollKeyPress: true }));
         return true;
       } catch {
         return false;
@@ -5241,12 +5549,17 @@ export function scrollKeyPressGuardOf(page: Page): {
     end: () => {
       const guardState = guardStates.get(page.context());
       if (guardState !== undefined) {
-        guardState.scrollKeyPress = false;
-        guardState.dialogPress = false;
+        updatePagePress(guardState, page, (state) => ({ ...state, scrollKeyPress: false, dialogPress: false }));
       }
     },
-    blocked: () => guardStates.get(page.context())?.scrollKeyPressBlocks ?? 0,
+    blocked: () => countsOfPage(page)?.scrollKeyPressBlocks ?? 0,
   };
+}
+
+/** PERF-AUTH T3: page の帰属の押下の期間の数（Guard がなければ `undefined`）。 */
+function countsOfPage(page: Page): TabPressCounts | undefined {
+  const guardState = guardStates.get(page.context());
+  return guardState === undefined ? undefined : tabOf(guardState, page).counts;
 }
 
 /** DEF-210: 押した値の移りうる先のうち、ページの JS を動かすだけで移らないスキーム（押してよい。DEF-144 の操作さがしの扱いと同じ）。 */
@@ -5325,11 +5638,9 @@ export async function activateInteractionFreeze(page: Page): Promise<void> {
 function enterInteractionFreeze(guardState: GuardState): void {
   guardState.phase = 'FROZEN_ACTIVE';
   // DEF-210（通知の枠の設計書 3.2.1 の 3）: 操作さがしの閉じる押下の期間は、凍結で終わる（凍結の後は、凍結の決まりで扱う）。
-  guardState.notificationPress = null;
-  // REV-EV4: 領域のキーの押下の期間も、凍結で終わる。FRET: 窓を開くボタンの押す期間も。
-  guardState.scrollKeyPress = false;
-  guardState.dialogPress = false;
-  guardState.dialogPressHold = false;
+  // REV-EV4: 領域のキーの押下の期間も、凍結で終わる。FRET: 窓を開くボタンの押す期間と hold も。PERF-AUTH T2: すべての page の押下を外す。
+  guardState.tabPresses = new Map();
+  wakeGuardWaiters(guardState);
   // DEF-085 fix round 3（I2）: Guard が凍結の段に入った直後に、出口の中継も凍結する（発見の凍結を含む。Guard の凍結の前に中継を凍結すると、
   // まだ正当な要求を中継が拒むので、この順にする）。
   freezeEgress(guardState, 'INTERACTION_FREEZE');
@@ -5350,6 +5661,8 @@ export interface FreezeBeforeLoadFacts {
 
 /** まだ何も読み込んでいない page の URL（Context の最初の page）。 */
 const NOT_YET_LOADED_PAGE_URL = 'about:blank';
+/** DEF-319: 離れる手順の移動先（factory の `AUDIT_SEND_PAGE_LEAVE_URL` と同じ値。safety は browser を import しない）。 */
+const PAGE_LEAVE_URL = 'about:blank';
 
 /**
  * SAFE-2 の 1（COV-2c の M-1）: 読み込む前の凍結（`activateInteractionFreezeBeforeLoad`）を拒む理由（拒まないなら `null`。条件の唯一の判定）。Guard が
@@ -5433,6 +5746,13 @@ export function admitFrozenMainFrameDocument(page: Page, url: string): () => voi
   };
 }
 
+/**
+ * DEF-318（設計書 2.2 章）: この Context の凍結の段で、押下が開こうとした同一サイトの窓の文書の URL（開いた順の写し）。Guard がない Context は空。
+ */
+export function sameSitePopupUrlsOf(context: BrowserContext): readonly string[] {
+  return Object.freeze([...(guardStates.get(context)?.sameSitePopupUrls ?? [])]);
+}
+
 /** COV-2c（C-1）: 凍結の段で通す main frame の文書の移動の口（行き先は、リダイレクトの続きで移る）。 */
 interface FrozenMainFrameDocumentAdmission {
   url: string;
@@ -5485,6 +5805,7 @@ export async function closePassiveGuardedContext(context: BrowserContext): Promi
     || guardState.phase === 'FROZEN_INVALIDATING';
   if (!isClosingOrInvalidatingPhase(guardState.phase)) {
     guardState.phase = ownerClosingPhase(guardState.phase);
+    wakeGuardWaiters(guardState);
   }
   const result = await ensureCloseAttempt(guardState, 'OWNER_CLOSE');
   if (startedInvalidating || result.invalidated) {
@@ -5516,16 +5837,27 @@ export async function installPassiveRequestGuard(
   if (options.onMainFrameDocumentSent !== undefined && typeof options.onMainFrameDocumentSent !== 'function') {
     throw new TypeError('Passive request guard main frame document sent hook must be a function');
   }
+  if (options.onMainFrameLoadSettled !== undefined && typeof options.onMainFrameLoadSettled !== 'function') {
+    throw new TypeError('Passive request guard main frame load settled hook must be a function');
+  }
+  if (options.onMainFrameRequestContinued !== undefined && typeof options.onMainFrameRequestContinued !== 'function') {
+    throw new TypeError('Passive request guard main frame request continued hook must be a function');
+  }
   // DEF-100 fix: main frame の文書の要求を送った時刻の記録の口（取り付けの時点の写し）。口の例外は違反に記録し、投げない。
-  const mainFrameDocumentSentHook = options.onMainFrameDocumentSent;
-  const recordMainFrameDocumentSent = (): void => {
-    if (mainFrameDocumentSentHook === undefined) return;
+  const callDocumentHook = (hook: (() => void) | undefined): void => {
+    if (hook === undefined) return;
     try {
-      mainFrameDocumentSentHook();
+      hook();
     } catch (error) {
       ledger.recordInvariantViolation({ code: 'GUARD_DOCUMENT_SENT_RECORD_FAILED', message: errorMessage(error) });
     }
   };
+  // PERF-AUTH T3: 呼ぶのは page の帰属の口（`ensurePageGuard` の中。自分のタブを作らない Context は、この 3 つ）。
+  const mainFrameDocumentSentHook = options.onMainFrameDocumentSent;
+  // PERF-03 fix round 1（C-1a）: main frame の読み込みの確定の知らせ（取り付けの時点の写し）。
+  const mainFrameLoadSettledHook = options.onMainFrameLoadSettled;
+  // PERF-03 fix round 2（N-1）: main frame の文書の要求を進めた知らせ（取り付けの時点の写し）。
+  const mainFrameRequestContinuedHook = options.onMainFrameRequestContinued;
   if (options.onEgressDestinationAdmitted !== undefined && typeof options.onEgressDestinationAdmitted !== 'function') {
     throw new TypeError('Passive request guard egress destination hook must be a function');
   }
@@ -5541,7 +5873,8 @@ export async function installPassiveRequestGuard(
       if (verdict.frozenRead === true) {
         egressDestinationHook(verdict.request.url, verdict.request.method, true, layer);
       } else {
-        egressDestinationHook(verdict.request.url, verdict.request.method);
+        // AUTH-B1: 認証つきの Run の Isolated Interaction Context の中継は、凍結の前の読み取りでない要求も、CDP の層の知らせの数だけ通す。
+        egressDestinationHook(verdict.request.url, verdict.request.method, undefined, layer);
       }
     } catch (error) {
       ledger.recordInvariantViolation({ code: 'GUARD_EGRESS_ADMISSION_FAILED', message: errorMessage(error) });
@@ -5612,6 +5945,13 @@ export async function installPassiveRequestGuard(
     attachSubmissionObservation(submissionObservation);
   }
   /**
+   * DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2 章の 1・2）: Isolated Interaction Context の Guard（凍結の読み取りの印
+   * `admitFrozenReads` があり、観察の口がない）か。凍結の段で、サイトの読み取りを送り先を問わずに通し（`ANY_HTTP_ORIGIN`）、読み取りの事前確認を満たす。操作さがしの
+   * 凍結（観察の口のある Guard）は広げない。
+   */
+  const interactionFrozenReads = options.admitFrozenReads === true && submissionObservation === undefined;
+  const frozenReadDestinations: FrozenReadDestinations = interactionFrozenReads ? 'ANY_HTTP_ORIGIN' : 'ALLOWED_AND_SERVICE_ORIGINS';
+  /**
    * T37b: 凍結の段で止めた要求を、観察の口に渡す（口が有効の間だけ口が受ける。読み取りでない要求の本文は、口が型を作るときだけ読む）。止め方と記録は
    * 変えない。
    */
@@ -5643,7 +5983,8 @@ export async function installPassiveRequestGuard(
       ? undefined
       : (): boolean => {
         const current = policy();
-        return (isFrozenReadAdmissible({ kind: 'HTTP', ...facts }, authoritySnapshot, current) && frozenNonReadAllowedHere(facts.method, facts.url, body))
+        return (isFrozenReadAdmissible({ kind: 'HTTP', ...facts }, authoritySnapshot, current, frozenReadDestinations)
+          && frozenNonReadAllowedHere(facts.method, facts.url, body))
           || frozenTokenRefreshAdmitted(facts, current, body, headers)
           || frozenMainFrameDocumentAdmitted(facts, current);
       });
@@ -5662,8 +6003,12 @@ export async function installPassiveRequestGuard(
    */
   const frozenMainFrameDocumentAdmitted = (facts: Omit<HttpRequestFacts, 'kind'>, policy: PassiveRequestPolicyOptions | undefined): boolean => {
     const admitted = guardState.frozenMainFrameDocument;
-    return admitted !== null && facts.isNavigationRequest && facts.isMainFrame && facts.method === 'GET'
-      && frameDocumentKeyOf(facts.url) === admitted.url
+    if (!facts.isNavigationRequest || !facts.isMainFrame || facts.method !== 'GET') return false;
+    // DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2.2 章）: Isolated Interaction Context の Guard は、押した後の窓の、許可 Origin
+    // （同一サイト）への main frame の移動（GET。リダイレクトの各段も同じ判定）を通す。許可 Origin の外・危険な語・読まないパスへの移動は、今どおり凍結で止める。
+    // 移った先がダウンロードの応答なら、Guard のダウンロードの止め（取り消しと `blockedDownloads` の記録。結果の止めの印）が今どおり当たる。
+    const interactionSameSiteMove = interactionFrozenReads && hasAllowedOrigin(facts.url, authoritySnapshot);
+    return (interactionSameSiteMove || (admitted !== null && frameDocumentKeyOf(facts.url) === admitted.url))
       && isFrozenReadAdmissible({ kind: 'HTTP', ...facts, isMainFrame: false }, authoritySnapshot, policy);
   };
   /**
@@ -5689,22 +6034,26 @@ export async function installPassiveRequestGuard(
    * DEF-233（設計書 `2026-11-09-beaksight-discovery-token-refresh-design.md` 2.1）: 凍結の段で通してよいサイトの token の更新か（観察の口のある Guard だけ。
    * 判定は `isFrozenTokenRefreshAdmissible` の 1 か所。目印は、その口で始めた観察のすべての目印で、URL と本文を照らす）。fix round 3（N-1）: 本文と header は、
    * 凍結の前に確かめた更新と同じ形で、本文の値は今の鍵の値だけ（押下の観察の間も同じ判定。Blocker 1 の後の設計者の判断 (a)）。
+   * AUTH-B1: 認証つきの Run の Isolated Interaction Context の Guard（比べの相手の口を受けたもの）も、同じ判定で通す。押下で値を入れないので目印はなく、押下の値が
+   * 乗らないことは、本文・header・query が確かめ済みの更新と同じという条件で保つ。公開の Run の Guard は口を受けないので、今どおり通さない。
    */
+  const frozenTokenRefreshPossible = submissionObservation !== undefined
+    || (interactionFrozenReads && options.frozenTokenRefreshReference !== undefined);
+  const frozenRefreshCarriesMarker = (url: string, body: () => RequestBodyText): boolean =>
+    submissionObservation !== undefined && frozenRequestCarriesObservedMarker(submissionObservation, url, body);
   const frozenTokenRefreshAdmitted = (
     facts: Omit<HttpRequestFacts, 'kind'>,
     policy: PassiveRequestPolicyOptions | undefined,
     body: () => RequestBodyText,
     headers: Readonly<Record<string, string>> | undefined,
-  ): boolean => {
-    const observation = submissionObservation;
-    return observation !== undefined && policy !== undefined
+  ): boolean =>
+    frozenTokenRefreshPossible && policy !== undefined
       && isFrozenTokenRefreshAdmissible({ kind: 'HTTP', ...facts }, policy, {
         body,
         headers,
         reference: frozenTokenRefreshReferenceOf(),
-        carriesMarker: () => frozenRequestCarriesObservedMarker(observation, facts.url, body),
+        carriesMarker: () => frozenRefreshCarriesMarker(facts.url, body),
       }, frozenTokenRefreshQueryValuesOf());
-  };
   /** fix round 2: Run の中で凍結の前に通した更新の必須の query の値（factory の口。なければ・例外は空）。 */
   const frozenTokenRefreshQueryValuesOf = (): ReadonlyMap<string, ReadonlySet<string>> => {
     try {
@@ -5717,12 +6066,10 @@ export async function installPassiveRequestGuard(
    * fix round 2（SREV-233 の C-1）: 凍結の段の、token の更新の事前確認を Guard が満たしてよいか（本文がないので、URL と方針の判定と、URL の目印だけを見る。
    * 本番の要求は、満たした後に中身で判定する。事前確認はサーバへ送らない）。
    */
-  const frozenTokenRefreshPreflightAdmitted = (facts: Omit<HttpRequestFacts, 'kind'>, policy: PassiveRequestPolicyOptions | undefined): boolean => {
-    const observation = submissionObservation;
-    return observation !== undefined && policy !== undefined
+  const frozenTokenRefreshPreflightAdmitted = (facts: Omit<HttpRequestFacts, 'kind'>, policy: PassiveRequestPolicyOptions | undefined): boolean =>
+    frozenTokenRefreshPossible && policy !== undefined
       && isFrozenTokenRefreshAdmissible({ kind: 'HTTP', ...facts }, policy, null, frozenTokenRefreshQueryValuesOf())
-      && !frozenRequestCarriesObservedMarker(observation, facts.url, () => NO_BODY_TEXT);
-  };
+      && !frozenRefreshCarriesMarker(facts.url, () => NO_BODY_TEXT);
   /**
    * fix round 2（SREV-233 の M-3）・fix round 3: token の更新の形の要求を通したことを、要求の header と本文とともに factory に知らせる（CDP の層だけ）。口の例外は
    * 違反に記録する。
@@ -5748,8 +6095,9 @@ export async function installPassiveRequestGuard(
    */
   const countFrozenTokenRefreshBlocked = (request: GuardRequestIdentity | null, policy: PassiveRequestPolicyOptions | undefined): void => {
     if (request === null || policy === undefined || auditMonitor === undefined || !isTokenRefreshRequest(request, policy)) return;
-    const state = auditStageStateOf(auditMonitor);
-    state.blockedByReason.TOKEN_REFRESH = saturatingIncrement(state.blockedByReason.TOKEN_REFRESH);
+    for (const state of auditStageWriteStatesOf(auditMonitor)) {
+      state.blockedByReason.TOKEN_REFRESH = saturatingIncrement(state.blockedByReason.TOKEN_REFRESH);
+    }
   };
   /**
    * DEF-208-1: 凍結の段で通した読み取りを、page の数に数える（CDP の層だけが呼ぶ。目印を運んだものは別にも数える）。DEF-233: 通した token の更新（読み取りで
@@ -5935,6 +6283,10 @@ export async function installPassiveRequestGuard(
   // T35b（Task 35 の設計書 3.2、3.4）: スクリプトで送るログインの監査の段の指定がある場合だけ、登録した読み取りの手続きの呼び出しの数え方と、承認した
   // サービスの Origin への要求の上限の部品と、監査の段の記録を持つ。
   const auditReadAdmission = options.auditStage === undefined ? undefined : new AuditReadAdmission(options.auditStage);
+  /** PERF-AUTH T3: WebSocket の route（page を持たない）の役割の口。どの page か分からない要求の帰属のもの（自分のタブを作らない Context は今と同じ）。 */
+  const webSocketRouteAuditRead = (): AuditReadAdmission | undefined => tabOf(guardState, null).auditReadAdmission;
+  // PERF-AUTH T3: 自分のタブの役割の口を作るための、取り付けの時点の写し（部品は写さない）。
+  const auditStageAtInstall: GuardAuditStage | undefined = options.auditStage === undefined ? undefined : { ...options.auditStage };
   const serviceRequestBudget = options.auditStage?.serviceRequestBudget;
   /** T35R-fix: 上限の部品で数える、承認したサービスの Origin（取り付けの時点の写し）。 */
   const countedServiceOrigins: ReadonlySet<string> = new Set((options.auditStage?.approvedServiceOrigins ?? []).map((origin) => String(origin)));
@@ -6002,23 +6354,23 @@ export async function installPassiveRequestGuard(
    * DEF-210: 押す期間なら、判定の口に、閉じる押下の期間の扱いを足す（押す期間でなければ、そのまま）。REV-EV4: 領域のキーの押下の期間なら、その印も足す。
    */
   const withNotificationPress = (policy: PassiveRequestPolicyOptions | undefined): PassiveRequestPolicyOptions | undefined => {
-    const mode = guardState.notificationPress;
+    // PERF-AUTH T2: 効き目は Context の全 page の和（どの page の要求か分からない要求も、同じ和で判定する）。
+    const effect = pressEffectOf(guardState);
+    const mode = effect.notificationPress;
     const pressed = mode === null ? policy : { ...policy, notificationPress: mode };
-    // FRET: 窓を開くボタンの押す期間と、押した後に page を閉じるまでの続きは、読み取りでない要求も止める印を渡す。
-    if (guardState.dialogPress || guardState.dialogPressHold) {
-      return { ...pressed, scrollKeyPress: 'DIALOG_PRESS' };
-    }
-    return guardState.scrollKeyPress ? { ...pressed, scrollKeyPress: true } : pressed;
+    // FRET: 窓を開くボタンの押す期間と、押した後に page を閉じるまでの続きは、読み取りでない要求も止める印（`DIALOG_PRESS`）を渡す。
+    return effect.scrollKeyPress === null ? pressed : { ...pressed, scrollKeyPress: effect.scrollKeyPress };
   };
   /** CDP の層の判定の口。 */
-  const cdpRequestPolicy = (): PassiveRequestPolicyOptions | undefined => withNotificationPress(
-    requestPolicyOf(submissionAdmission?.cdpStagePolicy(), auditExclusions, auditReadAdmission?.cdpPolicy(), auditSendAdmission?.policy()));
+  // PERF-AUTH T3: 監査の段の口（役割）は、要求の page の帰属のもの（`tabOf`）。
+  const cdpRequestPolicyOf = (tab: GuardTab): PassiveRequestPolicyOptions | undefined => withNotificationPress(
+    requestPolicyOf(submissionAdmission?.cdpStagePolicy(), auditExclusions, tab.auditReadAdmission?.cdpPolicy(), auditSendAdmission?.policy()));
   /** route の層の判定の口（RB-4a の X2: 送信の扱いの口は CDP の層と同じ）。 */
-  const routeRequestPolicy = (method: string, url: string): PassiveRequestPolicyOptions | undefined => withNotificationPress(
+  const routeRequestPolicy = (tab: GuardTab, method: string, url: string): PassiveRequestPolicyOptions | undefined => withNotificationPress(
     requestPolicyOf(
       submissionAdmission?.routeStagePolicy(method, url),
       auditExclusions,
-      auditReadAdmission?.routePolicy(method, url),
+      tab.auditReadAdmission?.routePolicy(method, url),
       auditSendAdmission?.policy(),
     ));
   /**
@@ -6066,10 +6418,11 @@ export async function installPassiveRequestGuard(
   const rememberAuditSendNetworkId = (networkId: string): void => {
     auditSendNetworkIds.add(networkId);
   };
-  const recordPassedAuditSendRequest = (method: string, url: string): void => {
+  // PERF-AUTH T3: 記録は要求の page の帰属の Ledger に、印はその帰属の持ち物で（`null` は、どの page か分からない）。
+  const recordPassedAuditSendRequest = (method: string, url: string, page: Page | null): void => {
     if (auditSendAdmission !== undefined) {
-      ledger.recordPassedAuditSendRequest({
-        method, url, otherOrigin: auditSendAdmission.isOtherOrigin(url), ...(guardState.dialogPressLeaving ? { afterDialogPressLeave: true } : {}),
+      tabOf(guardState, page).ledger.recordPassedAuditSendRequest({
+        method, url, otherOrigin: auditSendAdmission.isOtherOrigin(url), ...(dialogPressLeavingOf(guardState, page) ? { afterDialogPressLeave: true } : {}),
       });
     }
   };
@@ -6092,13 +6445,13 @@ export async function installPassiveRequestGuard(
       continued = true;
     }, 'REQUEST', context, ledger, () => {
       // 命令を待つ間に target の外れで既に移した（記録した）行は、二重に記録しない。
-      if (awaitedRouteAuditSends.withdraw(entry)) recordPassedAuditSendRequest(request.method, request.url);
+      if (awaitedRouteAuditSends.withdraw(entry)) recordPassedAuditSendRequest(request.method, request.url, ownerPage);
     });
     if (!continued) awaitedRouteAuditSends.withdraw(entry);
   };
   /** DEF-292 の残り: OOPIF の target が外れた session の、route の層の記録待ちの要求を「通した」に記録する。 */
-  const recordDetachedAwaitedAuditSends = (owner: object): void => {
-    for (const { method, url } of awaitedRouteAuditSends.moveDetached(owner)) recordPassedAuditSendRequest(method, url);
+  const recordDetachedAwaitedAuditSends = (owner: object, ownerPage: Page): void => {
+    for (const { method, url } of awaitedRouteAuditSends.moveDetached(owner)) recordPassedAuditSendRequest(method, url, ownerPage);
   };
   const webSocketKeyOf = (url: string): string => {
     try {
@@ -6108,7 +6461,7 @@ export async function installPassiveRequestGuard(
     }
   };
   /** 観察した接続を、Safety Ledger の通した接続の記録に残す（止めない。Context も無効にしない）。 */
-  const recordObservedWebSocket = ({ url }: ObservedWebSocket): void => {
+  const recordObservedWebSocket = (page: Page, { url }: ObservedWebSocket): void => {
     if (webSocketAuditSendAdmission === undefined) {
       return;
     }
@@ -6122,8 +6475,10 @@ export async function installPassiveRequestGuard(
     } else {
       routeAdmittedWebSockets.delete(key);
     }
-    const policy = requestPolicyOf(undefined, auditExclusions, auditReadAdmission?.cdpPolicy(), webSocketAuditSendAdmission.webSocketPolicy()) ?? {};
-    ledger.recordPassedAuditSendWebSocket({ url, outsideGuard: !matched, dangerous: isAuditSendDangerousWebSocket(url, policy) });
+    // PERF-AUTH T3: 観察した page の帰属の口と Ledger。
+    const tab = tabOf(guardState, page);
+    const policy = requestPolicyOf(undefined, auditExclusions, tab.auditReadAdmission?.cdpPolicy(), webSocketAuditSendAdmission.webSocketPolicy()) ?? {};
+    tab.ledger.recordPassedAuditSendWebSocket({ url, outsideGuard: !matched, dangerous: isAuditSendDangerousWebSocket(url, policy) });
   };
   /**
    * AS-c fix round 1: `page` に、ブラウザが開く WebSocket の接続の観察を付ける（Guard の横取りの session とは別の、観察のための session）。付けられなければ
@@ -6136,12 +6491,15 @@ export async function installPassiveRequestGuard(
       const opened = session;
       // FRET fix round 4: 押す期間に、押す前から開いていた接続が送った frame を数える（止めない）。
       // fix round 5: 押した後の止めの続き（hold）の間に送った frame も、「押した後」の数として別に数える（止めない）。
-      const stop = await observeCreatedWebSockets(opened, recordObservedWebSocket, () => {
-        if (guardState.dialogPress) guardState.dialogPressWebSocketFrames = saturatingIncrement(guardState.dialogPressWebSocketFrames);
-        else if (guardState.dialogPressHold) {
-          guardState.dialogPressHoldWebSocketFrames = saturatingIncrement(guardState.dialogPressHoldWebSocketFrames);
+      // PERF-AUTH T3: 数と記録は、この page の帰属（押したタブ）の持ち物。自分のタブを作った Context では、この page 自身の押下だけを見る。
+      const stop = await observeCreatedWebSockets(opened, (observed) => recordObservedWebSocket(page, observed), () => {
+        const effect = ownPressEffectOf(guardState, page);
+        const tab = tabOf(guardState, page);
+        if (effect.dialogPress) tab.counts.dialogPressWebSocketFrames = saturatingIncrement(tab.counts.dialogPressWebSocketFrames);
+        else if (effect.dialogPressHold) {
+          tab.counts.dialogPressHoldWebSocketFrames = saturatingIncrement(tab.counts.dialogPressHoldWebSocketFrames);
           // fix round 5（設計者の判断 (A)）: 確かめの後に送った分も分かるように、Ledger に数える（止めない）。
-          ledger.recordWebSocketFrameAfterDialogPress();
+          tab.ledger.recordWebSocketFrameAfterDialogPress();
         }
       });
       listenerGroup.cleanups.push(() => {
@@ -6180,7 +6538,8 @@ export async function installPassiveRequestGuard(
   const recordReadNavigationFailureIfRead = (request: Request, errorText: string): boolean => {
     const method = request.method();
     if (!isReadMethod(method)) return false;
-    ledger.recordReadNavigationFailure({
+    // PERF-AUTH T3: 要求の page の帰属の Ledger（page を引けなければ Context の Ledger）。
+    requestTabOf(guardState, request).ledger.recordReadNavigationFailure({
       method,
       url: request.url(),
       errorText,
@@ -6332,18 +6691,49 @@ export async function installPassiveRequestGuard(
     webSocketRelayCuts: new Set(),
     // SAFE-2 の 1: ログインの段か書き込みの段の Guard か（読み込む前の凍結の口が拒む）。
     submissionStage: options.loginStage !== undefined || options.writeStage !== undefined,
-    notificationPress: null,
-    notificationPressNavigations: 0,
-    notificationPressNavigationTargets: [],
-    scrollKeyPress: false,
-    dialogPress: false,
-    dialogPressHold: false,
-    dialogPressLeaving: false,
-    dialogPressWebSocketFrames: 0,
-    dialogPressHoldWebSocketFrames: 0,
-    scrollKeyPressBlocks: 0,
+    tabPresses: new Map(),
+    // PERF-AUTH T3・T4: 自分のタブの帰属。作るまでは、すべての page が `contextTab`（今の振る舞い）。
+    tabs: new WeakMap(),
+    boundTabs: new Set(),
+    tabMode: false,
+    contextTab: {
+      ledger,
+      auditReadAdmission,
+      resourceDelivery: options.resourceDelivery,
+      onMainFrameDocumentSent: mainFrameDocumentSentHook,
+      onMainFrameRequestContinued: mainFrameRequestContinuedHook,
+      onMainFrameLoadSettled: mainFrameLoadSettledHook,
+      counts: newTabPressCounts(),
+    },
+    // どのタブか分からない要求は、Context の Ledger と REVISIT（サービスの Origin へ送らない）。読み込みの間隔の記録は Context の口のまま（厳しい側）。
+    unknownTab: {
+      ledger,
+      auditReadAdmission: auditStageAtInstall === undefined ? undefined : new AuditReadAdmission({ ...auditStageAtInstall, readRequestsAllowed: false, serviceOriginReadsOnly: undefined }),
+      resourceDelivery: options.resourceDelivery,
+      onMainFrameDocumentSent: mainFrameDocumentSentHook,
+      onMainFrameRequestContinued: undefined,
+      onMainFrameLoadSettled: undefined,
+      counts: newTabPressCounts(),
+    },
+    pendingTab: null,
+    changeWaiters: new Set(),
+    // 自分のタブを作れるのは、Passive の点検の Context だけ（送信の段・凍結の後に押す観察・Isolated Interaction は拒む）。
+    ownTabsAllowed: options.loginStage === undefined && options.writeStage === undefined && options.submissionObservation === undefined
+      && options.admitFrozenReads !== true,
+    createTab: (binding: GuardTabBinding): GuardTab => ({
+      ledger: binding.ledger,
+      auditReadAdmission: auditStageAtInstall === undefined
+        ? undefined
+        : new AuditReadAdmission({ ...auditStageAtInstall, readRequestsAllowed: binding.readRequestsAllowed }),
+      resourceDelivery: binding.resourceDelivery,
+      onMainFrameDocumentSent: binding.onMainFrameDocumentSent ?? mainFrameDocumentSentHook,
+      onMainFrameRequestContinued: binding.onMainFrameRequestContinued,
+      onMainFrameLoadSettled: binding.onMainFrameLoadSettled,
+      counts: newTabPressCounts(),
+    }),
     // COV-2c（C-1）: 凍結の段で 1 回だけ通す main frame の文書の移動（既定はなし）。
     frozenMainFrameDocument: null,
+    sameSitePopupUrls: [],
     // AS-c fix round 1（I-1）: 閉じ始めるときに、送っている事前確認も止める（同じ口で止める）。
     abortWriteSubmission: writeSubmissionAbort === undefined && auditSendPreflight === undefined
       ? undefined
@@ -6356,6 +6746,15 @@ export async function installPassiveRequestGuard(
       if (existing !== undefined) {
         return existing;
       }
+      // PERF-AUTH T3: この page の CDP の層（page と OOPIF の session）の記録・違反・役割の口・main frame の知らせは、この page の帰属のもの（自分のタブは
+      // `onPage` がこれより前に結ぶ。自分のタブを作らない Context は `contextTab` で、今と同じ物）。
+      const pageTab = tabOf(guardState, page);
+      const ledger = pageTab.ledger;
+      const auditReadAdmission = pageTab.auditReadAdmission;
+      const cdpRequestPolicy = (): PassiveRequestPolicyOptions | undefined => cdpRequestPolicyOf(pageTab);
+      const recordMainFrameDocumentSent = (): void => callDocumentHook(pageTab.onMainFrameDocumentSent);
+      const recordMainFrameLoadSettled = (): void => callDocumentHook(pageTab.onMainFrameLoadSettled);
+      const recordMainFrameRequestContinued = (): void => callDocumentHook(pageTab.onMainFrameRequestContinued);
       const listenerGroup = guardState.listenerCleanups.pages.get(page);
       if (listenerGroup === undefined || !listenerGroup.active) {
         throw new Error('Passive request guard page has no listener cleanup owner');
@@ -6408,6 +6807,8 @@ export async function installPassiveRequestGuard(
                 }
                 // DEF-100 fix: page の main frame の文書の要求を進めた時刻を、読み込みの間隔の起点として記録する（OOPIF の session と iframe は除く）。
                 if (!isPausedResponse(event) && mainFrameId !== null && event.frameId === mainFrameId) {
+                  // PERF-03 fix round 2（N-1）: 許可を、許可の後に最初に送ったこの Context に結ぶ（結ぶのは pacer。送る前に結ぶ）。
+                  recordMainFrameRequestContinued();
                   recordMainFrameDocumentSent();
                 }
               }),
@@ -6773,7 +7174,7 @@ export async function installPassiveRequestGuard(
             // DEF-125: https の送り先は、中継の CONNECT を通す宛先に加える（Guard が通した要求と同じ）。
             if (egressDestinationHook !== undefined) {
               try {
-                egressDestinationHook(url);
+                egressDestinationHook(url, PREFLIGHT_METHOD, undefined, 'CDP_REQUEST');
               } catch (error) {
                 ledger.recordInvariantViolation({ code: 'GUARD_EGRESS_ADMISSION_FAILED', message: errorMessage(error) });
               }
@@ -6788,14 +7189,22 @@ export async function installPassiveRequestGuard(
               outcome = Object.freeze({ kind: 'NO_RESPONSE', reason: 'CONNECTION_CLOSED' });
             }
             if (outcome.kind !== 'NOT_WRITTEN') {
-              recordPassedAuditSendRequest(PREFLIGHT_METHOD, url);
+              recordPassedAuditSendRequest(PREFLIGHT_METHOD, url, page);
             }
             try {
               await (outcome.kind === 'RESPONDED'
                 ? commands.fulfillPreflightWith(outcome.status, corsResponseHeadersOf(outcome.headers))
                 : commands.fulfillPreflightWith(AUDIT_SEND_PREFLIGHT_REJECT_CODE, []));
             } catch (error) {
-              ledger.recordInvariantViolation({ code: 'CDP_PREFLIGHT_FULFILL_FAILED', message: errorMessage(error) });
+              const message = errorMessage(error);
+              // DEF-028: OOPIF の target が外れた失敗なら、本番の要求（今の口が通すもの）を、届いたかもしれない通した要求として記録する（違反にしない）。
+              const mainMethod = headerValueOf(event.request.headers, ACCESS_CONTROL_REQUEST_METHOD_HEADER);
+              if (mainMethod !== undefined && isDetachedTargetCommandFailure('FULFILL_PASSED_PREFLIGHT', message, isDetachedOopifChannel(channel))) {
+                ledger.recordDetachedTargetContinue();
+                recordPassedAuditSendRequest(mainMethod.toUpperCase(), url, page);
+                return;
+              }
+              ledger.recordInvariantViolation({ code: 'CDP_PREFLIGHT_FULFILL_FAILED', message });
               initiateInvalidation(context, ledger);
             }
           };
@@ -6925,6 +7334,14 @@ export async function installPassiveRequestGuard(
                   () => requestBodyTextOf(event.request.hasPostData, event.request.postDataEntries),
                 ),
               };
+              /** DEF-233・AUTH-B1: 凍結の段の、token の更新の事前確認か（要求したい method で判定する）。 */
+              const frozenRefreshPreflightOf = (paused: PausedDocumentEvent, url: string, method: string): boolean => frozenTokenRefreshPreflightAdmitted({
+                method,
+                url,
+                isNavigationRequest: false,
+                isMainFrame: false,
+                resourceType: requestResourceTypeOf(paused.resourceType),
+              }, cdpRequestPolicy());
               const verdict = decideGuardRequest({
                 layer: 'CDP_REQUEST',
                 phase,
@@ -6933,6 +7350,19 @@ export async function installPassiveRequestGuard(
                 navigation: false,
                 unguardedPageNavigation: null,
                 // T37b: 観察の口が有効の間の、承認した API の Origin への凍結の段の事前確認（口の判定を先に見て、事前確認の記録を無駄に使わない）。
+                // DEF-318（設計書 2 章の 2）: Isolated Interaction Context の Guard は、読み取りの事前確認（本番の要求が同じ判定で通るもの）を満たす（サーバへ送らない）。
+                ...(interactionFrozenReads
+                  ? {
+                    frozenPreflight: (request: GuardRequestIdentity): boolean => {
+                      const requestedMethod = headerValueOf(event.request.headers, ACCESS_CONTROL_REQUEST_METHOD_HEADER);
+                      return isPreflight(event, request)
+                        && requestedMethod !== undefined
+                        && (isFrozenReadPreflightAdmissible(requestedMethod, request.url, authoritySnapshot, cdpRequestPolicy())
+                          // AUTH-B1: 認証つきの Run は、token の更新の事前確認も満たす（サーバへ送らない。操作さがしと同じ判定）。
+                          || frozenRefreshPreflightOf(event, request.url, requestedMethod));
+                    },
+                  }
+                  : {}),
                 ...(submissionObservation === undefined
                   ? {}
                   : {
@@ -6941,13 +7371,11 @@ export async function installPassiveRequestGuard(
                       observedPreflight = observationAdmitsFrozenPreflight(submissionObservation, request.url);
                       // DEF-233: 凍結の段で通すサイトの token の更新の事前確認も、Guard が満たす（サーバへ送らない。判定は本番の要求と同じ部品。事前確認は
                       // 本文を持たないので、目印は URL で照らす）。
-                      return observedPreflight || frozenTokenRefreshPreflightAdmitted({
-                        method: headerValueOf(event.request.headers, ACCESS_CONTROL_REQUEST_METHOD_HEADER) ?? SUBMISSION_POST_METHOD,
-                        url: request.url,
-                        isNavigationRequest: false,
-                        isMainFrame: false,
-                        resourceType: requestResourceTypeOf(event.resourceType),
-                      }, cdpRequestPolicy());
+                      return observedPreflight || frozenRefreshPreflightOf(
+                        event,
+                        request.url,
+                        headerValueOf(event.request.headers, ACCESS_CONTROL_REQUEST_METHOD_HEADER) ?? SUBMISSION_POST_METHOD,
+                      );
                     },
                   }),
                 // DEF-208-1: 凍結の段の読み取り（文書でない要求。事前確認は上の口が先に見る）。DEF-233: サイトの token の更新も同じ口で見る（本文は要るときだけ読む）。
@@ -7071,10 +7499,18 @@ export async function installPassiveRequestGuard(
                   // DEF-233: token の更新の事前確認（観察の口が認めたものでない）は、押下の観察に混ぜない。
                   if (submissionObservation !== undefined && isFrozenPhase(phase) && observedPreflight) recordObservedFrozenPreflight(submissionObservation);
                 } catch (error) {
-                  ledger.recordInvariantViolation({
-                    code: 'CDP_PREFLIGHT_FULFILL_FAILED',
-                    message: errorMessage(error),
-                  });
+                  const message = errorMessage(error);
+                  // DEF-028: 本番の要求が読み取りの method で、OOPIF の target が外れた失敗なら、記録だけにする（読み取りは通した要求の記録の欄を持たない）。
+                  const mainMethod = headerValueOf(event.request.headers, ACCESS_CONTROL_REQUEST_METHOD_HEADER);
+                  if (
+                    mainMethod !== undefined
+                    && isReadMethod(mainMethod)
+                    && isDetachedTargetCommandFailure('FULFILL_PASSED_PREFLIGHT', message, isDetachedOopifChannel(channel))
+                  ) {
+                    ledger.recordDetachedTargetContinue();
+                    return;
+                  }
+                  ledger.recordInvariantViolation({ code: 'CDP_PREFLIGHT_FULFILL_FAILED', message });
                   initiateInvalidation(context, ledger);
                 }
                 return;
@@ -7086,7 +7522,7 @@ export async function installPassiveRequestGuard(
                 if (await fail('CDP_FAIL_REQUEST_FAILED')) {
                   // FRET（2026-11-25 fix round 1 の判断）: 窓を開くボタンの押す期間の止めで止めた、文書でない要求（main frame の fetch など）も数える。
                   if (blockDecision.action === 'BLOCK' && blockDecision.category === 'REQUEST' && blockDecision.reason === SCROLL_KEY_PRESS_BLOCK_REASON) {
-                    guardState.scrollKeyPressBlocks = saturatingIncrement(guardState.scrollKeyPressBlocks);
+                    countPress(guardState, page, (counts) => { counts.scrollKeyPressBlocks = saturatingIncrement(counts.scrollKeyPressBlocks); });
                   }
                   recordBlockedDecision(
                     ledger,
@@ -7136,7 +7572,7 @@ export async function installPassiveRequestGuard(
                 // この層で通した要求として記録する。
                 // AS-c fix round 3（AS-R3 の B03・W4）: ほかの Origin への段は `redirectedRequestId` を持たないことがあるので、この口が既に進めた要求と同じ
                 // Network の要求の ID（リダイレクトの間は同じ ID）も、リダイレクトの先の手がかりにする。
-                recordPassedAuditSendRequest(request.method, request.url);
+                recordPassedAuditSendRequest(request.method, request.url, page);
                 recordWriteStagePassedOf(request, event);
               } else if (auditSendAdmission !== undefined && verdict.decision.auditSendAdmission === true) {
                 recordWriteStagePassedOf(request, event);
@@ -7147,7 +7583,7 @@ export async function installPassiveRequestGuard(
                 // Playwright の route の層が進める時点で残す（route の層の ALLOW の所。about:blank のポップアップの realm の要求のように、Playwright が
                 // 進めず届かない要求は残さない）。ID のない要求（ページを離れるときの送信など）は、Playwright が route を呼ばずに進めるので、ここで残す。
                 if (!(typeof event.networkId === 'string' && event.networkId.length > 0)) {
-                  recordPassedAuditSendRequest(request.method, request.url);
+                  recordPassedAuditSendRequest(request.method, request.url, page);
                 } else {
                   routeRecordedAuditSend = true;
                 }
@@ -7218,6 +7654,11 @@ export async function installPassiveRequestGuard(
               // DEF-100 fix: 応答を受けた（要求はサイトに届いた後である）時刻を、読み込みの間隔の起点として記録する。
               if (isPausedResponse(event)) {
                 recordMainFrameDocumentSent();
+                // PERF-03 fix round 1（C-1a）: リダイレクトの応答でなければ（最後の応答か応答の失敗）、読み込みが確定した。リダイレクトの各歩の間は許可を
+                // 持ったまま（ほかのレーンの許可を計算しない）。
+                if (redirectLocations(event).length === 0) {
+                  recordMainFrameLoadSettled();
+                }
               }
             }
             // DEF-026: この要求への命令（結果は、取り消しの証拠と対応付けて決める）。
@@ -7276,9 +7717,11 @@ export async function installPassiveRequestGuard(
               // 数える（main frame と、T37R2-fix で子の frame。別のプロセスの iframe の session の要求は、すべて子の frame）。
               const isMainFrameDocument = mainFrameId !== null && event.frameId === rootFrameId;
               // RB-14a（X11）: 見るだけの点検の押す期間の main frame の移動は、止めずに数える（移った画面は、呼ぶ側が点検しない）。
-              if (guardState.notificationPress === 'AUDIT' && isMainFrameDocument && redirectedFrom === undefined) {
-                guardState.notificationPressNavigations = saturatingIncrement(guardState.notificationPressNavigations);
-                guardState.notificationPressNavigationTargets.push(event.request.url);
+              // PERF-AUTH T3: 数えるのは、この page 自身の押下の期間の移動（押したタブの持ち物）。
+              if (ownPressEffectOf(guardState, page).notificationPress === 'AUDIT' && isMainFrameDocument && redirectedFrom === undefined) {
+                const counts = pageTab.counts;
+                counts.notificationPressNavigations = saturatingIncrement(counts.notificationPressNavigations);
+                counts.notificationPressNavigationTargets.push(event.request.url);
               }
               // COV-2c（C-1）: 凍結の段で通した main frame の文書の要求のリダイレクトの先は、口の行き先を移してから判定する。
               followFrozenMainFrameDocumentRedirect(redirectedFrom?.url, event.request.url, event.frameId === rootFrameId);
@@ -7485,7 +7928,7 @@ export async function installPassiveRequestGuard(
                 let keyPressNoContent = false;
                 // FRET: 窓を開くボタンの押す期間に止めた子の frame の要求も数える（main frame の要求は下の登録で数える）。
                 if (decision.category === 'REQUEST' && decision.reason === SCROLL_KEY_PRESS_BLOCK_REASON && event.frameId !== rootFrameId) {
-                  guardState.scrollKeyPressBlocks = saturatingIncrement(guardState.scrollKeyPressBlocks);
+                  countPress(guardState, page, (counts) => { counts.scrollKeyPressBlocks = saturatingIncrement(counts.scrollKeyPressBlocks); });
                 }
                 if (redirectedFrom !== undefined) {
                   expectedFailure = expectedCdpFailures.register(page, redirectedFrom, Date.now()) ?? undefined;
@@ -7502,10 +7945,10 @@ export async function installPassiveRequestGuard(
                   && event.frameId === rootFrameId
                 ) {
                   if (decision.category === 'REQUEST' && decision.reason === NOTIFICATION_DISMISSAL_BLOCK_REASON) {
-                    guardState.notificationPressNavigations = saturatingIncrement(guardState.notificationPressNavigations);
+                    countPress(guardState, page, (counts) => { counts.notificationPressNavigations = saturatingIncrement(counts.notificationPressNavigations); });
                   }
                   if (decision.category === 'REQUEST' && decision.reason === SCROLL_KEY_PRESS_BLOCK_REASON) {
-                    guardState.scrollKeyPressBlocks = saturatingIncrement(guardState.scrollKeyPressBlocks);
+                    countPress(guardState, page, (counts) => { counts.scrollKeyPressBlocks = saturatingIncrement(counts.scrollKeyPressBlocks); });
                   }
                   // REV-EV4: 領域のキーの押下の期間に止めた main frame の移動は、204 で応えて今の文書を残す（その後の `net::ERR_ABORTED` を予期した失敗にする）。
                   keyPressNoContent = commands.fulfillNoContent !== undefined && blockedMainFrameNavigationResponseOf({
@@ -7794,8 +8237,10 @@ export async function installPassiveRequestGuard(
             if (node !== undefined && typeof event.sessionId === 'string') {
               sessions.delete(event.sessionId);
               // DEF-292 の残り: 続ける命令は届いたが route の層に着く前に外れた要求（Chromium が解き放つ）を、「通した」に記録する（入れ子の OOPIF も）。
+              // DEF-028: 閉じる前に、外れた印を付ける（その session への命令の失敗を、外れた失敗として扱うかの判定 `isDetachedTargetCommandFailure` が使う）。
               const recordDetached = (detached: OopifGuardNode): void => {
-                recordDetachedAwaitedAuditSends(detached.channel);
+                detached.channel.markDetachedFromTarget();
+                recordDetachedAwaitedAuditSends(detached.channel, page);
                 for (const child of detached.children.values()) recordDetached(child);
               };
               recordDetached(node);
@@ -8036,12 +8481,46 @@ export async function installPassiveRequestGuard(
     throw error;
   }
 
+  /** DEF-318（設計書 2.2 章）: route の層が、凍結の段の同一サイトの窓と見分けた page（文書の要求は止めたまま）。 */
+  const sameSitePopupPages = new WeakSet<Page>();
+  /** DEF-318: 窓の page より先に route に来た、同一サイトの窓の最初の文書の要求の数（後で来る凍結の段の窓の page が 1 つずつ受ける）。 */
+  let pendingSameSitePopups = 0;
+  /**
+   * DEF-318（設計書 2.2 章）: route に来た要求が、Isolated Interaction Context の凍結の段で開いた窓（CDP を付けない page）の、同一サイトへの最初の文書の GET か。
+   * 送り先は許可 Origin だけで、凍結の読み取りの判定（危険な語・読まないパス・URL の認証情報）に当たるものだけ。真なら、その page を同一サイトの窓として覚える。
+   */
+  const isSameSitePopupDocument = (request: Request, isNavigationRequest: boolean, tab: GuardTab): boolean => {
+    if (!interactionFrozenReads || !isNavigationRequest || request.method() !== 'GET') return false;
+    // 窓の page がまだない最初の文書の要求（Playwright の `frame()` が投げる。新しい窓の最初の移動）は、後で来る窓の page を 1 つ、同一サイトの窓として受ける。
+    let popup: Page | null;
+    try {
+      const frame = request.frame();
+      popup = frame.page();
+      if (pageGuards.get(popup)?.status === 'READY' || frame !== popup.mainFrame()) return false;
+    } catch {
+      popup = null;
+    }
+    const url = request.url();
+    const admitted = hasAllowedOrigin(url, authoritySnapshot) && isFrozenReadAdmissible({
+      kind: 'HTTP', method: 'GET', url, isNavigationRequest: true, isMainFrame: false, resourceType: 'document',
+    }, authoritySnapshot, routeRequestPolicy(tab, 'GET', url));
+    if (admitted) {
+      if (popup === null) {
+        pendingSameSitePopups += 1;
+      } else {
+        sameSitePopupPages.add(popup);
+      }
+    }
+    return admitted;
+  };
+
   /**
    * DEF-036（設計書 `2026-10-08-beaksight-def-036-frozen-popup-design.md` 2.1）: 凍結の段階で開いたポップアップを、1つのページにつき
    * 1回だけ `blockedPopups` に記録する。`page.close()` は呼ばない。Playwright は、`page.close()` を呼んだページの要求で Context の
    * route の処理を呼ばなくなり、Chromium は target を閉じる途中で、止める前の要求をネットワークへ出すことがあるからである。
    * ポップアップの中の要求は、凍結の段階の Context の `route`（すべての HTTP の要求）と `routeWebSocket` が止めて記録する。ポップアップは、
    * Interaction の Context を閉じるときに、Context と一緒に閉じる。ポップアップには `ensurePageGuard` を付けない。
+   * DEF-318: Isolated Interaction Context で、route の層が同一サイトの窓と見分けた page（`sameSitePopupPages`）は、`blockedPopups` に記録しない。
    * ポップアップを閉じる処理だけが使っていた違反のコード `INTERACTION_POPUP_CLOSE_FAILED` と `GUARD_POPUP_CLOSE_TASK_FAILED` は、
    * この変更で記録しなくなった（どちらも、スキーマの enum や型の閉じた一覧には載っていない文字列なので、一覧の変更はない。前の結果の
    * ファイルに残っていても、読み込みには影響しない）。
@@ -8051,7 +8530,14 @@ export async function installPassiveRequestGuard(
       return;
     }
     recordedFrozenPopups.add(page);
-    ledger.recordBlockedPopup({ url: page.url(), reason: 'INTERACTION_FROZEN' });
+    // DEF-318（設計書 2.2 章）: 同一サイトの窓（route の層が文書の要求で見分けた窓）は、止めた窓として記録しない（窓の中身は route の層が止めたまま）。
+    if (!sameSitePopupPages.has(page) && pendingSameSitePopups > 0) {
+      pendingSameSitePopups -= 1;
+      sameSitePopupPages.add(page);
+    }
+    if (!sameSitePopupPages.has(page)) {
+      ledger.recordBlockedPopup({ url: page.url(), reason: 'INTERACTION_FROZEN' });
+    }
     watchFrozenPopupExternalNavigation(page);
   };
   /**
@@ -8111,7 +8597,8 @@ export async function installPassiveRequestGuard(
   const isNotificationPressPopupRequest = (request: Request): boolean => {
     // REV-EV4: 領域のキーの押下の期間に開いたポップアップも同じ扱い。
     // FRET: 窓を開くボタンを押した後の止めの続きの間のポップアップも同じ扱い。
-    if (guardState.notificationPress === null && !guardState.scrollKeyPress && !guardState.dialogPressHold) return false;
+    // PERF-AUTH T2: どの page の押下か hold でも（和）。
+    if (!isPressEffectActive(pressEffectOf(guardState))) return false;
     try {
       const requestPage = request.frame().page();
       return notificationPressPopups.has(requestPage) || pageGuards.get(requestPage)?.status !== 'READY';
@@ -8119,7 +8606,10 @@ export async function installPassiveRequestGuard(
       return true;
     }
   };
-  const onPage = (page: Page): void => {
+  /**
+   * `openerResolved` は、自分のタブを作った Context の押下か hold の間に開いたポップアップの opener を引いた後の、2 回目の呼び出しだけが渡す（PERF-AUTH T4）。
+   */
+  const onPage = (page: Page, openerResolved?: { readonly opener: Page | null }): void => {
     const phase = guardState.phase;
     if (isFrozenPhase(phase)) {
       recordFrozenPopup(page);
@@ -8136,26 +8626,65 @@ export async function installPassiveRequestGuard(
       initiateInvalidation(context, ledger);
       return;
     }
-    // fix round 3（設計書 3.2.2 の 4）: 通知の枠の閉じる押下の期間に開いたポップアップは、Guard が止めたポップアップとして記録して閉じる（Guard を付けない。違反に
-    // しない）。ポップアップの文書の要求は、route の層が止める（`isNotificationPressPopupRequest`）。
-    if (guardState.notificationPress !== null && !guardState.listenerCleanups.pages.has(page)) {
-      notificationPressPopups.add(page);
-      guardState.notificationPressNavigations = saturatingIncrement(guardState.notificationPressNavigations);
-      ledger.recordBlockedPopup({ url: page.url(), reason: NOTIFICATION_DISMISSAL_BLOCK_REASON });
-      void page.close().catch(() => undefined);
-      return;
-    }
-    // REV-EV4: 領域のキーの押下の期間に開いたポップアップも、Guard が止めたポップアップとして記録して閉じる（違反にしない）。
-    if ((guardState.scrollKeyPress || guardState.dialogPressHold) && !guardState.listenerCleanups.pages.has(page)) {
-      notificationPressPopups.add(page);
-      guardState.scrollKeyPressBlocks = saturatingIncrement(guardState.scrollKeyPressBlocks);
-      ledger.recordBlockedPopup({ url: page.url(), reason: SCROLL_KEY_PRESS_BLOCK_REASON });
-      void page.close().catch(() => undefined);
-      return;
-    }
     if (guardState.listenerCleanups.pages.has(page)) {
       return;
     }
+    // PERF-AUTH T4: 自分のタブを作っている間に最初に見た page を、自分のタブとして結ぶ（`openGuardTab` が、作った page と同じかを確かめる）。作っている間は
+    // 押下も hold もない（相互排除）ので、押下の期間のポップアップの扱いは当たらない。
+    const pending = guardState.pendingTab;
+    if (pending !== null && pending.claimed === null && !guardState.tabs.has(page)) {
+      pending.claimed = page;
+      guardState.tabs.set(page, pending.tab);
+      guardState.boundTabs.add(pending.tab);
+    }
+    if (!guardState.tabs.has(page)) {
+      // PERF-AUTH T4: 自分のタブを作った Context の、押下か hold の間に開いたポップアップは、opener を引いてから決める（引く間の要求は、route の層が押下の期間の
+      // ポップアップの要求として止める。厳しい側）。
+      if (guardState.tabMode && openerResolved === undefined && isPressEffectActive(pressEffectOf(guardState))) {
+        trackGuardTask(guardState, 'popup opener lookup', 'GUARD_POPUP_OPENER_TASK_FAILED', async (): Promise<void> => {
+          let opener: Page | null = null;
+          try {
+            opener = await page.opener();
+          } catch {
+            opener = null;
+          }
+          onPage(page, { opener });
+        });
+        return;
+      }
+      // fix round 3（設計書 3.2.2 の 4）: 通知の枠の閉じる押下の期間に開いたポップアップは、Guard が止めたポップアップとして記録して閉じる（Guard を付けない。違反に
+      // しない）。ポップアップの文書の要求は、route の層が止める（`isNotificationPressPopupRequest`）。
+      // PERF-AUTH T4: 自分のタブを作った Context では、opener が自分のタブならそのタブの押下、分からなければ和（`popupPressEffectOf`）。記録と数は opener のタブ
+      // （分からなければ Context の Ledger と、押下か hold の間のすべてのタブ）。自分のタブを作らない Context は、今どおり Context の和。
+      const opener = openerResolved?.opener ?? null;
+      const openerTab = guardState.tabMode && opener !== null && guardState.tabs.has(opener) ? opener : null;
+      const pressEffect = guardState.tabMode ? popupPressEffectOf(guardState.tabPresses, openerTab) : pressEffectOf(guardState);
+      const popupLedger = tabOf(guardState, openerTab).ledger;
+      const blockPopup = (
+        reason: typeof NOTIFICATION_DISMISSAL_BLOCK_REASON | typeof SCROLL_KEY_PRESS_BLOCK_REASON,
+        count: (counts: TabPressCounts) => void,
+      ): void => {
+        notificationPressPopups.add(page);
+        countPress(guardState, openerTab, count);
+        popupLedger.recordBlockedPopup({ url: page.url(), reason });
+        void page.close().catch(() => undefined);
+      };
+      if (pressEffect.notificationPress !== null) {
+        blockPopup(NOTIFICATION_DISMISSAL_BLOCK_REASON, (counts) => {
+          counts.notificationPressNavigations = saturatingIncrement(counts.notificationPressNavigations);
+        });
+        return;
+      }
+      // REV-EV4: 領域のキーの押下の期間に開いたポップアップも、Guard が止めたポップアップとして記録して閉じる（違反にしない）。
+      if (pressEffect.scrollKeyPress !== null) {
+        blockPopup(SCROLL_KEY_PRESS_BLOCK_REASON, (counts) => {
+          counts.scrollKeyPressBlocks = saturatingIncrement(counts.scrollKeyPressBlocks);
+        });
+        return;
+      }
+    }
+    // PERF-AUTH T3: この page のダウンロード・移動の記録・違反は、この page の帰属の Ledger。
+    const pageLedger = tabOf(guardState, page).ledger;
     // L10（INV-LIMITS の N22）: listener の組の数の上限（前は `MAX_GUARD_PAGE_LISTENER_GROUPS` 64 で `GUARD_LISTENER_GROUP_LIMIT_REACHED`）は撤廃した。
     const listenerGroup: ListenerCleanupGroup = { active: true, cleanups: [] };
     guardState.listenerCleanups.pages.set(page, listenerGroup);
@@ -8169,7 +8698,7 @@ export async function installPassiveRequestGuard(
       const frozen = isFrozenPhase(downloadPhase);
       // DEF-225: 凍結の前のダウンロードだけを、main frame の読み取りの移動の失敗と対応付けるために覚える（凍結の段の扱いは変えない）。
       if (!frozen) passiveDownloads.record(page, download.url(), Date.now());
-      ledger.recordBlockedDownload({
+      pageLedger.recordBlockedDownload({
         url: download.url(),
         suggestedFilename: download.suggestedFilename(),
         reason: frozen ? 'INTERACTION_FROZEN' : 'PASSIVE_DOWNLOAD',
@@ -8188,11 +8717,11 @@ export async function installPassiveRequestGuard(
             if (!frozen && isDownloadCancelAfterContextGoneFailure(errorMessage(error)) && hasContextCloseStarted(guardState)) {
               return;
             }
-            ledger.recordInvariantViolation({
+            pageLedger.recordInvariantViolation({
               code: frozen ? 'INTERACTION_DOWNLOAD_CANCEL_FAILED' : 'PASSIVE_DOWNLOAD_CANCEL_FAILED',
               message: errorMessage(error),
             });
-            initiateInvalidation(context, ledger);
+            initiateInvalidation(context, pageLedger);
           }
         },
       );
@@ -8211,7 +8740,7 @@ export async function installPassiveRequestGuard(
       // DEF-208-1: 凍結の段で通した文書（子の frame と、SREV-SAFE の I-3 から main frame の口で通した文書とそのリダイレクトの先）の移動は、止めた移動として記録しない。
       // SREV-SAFE の I-3: 同じ文書の中の `#` だけの移動と、最初の about:blank も、止めた移動ではない（本当に止めた移動は、要求の層が止めた記録に残す）。
       if (isFrozenPhase(guardState.phase) && !frozenFrameDocuments.has(documentKey) && !sameDocument && url !== 'about:blank') {
-        ledger.recordBlockedInteractionNavigation({
+        pageLedger.recordBlockedInteractionNavigation({
           method: 'GET',
           url,
           reason: 'INTERACTION_FROZEN',
@@ -8225,6 +8754,10 @@ export async function installPassiveRequestGuard(
      */
     const onFrameNavigated = (frame: Frame): void => {
       const mainFrame = frame === page.mainFrame();
+      // DEF-319: 離れる手順（`announcePageLeave`）の about:blank への移動が確定したら、そのタブの押下と hold の行を外す（確定の前は今どおり和で止める）。
+      if (mainFrame && mainFrameNavigationStates.get(page)?.leaving === true && frame.url() === PAGE_LEAVE_URL) {
+        releaseTabPressesOf(guardState, page);
+      }
       if (mainFrame && pageGuards.get(page)?.status === 'READY') return;
       recordFrozenFrameNavigation(frame.url(), mainFrame);
     };
@@ -8240,14 +8773,16 @@ export async function installPassiveRequestGuard(
       listenerGroup.cleanups.push(() => page.off('popup', onPopup));
       page.on('framenavigated', onFrameNavigated);
       listenerGroup.cleanups.push(() => page.off('framenavigated', onFrameNavigated));
+      // DEF-319: 閉じたタブの押下と hold の行を外す（listener の組の後片付けより後に閉じの事象が来ても外せるよう、組に入れない。閉じの事象は 1 回）。
+      page.on('close', () => releaseTabPressesOf(guardState, page));
       guardState.ensurePageGuard(page);
     } catch (error) {
       releasePageListenerGroup(guardState, page);
-      ledger.recordInvariantViolation({
+      pageLedger.recordInvariantViolation({
         code: 'GUARD_PAGE_LISTENER_SETUP_FAILED',
         message: errorMessage(error),
       });
-      initiateInvalidation(context, ledger);
+      initiateInvalidation(context, pageLedger);
     }
   };
   /**
@@ -8310,6 +8845,8 @@ export async function installPassiveRequestGuard(
       'requestfailed callback',
       'GUARD_REQUEST_FAILED_TASK_FAILED',
       async (requestInvalidation): Promise<void> => {
+        // PERF-AUTH T3: 失敗の記録と違反は、要求の page の帰属の Ledger（page を引けなければ Context の Ledger）。
+        const ledger = requestTabOf(guardState, request).ledger;
         if (expectedRouteFailures.has(request)) {
           return;
         }
@@ -8597,7 +9134,7 @@ export async function installPassiveRequestGuard(
         void webSocketRoute.close({ code, reason }).catch(() => undefined);
       });
       if (webSocketAuditSendAdmission !== undefined) {
-        const policy = requestPolicyOf(undefined, auditExclusions, auditReadAdmission?.cdpPolicy(), webSocketAuditSendAdmission.webSocketPolicy()) ?? {};
+        const policy = requestPolicyOf(undefined, auditExclusions, webSocketRouteAuditRead()?.cdpPolicy(), webSocketAuditSendAdmission.webSocketPolicy()) ?? {};
         ledger.recordPassedAuditSendWebSocket({ url, outsideGuard: false, dangerous: isAuditSendDangerousWebSocket(url, policy) });
       }
     };
@@ -8649,11 +9186,11 @@ export async function installPassiveRequestGuard(
           : undefined;
         const baseWebSocketPolicy = webSocketAuditSendAdmission === undefined
           ? writeStageWebSocketPolicy
-          : requestPolicyOf(undefined, auditExclusions, auditReadAdmission?.cdpPolicy(), webSocketAuditSendAdmission.webSocketPolicy());
+          : requestPolicyOf(undefined, auditExclusions, webSocketRouteAuditRead()?.cdpPolicy(), webSocketAuditSendAdmission.webSocketPolicy());
         // RB-4b: リアルタイムの通信を止めない指定があれば、その口を足す（送信の扱いの口がない READ_ONLY と、書き込みの段の押す前でも通す）。
         const webSocketPolicy = realtimePassThrough
           ? withRealtimePassThrough(
-            baseWebSocketPolicy ?? requestPolicyOf(submissionAdmission?.cdpStagePolicy(), auditExclusions, auditReadAdmission?.cdpPolicy()),
+            baseWebSocketPolicy ?? requestPolicyOf(submissionAdmission?.cdpStagePolicy(), auditExclusions, webSocketRouteAuditRead()?.cdpPolicy()),
           )
           : baseWebSocketPolicy;
         // FRET fix round 3: 窓を開くボタンの押す期間と押した後の止めの続きは、その印も渡す（新しい接続を止める）。ほかの期間は今の判定のまま。
@@ -8721,7 +9258,8 @@ export async function installPassiveRequestGuard(
         ledger.recordBlockedWebSocket({ url: webSocketRoute.url(), reason: decision.reason, phase: blockedEventPhaseOf(phase, null) });
         // FRETWS（設計書 `2026-11-25-beaksight-discovery-sibling-press-design.md` 2.2）: 窓を開くボタンの押す期間に止めた接続も、押す期間の止めの数に数える。
         if (decision.reason === SCROLL_KEY_PRESS_BLOCK_REASON) {
-          guardState.scrollKeyPressBlocks = saturatingIncrement(guardState.scrollKeyPressBlocks);
+          // PERF-AUTH T3: WebSocket の route は page を持たないので、どの page か分からない要求として、押したタブに足す。
+          countPress(guardState, null, (counts) => { counts.scrollKeyPressBlocks = saturatingIncrement(counts.scrollKeyPressBlocks); });
         }
         // T26g-1: 送信の窓の中の WebSocket も、予期しない要求として数える。OP-N（N1）: 書き込みの段の、値を入れた後の目印のない WebSocket（張り直し）は、止めた
         // まま、予期しない要求の数に数えない。
@@ -8749,6 +9287,11 @@ export async function installPassiveRequestGuard(
         // (2) キャッシュの返し: 許した要求の届け方（`resourceDelivery`。サイトへの負荷の制御の設計書 4.7）。
         // 動作と記録は、CDP の層と同じ `decideGuardRequest` で決める。ここは、その結果に従って route の命令を送る。
         const request = route.request();
+        // PERF-AUTH T3: 要求の page の帰属（記録・違反・役割の口・届け方）。page を引けなければ、どの page か分からない要求（自分のタブを作った Context では
+        // Context の Ledger と REVISIT。作らない Context は今と同じ `contextTab`）。
+        const routePage = requestPageForPhase(request);
+        const routeTab = tabOf(guardState, routePage);
+        const ledger = routeTab.ledger;
         // DEF-292 の残り: CDP の層が置いた「通した」の記録待ちの行を外す（判定によらず。target の外れで既に記録した要求は、下で二重に記録しない）。
         const awaitedAtRoute = awaitedRouteAuditSends.takeAtRoute(requestPageForPhase(request) ?? undefined, request.method().toUpperCase(), request.url());        const isNavigationRequest = request.isNavigationRequest();
         // fix round 3（設計書 3.2.2 の 4）: 通知の枠の閉じる押下の期間に開いたポップアップの文書の要求は、Guard が止めた要求として止める（CDP の付いていない page の
@@ -8800,9 +9343,9 @@ export async function installPassiveRequestGuard(
                 resourceType: requestResourceTypeOfRequest(request),
                 sentContent: requestSentContentOf(request),
               };
-              const frozenPolicy = routeRequestPolicy(method, url);
+              const frozenPolicy = routeRequestPolicy(routeTab, method, url);
               // DEF-233: サイトの token の更新も、CDP の層と同じ部品で見る（本文は Playwright の要求の本文。要るときだけ読む）。
-              return (isFrozenReadAdmissible({ kind: 'HTTP', ...frozenFacts }, authoritySnapshot, frozenPolicy)
+              return (isFrozenReadAdmissible({ kind: 'HTTP', ...frozenFacts }, authoritySnapshot, frozenPolicy, frozenReadDestinations)
                 && frozenNonReadAllowedHere(method, url, () => requestBodyTextOfBuffer(request.postDataBuffer())))
                 || frozenTokenRefreshAdmitted(frozenFacts, frozenPolicy, () => requestBodyTextOfBuffer(request.postDataBuffer()), request.headers())
                 // COV-2c（C-1）: 呼ぶ側が指定した行き先への main frame の文書の移動（CDP の層と同じ部品）。
@@ -8816,7 +9359,7 @@ export async function installPassiveRequestGuard(
             });
             if (mainFrame === undefined) return { kind: 'UNAVAILABLE' };
             isMainFrame = mainFrame;
-            routePolicy = routeRequestPolicy(method, url);
+            routePolicy = routeRequestPolicy(routeTab, method, url);
             return {
               kind: 'DECISION',
               // T36b: 自動ログインの資格情報の守り（CDP の層を通らない要求の網。本文は Playwright の要求の本文）。
@@ -8841,7 +9384,14 @@ export async function installPassiveRequestGuard(
         // DEF-125: 通した要求の宛先を、中継に知らせる（命令を送る前。CDP の付いていない page の要求も、ここで知らせる）。
         admitEgressDestinationOf(verdict, 'ROUTE');
         withdrawEgressDestinationOf(verdict);
-        recordGuardVerdictBeforeBlock(ledger, verdict);
+        // DEF-318（設計書 2.2 章）: Isolated Interaction Context の凍結の段で、押下が開こうとした同一サイト（許可 Origin）の窓の文書の要求は、今どおり止めて止めた要求に
+        // 記録するが、止めた移動・止めた窓にはしない（URL を同一サイトの窓として残す）。危険な語・読まないパスの窓は、今どおり止めた窓。
+        if (verdict.kind === 'BLOCK_FROZEN' && verdict.request !== null && isSameSitePopupDocument(request, isNavigationRequest, routeTab)) {
+          ledger.recordBlockedInteractionRequest({ method: verdict.request.method, url: verdict.request.url, reason: 'INTERACTION_FROZEN' });
+          guardState.sameSitePopupUrls.push(verdict.request.url);
+        } else {
+          recordGuardVerdictBeforeBlock(ledger, verdict);
+        }
         if (verdict.kind === 'BLOCK_FROZEN') {
           expectedRouteFailures.add(request);
           await abortInteractionRequest(requestInvalidation, route, ledger);
@@ -8875,7 +9425,7 @@ export async function installPassiveRequestGuard(
           expectedRouteFailures.add(request);
           // FRET（2026-11-25 fix round 1 の判断）: 窓を開くボタンの押す期間の止めを、route の層で止めた要求（main frame の fetch など）も数える。
           if (verdict.decision.category === 'REQUEST' && verdict.decision.reason === SCROLL_KEY_PRESS_BLOCK_REASON && !(isNavigationRequest && isMainFrame)) {
-            guardState.scrollKeyPressBlocks = saturatingIncrement(guardState.scrollKeyPressBlocks);
+            countPress(guardState, routePage, (counts) => { counts.scrollKeyPressBlocks = saturatingIncrement(counts.scrollKeyPressBlocks); });
           }
           await abortHttpRequest(requestInvalidation, route, ledger, verdict.decision, {
             method: verdict.request.method,
@@ -8895,13 +9445,13 @@ export async function installPassiveRequestGuard(
           // T25b: CDP の層が数えて置いた印を 1 つ使う（この層では数えない）。
           submissionAdmission.consumeAtRoute(verdict.request.method, verdict.request.url);
         }
-        if (auditReadAdmission !== undefined && !isReadMethod(verdict.request.method)) {
+        if (routeTab.auditReadAdmission !== undefined && !isReadMethod(verdict.request.method)) {
           // T35b: 監査の段の登録した読み取りの手続きの呼び出しも、CDP の層が置いた印を 1 つ使う（この層では数えない）。
-          auditReadAdmission.consumeAtRoute(verdict.request.method, verdict.request.url);
+          routeTab.auditReadAdmission.consumeAtRoute(verdict.request.method, verdict.request.url);
         }
         if (auditSendAdmission !== undefined && verdict.decision.auditSendAdmission === true && awaitedAtRoute !== 'MOVED') {
           // AS-c fix round 1（M-3）: 通した要求の記録は、ブラウザが送る時点（ここで進める）に残す。
-          recordPassedAuditSendRequest(verdict.request.method, verdict.request.url);
+          recordPassedAuditSendRequest(verdict.request.method, verdict.request.url, routePage);
         }
         // サイトへの負荷の制御の設計書 4.7: ここに来るのは、段階が `PASSIVE_ACTIVE` で、許可の判定が ALLOW の要求だけである
         // （凍結の段階、閉じている段階、BLOCK は、ここより前で止めている）。ナビゲーションの要求と、届け方の部品がない場合は、今のまま
@@ -8909,7 +9459,8 @@ export async function installPassiveRequestGuard(
         // 後の2つはネットワークに何も送らない（その前に `expectedRouteFailures` に登録する）。部品の例外では、今のままネットワークに
         // 送る。部品の例外と、キャッシュから返す・送らない処理の失敗は、Guard の外に投げず、Ledger にも記録しない（安全のための遮断では
         // なく、安全には関わらないため）。
-        const resourceDelivery = options.resourceDelivery;
+        // PERF-AUTH T3: 届け方は、要求の page の帰属のもの。
+        const resourceDelivery = routeTab.resourceDelivery;
         if (isNavigationRequest || resourceDelivery === undefined) {
           await continueNative(requestInvalidation, route, ledger);
           return;

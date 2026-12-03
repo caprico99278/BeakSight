@@ -27,9 +27,11 @@ import {
   removeStaleProfileDirectoriesIn,
   type ChromiumLaunchDependencies,
 } from '../../src/browser/chromium-launch.js';
+import { headedWorkAreaOf } from '../../src/browser/headed-window-placement.js';
 import { NON_EXTERNAL_NAVIGATION_SCHEMES } from '../../src/core/evidence-types.js';
 import {
   FAKE_INTERNAL_WINDOW_CALL,
+  FAKE_SCREEN_INFO,
   FAKE_SELF_CHECK_ABORTED_ERROR,
   fakePersistentChromium,
   type FakePersistentChromium,
@@ -132,19 +134,29 @@ describe('EL-12: the launch component blocks external applications in a temporar
     expect(fake.calls).toEqual([
       ...PASSING_SELF_CHECK_CALLS,
       'cdp.open[0]',
+      'cdp:Emulation.getScreenInfos',
       'cdp:Browser.getWindowForTarget',
       'cdp:Browser.setWindowBounds:minimized',
       'cdp.detach',
     ]);
+    // DEF-396: 表示ありの Browser だけ、主の画面の作業領域を覚える（窓を並びの区画に置くため）。
+    expect(headedWorkAreaOf(fake.browser)).toEqual({ left: 0, top: 0, width: FAKE_SCREEN_INFO.availWidth, height: FAKE_SCREEN_INFO.availHeight });
   });
 
-  it('keeps the headed browser when minimizing fails (minimizing is not a safety check)', async () => {
+  it('keeps the headed browser when minimizing fails (minimizing is not a safety check), and remembers no work area it could not read', async () => {
     const fake = fakePersistentChromium({ cdpFails: true });
     const { dependencies } = fakeDependencies(fake);
 
     await expect(launchChromiumWith(chromiumLaunchOptions({ headless: false }), dependencies)).resolves.toBe(fake.browser);
     expect(fake.calls).not.toContain('browser.close');
     expect(fake.calls).toContain('cdp.detach');
+    expect(headedWorkAreaOf(fake.browser)).toBeUndefined();
+  });
+
+  it('remembers no work area for a headless browser (DEF-396: nothing is placed)', async () => {
+    const fake = fakePersistentChromium();
+    await launchChromiumWith(chromiumLaunchOptions({ headless: true }), fakeDependencies(fake).dependencies);
+    expect(headedWorkAreaOf(fake.browser)).toBeUndefined();
   });
 
   it('fails the launch and closes the browser when the default Context cannot be blocked (M2)', async () => {

@@ -1986,7 +1986,7 @@ describe('isolated fail-closed interaction audit', () => {
     const targetHandle = {
       evaluate: async () => ({ status: 'CONNECTED', domWorkUsed: 10, raw: rawCandidate }),
       click: async () => {
-        ledger.recordBlockedInteractionRequest({
+        ledger.recordBlockedInteractionNavigation({
           method: 'GET',
           url: `${server.origin}/blocked-before-observation`,
           reason: 'INTERACTION_FROZEN',
@@ -2408,14 +2408,22 @@ describe('isolated fail-closed interaction audit', () => {
     expect(result.evidence.changedAttributes).toEqual([]);
   });
 
-  it('reports an initially duplicated semantic identity as ambiguous in reason and evidence', async () => {
+  // DEF-335（設計書 2 章の 2）で是正: 同じ ID の候補が 2 つ以上あっても、数が同じなら同じ順番の候補を確かめる。数が違えば、今までどおり AMBIGUOUS（押さない）。
+  it('checks an initially duplicated semantic identity by its position, and reports a different count as ambiguous in reason and evidence', async () => {
     const candidate = await candidateNamed('/initial-duplicate-button.html', 'Duplicate identity');
+    expect(candidate.identityOccurrence).toEqual({ position: 1, count: 2 });
 
-    const result = await auditInteraction(input('/initial-duplicate-button.html', candidate));
+    const checked = await auditInteraction(input('/initial-duplicate-button.html', candidate));
+    expectReason(checked, 'NO_OBSERVABLE_CHANGE');
+    expect(checked.evidence.identityStatus).toBe('MATCHED');
 
-    expect(result.status).toBe('NOT_VERIFIABLE');
-    expectReason(result, 'CANDIDATE_IDENTITY_AMBIGUOUS');
-    expect(result.evidence.identityStatus).toBe('AMBIGUOUS');
+    const { identityOccurrence: _occurrence, ...unique } = candidate;
+    for (const other of [unique, { ...candidate, identityOccurrence: { position: 1, count: 3 } }]) {
+      const result = await auditInteraction(input('/initial-duplicate-button.html', other));
+      expect(result.status).toBe('NOT_VERIFIABLE');
+      expectReason(result, 'CANDIDATE_IDENTITY_AMBIGUOUS');
+      expect(result.evidence.identityStatus).toBe('AMBIGUOUS');
+    }
   });
 
   // TS-f（B8）: `mailto:`・`tel:` のリンクと直接のダウンロードを押す前に拒否する場面は、同じ確かめをしていた `safety-gates.test.ts` の
@@ -2864,7 +2872,7 @@ describe('isolated fail-closed interaction audit', () => {
           elementHandle: async () => ({
             evaluate: async () => ({ status: 'CONNECTED', domWorkUsed: 0, raw: rawCandidate }),
             click: async () => {
-              ledger.recordBlockedInteractionRequest({
+              ledger.recordBlockedInteractionNavigation({
                 method: 'GET',
                 url: `${server.origin}/blocked-after-click`,
                 reason: 'INTERACTION_FROZEN',
@@ -3041,10 +3049,8 @@ describe('isolated fail-closed interaction audit', () => {
     expect(cleanupError.lastCloseRejected).toBe(true);
     expect(Object.hasOwn(cleanupError, 'lastCloseError')).toBe(true);
     expect(cleanupError.lastCloseError).toBeUndefined();
-    expect(cleanupError.safety.invariantViolations).toContainEqual({
-      code: 'INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED',
-      message: 'Interaction owner cleanup retry budget exhausted',
-    });
+    // DEF-417: やり直しの使い切りは違反でない記録（close の失敗は今どおり違反）。
+    expect(cleanupError.safety.ownerCleanupAnomalies?.events).toContainEqual({ code: 'INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED' });
     expect(Object.isFrozen(cleanupError)).toBe(true);
     expect(Object.isFrozen(cleanupError.work)).toBe(true);
     expect(Object.isFrozen(cleanupError.lifecycle)).toBe(true);
@@ -3096,10 +3102,12 @@ describe('isolated fail-closed interaction audit', () => {
       reason: 'OWNER_CLOSE_NON_TERMINAL',
       reasonDetail: null,
     });
-    expect(result.safety.invariantViolations).toContainEqual({
-      code: 'INTERACTION_OWNER_CLOSE_NON_TERMINAL',
-      message: 'Interaction owner close fulfilled without terminal Guard state',
-    });
+    // DEF-417: 終わりの状態にならない close は違反でない記録で、その後に閉じた事実も残る。
+    expect(result.safety.invariantViolationCount).toBe(0);
+    expect(result.safety.ownerCleanupAnomalies?.events).toEqual([
+      { code: 'INTERACTION_OWNER_CLOSE_NON_TERMINAL' },
+      { code: 'INTERACTION_OWNER_CLOSED_LATE' },
+    ]);
   });
 
   it('owner cleanup preserves an undefined rejection after automatic recovery', async () => {
@@ -3191,10 +3199,9 @@ describe('isolated fail-closed interaction audit', () => {
       reasonDetail: null,
     });
     expect(closeCalls).toBe(2);
-    expect(cleanupError.safety.invariantViolations).toContainEqual({
-      code: 'INTERACTION_OWNER_CLOSE_NON_TERMINAL',
-      message: 'Interaction owner close fulfilled without terminal Guard state',
-    });
+    // DEF-417: 閉じきれなくても違反でない記録（Context はその後に使わない）。
+    expect(cleanupError.safety.invariantViolationCount).toBe(0);
+    expect(cleanupError.safety.ownerCleanupAnomalies?.events).toContainEqual({ code: 'INTERACTION_OWNER_CLOSE_NON_TERMINAL' });
   });
 
   it.each(['INVALIDATING', 'CLOSED'] as const)(
@@ -3715,7 +3722,7 @@ describe('isolated fail-closed interaction audit', () => {
       activateInteractionFreeze: async () => undefined,
       isClosed: () => closed,
       close: async () => {
-        ledger.recordBlockedInteractionRequest({
+        ledger.recordBlockedInteractionNavigation({
           method: 'GET',
           url: `${server.origin}/late`,
           reason: 'INTERACTION_FROZEN',
@@ -3734,7 +3741,7 @@ describe('isolated fail-closed interaction audit', () => {
     expect(expectedStructuredResult(result).work.status).toBe('VERIFIED');
     expect(expectedStructuredResult(result).lifecycle).toEqual({ status: 'CLOSED', reason: null, reasonDetail: null });
     expect(result.evidence.changedFields).toContain('ariaExpanded');
-    expect(result.safety.blockedInteractionRequests).toHaveLength(1);
+    expect(result.safety.blockedInteractionNavigations).toHaveLength(1);
   });
 
   it('lets freeze evidence outrank an owner close rejection', async () => {
@@ -3789,7 +3796,7 @@ describe('isolated fail-closed interaction audit', () => {
       isClosed: () => false,
       close: async (): Promise<never> => {
         closeCalls += 1;
-        ledger.recordBlockedInteractionRequest({
+        ledger.recordBlockedInteractionNavigation({
           method: 'GET',
           url: `${server.origin}/late-before-close-rejection`,
           reason: 'INTERACTION_FROZEN',
@@ -3807,7 +3814,7 @@ describe('isolated fail-closed interaction audit', () => {
     expect(cleanupError.lifecycle).toEqual({ status: 'NON_TERMINAL', reason: 'OWNER_CLOSE_FAILED', reasonDetail: 'freeze owner close failed' });
     expect(cleanupError.work.evidence.changedFields).toContain('ariaExpanded');
     expect(closeCalls).toBe(2);
-    expect(cleanupError.safety.blockedInteractionRequests).toHaveLength(2);
+    expect(cleanupError.safety.blockedInteractionNavigations).toHaveLength(2);
     expect(cleanupError.safety.invariantViolations.filter(
       ({ code }) => code === 'INTERACTION_OWNER_CLOSE_FAILED',
     )).toHaveLength(2);
@@ -3820,7 +3827,7 @@ describe('isolated fail-closed interaction audit', () => {
       return Object.freeze({
         ...session,
         async close(): Promise<void> {
-          session.ledger.recordBlockedInteractionRequest({
+          session.ledger.recordBlockedInteractionNavigation({
             method: 'GET',
             url: `${server.origin}/late-after-rejection`,
             reason: 'INTERACTION_FROZEN',
@@ -3837,7 +3844,7 @@ describe('isolated fail-closed interaction audit', () => {
     expect(expectedStructuredResult(result).work.status).toBe('REJECTED_UNSAFE');
     expect(expectedStructuredResult(result).lifecycle).toEqual({ status: 'CLOSED', reason: null, reasonDetail: null });
     expect(result.evidence.identityStatus).toBe('MATCHED');
-    expect(result.safety.blockedInteractionRequests).toHaveLength(1);
+    expect(result.safety.blockedInteractionNavigations).toHaveLength(1);
   });
 
   it('preserves click-failure status, reason, and observed evidence when handle disposal fails', async () => {
@@ -3956,7 +3963,7 @@ describe('isolated fail-closed interaction audit', () => {
             evaluate: async () => {
               handleEvaluations += 1;
               if (handleEvaluations === 2) {
-                ledger.recordBlockedInteractionRequest({
+                ledger.recordBlockedInteractionNavigation({
                   method: 'GET',
                   url: `${server.origin}/blocked-during-observation`,
                   reason: 'INTERACTION_FROZEN',
@@ -4131,9 +4138,7 @@ describe('isolated fail-closed interaction audit', () => {
         expect(Date.now() - readyAt).toBeLessThan(240);
         expect(auditCloseCalls).toBe(2);
         expect(rawCloseCalls).toBe(1);
-        expect(cleanupError.safety.invariantViolations).toContainEqual(expect.objectContaining({
-          code: 'INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED',
-        }));
+        expect(cleanupError.safety.ownerCleanupAnomalies?.events).toContainEqual({ code: 'INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED' });
       } finally {
         rawCloseGate.resolve();
         await completion?.catch(() => undefined);
@@ -4258,10 +4263,10 @@ describe('isolated fail-closed interaction audit', () => {
 
       expect(unhandled).toEqual([]);
       expect(closeCalls).toBe(2);
-      // 前半の期限切れ（TIMED_OUT）が先に記録され、その後の reject（CLOSE_FAILED）が最新の異常になる。
-      expect(cleanupError.safety.invariantViolations.map(({ code }) => code)).toEqual([
+      // 前半の期限切れ（TIMED_OUT）の後の reject（CLOSE_FAILED）が最新の異常になる。DEF-417: 期限切れとやり直しの使い切りは違反でない記録（reject は今どおり違反）。
+      expect(cleanupError.safety.invariantViolations.map(({ code }) => code)).toEqual(['INTERACTION_OWNER_CLOSE_FAILED']);
+      expect(cleanupError.safety.ownerCleanupAnomalies?.events.map(({ code }) => code)).toEqual([
         'INTERACTION_OWNER_CLOSE_TIMED_OUT',
-        'INTERACTION_OWNER_CLOSE_FAILED',
         'INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED',
       ]);
       expect(cleanupError.cleanup).toMatchObject({
@@ -4464,8 +4469,11 @@ describe('C3 corrections (foundation corrections design 4.2-4.8, 5.5)', () => {
         reason: 'OWNER_CLOSE_NON_TERMINAL',
         reasonDetail: null,
       });
-      expect(result.safety.invariantViolations.map(({ code }) => code)).toEqual([
+      // DEF-417: 違反でない記録（後で閉じた事実も残る）。
+      expect(result.safety.invariantViolations).toEqual([]);
+      expect(result.safety.ownerCleanupAnomalies?.events.map(({ code }) => code)).toEqual([
         'INTERACTION_OWNER_CLOSE_NON_TERMINAL',
+        'INTERACTION_OWNER_CLOSED_LATE',
       ]);
     });
   });
@@ -6304,7 +6312,9 @@ describe('DEF-046: the egress proxy records do not make the Interaction result B
     expect(result.safety.invariantViolations).toEqual([]);
   });
 
-  it('control: a record of the Guard (INTERACTION_FROZEN) makes the result BLOCKED_BY_SAFETY', async () => {
+  // DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2 章の 3）: Guard が凍結で止めた要求（INTERACTION_FROZEN）も、Ledger に残すが
+  // 結果を BLOCKED_BY_SAFETY にしない（観察した変化で判定する）。
+  it('a record of the Guard (INTERACTION_FROZEN) also stays in the Ledger without making the result BLOCKED_BY_SAFETY', async () => {
     const candidate = await candidateNamed('/accordion.html', 'Toggle details');
 
     const result = await auditInteraction({
@@ -6312,8 +6322,8 @@ describe('DEF-046: the egress proxy records do not make the Interaction result B
       sessionFactory: sessionRecordingAfterFreeze('INTERACTION_FROZEN'),
     });
 
-    expect(result.status).toBe('BLOCKED_BY_SAFETY');
-    expectReason(result, 'SAFETY_FREEZE_BLOCKED');
+    expect(result.status).toBe('VERIFIED');
+    expect(result.safety.blockedInteractionRequests).toHaveLength(1);
   });
 });
 }

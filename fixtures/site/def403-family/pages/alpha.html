@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>説明の画面 1</title>
+<style>body { margin: 0; font: 16px/1.5 sans-serif; } main { padding: 16px; }</style>
+</head>
+<body>
+<!-- DEF-403: 同じ家族の 1 件目（見出しは 1・2・3 の段で 3 つ）。 -->
+<header><nav><a href="/def403-family/index.html">入口</a></nav></header>
+<main>
+  <h1>説明の画面 1</h1>
+  <h2>はじめに</h2>
+  <p>一つ目の説明の文です。</p>
+  <h3>くわしく</h3>
+  <p id="note">押すと、この文が変わります。</p>
+  <button type="button" id="change">文を変える</button>
+</main>
+<script>
+  document.getElementById('change').addEventListener('click', () => {
+    document.getElementById('note').textContent = '文が変わりました。';
+  });
+</script>
+</body>
+</html>

@@ -10,12 +10,14 @@
 import {
   BEFORE_HIDE_SCREENSHOT_DIRECTORY,
   FOCUS_CHECK_SCREENSHOT_DIRECTORY_PREFIX,
+  OPENED_STATE_SCREENSHOT_DIRECTORY_PREFIX,
   PAGES_ARTIFACT_DIRECTORY,
   PAGE_ARTIFACT_FILE_NAMES,
   RECHECK_SCREENSHOT_DIRECTORY,
   RETRY_ARTIFACT_DIRECTORY_PREFIX,
   REVEAL_SCREENSHOT_DIRECTORY_PREFIX,
   SCREENSHOT_FILE_NAMES,
+  isFullPagePartDirectoryName,
   STRESS_WIDTH_SCREENSHOT_DIRECTORY_PREFIX,
   pageArtifactRelativePath,
   revisitIndexOfScreenshotPath,
@@ -151,10 +153,17 @@ export function isPageArtifactReferencePath(value: unknown): value is string {
   if (afterViewport.length === 1) {
     return CAPTURE_TYPE_BY_FILE_NAME.has(afterViewport[0] ?? '');
   }
+  // DEF-376: 縦に長いページの全体の画像を分けた、2 枚目からの画像（`part-<n>/full-page.png`）。
+  if (afterViewport.length === 2 && isFullPagePartDirectoryName(afterViewport[0] ?? '')) {
+    return afterViewport[1] === SCREENSHOT_FILE_NAMES.FULL_PAGE;
+  }
   // AUD-3d・4d: viewport の画像だけの段の印（`stress-<幅>` の後に、`recheck` か `focus-<番号>` が続いてよい）。
   const fileName = afterViewport.at(-1);
   const stages = afterViewport.slice(0, -1);
-  const afterStress = stages.length > 0 && isStressWidthDirectoryName(stages[0] ?? '') ? stages.slice(1) : stages;
+  // DEF-375: 開いた状態の画像（`state-<番号>`）も、幅の走査の幅と同じく、後に段の印が続いてよい。
+  const afterStress = stages.length > 0
+    && (isStressWidthDirectoryName(stages[0] ?? '') || isNumberedDirectoryName(stages[0] ?? '', OPENED_STATE_SCREENSHOT_DIRECTORY_PREFIX))
+    ? stages.slice(1) : stages;
   const stageOk = afterStress.length === 0
     ? stages.length === 1
     : afterStress.length === 1 && (afterStress[0] === RECHECK_SCREENSHOT_DIRECTORY

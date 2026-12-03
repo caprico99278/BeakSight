@@ -12,12 +12,12 @@
  * - 1 つずつ、フォーカスを当て（EV-1: `preventScroll` をやめ、ブラウザのフォーカスのスクロールに任せる。横のスクロールの中の要素が画面に出る）、前と後の位置（文書と
  *   スクロールの祖先）・矩形・見えるか・押せるか（複数の点の hit-test）を読み、呼ぶ側の口（`onFocused`。フォーカスを当てたままの画像を撮る）を呼び、元のフォーカスと
  *   前の位置に戻す（元がなければ blur）。読み込みと BeakSight の要求は足さない。フォーカスでページが出す送信は、Guard の決まりのまま扱う。
- * - 読み始める前に、文書の先頭へ戻す（主の画像と同じ位置で読む）。
+ * - 読み始める前に、文書の先頭へ戻す（主の画像と同じ位置で読む）。DEF-375: 開いた状態（`keepPosition`）は、押した位置のまま読む。
  * - REV-SD2 の M-2・M-3: フォーカスの後と戻した後は、位置が落ち着く（続けて 2 回同じ）まで読んでから判定・確かめをする（smooth のスクロール）。祖先は、スクロールの
  *   祖先に限らず、位置が変わったものを全部記録して戻す（`overflow: hidden` の祖先を含む）。
  */
 import type { Page } from 'playwright';
-import { scrollDocumentToOrigin } from '../browser/controlled-scroll.js';
+import { readDocumentScrollPosition, scrollDocumentToOrigin } from '../browser/controlled-scroll.js';
 import { composeInPage, FRONT_WINDOW_MIN_VIEWPORT_RATIO, type StandardReaders } from '../browser/in-page-readers.js';
 import type { EvidenceId } from '../core/contracts.js';
 import type {
@@ -70,6 +70,8 @@ interface RawCandidate {
   readonly beforeRect: RectangleEvidence;
   readonly kind: FocusCheckItemKind;
   readonly kindBasis: FocusCheckItemKindBasis;
+  /** DEF-375: フォーカスで文書が動きうるか（画面に固定しておらず、今の画面の上か下か右の外にある）。 */
+  readonly movesDocument: boolean;
 }
 
 interface RawList {
@@ -133,6 +135,13 @@ function listFocusCandidatesReader(R: StandardReaders, {
     R.standardGetter<Element | null>(Element.prototype, 'previousElementSibling')(element),
     R.standardGetter<Element | null>(Element.prototype, 'nextElementSibling')(element),
   ].some((sibling) => sibling !== null && hasDialog(sibling));
+  // DEF-375: 画面に固定した要素（とその中）は、文書の位置によらず、画面の上の外なら外（先頭で確かめるときと同じ候補）。
+  const isFixed = (element: Element): boolean => {
+    for (let node: Element | null = element; node !== null; node = parentOf(node)) {
+      if (window.getComputedStyle(node).position === 'fixed') return true;
+    }
+    return false;
+  };
   const width = window.innerWidth;
   const height = window.innerHeight;
   const candidates: RawCandidate[] = [];
@@ -145,7 +154,7 @@ function listFocusCandidatesReader(R: StandardReaders, {
       continue;
     }
     const box = rectOf(element);
-    const outside = box.right <= 0 || box.left >= width || box.bottom + window.scrollY <= 0;
+    const outside = box.right <= 0 || box.left >= width || (box.bottom <= 0 && (box.bottom + window.scrollY <= 0 || isFixed(element)));
     const tiny = box.width <= hiddenMaxDimensionPx || box.height <= hiddenMaxDimensionPx;
     const path = R.elementPathOf(element);
     if (!(outside || tiny) || path === null) {
@@ -162,7 +171,8 @@ function listFocusCandidatesReader(R: StandardReaders, {
     const kind: FocusCheckItemKind = kindBasis.controlType || kindBasis.hasRole
       ? 'CONTROL'
       : kindBasis.tiny && !kindBasis.named && (kindBasis.trapEdge || kindBasis.dialogSiblingEdge === true) ? 'GUARD' : 'UNKNOWN';
-    candidates.push({ path, selector: selectorOf(element), tagName: tagNameOf(element).toLowerCase(), beforeRect: box, kind, kindBasis });
+    const movesDocument = (box.bottom <= 0 || box.top >= height || box.left >= width) && !isFixed(element);
+    candidates.push({ path, selector: selectorOf(element), tagName: tagNameOf(element).toLowerCase(), beforeRect: box, kind, kindBasis, movesDocument });
   }
   const active = R.documentProperty<Element | null>('activeElement');
   const body = R.documentProperty<HTMLElement | null>('body');
@@ -410,6 +420,8 @@ export interface FocusCheckOptions {
   readonly settleIntervalMs?: number | undefined;
   /** REV-AUD3 の M-4: 今の確かめの期限（見張りが段を終えたら abort）。abort したら、位置の落ち着きを待つのをやめる。省略すると期限なし。 */
   readonly signal?: AbortSignal | undefined;
+  /** DEF-375（REV-375 2 回目の案 A）: 先頭へ動かさず、今の位置のまま確かめる（開いた状態だけ。文書を動かすと閉じる物を閉じない）。 */
+  readonly keepPosition?: boolean | undefined;
 }
 
 /** 画面の外に置いた、フォーカスできる要素のフォーカスの確かめ（例外は投げない。途中で読めなくなったら、それまでの要素で `PARTIAL`）。 */
@@ -421,7 +433,7 @@ export async function collectFocusChecks(page: Page, options: FocusCheckOptions)
   let status: FocusCheckEvidence['status'] = 'COMPLETE';
   let listedPaths: readonly (readonly number[])[] = [];
   try {
-    scrollPosition = { ...(await track(scrollDocumentToOrigin(page))) };
+    scrollPosition = { ...(await track(options.keepPosition === true ? readDocumentScrollPosition(page) : scrollDocumentToOrigin(page))) };
     const listed = await track(page.evaluate(listFocusCandidatesInPage, {
       focusableSelector: FOCUSABLE_SELECTOR,
       hiddenMaxDimensionPx: HIDDEN_MAX_DIMENSION_PX,
@@ -430,10 +442,14 @@ export async function collectFocusChecks(page: Page, options: FocusCheckOptions)
       dialogSelector: DIALOG_SELECTOR,
     }));
     viewport = { width: listed.viewportWidth, height: listed.viewportHeight };
-    listedPaths = listed.candidates.map(({ path }) => path);
+    // DEF-375: 開いた状態では、フォーカスで文書が動く候補を最後に回す（文書が動くと閉じる物の中の部品を、先に確かめる）。ほかは文書の順のまま。
+    const candidates = options.keepPosition === true
+      ? [...listed.candidates.filter(({ movesDocument }) => !movesDocument), ...listed.candidates.filter(({ movesDocument }) => movesDocument)]
+      : listed.candidates;
+    listedPaths = candidates.map(({ path }) => path);
     const settleIntervalMs = options.settleIntervalMs ?? observationWindowsOrProduction(undefined).scroll.stepWaitMs;
     const { signal } = options;
-    for (const [position, candidate] of listed.candidates.entries()) {
+    for (const [position, candidate] of candidates.entries()) {
       if (aborted(signal)) {
         // REV-AUD3 の 2 回目の I-A: 確かめの期限が来たら、残りの要素は確かめない（それまでの記録で `PARTIAL`）。
         status = 'PARTIAL';

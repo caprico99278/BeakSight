@@ -120,6 +120,7 @@ import { isAcceptedPath, isAcceptedSelector } from '../auth/auth-setup-policy.js
 import { isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
 import {
   readListPagePathOf,
+  readListPagePathOfEditTemplate,
   hasGeneratedValueExpectation,
   isSecretLikeStateField,
   isSendableWriteFieldName,
@@ -2094,12 +2095,13 @@ const validateApiScenarioDraft = (
     );
   }
   // OP-R（R1）: 一覧の画面の定義を照合の READ に使えるのは、API の登録（登録の画面の 1 つ上の path）と、LU-7 fix round 2: 一覧の行の更新（一覧の画面の path。
-  // 候補の画面の path と同じことは `listRowLedgerErrorsOf` が確かめる）。生成した値と比べる期待が要るのは同じ。
+  // 候補の画面の path と同じことは `listRowLedgerErrorsOf` が確かめる）。生成した値と比べる期待が要るのは同じ。DEF-351: 別の編集の画面の更新は、その画面の型の
+  // 一覧の画面（`readListPagePathOfEditTemplate`）の定義も使える（毎回違う値と比べることは、許可の発行と承認が確かめる）。
   const listPagePath = !candidateResult.ok || candidate === null
     ? null
     : candidateResult.accepted.kind === CREATE_SCENARIO_KIND
       ? readListPagePathOf(candidate.page.path)
-      : api.ledger?.listRow?.listPagePath ?? null;
+      : api.ledger === null ? null : api.ledger.listRow?.listPagePath ?? readListPagePathOfEditTemplate(api.ledger.formPathTemplate);
   errors.push(...readCheckErrorsOf(draft, readChecks), ...verificationErrorsOf(draft, readChecks, listPagePath), ...limitErrorsOf(draft));
   if (errors.length > 0 || !candidateResult.ok || candidate === null) {
     return rejected(errors);

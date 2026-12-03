@@ -11,8 +11,11 @@ import {
   nextLoadMayStart,
   pageAuditDepthOf,
   pageAuditStagesOf,
+  pageReferenceRecordOf,
+  samenessAnswersAmong,
   stressWidthAbortOf,
   viewportSkipReasonOf,
+  violationAbortedSamenessResultOf,
   waitsWithPageShown,
 } from '../../src/orchestration/page-audit-plan.js';
 
@@ -142,6 +145,31 @@ describe('pageAuditDepthOf: how deep a page is audited', () => {
     expect(pageAuditDepthOf({ templateKey: 'sha256:t', contentDigest: 'sha256:c', referenceOf: () => PAGE_A, sameContentAs: () => PAGE_B }))
       .toEqual({ depth: 'SAME', sameAs: PAGE_B });
   });
+
+  // DEF-403: 作りの鍵では FULL のページだけ、家族の 1 件目があれば FAMILY（作りの鍵の LIGHT・SAME が優先）。
+  it('gives FAMILY to a page that would be full but has a fully audited first page of its family, and keeps LIGHT and SAME first', () => {
+    const family = { familyKey: 'sha256:f', familyReferenceOf: () => PAGE_B };
+    expect(pageAuditDepthOf({ templateKey: 'sha256:t', contentDigest: 'sha256:c', referenceOf: () => null, sameContentAs: () => null, ...family }))
+      .toEqual({ depth: 'FAMILY', sameAs: PAGE_B });
+    expect(pageAuditDepthOf({ templateKey: 'sha256:t', contentDigest: 'sha256:c', referenceOf: () => PAGE_A, sameContentAs: () => null, ...family }))
+      .toEqual({ depth: 'LIGHT', sameAs: PAGE_A });
+    expect(pageAuditDepthOf({ templateKey: 'sha256:t', contentDigest: 'sha256:c', referenceOf: () => null, sameContentAs: () => null, familyKey: 'sha256:f', familyReferenceOf: () => null }))
+      .toEqual({ depth: 'FULL', sameAs: null });
+    expect(pageAuditDepthOf({ templateKey: 'sha256:t', contentDigest: 'sha256:c', referenceOf: () => null, sameContentAs: () => null, familyKey: null, familyReferenceOf: () => PAGE_B }))
+      .toEqual({ depth: 'FULL', sameAs: null });
+  });
+
+  it('takes the first fully audited page of the family from the table, keeps the family key of a full page and does not put a FAMILY page in the table', () => {
+    const answers = samenessAnswersAmong([
+      { templateKey: 'sha256:t1', pageId: PAGE_A, depth: 'LIGHT', contentDigest: null, familyKey: 'sha256:f' },
+      { templateKey: 'sha256:t2', pageId: PAGE_B, depth: 'FULL', contentDigest: null, familyKey: 'sha256:f' },
+    ]);
+    expect(answers.familyReferenceOf?.('sha256:f')).toBe(PAGE_B);
+    expect(answers.familyReferenceOf?.('sha256:g')).toBeNull();
+    const decision = { pageId: PAGE_A, templateKey: 'sha256:t', contentDigest: null, familyKey: 'sha256:f' };
+    expect(pageReferenceRecordOf({ ...decision, depth: 'FULL', sameAs: null })).toMatchObject({ familyKey: 'sha256:f', depth: 'FULL' });
+    expect(pageReferenceRecordOf({ ...decision, depth: 'FAMILY', sameAs: PAGE_B })).toBeNull();
+  });
 });
 
 describe('DUP: the first page of a template and the read again of a page', () => {
@@ -171,6 +199,16 @@ describe('DUP: the first page of a template and the read again of a page', () =>
     expect(acceptsAsSamenessReference(result('PARTIAL', [{ code: 'STAGE_UNRESPONSIVE', detail: 'interaction' }]))).toBe(false);
   });
 
+  // PERF-03 の S10（設計者の判断の案 B）: 違反があり照らしが違う試行は、確定して PARTIAL にし、1 回目と認めない。
+  it('marks an audited page stopped by a violation at the sameness check as partial, and does not take it as the first page', () => {
+    const marked = violationAbortedSamenessResultOf(result('AUDITED'));
+    expect(marked.status).toBe('PARTIAL');
+    expect(marked.incompleteReasons).toEqual([{ code: 'SAFETY_VIOLATION_ABORT', detail: null }]);
+    expect(marked.viewports.desktop).toMatchObject({ status: 'PARTIAL', incompleteReasons: [{ code: 'SAFETY_VIOLATION_ABORT', detail: null }] });
+    expect(marked.viewports.mobile).toMatchObject({ status: 'AUDITED', incompleteReasons: [] });
+    expect(acceptsAsSamenessReference(marked)).toBe(false);
+  });
+
   it('keeps the depth of a page that is read again (a light page stays light, a full page stays full)', () => {
     const table = { referenceOf: () => PAGE_A, sameContentAs: () => PAGE_B };
     const light = samenessAnswersOf(table, { depth: 'LIGHT', sameAs: PAGE_A });
@@ -178,14 +216,20 @@ describe('DUP: the first page of a template and the read again of a page', () =>
     const full = samenessAnswersOf(table, { depth: 'FULL', sameAs: null });
     expect(pageAuditDepthOf({ templateKey: 'sha256:t', contentDigest: 'sha256:c', ...full })).toEqual({ depth: 'FULL', sameAs: null });
     expect(samenessAnswersOf(table, null)).toBe(table);
+    // DEF-403: FAMILY の読み直しは FAMILY のまま（表に 1 件目がなくても前の相手）。
+    const family = samenessAnswersOf({ ...table, familyReferenceOf: () => null }, { depth: 'FAMILY', sameAs: PAGE_B });
+    expect(pageAuditDepthOf({ templateKey: 'sha256:t', contentDigest: 'sha256:c', familyKey: 'sha256:f', ...family })).toEqual({ depth: 'FAMILY', sameAs: PAGE_B });
   });
 });
 
 describe('pageAuditStagesOf: the stages of each depth', () => {
   const ALL = {
-    afterLayout: true, accessibility: true, performance: true, stressSweep: true, interactions: true, focusCheck: true, viewport: true, ruleEvidenceTypes: null,
+    afterLayout: true, accessibility: true, performance: true, stressSweep: true, interactions: true, focusCheck: true, dialogFocus: true, viewport: true,
+    ruleEvidenceTypes: null,
   };
-  const NONE = { ...ALL, afterLayout: false, accessibility: false, performance: false, stressSweep: false, interactions: false, focusCheck: false };
+  const NONE = {
+    ...ALL, afterLayout: false, accessibility: false, performance: false, stressSweep: false, interactions: false, focusCheck: false, dialogFocus: false,
+  };
 
   it('runs every stage of a full audit', () => {
     expect(pageAuditStagesOf('FULL', 'desktop')).toEqual(ALL);
@@ -200,5 +244,10 @@ describe('pageAuditStagesOf: the stages of each depth', () => {
   it('stops a skipped page after the Desktop layout, gives the rules only the safety, network and console records, and does not start Mobile', () => {
     expect(pageAuditStagesOf('SAME', 'desktop')).toEqual({ ...NONE, ruleEvidenceTypes: ['safety', 'network', 'console'] });
     expect(pageAuditStagesOf('SAME', 'mobile').viewport).toBe(false);
+  });
+
+  it('drops only the stress sweep and the Tab focus check of a FAMILY page, and keeps the check of the buttons that open a window (DEF-403)', () => {
+    expect(pageAuditStagesOf('FAMILY', 'desktop')).toEqual({ ...ALL, stressSweep: false, focusCheck: false });
+    expect(pageAuditStagesOf('FAMILY', 'mobile')).toEqual({ ...ALL, stressSweep: false, focusCheck: false });
   });
 });

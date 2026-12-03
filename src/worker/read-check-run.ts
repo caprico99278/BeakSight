@@ -55,6 +55,14 @@
  * DEF-141（設計書 `2026-10-20-beaksight-service-request-pacing-design.md`）: 監査の段の口があれば、承認したサービスの Origin への要求の 1 分あたりの上限で、
  * 次の読み込みの前に待つ（`serviceRequestPacedNavigationPacer`。Run Coordinator・発見と共用する部品。待つたびに知らせ `NOTICE` を出す）。待った回数と時間は
  * 成果物の `authentication` に残る。1 回の Run あたりの上限は今どおり止める。
+ * PERF-07 の R2（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 5 章）: `check` の輪は、取り出し（`claimWork`。同期）・実行（`runGroupWork`・
+ * `runScriptWork`。作業の中だけで直列にするもの）・確定（`commitWork`。単一の owner が論理の順に書く）に分け、`schedulePageWorks` に載せる。並列度は依存の注入
+ * `readCheckParallelism`（既定 1。P=1 は今の輪と同じ順）。R3a: 適格は `readCheckParallelismOf`（認証付き・時間の上限ありは 1）。P≥2 の作業はレーンに結んだ pacer
+ * （`trackingPacer`・`createScreenNavigationPacers`）と作業の帰属（`laneAttribution` → `WorkContextFactory`）で読み、見せたまま待たない。P=1 は帰属を渡さない（今のまま）。
+ * DEF-340（設計書 `2026-11-30-beaksight-def-338-interval-between-pages-design.md` 5 章）: 間隔は、レーンが別の画面へ移るときだけ、そのレーンの前の読み込みから空ける
+ * （候補の画面とその READ の URL・同じ画面の検索の組は待たない）。不調・減速の後は Run 全体。
+ * R3b: 止めは `PageWorkHalt`（PERF-06 D6 と同じ形。P≥2 では作業の中で確かめ直さず、きっかけの作業だけをほかと重ねずに 1 回。止めで途中まで進んだ作業は、決まった
+ * 結果を確定し、続きの位置から取り直す）。違反の中身は作業ごとに集め、確定の口が論理の順に知らせる（止める理由は違反が先）。
  */
 import { resolve } from 'node:path';
 import type { Page } from 'playwright';
@@ -76,7 +84,8 @@ import { searchReadRecordOf, searchReadsNeedRecheck } from '../discovery/search-
 import { searchCheckTextOf } from '../discovery/submission-probe-contracts.js';
 import { observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
 import { formatCompactUtcTimestamp } from '../core/utc-timestamp.js';
-import { createNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
+import { createNavigationPacer, createScreenNavigationPacers, noteSiteUnavailable, type NavigationPacer } from '../crawl/navigation-pacer.js';
+import { WorkContextFactory } from '../browser/work-context-factory.js';
 import type { CandidateLocation } from '../discovery/candidate-contracts.js';
 import { pageLoadIncompleteReasonsOf, readInFullAfterIncompleteReasons, readInFullAfterServiceRefusal } from '../discovery/discovery-result.js';
 import {
@@ -128,13 +137,29 @@ import {
   isAuditStageReadObstructed,
   intervalTrackingNavigationPacer,
   jobContextFactoryOptions,
+  readCheckParallelismOf,
   recordRunStageCarry,
   runAuthenticationSummaryOf,
   serviceRequestPacedNavigationPacer,
   type JobAuditStage,
+  type LaneSeriesStates,
   type RunStageCarry,
 } from '../orchestration/audit-stage-run.js';
+import { DiscoveryLaneSeries } from './discovery-lane-series.js';
+import { FIRST_LANE_AUTH_SERIES, LANE_LOGIN_AUTH_SERIES } from './chain-stage.js';
 import { auditSendOptionsOf } from '../orchestration/audit-send-options.js';
+import { createPageId } from '../core/ids.js';
+import { PageWorkHalt } from '../orchestration/page-work-halt.js';
+import {
+  laneSchedulerOptionsOf,
+  schedulePageWorks,
+  type PageWorkClaim,
+  type PageWorkCommitOutcome,
+  type PageWorkRunOutcome,
+  type ScheduledPageWork,
+} from '../orchestration/page-work-scheduler.js';
+import { runLaneLimitOf, type RunLaneGovernorFactory } from '../core/run-lane-governor.js';
+import { DEBUG_TIMING_OFF } from '../core/debug-timing.js';
 import { isRunNavigationBlocked, type RunAuthentication } from '../orchestration/authenticated-run.js';
 import type { BrowserLauncher, BrowserLease } from '../orchestration/preflight.js';
 import { ArtifactWriter } from '../report/artifact-writer.js';
@@ -149,7 +174,7 @@ import {
   type JobRunNotice,
   type JobSiteVisit,
 } from './job-site-availability.js';
-import { playwrightStagePortsOf, type StagePorts, type StageSession } from './stage-ports.js';
+import { authSeriesOperationsOf, playwrightStagePortsOf, type StageAuthSeries, type StagePorts, type StageSession } from './stage-ports.js';
 import { endWorkerRun, startWorkerRun, visitGuardedPage, type GuardedPageVisit, type GuardedPageVisitOptions } from './worker-run-session.js';
 
 /**
@@ -161,6 +186,17 @@ export type ReadCheckPageVisitOptions = GuardedPageVisitOptions & {
   readonly progressQuietLimitMs?: number | undefined;
   /** RCA-7: スクリプトの組の押下の後の最短の観察（ms。観察の窓の一式から決める。書き込みのジョブの照合の READ は渡さない）。 */
   readonly submissionProbeQuietWaitMs?: number | undefined;
+  /**
+   * PERF-07 の R3a: この読み込みの作業のレーンと認証の系列（READ の段の P≥2 の作業だけが渡す）。あれば、読み込みの Context をその帰属の `WorkContextFactory` で開き、
+   * 監査の段の数・401・鍵の消失をその作業の数で読む（並べた別の作業の数が混ざらない。`workAttributedVisitOptionsOf`）。省略すると今どおり Run の数。
+   */
+  readonly laneAttribution?: { readonly lane: number; readonly authSeries: number } | undefined;
+};
+
+/** PERF-07 の R3a: 読み込みの指定に、作業の帰属があれば、その帰属の `WorkContextFactory` を付ける（読み込みごとに作る。操作のさがしの `visitPage` と同じ形）。 */
+const workAttributedVisitOptionsOf = (factory: BrowserContextFactory, options: ReadCheckPageVisitOptions): ReadCheckPageVisitOptions => {
+  const { laneAttribution } = options;
+  return laneAttribution === undefined ? options : { ...options, work: new WorkContextFactory(factory, laneAttribution.lane, laneAttribution.authSeries) };
 };
 
 /** 日時の名前（誤りの文に使う）。 */
@@ -224,6 +260,21 @@ export interface ReadCheckRunRequest {
    * （Gate `discovery-crawl-ports-entry` の段の口の表）。
    */
   readonly readCheckPorts?: ReadCheckPorts | undefined;
+  /**
+   * PERF-07 の R2（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 5 章）: 作業（定義のまとまり・画面の path の定義・スクリプトの組）を並べる
+   * 並列度（依存の注入。省略は 1。ワーカーの流れは渡さない。利用者の口は作らない）。テストが偽の段の口と組にして、並べたときの確定の順を確かめる。
+   */
+  readonly readCheckParallelism?: number | undefined;
+  /**
+   * PERF-09 G4（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 3 章）: 並列度を自動で上げ下げする governor を作る口。あれば、上限を `runLaneLimitOf` に
+   * し、その枠でスケジューラを動かす（減速は、この段で間隔を設定より上げたか）。省略は今と同じ固定。
+   */
+  readonly runLaneGovernor?: RunLaneGovernorFactory | undefined;
+  /**
+   * PERF-07 の R5（設計書 6 章）: 前の操作のさがしの段が判断 `P2` で 2 系列とも切れずに持ち越し、親が印（`NEXT_STAGE.laneSeries`）を付けたときだけの、系列 1・2 の
+   * 状態（ワーカーだけが渡す。メモリの中だけ。成果物・IPC・ログに出さない）。あれば、系列 1・2 に入れ、レーン 0 を系列 1、レーン 1 を系列 2 にして並べる。省略は 1 系列。
+   */
+  readonly laneSeriesSeed?: LaneSeriesStates | undefined;
 }
 
 /**
@@ -260,7 +311,10 @@ export interface ReadCheckSession extends StageSession {
 export type ReadVerificationOperations = Pick<ReadCheckSession, 'readTargetCandidates' | 'visitAndRead'>;
 
 /** RB-11: READ の確かめの段の口。 */
-export type ReadCheckPorts = StagePorts<ReadCheckSession>;
+export type ReadCheckPorts = StagePorts<ReadCheckStageSession>;
+
+/** PERF-07 の R5: READ の確かめの段の口（読み込みの操作と、持ち越した 2 系列の認証の系列の口。書き込みの段の口は系列の口を持たない）。 */
+export interface ReadCheckStageSession extends ReadCheckSession, StageAuthSeries {}
 
 /** 観測の口（ワーカーの流れが IPC に写す）。 */
 export interface ReadCheckRunObserver {
@@ -317,6 +371,94 @@ interface CheckResult {
   /** REV-RCA の I-4: セッションが切れたときに動かしていたスクリプトの組の位置（`START` の順。スクリプトの組で切れたときだけ）。 */
   readonly sessionLostScriptIndex?: number;
 }
+
+/** RCA-7: スクリプトの組（`START` の順の位置つき）。 */
+interface ScriptComboEntry {
+  readonly index: number;
+  readonly combo: Extract<WorkerStartSearchCheck, { readonly kind: 'SCRIPT' }>;
+}
+
+/**
+ * PERF-07 の R2（設計書 5 章の並べる単位）: 1 つの作業。候補の定義のまとまり（候補の画面の読みと、その確認を使う READ の URL の読み込みを作業の中で直列）・画面の path の
+ * 定義 1 つ（どちらも `groupByPage` のまとまり）・スクリプトの組 1 つ。REV-RCA の I-4: ログインし直しの後に先に流す組（`exclusive`）は、ほかと重ねない最初の作業。
+ */
+type ReadCheckWork =
+  | { readonly kind: 'GROUP'; readonly group: PageGroup }
+  | ({ readonly kind: 'SCRIPT'; readonly exclusive: boolean } & ScriptComboEntry);
+
+/** DEF-340: 作業の画面（候補の画面・定義の画面・組の画面の URL）。分からなければ、その作業だけの印（ほかの作業と同じ画面とみなさない）。 */
+const screenOfWork = (work: ReadCheckWork): unknown => {
+  const page = work.kind === 'SCRIPT' ? work.combo.page : work.group.kind === 'PAGE' ? work.group.readCheck.targetPage : work.group.page;
+  return page === null ? work : pageUrlOf(page);
+};
+
+/** PERF-07 の R2: 作業の中で決まった 1 件（確定の口が論理の順に書く）。 */
+type ReadCheckWorkStep =
+  /** 定義の結果（REV-RCA の M-1: `searchNotOpened` は、確かめ直しの後も検索だけ開けず、フォームの画面は開けた GET のフォームの組の内部の定義）。 */
+  | { readonly kind: 'CHECK'; readonly readCheckId: string; readonly evidence: ReadCheckEvidence; readonly searchNotOpened: boolean }
+  | { readonly kind: 'SCRIPT'; readonly index: number; readonly evidence: SearchCheckEvidence };
+
+/** PERF-07 の R2: 作業が止まるべき事象で終わったときの終わり方（セッションの切れなら、その URL（伏せる前）と証拠。スクリプトの組で切れたら、その位置）。 */
+interface ReadCheckWorkEnd {
+  readonly endReason: Exclude<ReadCheckEndReason, 'COMPLETED'>;
+  readonly sessionLost?: {
+    readonly url: string;
+    readonly detail: SessionLostDetail | null;
+    readonly sessionLoss: SessionLossEvidence | null;
+    readonly scriptIndex?: number;
+    /**
+     * PERF-07 の R5: 切れた読み込みの位置と、その切れで残した結果の数（0 か 1）。持ち越した 2 系列の片方が切れて生き残りの系列があれば、その結果を捨てて、この位置から
+     * 生き残りの系列で読み直す。
+     */
+    readonly resume: ReadCheckResume;
+    readonly lostSteps: number;
+  };
+}
+
+/**
+ * PERF-07 の R3b: 作業の続きの位置（止めで途中まで進んだ作業を、そこから取り直す）。`first` は、確かめ直しのきっかけの作業が見た不調の読み込み（確かめ直しの 1 回目に
+ * 使う）。ほかと重ねない確かめ直しでない取り直しは `null`（その位置から読み込み直す）。
+ */
+type ReadCheckResume =
+  | { readonly kind: 'PAGE'; readonly first: CheckedReadCheck<ReadCheckExecutedEvidence> | null }
+  | { readonly kind: 'CANDIDATES'; readonly first: GuardedPageVisit<TargetCandidates> | null }
+  | {
+    readonly kind: 'READ';
+    readonly index: number;
+    readonly candidatePage: ReadCandidatePage | null;
+    readonly first: CheckedReadCheck<ReadCheckExecutedEvidence> | null;
+  }
+  | { readonly kind: 'SCRIPT'; readonly first: GuardedPageVisit<ScriptSearchVisit> | null };
+
+/** PERF-07 の R3b: スケジューラに渡す作業（作業と、止めの後の続きの位置。`recheck` は、ほかと重ねない確かめ直しか）。 */
+interface ReadCheckWorkItem {
+  readonly work: ReadCheckWork;
+  readonly resume: ReadCheckResume | null;
+  readonly recheck: boolean;
+}
+
+/** PERF-07 の R2: 1 つの作業の実行の結果（共有の状態には書かない。確定の口が `steps` を順に書き、`end` で止める）。 */
+interface ReadCheckWorkResult {
+  readonly steps: readonly ReadCheckWorkStep[];
+  readonly end: ReadCheckWorkEnd | null;
+  /**
+   * PERF-07 の R3b: 止めで途中まで進んだ作業の続き（`halted` は、この作業が不調を見つけて止めたか。偽なら、止めた pacer に読み込みを断られた）。`end` と同時には
+   * 持たない。
+   */
+  readonly stop: { readonly halted: boolean; readonly resume: ReadCheckResume } | null;
+  /** PERF-07 の R3b: この作業の画面の Context の違反の中身（起きた順。確定の口が論理の順に Run へ知らせる）。 */
+  readonly violations: readonly JobSafetyViolation[];
+}
+
+/** PERF-07 の R3b: 作業の中の 1 回の読み込みの結果（`HALTED` は不調を見つけて止めた、`REFUSED` は止めた pacer に断られた）。 */
+type ReadCheckWorkVisit<T> =
+  | JobSiteVisit<T>
+  | { readonly kind: 'HALTED'; readonly value: T }
+  | { readonly kind: 'REFUSED' };
+
+/** PERF-07 の R2: 止まる理由のうち、それより後に確定を待っていた作業を確定せずに捨てるもの（利用者の停止と時間の上限は、実行中の作業を確定する）。 */
+const haltingReadCheckEnd = (reason: ReadCheckEndReason): boolean =>
+  reason === 'SAFETY_VIOLATION' || reason === 'AUTH_SESSION_LOST' || reason === 'SITE_UNAVAILABLE';
 
 /** 止まるべき事象（セッションの切れと違反）つきの、1 つの定義の結果。T37a: セッションの切れの詳しい理由（鍵の消失なら `session-key`）も返す。 */
 export interface CheckedReadCheck<Evidence extends ReadCheckEvidence> {
@@ -673,7 +815,7 @@ async function readAndEvaluate(
   options: ReadCheckPageVisitOptions,
   rowSelection?: ReadCheckRowSelection,
 ): Promise<CheckedReadCheck<ReadCheckExecutedEvidence>> {
-  const visit = await visitGuardedPage(factory, pacer, url, options, async ({ page, counter, navigation }): Promise<ResultPageRead> => {
+  const visit = await visitGuardedPage(factory, pacer, url, workAttributedVisitOptionsOf(factory, options), async ({ page, counter, navigation }): Promise<ResultPageRead> => {
     // DEF-136: サイトの不調かを、読み取りの監査と同じ判定で見分ける（証拠は今までどおり。不調の 4 つの状態は 4xx・5xx か読み込みの失敗）。
     const siteUnavailable = pageLoadVerdictOf(navigation).kind === 'SITE_UNAVAILABLE';
     if (navigation.navigationOutcome !== 'OK') {
@@ -781,7 +923,7 @@ const readTargetCandidates = (
   options: ReadCheckPageVisitOptions,
 ): Promise<GuardedPageVisit<TargetCandidates>> => {
   const classificationPolicy = { allowedOrigins: new Set(options.authentication.approvedTestOrigins) };
-  return visitGuardedPage(factory, pacer, pageUrl, options, async ({ page, counter, navigation }): Promise<TargetCandidates> => ({
+  return visitGuardedPage(factory, pacer, pageUrl, workAttributedVisitOptionsOf(factory, options), async ({ page, counter, navigation }): Promise<TargetCandidates> => ({
     candidates: navigation.navigationOutcome === 'OK' && !isHttpErrorOrNonStandardStatus(navigation.httpStatus)
       ? await readCandidatePage(page, { classificationPolicy, requestCounter: counter, settlePolicy: options.settlePolicy })
       : null,
@@ -808,7 +950,7 @@ const runScriptSearch = (
   options: ReadCheckPageVisitOptions,
 ): Promise<GuardedPageVisit<ScriptSearchVisit>> => {
   const classificationPolicy = { allowedOrigins: new Set(options.authentication.approvedTestOrigins) };
-  return visitGuardedPage(factory, pacer, pageUrlOf(combo.page), options, async ({ page, counter, navigation, enterSubmissionProbe }): Promise<ScriptSearchVisit> => {
+  return visitGuardedPage(factory, pacer, pageUrlOf(combo.page), workAttributedVisitOptionsOf(factory, options), async ({ page, counter, navigation, enterSubmissionProbe }): Promise<ScriptSearchVisit> => {
     const siteUnavailable = pageLoadVerdictOf(navigation).kind === 'SITE_UNAVAILABLE';
     if (navigation.navigationOutcome !== 'OK' || isHttpErrorOrNonStandardStatus(navigation.httpStatus)) {
       return { outcome: { kind: 'NOT_REBUILT' }, siteUnavailable };
@@ -903,9 +1045,8 @@ export async function verifyReadCheck(
   if (!isReadUrlAllowed(pageUrl, options.config, options.authentication)) {
     return { evidence: decidedEvidence(readCheck, 'REQUEST_POLICY'), sessionLostUrl: null, sessionLostDetail: null, violation: false };
   }
-  // DEF-236: `options.pacingWaitBeforeClose` は、最後の読み込み（READ の URL）の指定。候補の画面の後には READ が続くので、見せたまま待つ（既定）。
-  const { pacingWaitBeforeClose: _finalLoadWait, ...candidateOptions } = options;
-  const visit = await operations.readTargetCandidates(pageUrl, candidateOptions);
+  // DEF-236: `options.pacingWaitBeforeClose` は、最後の読み込み（READ の URL）の指定。DEF-340: 候補の画面の後には同じ画面の中の READ が続くので、見せたまま待たない。
+  const visit = await operations.readTargetCandidates(pageUrl, { ...options, pacingWaitBeforeClose: false });
   if (visit.violation) {
     return { evidence: decidedEvidence(readCheck, 'TARGET_PAGE_UNREADABLE'), sessionLostUrl: null, sessionLostDetail: null, violation: true };
   }
@@ -934,7 +1075,11 @@ export const readCheckOperationsOf = (factory: BrowserContextFactory, pacer: Nav
 });
 
 /** RB-11: 本物の READ の確かめの段の口（今までの `runPreflight` と factory の上の読み込みの部品）。 */
-const PLAYWRIGHT_READ_CHECK_PORTS: ReadCheckPorts = playwrightStagePortsOf<ReadCheckSession>(readCheckOperationsOf);
+const PLAYWRIGHT_READ_CHECK_PORTS: ReadCheckPorts = playwrightStagePortsOf<ReadCheckStageSession>((factory, pacer) => ({
+  ...readCheckOperationsOf(factory, pacer),
+  // PERF-07 の R5: 持ち越した 2 系列を入れる口と、切れた系列の口（操作のさがしと共通の口）。
+  ...authSeriesOperationsOf(factory),
+}));
 
 /** RCA-7: GET のフォームの組の、内部の定義（ID は人の定義と重ならない形 `#search-<順>`。期待は照らさない仮の 1 件。結果は状態の番号だけで判定する）。 */
 const formSearchReadCheckOf = (combo: Extract<WorkerStartSearchCheck, { readonly kind: 'FORM' }>, index: number): WorkerStartReadCheck => Object.freeze({
@@ -987,7 +1132,7 @@ async function check(
   /** REV-RCA の M-6: 進み具合の分母 M（人の定義と、始める前に除いた組を除く組の数。0 なら進み具合を送らない）。 */
   progressTotal = 0,
   /** RCA-7: スクリプトの組（`START` の順の位置つき。REV-RCA の I-4: 戻された組が先頭）と、その結果を書く表。 */
-  scriptCombos: readonly { readonly index: number; readonly combo: Extract<WorkerStartSearchCheck, { readonly kind: 'SCRIPT' }> }[] = [],
+  scriptCombos: readonly ScriptComboEntry[] = [],
   scriptEvidence: Map<number, SearchCheckEvidence> = new Map(),
   /** REV-RCA の I-4: ログインし直す前のジョブで戻された組の鍵（なければ null）。その組でまた戻されたときだけ、2 回目の戻し。 */
   bouncedSearchCheckKey: string | null = null,
@@ -1017,9 +1162,11 @@ async function check(
   // DEF-100 fix: pacer は PREFLIGHT の前に作り、factory にも渡す（Guard が main frame の文書の要求を送った時刻を記録する）。
   const sleep = request.sleep ?? wait;
   // FM2R の C-1: 上げた最小の間隔を覚える（まとめて実行の持ち越しの形を、どの段でも同じにする）。
+  // PERF-09 G5: 前の段で上げた間隔（持ち越しから作った外の pacer のときだけ）を始めの値にする。
   const intervalTracking = intervalTrackingNavigationPacer(
     request.navigationPacer ?? createNavigationPacer({ minIntervalMs: config.crawl.minNavigationIntervalMs, now, sleep }),
     config.crawl.minNavigationIntervalMs,
+    request.navigationPacer === undefined ? undefined : request.stageCarry?.carriedMinIntervalMs,
   );
   const intervalPacer = intervalTracking.pacer;
   const navigationCarry = (): Parameters<typeof recordRunStageCarry>[3] => ({ pacer: intervalPacer, minIntervalMs: intervalTracking.minIntervalMs(), now });
@@ -1121,43 +1268,123 @@ async function check(
       return maxRuntimeMs !== undefined && now() - startedAtMs >= maxRuntimeMs ? 'MAX_RUNTIME_REACHED' : null;
     };
     /**
-     * DEF-236（設計書 `2026-11-09-beaksight-visible-pacing-wait-design.md` 3.2）: ジョブの最後の読み込み（最後のまとまりの最後の READ）は、画面を見せたまま次の
-     * 読み込みの間隔を待たずに閉じる（`pacingWaitBeforeClose`）。ほかの読み込みは、見せたまま待つ（既定）。
+     * DEF-236（設計書 `2026-11-09-beaksight-visible-pacing-wait-design.md` 3.2）・DEF-340: 画面を見せたまま次の読み込みの間隔を待つのは、次の読み込みが別の画面の
+     * ときだけ（作業の最後の読み込みで、次の作業が別の画面）。同じ画面の中の読み込みの前と、ジョブの最後の読み込みの後は、待たずに閉じる（`pacingWaitBeforeClose`）。
      */
-    const optionsForLoad = (lastLoad: boolean): ReadCheckPageVisitOptions => (lastLoad ? { ...options, pacingWaitBeforeClose: false } : options);
-    /** 止まるべき事象（違反・セッションの切れ）があれば、残りを確かめずに終える結果（なければ null）。 */
-    const endedBy = (checked: { readonly violation: boolean; readonly sessionLostUrl: string | null; readonly sessionLostDetail: SessionLostDetail | null;
-      readonly sessionLoss?: SessionLossEvidence | null; }): CheckResult | null => {
-      if (checked.violation) {
-        markRest('SAFETY_VIOLATION');
-        return { endReason: 'SAFETY_VIOLATION', checks };
+    const optionsForLoad = (base: ReadCheckPageVisitOptions, waits: boolean): ReadCheckPageVisitOptions =>
+      (waits ? base : { ...base, pacingWaitBeforeClose: false });
+    // PERF-07 の R3a: 並列度（依存の注入。適格の唯一の判定 `readCheckParallelismOf`。認証付きと時間の上限を指定した Run は 1。R5 の 2 系列の持ち越しはまだない）。
+    const parallelismWith = (laneSeriesCarried: boolean): number => readCheckParallelismOf({
+      requested: request.readCheckParallelism ?? 1,
+      authentication,
+      laneSeriesCarried,
+      limited: config.crawl.maxRuntimeMs !== undefined,
+    });
+    // PERF-07 の R5（設計書 6 章）: 2 系列を持ち越し、並べられる Run なら、最初の読み込みの前に系列 1・2 に入れる（入れられなければ 1 系列。PERF-06 L5 と同じ）。
+    const { laneSeriesSeed } = request;
+    let laneSeriesCarried = false;
+    if (laneSeriesSeed !== undefined && parallelismWith(true) >= 2) {
+      try {
+        session.seedAuthSeries(FIRST_LANE_AUTH_SERIES, laneSeriesSeed.first);
+        session.seedAuthSeries(LANE_LOGIN_AUTH_SERIES, laneSeriesSeed.second);
+        laneSeriesCarried = true;
+      } catch {
+        laneSeriesCarried = false;
       }
-      if (checked.sessionLostUrl !== null) {
-        const sessionLoss = checked.sessionLoss ?? null;
-        observer.onSessionLost(redactUrlSecrets(checked.sessionLostUrl), sessionLoss);
-        markRest('AUTH_SESSION_LOST');
-        return { endReason: 'AUTH_SESSION_LOST', checks, endReasonDetail: checked.sessionLostDetail, sessionLoss };
+    }
+    // PERF-09 G4: governor があれば、上限は適格の結果と製品の天井の小さい方。
+    const parallelism = runLaneLimitOf(parallelismWith(laneSeriesCarried), request.runLaneGovernor);
+    /**
+     * PERF-07 の R5: 作業のレーンと認証の系列の持ち主（操作のさがしと共通の部品 `DiscoveryLaneSeries`。持ち越した段はレーン 0 が系列 1、レーン 1 が系列 2。片方が切れたら
+     * 生き残りの系列で 1 つずつ。持ち越していない段は系列 0）。
+     */
+    const laneSeries = new DiscoveryLaneSeries({ seed: undefined, seeded: false, parallel: parallelism >= 2, carried: laneSeriesCarried });
+    /**
+     * PERF-07 の R3b（PERF-06 D6 と同じ形）: 止めの制御の共通の部品。P≥2 で、ある作業がサイトの不調・違反・セッションの切れを見つけたら、Run で 1 つの pacer を止め
+     * （`halt`）、印の間は新しく取らない。止めた pacer に断られた作業と、止めの中できっかけの後に不調を見つけた作業は、その位置から取り直す（捨てた作業の列）。
+     * 確かめ直しはきっかけの作業だけ（`recheckWork`。ほかと重ねず `siteRecheck` で 1 回）。P=1 は止めも包みもなし（今のまま）。
+     */
+    const workHalt = new PageWorkHalt<ReadCheckWorkItem>(parallelism, pacer);
+    /** PERF-07 の R3a: 作業の中の読み込みに使う、そのレーンに結んだ pacer の元（P≥2 は、止めた pacer に断られたレーンを覚える包み）。 */
+    const trackingPacer = workHalt.trackingPacer(pacer);
+    // DEF-340: 作業の画面（候補の画面・定義の画面・組の画面の URL）が、レーンの前の読み込みの画面と同じなら、間隔を待たない（READ の URL も、その画面の中）。
+    const screenPacerOf = createScreenNavigationPacers(trackingPacer);
+    /** PERF-07 の R3b: 1 つの作業の実行の中身（読み込みの指定、作業の中で確かめ直すか、レーン、決まった結果と違反の中身）。 */
+    interface WorkRun {
+      /** DEF-340: 作業の最後の読み込みの後に、見せたまま待つか（次の作業が別の画面のとき）。 */
+      readonly waitsAfter: boolean;
+      readonly options: ReadCheckPageVisitOptions;
+      readonly rechecks: boolean;
+      readonly lane: number;
+      readonly steps: ReadCheckWorkStep[];
+      readonly violations: JobSafetyViolation[];
+    }
+    const resultOf = (run: WorkRun, end: ReadCheckWorkEnd | null, stop: ReadCheckWorkResult['stop'] = null): ReadCheckWorkResult =>
+      ({ steps: run.steps, end, stop, violations: run.violations });
+    /**
+     * PERF-07 の R3b: 作業の中の 1 回の読み込み。作業の中で確かめ直す（P=1 と、ほかと重ねない確かめ直しの作業）なら、今どおり `siteRecheck`（`first` があれば、それを
+     * 1 回目にする）。P≥2 のほかの作業は確かめ直さず、不調なら止めて返す（止める印が来ていれば止める）。止めた pacer に断られたら `REFUSED`。
+     */
+    const visitInWork = async <T>(
+      run: WorkRun, url: string, first: T | null, load: () => Promise<T>, unavailableOf: (value: T) => boolean,
+    ): Promise<ReadCheckWorkVisit<T>> => {
+      // DEF-340: 不調（検索の読み取りの 429・503 などを含む）を見つけたら、この後の読み込みは Run 全体の間隔（確かめ直しから）。
+      const isUnavailable = (value: T): boolean => {
+        const unavailable = unavailableOf(value);
+        if (unavailable) noteSiteUnavailable(pacer);
+        return unavailable;
+      };
+      try {
+        if (run.rechecks) {
+          let preloaded = first;
+          const visited = await siteRecheck.visit(url, () => {
+            if (preloaded === null) return load();
+            const value = preloaded;
+            preloaded = null;
+            return Promise.resolve(value);
+          }, isUnavailable);
+          return workHalt.rejected(run.lane) ? { kind: 'REFUSED' } : visited;
+        }
+        const value = await load();
+        if (workHalt.rejected(run.lane)) {
+          return { kind: 'REFUSED' };
+        }
+        if (!isUnavailable(value)) {
+          return { kind: 'DONE', value };
+        }
+        if (stopSignal.aborted) {
+          return { kind: 'STOPPED', value };
+        }
+        workHalt.halt();
+        return { kind: 'HALTED', value };
+      } catch (error) {
+        if (workHalt.isHaltRefusal(error, run.lane)) {
+          return { kind: 'REFUSED' };
+        }
+        throw error;
       }
-      return null;
     };
+    /** PERF-07 の R3b: 止めで途中まで進んだ作業の続き（止めた・断られた読み込みの位置）。 */
+    const stopOf = <T>(visited: Extract<ReadCheckWorkVisit<T>, { readonly kind: 'HALTED' | 'REFUSED' }>, resumeOf: (first: T | null) => ReadCheckResume)
+      : NonNullable<ReadCheckWorkResult['stop']> =>
+      ({ halted: visited.kind === 'HALTED', resume: resumeOf(visited.kind === 'HALTED' ? visited.value : null) });
     // RCA-6（検索の確かめの設計書 2.2）: DEF-235 の型の定義を段で番号を埋めて読む所は外した（親が型の定義を送らない。届いた型の定義は、今の画面の path の
     // 読み方で URL を組み立てられず、読まずに止まる）。
     /**
      * RCA-7（検索の確かめの設計書 2.2）: スクリプトの組 1 つ。組の画面を新しく開いて凍結し、記録した押下をたどり直して、決まった値で動かす。止まるなら、その結果
      * （なければ null）。REV-RCA の M-1: きっかけの読み取りが不調（429・502〜504・応答なし）なら 1 回だけ確かめ直し、まだ不調でも画面が開けていれば、検索だけ
-     * 開けない誤り（`NOT_OPENED`）。画面も開けなければ止める。REV-RCA の I-4: 戻された組でまた戻されたときだけ、2 回目の戻し（誤り）。
+     * 開けない誤り（`NOT_OPENED`）。画面も開けなければ止める。REV-RCA の I-4: 戻された組でまた戻されたときだけ、2 回目の戻し（誤り）。PERF-07 の R2: 作業の実行
+     * （共有の状態には書かず、結果を返す。止める要求と時間の上限は、取り出しの口が作業の前に確かめる）。
      */
-    const runScriptCombo = async (index: number, combo: Extract<WorkerStartSearchCheck, { readonly kind: 'SCRIPT' }>): Promise<CheckResult | null> => {
-      const stopped = stopReason();
-      if (stopped !== null) {
-        return { endReason: stopped, checks };
-      }
+    const runScriptWork = async (
+      { index, combo }: ScriptComboEntry, run: WorkRun, resume: Extract<ReadCheckResume, { readonly kind: 'SCRIPT' }> | null,
+    ): Promise<ReadCheckWorkResult> => {
       const pageUrl = pageUrlOf(combo.page);
       const base = searchCheckEvidenceBaseOf(combo);
-      const recordScript = (evidence: SearchCheckEvidence): void => {
-        scriptEvidence.set(index, evidence);
-        scriptFinished += 1;
-        reportProgress(readFinished + scriptFinished);
+      const ended = (end: ReadCheckWorkEnd | null): ReadCheckWorkResult => resultOf(run, end);
+      const recordScript = (evidence: SearchCheckEvidence): ReadCheckWorkResult => {
+        run.steps.push({ kind: 'SCRIPT', index, evidence });
+        return ended(null);
       };
       const verdictOf = (observation: Partial<SearchCheckObservation>): SearchCheckEvidence => Object.freeze({
         ...base,
@@ -1170,170 +1397,367 @@ async function check(
         reads: Object.freeze([...(observation.reads ?? [])]),
       });
       if (session.runScriptSearch === undefined) {
-        recordScript(verdictOf({ stateNotRebuilt: true }));
-        return null;
+        return recordScript(verdictOf({ stateNotRebuilt: true }));
       }
       const runScript = session.runScriptSearch;
-      const rechecked = await siteRecheck.visit(pageUrl, () => runScript(combo, options), scriptVisitUnavailable);
+      const rechecked = await visitInWork(run, pageUrl, resume?.first ?? null, () => runScript(combo, optionsForLoad(run.options, run.waitsAfter)), scriptVisitUnavailable);
+      if (rechecked.kind === 'HALTED' || rechecked.kind === 'REFUSED') {
+        return resultOf(run, null, stopOf(rechecked, (first) => ({ kind: 'SCRIPT', first })));
+      }
       const visit = rechecked.value;
       if (rechecked.kind === 'SITE_UNAVAILABLE' && visit.kind === 'VISITED' && !visit.violation && !visit.value.siteUnavailable) {
-        recordScript(verdictOf({ searchNotOpened: true }));
-        return null;
+        return recordScript(verdictOf({ searchNotOpened: true }));
       }
       const siteStop = siteStopOf(rechecked.kind);
       if (siteStop !== null) {
-        return { endReason: siteStop, checks };
+        return ended({ endReason: siteStop });
       }
       if (visit.violation) {
-        return { endReason: 'SAFETY_VIOLATION', checks };
+        return ended({ endReason: 'SAFETY_VIOLATION' });
       }
       if (visit.kind === 'SESSION_LOST') {
         // 戻された組でまた切れたら、2 回目の戻し（誤り）。ほかは確かめなかった（ログインし直した後に、この組を最初にやり直す）。
-        if (combo.key === bouncedSearchCheckKey) {
+        const bouncedAgain = combo.key === bouncedSearchCheckKey;
+        if (bouncedAgain) {
           recordScript(verdictOf({ loginBouncedAgain: true }));
         }
-        observer.onSessionLost(redactUrlSecrets(visit.url), visit.sessionLoss);
-        return { endReason: 'AUTH_SESSION_LOST', checks, endReasonDetail: visit.detail, sessionLoss: visit.sessionLoss, sessionLostScriptIndex: index };
+        return ended({
+          endReason: 'AUTH_SESSION_LOST',
+          sessionLost: {
+            url: visit.url, detail: visit.detail, sessionLoss: visit.sessionLoss, scriptIndex: index,
+            resume: { kind: 'SCRIPT', first: null }, lostSteps: bouncedAgain ? 1 : 0,
+          },
+        });
       }
       if (visit.kind !== 'VISITED') {
-        recordScript(verdictOf({ stateNotRebuilt: true }));
-        return null;
+        return recordScript(verdictOf({ stateNotRebuilt: true }));
       }
       const { outcome } = visit.value;
       const auditStageDetail = visit.auditStageObservation === null ? null : readCheckAuditStageDetailOf(visit.auditStageObservation);
-      recordScript(outcome.kind === 'RAN'
+      return recordScript(outcome.kind === 'RAN'
         ? verdictOf({ reads: outcome.reads.map((fact) => searchReadRecordOf(fact, { pagePath: combo.page.path, markers: [] })), auditStageDetail })
         : verdictOf(outcome.kind === 'BLOCKED' ? { blockedByBeakSight: true } : { stateNotRebuilt: true }));
-      return null;
     };
-    // REV-RCA の I-4: 戻された組がスクリプトの組なら、人の定義とフォームの組より先に動かす（フォームの組なら、呼ぶ側が定義の先頭に置いた）。
-    const bouncedScript = scriptCombos.find(({ combo }) => combo.key === bouncedSearchCheckKey);
-    if (bouncedScript !== undefined) {
-      const ended = await runScriptCombo(bouncedScript.index, bouncedScript.combo);
-      if (ended !== null) {
-        markRest(ended.endReason === 'COMPLETED' ? 'STOPPED' : ended.endReason);
-        return ended;
-      }
-    }
-    const groups = groupByPage(request.readChecks);
-    for (const [groupIndex, group] of groups.entries()) {
-      const lastGroup = groupIndex === groups.length - 1;
-      const stopped = stopReason();
-      if (stopped !== null) {
-        markRest(stopped);
-        return { endReason: stopped, checks };
-      }
+    /**
+     * PERF-07 の R2: 定義のまとまり 1 つ（作業の実行。共有の状態には書かず、結果を返す）。T37d: 画面の path の定義は、1 定義あたり読み込み 1 回。候補の定義は、対象の
+     * 画面の候補を 1 回だけ読み、定義ごとに候補を確かめ直して READ の URL を読む（作業の中で直列）。
+     */
+    const runGroupWork = async (group: PageGroup, run: WorkRun, resume: ReadCheckResume | null): Promise<ReadCheckWorkResult> => {
+      const ended = (end: ReadCheckWorkEnd | null): ReadCheckWorkResult => resultOf(run, end);
+      const record = (readCheckId: string, evidence: ReadCheckEvidence, searchNotOpened = false): void => {
+        run.steps.push({ kind: 'CHECK', readCheckId, evidence, searchNotOpened });
+      };
+      const { options: workOptions, waitsAfter } = run;
+      /**
+       * 読んだ定義の結果を残し、止まるべき事象（違反・セッションの切れ）があれば、その終わり方（なければ null）。`at` は、その読み込みの位置（PERF-07 の R5: 切れた系列の
+       * 作業を、生き残りの系列で読み直す位置）。
+       */
+      const recordExecuted = (readCheckId: string, executed: CheckedReadCheck<ReadCheckEvidence>, at: ReadCheckResume): ReadCheckWorkEnd | null => {
+        record(readCheckId, executed.evidence);
+        if (executed.violation) {
+          return { endReason: 'SAFETY_VIOLATION' };
+        }
+        if (executed.sessionLostUrl !== null) {
+          return {
+            endReason: 'AUTH_SESSION_LOST',
+            sessionLost: {
+              url: executed.sessionLostUrl, detail: executed.sessionLostDetail, sessionLoss: executed.sessionLoss ?? null, resume: at, lostSteps: 1,
+            },
+          };
+        }
+        return null;
+      };
       if (group.kind === 'PAGE') {
         // T37d: 画面の path の定義は、1 定義あたり読み込み 1 回（候補の画面の読み込みはしない）。DEF-136: 不調なら 1 回だけ確かめ直す。
         const { targetPage } = group.readCheck;
-        const rechecked = await siteRecheck.visit(targetPage === null ? '' : pageUrlOf(targetPage),
-          () => session.visitAndReadPage(group.readCheck, optionsForLoad(lastGroup)), checkedUnavailable);
+        const rechecked = await visitInWork(run, targetPage === null ? '' : pageUrlOf(targetPage), resume?.kind === 'PAGE' ? resume.first : null,
+          () => session.visitAndReadPage(group.readCheck, optionsForLoad(workOptions, waitsAfter)), checkedUnavailable);
+        if (rechecked.kind === 'HALTED' || rechecked.kind === 'REFUSED') {
+          return resultOf(run, null, stopOf(rechecked, (first) => ({ kind: 'PAGE', first })));
+        }
         const siteStop = siteStopOf(rechecked.kind);
         if (siteStop !== null) {
-          markRest(siteStop);
-          return { endReason: siteStop, checks };
+          return ended({ endReason: siteStop });
         }
-        const executed = rechecked.value;
-        checks.set(group.readCheck.readCheckId, executed.evidence);
-        if (executed.violation) {
-          markRest('SAFETY_VIOLATION');
-          return { endReason: 'SAFETY_VIOLATION', checks };
-        }
-        if (executed.sessionLostUrl !== null) {
-          const sessionLoss = executed.sessionLoss ?? null;
-          observer.onSessionLost(redactUrlSecrets(executed.sessionLostUrl), sessionLoss);
-          markRest('AUTH_SESSION_LOST');
-          return { endReason: 'AUTH_SESSION_LOST', checks, endReasonDetail: executed.sessionLostDetail, sessionLoss };
-        }
-        continue;
+        return ended(recordExecuted(group.readCheck.readCheckId, rechecked.value, { kind: 'PAGE', first: null }));
       }
       if (group.page === null) {
         for (const readCheck of group.readChecks) {
-          checks.set(readCheck.readCheckId, decidedEvidence(readCheck, 'TARGET_PAGE_UNKNOWN'));
+          record(readCheck.readCheckId, decidedEvidence(readCheck, 'TARGET_PAGE_UNKNOWN'));
         }
-        continue;
+        return ended(null);
       }
       const pageUrl = pageUrlOf(group.page);
       if (!isReadUrlAllowed(pageUrl, config, authentication)) {
         for (const readCheck of group.readChecks) {
-          checks.set(readCheck.readCheckId, decidedEvidence(readCheck, 'REQUEST_POLICY'));
+          record(readCheck.readCheckId, decidedEvidence(readCheck, 'REQUEST_POLICY'));
         }
-        continue;
+        return ended(null);
       }
       // 対象の画面の候補を、新しい Context で 1 回だけ読む（凍結をかけるので、READ の URL は別の Context で読む）。DEF-136: 不調なら 1 回だけ確かめ直す。
-      const candidateRechecked = await siteRecheck.visit(pageUrl, () => session.readTargetCandidates(pageUrl, options), candidateVisitUnavailable);
-      const candidateSiteStop = siteStopOf(candidateRechecked.kind);
-      if (candidateSiteStop !== null) {
-        markRest(candidateSiteStop);
-        return { endReason: candidateSiteStop, checks };
+      // PERF-07 の R3b: READ の URL の読み込みから取り直す作業は、前に読んだ候補を使う（候補の画面を読み直さない）。
+      let candidatePage: ReadCandidatePage | null;
+      const startIndex = resume?.kind === 'READ' ? resume.index : 0;
+      if (resume?.kind === 'READ') {
+        candidatePage = resume.candidatePage;
+      } else {
+        const candidateRechecked = await visitInWork(run, pageUrl, resume?.kind === 'CANDIDATES' ? resume.first : null,
+          () => session.readTargetCandidates(pageUrl, optionsForLoad(workOptions, false)), candidateVisitUnavailable);
+        if (candidateRechecked.kind === 'HALTED' || candidateRechecked.kind === 'REFUSED') {
+          return resultOf(run, null, stopOf(candidateRechecked, (first) => ({ kind: 'CANDIDATES', first })));
+        }
+        const candidateSiteStop = siteStopOf(candidateRechecked.kind);
+        if (candidateSiteStop !== null) {
+          return ended({ endReason: candidateSiteStop });
+        }
+        const candidateVisit = candidateRechecked.value;
+        if (candidateVisit.violation) {
+          return ended({ endReason: 'SAFETY_VIOLATION' });
+        }
+        if (candidateVisit.kind === 'SESSION_LOST') {
+          return ended({
+            endReason: 'AUTH_SESSION_LOST',
+            sessionLost: {
+              url: candidateVisit.url, detail: candidateVisit.detail, sessionLoss: candidateVisit.sessionLoss, resume: { kind: 'CANDIDATES', first: null }, lostSteps: 0,
+            },
+          });
+        }
+        candidatePage = candidatePageOf(candidateVisit);
       }
-      const candidateVisit = candidateRechecked.value;
-      if (candidateVisit.violation) {
-        markRest('SAFETY_VIOLATION');
-        return { endReason: 'SAFETY_VIOLATION', checks };
-      }
-      if (candidateVisit.kind === 'SESSION_LOST') {
-        observer.onSessionLost(redactUrlSecrets(candidateVisit.url), candidateVisit.sessionLoss);
-        markRest('AUTH_SESSION_LOST');
-        return { endReason: 'AUTH_SESSION_LOST', checks, endReasonDetail: candidateVisit.detail, sessionLoss: candidateVisit.sessionLoss };
-      }
-      const candidatePage: ReadCandidatePage | null = candidatePageOf(candidateVisit);
       for (const [index, readCheck] of group.readChecks.entries()) {
-        // 同じ画面の 2 つ目からの定義の前にも、止める要求と時間の上限を確かめる（今の定義を終えてから止まる）。
-        const stoppedBetween = index === 0 ? null : stopReason();
+        if (index < startIndex) continue;
+        // 同じ画面の 2 つ目からの定義の前にも、止める要求と時間の上限を確かめる（今の定義を終えてから止まる。取り直した作業の最初の定義の前は、取り出しの口が確かめた）。
+        const stoppedBetween = index === startIndex ? null : stopReason();
         if (stoppedBetween !== null) {
-          markRest(stoppedBetween);
-          return { endReason: stoppedBetween, checks };
+          return ended({ endReason: stoppedBetween });
         }
         // 候補の定義のまとまり（画面の path の定義は、上で 1 つずつ確かめた）。
         const confirmation: ReadCandidateConfirmation = candidatePage === null
           ? { kind: 'UNREADABLE' }
           : confirmReadTargetOnPage(candidatePage, readCheck.definition.targetIdentityDigest ?? '');
         // DEF-136: READ の URL の読み込みが不調なら、1 回だけ確かめ直す（知らせの URL は対象の画面）。
-        const readOptions = optionsForLoad(lastGroup && index === group.readChecks.length - 1);
-        const rechecked = await siteRecheck.visit(pageUrl, () => session.visitAndRead(readCheck, confirmation, readOptions), checkedUnavailable);
+        const readOptions = optionsForLoad(workOptions, waitsAfter && index === group.readChecks.length - 1);
+        const rechecked = await visitInWork(run, pageUrl, resume?.kind === 'READ' && index === resume.index ? resume.first : null,
+          () => session.visitAndRead(readCheck, confirmation, readOptions), checkedUnavailable);
+        if (rechecked.kind === 'HALTED' || rechecked.kind === 'REFUSED') {
+          return resultOf(run, null, stopOf(rechecked, (first) => ({ kind: 'READ', index, candidatePage, first })));
+        }
         const siteStop = siteStopOf(rechecked.kind);
         if (siteStop === 'SITE_UNAVAILABLE' && searchReadIds.has(readCheck.readCheckId)) {
           // REV-RCA の M-1（検索の確かめの設計書 2.2）: GET のフォームの組の検索が、確かめ直しの後も不調なら、フォームの画面を 1 回読む。画面は開けて検索だけ開けなければ
-          // 誤り（`NOT_OPENED`）にして続ける。画面も開けなければ、今どおり止める。
-          const formPage = await session.readTargetCandidates(pageUrl, options);
+          // 誤り（`NOT_OPENED`）にして続ける。画面も開けなければ、今どおり止める（作業の中で確かめ直すときだけ起きる。ほかと重ねない）。
+          const formPage = await session.readTargetCandidates(pageUrl, optionsForLoad(workOptions, false));
           if (formPage.violation) {
-            markRest('SAFETY_VIOLATION');
-            return { endReason: 'SAFETY_VIOLATION', checks };
+            return ended({ endReason: 'SAFETY_VIOLATION' });
           }
           if (formPage.kind === 'VISITED' && !candidateVisitUnavailable(formPage) && formPage.value.candidates !== null) {
-            notOpenedSearchReads.add(readCheck.readCheckId);
-            checks.set(readCheck.readCheckId, rechecked.value.evidence);
+            record(readCheck.readCheckId, rechecked.value.evidence, true);
             continue;
           }
         }
         if (siteStop !== null) {
-          markRest(siteStop);
-          return { endReason: siteStop, checks };
+          return ended({ endReason: siteStop });
         }
-        const executed = rechecked.value;
-        checks.set(readCheck.readCheckId, executed.evidence);
-        if (executed.violation) {
-          markRest('SAFETY_VIOLATION');
-          return { endReason: 'SAFETY_VIOLATION', checks };
-        }
-        if (executed.sessionLostUrl !== null) {
-          const sessionLoss = executed.sessionLoss ?? null;
-          observer.onSessionLost(redactUrlSecrets(executed.sessionLostUrl), sessionLoss);
-          markRest('AUTH_SESSION_LOST');
-          return { endReason: 'AUTH_SESSION_LOST', checks, endReasonDetail: executed.sessionLostDetail, sessionLoss };
+        const end = recordExecuted(readCheck.readCheckId, rechecked.value, { kind: 'READ', index, candidatePage, first: null });
+        if (end !== null) {
+          return ended(end);
         }
       }
-    }
-    // RCA-7（検索の確かめの設計書 2.2）: スクリプトの組（押下・入力）。GET のフォームの組の後に（REV-RCA の I-4: 戻された組は最初に）、組ごとに動かす。
-    for (const { index, combo } of scriptCombos) {
-      if (scriptEvidence.has(index)) continue;
-      const ended = await runScriptCombo(index, combo);
-      if (ended !== null) {
-        return ended;
+      return ended(null);
+    };
+    /**
+     * PERF-07 の R2（設計書 5 章）: 作業の一覧（論理の順）。REV-RCA の I-4: 戻された組がスクリプトの組なら、ほかと重ねない最初の作業にする（フォームの組なら、呼ぶ側が
+     * 定義の先頭に置いた）。次に定義のまとまり（`START` の順に、最初に出た画面の順）、最後にスクリプトの組（RCA-7: GET のフォームの組の後に、組ごとに）。
+     */
+    const bouncedScript = scriptCombos.find(({ combo }) => combo.key === bouncedSearchCheckKey);
+    const groups = groupByPage(request.readChecks);
+    const works: readonly ReadCheckWork[] = [
+      ...(bouncedScript === undefined ? [] : [{ kind: 'SCRIPT' as const, exclusive: true, ...bouncedScript }]),
+      ...groups.map((group) => ({ kind: 'GROUP' as const, group })),
+      ...scriptCombos.filter((entry) => entry !== bouncedScript).map((entry) => ({ kind: 'SCRIPT' as const, exclusive: false, ...entry })),
+    ];
+    /** PERF-07 の R2: 終わり方と、セッションの切れの詳しい理由・証拠・スクリプトの組の位置（確定の口だけが書く）。 */
+    let endReason: ReadCheckEndReason = 'COMPLETED';
+    const sessionLostEnd: { value: NonNullable<ReadCheckWorkEnd['sessionLost']> | null } = { value: null };
+    let nextWork = 0;
+    let nextOrder = 0;
+    /** PERF-07 の R3b: きっかけの作業の確かめ直し（次に、ほかと重ねずに取る）。 */
+    let recheckWork: ReadCheckWorkItem | null = null;
+    /**
+     * PERF-07 の R2: 取り出し（止める理由の確かめと次の作業の取り出しを、await を挟まずに続けて行う）。止まった後と、今は取れないときは `undefined`。R3b: 次に取るのは、
+     * 確かめ直し → 捨てた作業 → 作業の一覧の順（捨てた作業が残る間は一覧から取らない）。
+     */
+    const claimWork = (): PageWorkClaim<ReadCheckWorkItem> | undefined => {
+      // PERF-07 の R3b: ほかと重ねない作業の中と、止めの中で片付いていない作業がある間は取らない（片付いたら印を外す）。
+      if (!workHalt.admitsClaim() || endReason !== 'COMPLETED') {
+        return undefined;
       }
+      const listed = works[nextWork];
+      if (recheckWork === null && !workHalt.hasDropped && listed === undefined) {
+        return undefined;
+      }
+      // 確かめ直しと、REV-RCA の I-4 の先に流す組は、ほかと重ねない（ほかの作業が終わるまで取らない）。
+      const exclusive = recheckWork !== null || (!workHalt.hasDropped && listed?.kind === 'SCRIPT' && listed.exclusive);
+      // PERF-07 の R5: 持ち越した系列が 1 つだけになった後も、ほかと重ねない（生き残りの系列で 1 つずつ）。
+      if ((exclusive || laneSeries.exclusive) && workHalt.worksInFlight > 0) {
+        return undefined;
+      }
+      // 止める要求と時間の上限は、作業の前に確かめる（今の作業を終えてから止まる）。
+      const stopped = stopReason();
+      if (stopped !== null) {
+        endReason = stopped;
+        return undefined;
+      }
+      let item: ReadCheckWorkItem | undefined;
+      if (recheckWork !== null) {
+        item = recheckWork;
+        recheckWork = null;
+      } else if (workHalt.hasDropped) {
+        item = workHalt.takeDropped();
+      } else if (listed !== undefined) {
+        item = { work: listed, resume: null, recheck: false };
+        nextWork += 1;
+      }
+      if (item === undefined) {
+        return undefined;
+      }
+      nextOrder += 1;
+      workHalt.claimed(exclusive);
+      return { pageId: createPageId(nextOrder), revisit: null, item };
+    };
+    /**
+     * PERF-07 の R2: 実行（作業の中だけで直列にするもの。共有の状態には書かない）。R3a: P≥2 はレーンと作業の帰属で読み、見せたまま待たない。DEF-340: P=1 も、作業の
+     * 画面に結んだ pacer で読む。止め・切れの後に取り直した作業（`resume`）の最初の読み込みは、画面の移りとして間隔を空ける。
+     */
+    const runWork = async ({ item }: ScheduledPageWork<ReadCheckWorkItem>, lane: number): Promise<PageWorkRunOutcome<ReadCheckWorkResult>> => {
+      const parallel = parallelism >= 2;
+      const screen = screenOfWork(item.work);
+      const lanePacer = screenPacerOf(parallel ? lane : undefined, item.resume === null ? screen : item);
+      const next = works[nextWork];
+      // PERF-07 の R5: この作業の認証の系列（持ち越した段は系列 1・2、ほかは系列 0）。
+      const authSeries = laneSeries.seriesOf(lane);
+      workHalt.startLane(lane);
+      const violations: JobSafetyViolation[] = [];
+      const run: WorkRun = {
+        options: {
+          ...options,
+          // PERF-07 の R3b: 違反の中身は作業ごとに集め、確定の口が論理の順に Run へ知らせる。
+          onSafetyViolation: (violation) => { violations.push(violation); },
+          lanePacer,
+          ...(parallel ? { laneAttribution: Object.freeze({ lane, authSeries }) } : {}),
+        },
+        waitsAfter: !parallel && next !== undefined && screenOfWork(next) !== screen,
+        rechecks: !parallel || item.recheck,
+        lane,
+        steps: [],
+        violations,
+      };
+      const { work, resume } = item;
+      try {
+        const result = work.kind === 'SCRIPT'
+          ? await runScriptWork(work, run, resume?.kind === 'SCRIPT' ? resume : null)
+          : await runGroupWork(work.group, run, resume);
+        // PERF-07 の R5（PERF-06 L5・L6 と同じ）: 持ち越した系列の切れは、factory でも切れた系列にする。生き残りの系列があれば、切れの結果を捨てて止めず知らせず、その位置から
+        // 生き残りの系列で読み直す（halt と DEF-200 は、生き残りも切れたときだけ）。
+        const lost = result.end?.sessionLost;
+        if (lost !== undefined && laneSeriesCarried) {
+          session.markAuthSeriesLost(authSeries);
+          if (laneSeries.answered(authSeries, true) === 'SURVIVED') {
+            return {
+              kind: 'FINISHED',
+              result: { ...result, steps: result.steps.slice(0, result.steps.length - lost.lostSteps), end: null, stop: { halted: false, resume: lost.resume } },
+            };
+          }
+        }
+        // PERF-07 の R3b: 違反・セッションの切れを見つけたら、すぐに止める（ほかのレーンの次の読み込みを送らない）。
+        if (result.end?.endReason === 'SAFETY_VIOLATION' || result.end?.endReason === 'AUTH_SESSION_LOST') {
+          workHalt.halt();
+        }
+        return { kind: 'FINISHED', result };
+      } catch (error) {
+        // PERF-07 の R3b: 位置の分からない断りで終わった作業は、決まった結果を捨てて最初から取り直す（ほかの例外は今どおり投げる）。
+        if (!workHalt.isHaltRefusal(error, lane)) {
+          throw error;
+        }
+        return {
+          kind: 'FINISHED',
+          result: { steps: [], end: null, violations: [], stop: { halted: false, resume: resume ?? (work.kind === 'SCRIPT' ? { kind: 'SCRIPT', first: null } : { kind: 'CANDIDATES', first: null }) } },
+        };
+      } finally {
+        // PERF-07 の R3a: レーンの作業の終わりに、そのレーンの許可・予約を必ず決着させる。
+        lanePacer.releaseNavigationPermit();
+      }
+    };
+    /**
+     * PERF-07 の R2（設計書 5 章の単一の owner）: 確定（論理の順に 1 件ずつ）。`checks`・`scriptEvidence`・`notOpenedSearchReads`・進み具合・終わり方・セッションの切れの
+     * 知らせ・違反の中身は、ここだけが書く。違反・セッションの切れ・不調で止まった後に確定を待っていた作業は、確定せずに捨てる（残りは確かめなかった印）。違反を持つ作業は
+     * 止めの後でも確定する（止める理由は違反が先。違反の中身は論理の順で最初）。
+     */
+    const commitWork = async ({ item }: ScheduledPageWork<ReadCheckWorkItem>, result: ReadCheckWorkResult): Promise<PageWorkCommitOutcome> => {
+      workHalt.settled();
+      const violated = result.end?.endReason === 'SAFETY_VIOLATION';
+      if (haltingReadCheckEnd(endReason) && !violated) {
+        return 'DROPPED';
+      }
+      for (const violation of result.violations) {
+        onSafetyViolation(violation);
+      }
+      for (const step of result.steps) {
+        if (step.kind === 'SCRIPT') {
+          scriptEvidence.set(step.index, step.evidence);
+          scriptFinished += 1;
+          reportProgress(readFinished + scriptFinished);
+          continue;
+        }
+        if (step.searchNotOpened) {
+          notOpenedSearchReads.add(step.readCheckId);
+        }
+        checks.set(step.readCheckId, step.evidence);
+      }
+      // PERF-07 の R3b: 止めで途中まで進んだ作業は、決まった結果を確定し、続きを取り直す。止めの中で最初に確定した不調の作業だけを、確かめ直しにする（ほかと重ねない）。
+      // 止めた pacer に断られた作業と、きっかけの後に不調を見つけた作業は、続きの位置から読み込み直す（捨てた作業の列）。
+      const { end, stop } = result;
+      if (stop !== null) {
+        if (stop.halted && !workHalt.laterTrigger()) {
+          workHalt.commitTrigger();
+          recheckWork = { work: item.work, resume: stop.resume, recheck: true };
+        } else {
+          workHalt.drop({ work: item.work, resume: { ...stop.resume, first: null }, recheck: false });
+        }
+        return 'COMMITTED';
+      }
+      if (end !== null) {
+        if (end.endReason === 'SAFETY_VIOLATION') {
+          // 止める理由は違反が先（後から確定した違反は、セッションの切れ・不調・利用者の停止・上限を替える。中身は最初に確定した違反）。
+          endReason = 'SAFETY_VIOLATION';
+          sessionLostEnd.value = null;
+          return 'COMMITTED';
+        }
+        if (end.sessionLost !== undefined) {
+          observer.onSessionLost(redactUrlSecrets(end.sessionLost.url), end.sessionLost.sessionLoss);
+          sessionLostEnd.value = end.sessionLost;
+        }
+        endReason = end.endReason;
+      }
+      return 'COMMITTED';
+    };
+    await schedulePageWorks<ReadCheckWorkItem, ReadCheckWorkResult>(
+      { claim: claimWork, run: runWork, commit: commitWork },
+      // PERF-09 G5: READ の段には測りの記録がないので、枠の変化（`LANE_CAP`）は書かない。
+      laneSchedulerOptionsOf(parallelism, request.runLaneGovernor, { decelerated: intervalTracking.slowed, debugTiming: DEBUG_TIMING_OFF, stopSignal }),
+    );
+    if (endReason === 'COMPLETED') {
+      return { endReason, checks };
     }
-    return { endReason: 'COMPLETED', checks };
+    markRest(endReason);
+    const lost = sessionLostEnd.value;
+    return {
+      endReason,
+      checks,
+      ...(lost === null ? {} : {
+        endReasonDetail: lost.detail, sessionLoss: lost.sessionLoss, ...(lost.scriptIndex === undefined ? {} : { sessionLostScriptIndex: lost.scriptIndex }),
+      }),
+    };
   } finally {
     await session.close();
     // FM2d: Browser を閉じた（RB-5: lease に返した）後に、factory の最新の状態と窓を持ち越しの口へ渡す（メモリの中だけ）。

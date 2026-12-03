@@ -53,6 +53,9 @@
  *    親の `NEXT_STAGE`（次の段のジョブの ID・種類・READ の定義）か `CHAIN_END` を待つ（上限 `WORKER_NEXT_STAGE_TIMEOUT_MS`）。factory の最新のログインの状態・
  *    pacer・サービスの Origin への要求の 1 分の窓を、メモリの中だけで次の段へ渡す（`RunStageCarry`。IPC・成果物・ログに出さない）。止める要求・`FAILED`・
  *    `CHAIN_END`・待つ上限では、次の段を始めずに、終えた段の終了コードで終える。待っていないときの `NEXT_STAGE`・`CHAIN_END` は契約の違反。
+ * 13. 画面の区切りでの引き継ぎ（SWAP-2 B2。設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 親の `HANDOVER`（今の点検の段のジョブの ID のときだけ）を、
+ *    引き継げる点検の段（`acceptsHandover`）の Run Coordinator の引き継ぎの口に渡す。引き継いだら、`FINISHED.handedOver` を送り、次の段を待たずに終える。続きの
+ *    `START` は `resumeRunId` を持ち、その Run の続きだけを始める（監査の中核の指定）。
  *
  * 止め方（CLI のシグナルの受け方 `createInterruptHandler` を共用し、受けた回数を `STOP`・Ctrl+C・切断で共通に数える）:
  * - `STOP`: 1 回目は止める印（今のページを終えてから止まる。Run の終了コード）。`force` の `STOP` と 2 回目は、終了コード 5 ですぐに終える。
@@ -92,6 +95,7 @@ import {
   type AutomatedLoginSubmission,
 } from '../control/auth/automated-login-results.js';
 import {
+  HANDED_OVER_REASON_CODE,
   WORKER_AUTOMATED_LOGIN_FAILED_STATE,
   WORKER_DISCOVERY_JOB_KIND,
   WORKER_ENTRY_CHECK_JOB_KIND,
@@ -158,7 +162,7 @@ import {
 import type { IncompleteReasonCode } from '../core/contracts.js';
 import type { DiscoveryEndReason } from '../discovery/discovery-result.js';
 import type { ReadCheckEndReason } from '../discovery/read-check-evaluation.js';
-import { nextStageNavigationPacerOf, type RunStageCarried, type RunStageCarry } from '../orchestration/audit-stage-run.js';
+import { nextStageNavigationPacerOf, type LaneSeriesStates, type RunStageCarried, type RunStageCarry } from '../orchestration/audit-stage-run.js';
 import { AUDIT_SEND_READ_ONLY } from '../core/audit-send-policy.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../core/default-excluded-url-words.js';
 import type { RunProgressReport } from '../core/contracts.js';
@@ -174,10 +178,12 @@ import { RunCoordinator, type RunCoordinatorDependencies, type RunNotice } from 
 import { redactRecordedRequestUrl, redactUrlSecretsInText } from '../safety/redact.js';
 import { auditStageItemOf } from './audit-stage-requests.js';
 import {
+  LANE_LOGIN_FAILED_DECISION,
   runChainStageOnce,
   validatedChainWriteOf,
   type ChainStage,
   type ChainStageRunners,
+  type LaneLoginSeed,
   type ValidatedChainWrite,
 } from './chain-stage.js';
 import type { CapturedLoginCredential, LoginStageRequest, LoginStageResult } from './authenticated-login.js';
@@ -236,7 +242,19 @@ const auditRunOptionsOf = (start: WorkerStartMessage): AuditRunOptions => ({
   ...(start.chain?.writeScreenCount === undefined ? {} : { plannedWriteScreenCount: start.chain.writeScreenCount }),
   // WSO: 「チェックした画面だけ」の点検は、読む画面（Origin と path）を URL にして、監査の中核の範囲へ写す（確かめは `START` の契約が済ませた）。
   ...(start.chain?.checkedScreenPages === undefined ? {} : { pageScope: start.chain.checkedScreenPages.map(({ origin, path }) => `${origin}${path}`) }),
+  // SWAP-2 B2: 続ける Run の指定（あるときだけ）。
+  ...(start.resumeRunId === undefined ? {} : { resumeRunId: start.resumeRunId }),
 });
+
+/**
+ * SWAP-2 B2（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 引き継げる点検の段か。Run の時間の上限のある Run（続きで数え直しになる）、ログインし直した点検
+ * （印と回数を持ち越さない）、手動ログインの点検（続きでもう一度人が要る）は引き継がない。
+ */
+const acceptsHandover = (start: WorkerStartMessage, config: AuditConfig, options: AuditRunOptions): boolean => {
+  const { authentication } = start;
+  const manualLogin = authentication !== undefined && authentication.setup !== null && authentication.automatedLogin === undefined;
+  return config.crawl.maxRuntimeMs === undefined && options.automaticRelogin === undefined && !manualLogin;
+};
 
 /**
  * 終える前に、送ったメッセージが送り終わるのを待つ上限（ms）。親が読まなくても、ワーカーが終われないままにしない。
@@ -333,6 +351,18 @@ export interface WorkerChannel {
 }
 
 /** ワーカーに渡すもの（本番の値は入口が渡す）。 */
+/**
+ * PERF-06 L3・L6: ワーカーが発見の流れに渡す指定（`DiscoveryRunRequest` そのもの。操作のさがしの段の始めの 2 本目のログインの結果 `laneLoginSeed` はメモリの
+ * 中だけで、発見の流れが系列 2 に入れる）。
+ */
+export type WorkerDiscoveryRunRequest = DiscoveryRunRequest;
+
+/**
+ * PERF-06 L3・L6: ワーカーが発見の流れに渡す受け手（`DiscoveryRunObserver` そのもの。1 本目の系列の確かめ `onFirstLaneChecked` は 2 本目のログインのあった段
+ * だけ渡し、1 回目だけ `LANE_CHECKED` を送る）。
+ */
+export type WorkerDiscoveryRunObserver = DiscoveryRunObserver;
+
 export interface AuditWorkerDependencies {
   readonly channel: WorkerChannel;
   /** 止め方の文言（CLI と同じ）を書く標準エラー。 */
@@ -367,7 +397,7 @@ export interface AuditWorkerDependencies {
    * 発見のジョブの流れ（`DISCOVERY` の `START` だけ。T27d。本番は入口が `executeDiscoveryRun`（`discovery-run.ts`）を渡す）。省略すると、発見の
    * `START` は、ログインの後に `FAILED`（`JOB_KIND_NOT_SUPPORTED`）で終える（発見を行わない。fail-closed）。
    */
-  readonly executeDiscovery?: (request: DiscoveryRunRequest, observer: DiscoveryRunObserver) => Promise<DiscoveryRunOutcome>;
+  readonly executeDiscovery?: (request: WorkerDiscoveryRunRequest, observer: WorkerDiscoveryRunObserver) => Promise<DiscoveryRunOutcome>;
   /**
    * READ の確かめのジョブの流れ（`READ_CHECK` の `START` だけ。T27e。本番は入口が `executeReadCheckRun`（`read-check-run.ts`）を渡す）。省略すると、
    * READ の確かめの `START` は、設定を読まずに `FAILED`（`JOB_KIND_NOT_SUPPORTED`）で拒む（fail-closed）。
@@ -551,6 +581,14 @@ const toWorkerProgress = (report: RunProgressReport): RunProgressReport => ({
     withheldOtherOrigins: report.requests.withheldOtherOrigins,
   },
   recentPerMinute: { allowedOrigins: report.recentPerMinute.allowedOrigins, otherOrigins: report.recentPerMinute.otherOrigins },
+  // DEF-332: 点検の進みだけが、画面の作業の時間を持つ（ないときは項目を置かない）。
+  ...(report.pageWork === undefined
+    ? {}
+    : {
+      pageWork: {
+        finishedWorkMs: report.pageWork.finishedWorkMs, finishedPages: report.pageWork.finishedPages, inProgressMs: [...report.pageWork.inProgressMs],
+      },
+    }),
   // L0: ページを始めた知らせだけが、今のページの URL を持つ（URL-LEN: 切り詰めない）。
   ...(report.currentPageUrl === undefined ? {} : { currentPageUrl: report.currentPageUrl }),
 });
@@ -762,6 +800,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
   // RB-5（設計書 `2026-11-15-beaksight-test-rebuild-design.md` 3.5、案 6 章 D）: 段（監査・発見・READ の確かめ・書き込み・入口の確かめ）の Browser は、この lease から
   // 借りる（headless の値ごとに 1 つ。起こすのは中核の依存の起動の関数）。ログインの段の Browser は、ここから借りない（分けたまま）。終わるときに閉じる。
   const browserLease = createBrowserLease(dependencies.runDependencies.launchBrowser);
+  // PERF-09 G5: 段の並列度の求め（本番は Run の依存の `PRODUCTION_RUN_LANES`）。点検の段は Run の依存のまま、操作のさがしと READ の段の依頼にも渡す。
+  const { runLanes } = dependencies.runDependencies;
   let stage: WorkerStage = 'WAITING';
   /** 親を信用しない（形の違うメッセージを受けた、または切れた）。以後の親のメッセージを受けない。 */
   let parentDistrusted = false;
@@ -786,6 +826,10 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
   } | null = null;
   /** DEF-200: 今の段でセッションの切れを知らせたか（段の始めに戻す）。 */
   let stageSessionLost = false;
+  /** SWAP-2 B2: 引き継げる点検の段の間だけの、引き継ぎの求めと受けた印（段の始めに作り直す。ほかは `null` で、`HANDOVER` を無視する）。 */
+  let auditHandover: { readonly jobId: string; requested: boolean; taken: boolean } | null = null;
+  /** SWAP-2 B2: 直前の点検の段を引き継いだ（`FINISHED.handedOver` を送った）。次の段を待たずに終える。 */
+  let stageHandedOver = false;
   /** OP-1: ログインの直後の登録の返事を待っている受け手（待っていなければ `null`）。 */
   let registrationWaiter: ((message: WorkerLoginRegistrationReply | null) => void) | null = null;
   let resolveExited: (code: number) => void = () => undefined;
@@ -795,6 +839,9 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
 
   /** 終わり始めたか（FM2d: 待った後に読み直す。型の絞り込みを残さない）。 */
   const isExiting = (): boolean => stage === 'EXITING';
+
+  /** SWAP-2 B2: 直前の点検の段を引き継いだか（段を待った後に読み直す。型の絞り込みを残さない）。 */
+  const isStageHandedOver = (): boolean => stageHandedOver;
 
   /** 送る。終わり始めた後（`exit` を待つ間）は、何も送らない（強制の止め方の後に、`FINISHED` を送らない）。 */
   const transmit = (message: WorkerToParentMessage): void => {
@@ -983,42 +1030,37 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     });
   };
 
-  /**
-   * 自動ログインの段（T26d-2。流れはファイルの先頭の 7）。認証の指定（`RunAuthentication`）を返すのは、`AUDIT` の成功だけ。ほかは、知らせと
-   * （成功以外なら）`FAILED` を送って終わり始め、`null` を返す。手動のログインの段を呼ばない。
-   */
-  const automatedLoginStage = async (
-    jobKind: WorkerJobKind,
+  /** 自動ログインの部品を 1 回呼ぶ（最初のログイン・DEF-200 のし直し・PERF-06 L3 の 2 本目で共通。守りは部品の中のまま）。 */
+  const runAutomatedLogin = async (
     authentication: WorkerLoginAuthentication,
     automatedLogin: WorkerStartAutomatedLogin,
     config: AuditConfig,
     navigationPacer: NavigationPacer,
-  ): Promise<RunAuthentication | null> => {
-    const result: AutomatedLoginStageResult = dependencies.runAutomatedLoginStage === undefined
-      ? NO_AUTOMATED_LOGIN_STAGE
-      : await dependencies.runAutomatedLoginStage({
-        config,
-        setup: authentication.setup,
-        approvedTestOrigins: authentication.approvedTestOrigins,
-        approvedServiceOrigins: authentication.approvedServiceOrigins ?? [],
-        automatedLogin,
-        signal: controller.signal,
-        navigationPacer,
-      });
-    // T36c: スクリプトで送るログインの自動ログインの段の数と止めた一覧（あるときだけ。自動ログインの結果と一緒に送る）。
-    // T43d: ログインの段で観察したこと（あるときだけ）も一緒に送る。
-    // DEF-139: 状態の名前の記録（状態を読んだときだけ）も一緒に送る。
-    // DEF-194: 自動ログインの段で通した送信の一覧（形だけ。行の理由は登録の対象でない理由）も一緒に送る。
+  ): Promise<AutomatedLoginStageResult> => (dependencies.runAutomatedLoginStage === undefined
+    ? NO_AUTOMATED_LOGIN_STAGE
+    : dependencies.runAutomatedLoginStage({
+      config,
+      setup: authentication.setup,
+      approvedTestOrigins: authentication.approvedTestOrigins,
+      approvedServiceOrigins: authentication.approvedServiceOrigins ?? [],
+      automatedLogin,
+      signal: controller.signal,
+      navigationPacer,
+    }));
+
+  /**
+   * 自動ログインの段の結果の `AUTH_STATE`（結果つき）を 1 回送る（起動の部品が断ったときは送らない）。
+   * T36c: スクリプトで送るログインの自動ログインの段の数と止めた一覧（あるときだけ。自動ログインの結果と一緒に送る）。
+   * T43d: ログインの段で観察したこと（あるときだけ）も一緒に送る。
+   * DEF-139: 状態の名前の記録（状態を読んだときだけ）も一緒に送る。
+   * DEF-194: 自動ログインの段で通した送信の一覧（形だけ。行の理由は登録の対象でない理由）も一緒に送る。
+   */
+  const sendAutomatedLoginState = (result: AutomatedLoginStageResult): void => {
     const { scriptLogin, blockedRequests, loginObservation, stateNames, passedRequests } = result;
     switch (result.kind) {
       case 'AUTHENTICATED':
         sendAuthState('AUTHENTICATED', null, SUCCEEDED_REPORT, scriptLogin, blockedRequests, loginObservation, passedRequests, stateNames);
-        if (jobKind === WORKER_LOGIN_CHECK_JOB_KIND) {
-          // ログインの検証: 状態は捨てる（監査に渡さない。保存しない）。Run を作らずに終える。
-          exitWith(WORKER_LOGIN_CHECK_SUCCEEDED_EXIT_CODE);
-          return null;
-        }
-        return runAuthenticationOf(authentication, result.state);
+        return;
       case 'STOPPED':
         sendAuthState(
           WORKER_AUTOMATED_LOGIN_FAILED_STATE,
@@ -1029,13 +1071,11 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
           loginObservation,
           passedRequests,
         );
-        exitWith(INTERRUPTED_EXIT_CODE);
-        return null;
+        return;
       case 'UNSUPPORTED_AUTH_STATE':
         if (result.submitted === AUTOMATED_LOGIN_SUBMISSION_SENT) {
           // ログインは成功した（成功の条件に当たった）が、許可 Origin の状態がなかった。
           sendAuthState('UNSUPPORTED_AUTH_STATE', null, SUCCEEDED_REPORT, scriptLogin, blockedRequests, loginObservation, passedRequests, stateNames);
-          reportFailure('UNSUPPORTED_AUTH_STATE', 'the automated login ended without an authenticated state (UNSUPPORTED_AUTH_STATE)');
         } else {
           sendAuthState(
             WORKER_AUTOMATED_LOGIN_FAILED_STATE,
@@ -1047,6 +1087,52 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
             passedRequests,
             stateNames,
           );
+        }
+        return;
+      case LOGIN_BROWSER_LAUNCH_REFUSED:
+        return;
+      case 'LOGIN_FORM_INVALID':
+        sendAuthState(WORKER_AUTOMATED_LOGIN_FAILED_STATE, null, {
+          ...failureReportOf(result.kind, result.submitted),
+          formInvalidReason: FORM_INVALID_REASON[result.formInvalidReason],
+        }, scriptLogin, blockedRequests, loginObservation, passedRequests);
+        return;
+      default:
+        sendAuthState(WORKER_AUTOMATED_LOGIN_FAILED_STATE, null, {
+          ...failureReportOf(result.kind, result.submitted, result.responseAfterSubmission),
+          retryAfterUntil: result.retryAfterUntil === null ? null : formatCompactUtcTimestamp(result.retryAfterUntil, 'retry after deadline'),
+        }, scriptLogin, blockedRequests, loginObservation, passedRequests, stateNames);
+    }
+  };
+
+  /**
+   * 自動ログインの段（T26d-2。流れはファイルの先頭の 7）。認証の指定（`RunAuthentication`）を返すのは、`AUDIT` の成功だけ。ほかは、知らせと
+   * （成功以外なら）`FAILED` を送って終わり始め、`null` を返す。手動のログインの段を呼ばない。
+   */
+  const automatedLoginStage = async (
+    jobKind: WorkerJobKind,
+    authentication: WorkerLoginAuthentication,
+    automatedLogin: WorkerStartAutomatedLogin,
+    config: AuditConfig,
+    navigationPacer: NavigationPacer,
+  ): Promise<RunAuthentication | null> => {
+    const result = await runAutomatedLogin(authentication, automatedLogin, config, navigationPacer);
+    sendAutomatedLoginState(result);
+    switch (result.kind) {
+      case 'AUTHENTICATED':
+        if (jobKind === WORKER_LOGIN_CHECK_JOB_KIND) {
+          // ログインの検証: 状態は捨てる（監査に渡さない。保存しない）。Run を作らずに終える。
+          exitWith(WORKER_LOGIN_CHECK_SUCCEEDED_EXIT_CODE);
+          return null;
+        }
+        return runAuthenticationOf(authentication, result.state);
+      case 'STOPPED':
+        exitWith(INTERRUPTED_EXIT_CODE);
+        return null;
+      case 'UNSUPPORTED_AUTH_STATE':
+        if (result.submitted === AUTOMATED_LOGIN_SUBMISSION_SENT) {
+          reportFailure('UNSUPPORTED_AUTH_STATE', 'the automated login ended without an authenticated state (UNSUPPORTED_AUTH_STATE)');
+        } else {
           reportFailure(AUTOMATED_LOGIN_UNKNOWN_RESULT, `the automated login ended with ${AUTOMATED_LOGIN_UNKNOWN_RESULT}`);
         }
         exitWith(WORKER_LOGIN_FAILED_EXIT_CODE);
@@ -1055,22 +1141,38 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         // EL-3: ログイン用の Browser の起動を、起動の部品が閉じた理由で断った（ログインの画面を開いていない。送信していない）。
         reportLoginBrowserLaunchRefused(result.refusal);
         return null;
-      case 'LOGIN_FORM_INVALID':
-        sendAuthState(WORKER_AUTOMATED_LOGIN_FAILED_STATE, null, {
-          ...failureReportOf(result.kind, result.submitted),
-          formInvalidReason: FORM_INVALID_REASON[result.formInvalidReason],
-        }, scriptLogin, blockedRequests, loginObservation, passedRequests);
+      default:
         reportFailure(result.kind, `the automated login ended with ${result.kind}`);
         exitWith(WORKER_LOGIN_FAILED_EXIT_CODE);
+        return null;
+    }
+  };
+
+  /**
+   * PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章・8 章）: 操作のさがしの段の始めの 2 本目のログイン（親の `laneLogin` の印の
+   * あった段だけ。今の自動ログインの部品で 1 回。資格情報の守り・DEF-193・中継の写しは部品の中のまま）。結果の `AUTH_STATE` は最初のログインと同じ形で送る。
+   * 成功なら系列 2 の始めの状態を、成功しなければ `P1_LANE_LOGIN_FAILED` を返す（`FAILED` を送らず、段を終えない。その段は P=1）。止める要求と起動の部品が
+   * 断ったときは、今のとおり終わり始めて `null`。
+   */
+  const laneLoginStage = async (
+    authentication: WorkerLoginAuthentication,
+    automatedLogin: WorkerStartAutomatedLogin,
+    config: AuditConfig,
+    navigationPacer: NavigationPacer,
+  ): Promise<LaneLoginSeed | null> => {
+    const result = await runAutomatedLogin(authentication, automatedLogin, config, navigationPacer);
+    sendAutomatedLoginState(result);
+    switch (result.kind) {
+      case 'AUTHENTICATED':
+        return { kind: 'SEEDED', state: result.state };
+      case 'STOPPED':
+        exitWith(INTERRUPTED_EXIT_CODE);
+        return null;
+      case LOGIN_BROWSER_LAUNCH_REFUSED:
+        reportLoginBrowserLaunchRefused(result.refusal);
         return null;
       default:
-        sendAuthState(WORKER_AUTOMATED_LOGIN_FAILED_STATE, null, {
-          ...failureReportOf(result.kind, result.submitted, result.responseAfterSubmission),
-          retryAfterUntil: result.retryAfterUntil === null ? null : formatCompactUtcTimestamp(result.retryAfterUntil, 'retry after deadline'),
-        }, scriptLogin, blockedRequests, loginObservation, passedRequests, stateNames);
-        reportFailure(result.kind, `the automated login ended with ${result.kind}`);
-        exitWith(WORKER_LOGIN_FAILED_EXIT_CODE);
-        return null;
+        return { kind: LANE_LOGIN_FAILED_DECISION };
     }
   };
 
@@ -1271,8 +1373,19 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     /** DEF-200: 状態の保存と続きの指定（自動ログインの連鎖だけ）と、Run を実行したときの受け手。 */
     checkpoint: DiscoveryCheckpointOptions | undefined = undefined,
     onRan: ((runDirectory: string) => void) | undefined = undefined,
+    /** PERF-06 L3: 段の始めの 2 本目のログインの結果（親の `laneLogin` の印のあった段だけ）。 */
+    laneLogin: LaneLoginSeed | undefined = undefined,
   ): Promise<number> => {
     const outputDirectory = resolve(config.output.directory);
+    // PERF-06 L3: 1 本目の系列の最初の作業の確かめは、2 本目のログインのあった段で 1 回だけ親に送る。
+    let laneChecked = false;
+    const onFirstLaneChecked = (firstLaneAlive: boolean): void => {
+      if (laneChecked) {
+        return;
+      }
+      laneChecked = true;
+      sendChecked({ protocol: WORKER_PROTOCOL_VERSION, type: 'LANE_CHECKED', firstLaneAlive });
+    };
     const outcome = await executeDiscovery({
       config,
       jobId,
@@ -1288,6 +1401,9 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       // OP-J（J1）: 直前の点検の段の Run のディレクトリ（連鎖のときだけ。成果物の登録の画面らしいリンクを読む先にする。IPC には載せない）。
       ...(chainedAuditRunDirectory === undefined ? {} : { chainedAuditRunDirectory }),
       ...(checkpoint === undefined ? {} : { checkpoint }),
+      ...(laneLogin === undefined ? {} : { laneLoginSeed: laneLogin }),
+      // PERF-09 G5: 段の並列度の求め（Run の依存にあるときだけ。適格の関数が今どおり絞る）。
+      ...(runLanes === undefined ? {} : { discoveryParallelism: runLanes.parallelism, runLaneGovernor: runLanes.governor }),
     }, {
       onRunStarted: ({ runId, runDirectory }) => {
         sendChecked({
@@ -1306,6 +1422,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       onProgress: (report) => sendChecked({ protocol: WORKER_PROTOCOL_VERSION, type: 'PROGRESS', report: toWorkerProgress(report) }),
       // DEF-143: 成果物を組み立てて書く段に入る知らせ（監査と同じ口）。
       onFinalizing: sendRunFinalizing,
+      ...(laneLogin === undefined ? {} : { onFirstLaneChecked }),
     });
     // DEF-200: Run を実行した操作さがしの Run のディレクトリ（ログインし直した続きが、その状態の保存を読む）。
     if (outcome.kind === 'RAN') {
@@ -1338,6 +1455,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     /** RCA-7: 検索の確かめの組と、REV-RCA の I-4: ログインし直す前に戻された組の鍵。 */
     searchChecks: readonly WorkerStartSearchCheck[] = [],
     bouncedSearchCheckKey: string | undefined = undefined,
+    /** PERF-07 の R5: 前の操作のさがしの段が持ち越した 2 系列の状態（親の印のある段だけ。メモリの中だけ）。 */
+    laneSeries: LaneSeriesStates | undefined = undefined,
   ): Promise<number> => {
     const outputDirectory = resolve(config.output.directory);
     const outcome = await executeReadCheck({
@@ -1345,6 +1464,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       jobId,
       authentication,
       readChecks,
+      ...(laneSeries === undefined ? {} : { laneSeriesSeed: laneSeries }),
       ...(searchChecks.length === 0 ? {} : { searchChecks }),
       ...(bouncedSearchCheckKey === undefined ? {} : { bouncedSearchCheckKey }),
       launchBrowser: dependencies.runDependencies.launchBrowser,
@@ -1355,6 +1475,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       ...(navigationPacer === undefined ? {} : { navigationPacer }),
       // FM2d: まとめて実行の段の持ち越し（連鎖のときだけ）。
       ...(stageCarry === undefined ? {} : { stageCarry }),
+      // PERF-09 G5: 段の並列度の求め（Run の依存にあるときだけ。適格の関数が今どおり絞る）。
+      ...(runLanes === undefined ? {} : { readCheckParallelism: runLanes.parallelism, runLaneGovernor: runLanes.governor }),
     }, {
       onRunStarted: ({ runId, runDirectory }) => {
         sendChecked({
@@ -1388,8 +1510,11 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
   /**
    * 監査のジョブ（監査の中核 `executeAuditRun`。FM2d で関数に分けた。振る舞いは変えない）。結果の終了コードを返す（終えない）。FM2d: まとめて実行の段
    * （`stageCarry` あり）では、外の pacer をいつも渡し（ログインの方式によらない）、持ち越しの口を渡し、`FINISHED` に未完了の理由のコードを載せる。
+   * SWAP-2 B2: 引き継げる段（`acceptsHandover`）では、引き継ぎの口を渡す。引き継いだ Run（`taken`）は、止める印がなければ `FINISHED.handedOver` を付ける（安全の違反で
+   * 止まった Run には付けない。理由のコードは、連鎖でなくても一緒に載せる）。
    */
   const audit = async (
+    start: WorkerStartMessage,
     runOptions: AuditRunOptions,
     config: AuditConfig,
     authentication: RunAuthentication | undefined,
@@ -1400,6 +1525,9 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
   ): Promise<number> => {
     const outputDirectory = resolve(config.output.directory);
     const passPacer = navigationPacer !== undefined && (automatedLogin || stageCarry !== undefined);
+    stageHandedOver = false;
+    const marks = acceptsHandover(start, config, runOptions) ? { jobId: start.jobId, requested: false, taken: false } : null;
+    auditHandover = marks;
     const outcome = await dependencies.executeAuditRun(
       config,
       {
@@ -1418,10 +1546,26 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         // 設定の間隔以上空ける。再開のときは、Run Coordinator が保存の記録から自分で作る）。FM2d: まとめて実行の段は、方式によらず渡す。
         ...(passPacer ? { navigationPacer } : {}),
         ...(stageCarry === undefined ? {} : { stageCarry }),
+        ...(marks === null
+          ? {}
+          : {
+            handover: {
+              requested: () => marks.requested,
+              taken: () => {
+                marks.taken = true;
+              },
+            },
+          }),
       },
       runOptions,
       observerFor(outputDirectory),
     );
+    auditHandover = null;
+    const reasonCodes = outcome.kind === 'RAN' && (stageCarry !== undefined || marks?.taken === true)
+      ? outcome.summary.incompleteReasons.map(({ code }) => code)
+      : null;
+    stageHandedOver = marks?.taken === true && !controller.signal.aborted
+      && outcome.kind === 'RAN' && outcome.runStatus !== 'ABORTED_BY_SAFETY' && reasonCodes?.includes(HANDED_OVER_REASON_CODE) === true;
     // OP-J（J1）: Run を実行した段の Run のディレクトリ（まとめて実行の次の操作さがしの段が、その成果物を読む）。
     if (outcome.kind === 'RAN') {
       onRan?.(outcome.runDirectory);
@@ -1431,7 +1575,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         protocol: WORKER_PROTOCOL_VERSION,
         type: 'FINISHED',
         outcome: toWorkerOutcome(outcome, outputDirectory),
-        ...chainReasonCodesPart(stageCarry !== undefined, () => (outcome.kind === 'RAN' ? outcome.summary.incompleteReasons.map(({ code }) => code) : null)),
+        ...chainReasonCodesPart(stageCarry !== undefined || stageHandedOver, () => reasonCodes),
+        ...(stageHandedOver ? { handedOver: true as const } : {}),
       });
     }
     return outcome.exitCode;
@@ -1485,6 +1630,10 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     let previousAuditRunDirectory: string | undefined;
     // DEF-200: 直前に Run を実行した操作さがしの段（ログインし直した続きが、その Run の状態の保存を読む。メモリの中だけ）。
     const lastDiscovery: { value: { readonly jobId: string; readonly runDirectory: string } | null } = { value: null };
+    // PERF-06 L3: 今の段の始めの 2 本目のログインの結果（`laneLogin` の印のあった操作のさがしの段だけ。DEF-200 でし直した後の段の残りは持たない＝P=1）。
+    let laneLogin: LaneLoginSeed | undefined;
+    // PERF-07 の R5: 今の READ の段に渡す 2 系列の状態（親の `laneSeries` の印があり、前の段が 2 系列を持ち越したときだけ。ログインし直した段は持たない＝1 系列）。
+    let laneSeries: LaneSeriesStates | undefined;
     let index = 0;
     for (;;) {
       const chainedAuditRunDirectory = previousAuditRunDirectory;
@@ -1504,6 +1653,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
           authentication,
           navigationPacer: stagePacer,
           serviceRequestWindowMs: carried.value?.serviceRequestWindowMs ?? [],
+          // PERF-09 G5: 段の pacer は前の段の持ち越しから作った（持ち越しがあるとき）ので、前の段の最後の最小の間隔も渡す（減速として見る）。
+          ...(carried.value === null ? {} : { carriedMinIntervalMs: carried.value.navigation.minIntervalMs }),
           chainedAuditRunDirectory,
           // DEF-200: 自動ログインの連鎖の操作さがしは、1 画面ごとに状態を保存し、ログインし直した続きなら前の Run の続きから始める。
           discoveryCheckpoint: !automatedLogin || start.authentication === undefined
@@ -1514,8 +1665,12 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
                 ? { resume: { runDirectory: lastDiscovery.value.runDirectory, previousJobId: lastDiscovery.value.jobId } }
                 : {}),
             },
+          ...(laneLogin === undefined ? {} : { laneLogin }),
+          ...(laneSeries === undefined ? {} : { laneSeries }),
         },
       }, chainStageRunnersOf(start));
+      laneLogin = undefined;
+      laneSeries = undefined;
       const { exitCode } = stageResult;
       carried.value = stageResult.carried ?? carried.value;
       if (stageResult.runDirectory !== null) {
@@ -1525,6 +1680,11 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         } else if (current.kind === WORKER_DISCOVERY_JOB_KIND) {
           lastDiscovery.value = { jobId: current.jobId, runDirectory: stageResult.runDirectory };
         }
+      }
+      // SWAP-2 B2: 引き継いだ点検の段の後は、次の段を待たずに終える（続きは新しい版のワーカー）。
+      if (current.kind === WORKER_AUDIT_JOB_KIND && isStageHandedOver()) {
+        exitWith(exitCode);
+        return;
       }
       const fixedNext = isWorkerChainWriteStageJobKind(current.kind) ? undefined : stages[index + 1] as WorkerNextStageJobKind | undefined;
       const allowed: readonly WorkerNextStageJobKind[] = [
@@ -1593,6 +1753,29 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       if (carriedNavigation !== undefined) {
         stagePacer = nextStageNavigationPacerOf(carriedNavigation, config.crawl.minNavigationIntervalMs, dependencies.runDependencies.now, wait);
       }
+      if (next.laneLogin === true) {
+        // PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 操作のさがしを始める前に（前の段の Context はすべて閉じた後）、段の
+        // pacer で 2 本目のログインを 1 回する。印は自動ログインの連鎖の操作のさがしの段だけ（契約で段の種類は確かめてある。ほかは親を信用しない）。
+        const startAuthentication = start.authentication;
+        const startAutomatedLogin = startAuthentication?.automatedLogin;
+        const startSetup = startAuthentication?.setup ?? null;
+        if (startAuthentication === undefined || startAutomatedLogin === undefined || startSetup === null) {
+          parentDistrusted = true;
+          violate('NEXT_STAGE with laneLogin was received for a chained run without the automated login');
+          exitWith(exitCode);
+          return;
+        }
+        const seeded = await laneLoginStage({ ...startAuthentication, setup: startSetup }, startAutomatedLogin, config, stagePacer);
+        if (seeded === null || failureReported || isExiting()) {
+          return;
+        }
+        laneLogin = seeded;
+      }
+      // PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: 親の印（READ の段だけ。契約で確かめてある）があり、前の段が 2 系列を
+      // 持ち越したときだけ、その状態を READ の段へ渡す（新しいログインはしない。どちらかがなければ 1 系列）。
+      if (next.laneSeries === true) {
+        laneSeries = carried.value?.laneSeries;
+      }
       current = { kind: next.jobKind, jobId: next.jobId, readChecks: next.readChecks, searchChecks: next.searchChecks, write: write ?? undefined };
       if (next.jobKind === fixedNext) {
         index += 1;
@@ -1607,15 +1790,15 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
   const chainStageRunnersOf = (start: WorkerStartMessage): ChainStageRunners => {
     const { executeDiscovery, executeReadCheck, executeWriteCreate } = dependencies;
     return {
-      audit,
+      audit: (...stageInput) => audit(start, ...stageInput),
       discover: executeDiscovery === undefined
         ? null
-        : (jobId, config, authentication, navigationPacer, stageCarry, chainedAuditRunDirectory, checkpoint, onRan) =>
-          discover(jobId, config, authentication, executeDiscovery, navigationPacer, stageCarry, chainedAuditRunDirectory, checkpoint, onRan),
+        : (jobId, config, authentication, navigationPacer, stageCarry, chainedAuditRunDirectory, checkpoint, onRan, laneLogin) =>
+          discover(jobId, config, authentication, executeDiscovery, navigationPacer, stageCarry, chainedAuditRunDirectory, checkpoint, onRan, laneLogin),
       readCheck: executeReadCheck === undefined
         ? null
-        : (jobId, readChecks, config, authentication, navigationPacer, stageCarry, searchChecks, bouncedSearchCheckKey) =>
-          readCheck(jobId, readChecks, config, authentication, executeReadCheck, navigationPacer, stageCarry, searchChecks, bouncedSearchCheckKey),
+        : (jobId, readChecks, config, authentication, navigationPacer, stageCarry, searchChecks, bouncedSearchCheckKey, laneSeries) =>
+          readCheck(jobId, readChecks, config, authentication, executeReadCheck, navigationPacer, stageCarry, searchChecks, bouncedSearchCheckKey, laneSeries),
       // OP-2: 書き込みの段（今の書き込みの流れ。ログインの状態・pacer・1 分の窓は持ち越し。段ごとに確かめ直しの部品を作り直す）。
       write: executeWriteCreate === undefined
         ? null
@@ -1854,7 +2037,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
           start.searchChecks ?? []));
         return;
       }
-      exitWith(await audit(auditRunOptionsOf(start), config, authentication, navigationPacer, (start.authentication?.automatedLogin ?? null) !== null));
+      exitWith(await audit(start, auditRunOptionsOf(start), config, authentication, navigationPacer, (start.authentication?.automatedLogin ?? null) !== null));
     } catch (error) {
       const failure = classifyCliFailure(error);
       reportFailure(FAILURE_REASON[failure.kind], failureDetailOf(error));
@@ -1878,6 +2061,18 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       if (message.force) {
         // 強制は、CLI の 2 回目の Ctrl+C と同じ（1 回目がまだなら、1 回目と 2 回目を続けて数える）。
         interrupt();
+      }
+      return;
+    }
+    if (message.type === 'HANDOVER') {
+      // SWAP-2 B2: 今の引き継げる点検の段のジョブの ID のときだけ受ける（違えば、段の終わりとの行き違いとして黙って無視。`START` の前は信用しない）。
+      if (stage === 'WAITING') {
+        parentDistrusted = true;
+        violate('HANDOVER was received before START');
+        return;
+      }
+      if (auditHandover?.jobId === message.jobId) {
+        auditHandover.requested = true;
       }
       return;
     }

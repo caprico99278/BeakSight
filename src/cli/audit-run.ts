@@ -46,6 +46,7 @@ import { errorCodeOf } from '../core/errors.js';
 import { acquireRunExclusion } from '../core/run-exclusion.js';
 import { createSha256FingerprintOfChunks, isRunId } from '../core/ids.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
+import { PRODUCTION_RUN_LANES, type RunLanes } from '../core/run-lane-governor.js';
 import type { RunStageCarry } from '../orchestration/audit-stage-run.js';
 import { authenticatedRunConfig, runCheckpointAuthenticationOf, type RunAuthentication } from '../orchestration/authenticated-run.js';
 import { readPlaywrightVersion, readToolVersion } from '../orchestration/environment.js';
@@ -76,6 +77,7 @@ import {
   type RunCoordinatorCheckpointConclusion,
   type RunCoordinatorDependencies,
   type RunCoordinatorResumeInput,
+  type RunHandoverPort,
   type RunNotice,
   type RunResumeUnavailableReason,
 } from '../orchestration/run-coordinator.js';
@@ -145,6 +147,12 @@ export interface AuditRunDependencies {
    */
   readonly observationWindows?: ObservationWindows | undefined;
   /**
+   * PERF-09 G5（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 2 章・7 章）: 段の並列度の求め（求める並列度と governor）。本番の入口は
+   * `PRODUCTION_RUN_LANES`（天井 4、本物の読み取り）。Run Coordinator の `pageWorkParallelism`・`runLaneGovernor` に渡し、ワーカーは操作のさがしと READ の段にも渡す。
+   * 適格の関数が認証付きなどを今どおり絞る。省略すると、今と同じ固定（P=1）。
+   */
+  readonly runLanes?: RunLanes | undefined;
+  /**
    * FM2d（設計書 `2026-10-19-beaksight-fewer-manual-steps-design.md` 3A.1）: まとめて実行の段の持ち越し（`RunStageCarry`）。ワーカーが渡す。Run Coordinator に、
    * そのまま渡す（使い方は `RunCoordinatorDependencies.stageCarry`）。メモリの中だけで、成果物・保存・ログに書かない。省略すると、今と完全に同じ（CLI は渡さない）。
    */
@@ -154,6 +162,11 @@ export interface AuditRunDependencies {
    * そのまま渡す（Run の始めに 1 回呼ぶ）。省略すると切。
    */
   readonly debugTimingSwitch?: DebugTimingSwitch | undefined;
+  /**
+   * SWAP-2 B2（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 引き継ぎの口。ワーカーが、引き継げる点検の段だけで渡す。Run Coordinator に、そのまま
+   * 渡す（保存を始められない Run には渡さない）。省略すると、今と完全に同じ（CLI は渡さない）。
+   */
+  readonly handover?: RunHandoverPort | undefined;
 }
 
 /** 監査の中核の指定（CLI の引数から決まるもの）。 */
@@ -182,6 +195,12 @@ export interface AuditRunOptions {
    * 渡し、再開する Run は同じ範囲の Run から選ぶ。省略（CLI の実行、サイトの全部の画面の点検）は今のまま。
    */
   readonly pageScope?: readonly string[] | undefined;
+  /**
+   * SWAP-2 B2（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 続ける Run の ID（ワーカーが `START` の `resumeRunId` から入れる）。選んだ結果がその Run の
+   * `RESUME` でなければ、新しい Run を始めず、保存も変えずに `RESUME_UNAVAILABLE` で終える（版が違えば、今の `VERSION_MISMATCH`）。省略（CLI の実行、ふつうの開始）は
+   * 今のまま。
+   */
+  readonly resumeRunId?: RunId | undefined;
 }
 
 /** 監査の中核の指定の既定値（`--new` なし）。 */
@@ -197,6 +216,8 @@ export const PRODUCTION_RUN_DEPENDENCIES: AuditRunDependencies = Object.freeze<A
   launchBrowser: (options) => launchChromium({ headless: options.headless }),
   clock: () => new Date(),
   now: () => Date.now(),
+  // PERF-09 G5: 段の並列度は自動（天井 4。端末のメモリ・CPU と減速で上げ下げする）。
+  runLanes: PRODUCTION_RUN_LANES,
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -274,7 +295,8 @@ export type AuditRunCheckpointWarning =
  * - `VERSION_MISMATCH`: 途中の Run の版が違うので、Run を始めなかった（終了コード 4）。
  * - `RUN_DIRECTORY_UNAVAILABLE`: Run のディレクトリを作れなかったので、出力を書かなかった（DEF-009。終了コードは、確定した Run の Run Status
  *   のとおり）。
- * - `RESUME_UNAVAILABLE`: 再開のときに、保存のセッションを始められなかった（終了コード 4）。
+ * - `RESUME_UNAVAILABLE`: 再開のときに、保存のセッションを始められなかった（終了コード 4）。SWAP-2 B2: 続ける Run の指定（`resumeRunId`）の Run を続けられなかった
+ *   ときも同じ（理由の値と画面の文は増やさない）。
  * 設定が違う途中の Run は、Run を始めない結果ではなく、知らせ（`CONFIG_DIFFERS`）を添えて新しい Run を始める（今の振る舞い）。
  */
 export const AUDIT_RUN_OUTCOME_KINDS = Object.freeze([
@@ -495,6 +517,20 @@ async function startAndRunAudit(input: {
     };
   }
   const { resumeDecision, notices } = choice;
+  // SWAP-2 B2: 続ける Run の指定があれば、その Run の続きだけを始める（新しい Run・最後の処理だけ・別の Run は始めない。保存には書かない）。
+  const { resumeRunId } = options;
+  if (resumeRunId !== undefined && (resumeDecision.kind !== 'RESUME' || resumeDecision.runId !== resumeRunId)) {
+    return {
+      kind: 'RESUME_UNAVAILABLE',
+      runId: resumeRunId,
+      runDirectory: runArtifactDirectory(outputDirectory, resumeRunId),
+      reason: 'CHECKPOINT_STORE_FAILED',
+      cause: new Error('the run to continue was not chosen to resume'),
+      exitCode: RUN_UNAVAILABLE_EXIT_CODE,
+      resumeDecision,
+      notices,
+    };
+  }
   notifyObserver(observer.onRunStarting, { resumeDecision, notices });
 
   // 2. 保存のセッションと Run Coordinator。
@@ -535,6 +571,12 @@ async function startAndRunAudit(input: {
     ...(dependencies.stageCarry === undefined ? {} : { stageCarry: dependencies.stageCarry }),
     // DBG-1: 測りの記録の入切を読む口（あるときだけ）。
     ...(dependencies.debugTimingSwitch === undefined ? {} : { debugTimingSwitch: dependencies.debugTimingSwitch }),
+    // SWAP-2 B2: 引き継ぎの口（あるときだけ。保存のセッションを始められない Run には渡さない）。
+    ...(dependencies.handover === undefined || lockFailure !== null ? {} : { handover: dependencies.handover }),
+    // PERF-09 G5: 段の並列度の求め（あるときだけ）。
+    ...(dependencies.runLanes === undefined
+      ? {}
+      : { pageWorkParallelism: dependencies.runLanes.parallelism, runLaneGovernor: dependencies.runLanes.governor }),
   });
 
   // 3. Run の後。
@@ -705,7 +747,9 @@ async function chooseRunToResume(
  * 出力を書き終えた後に、保存の終わり方（Run Coordinator の `checkpointConclusion()`）に従う（中断した Run の再開の設計書 4.7.1 の「Run の後」）。
  * - `FINISH`: セッションの `finish` に最後の状態の保存を渡す。失敗したら、警告（`CHECKPOINT_FINISH_FAILED`）を加え、`abandon()` を呼ぶ。
  *   最後の状態が `FINISHED` で、`finish` が成功したら、`ArtifactWriter.removeFinishedCheckpointFiles` で、使わない保存を片付ける。失敗したら、
- *   警告（`CHECKPOINT_CLEANUP_FAILED`。消せなかったパス）を加える。
+ *   警告（`CHECKPOINT_CLEANUP_FAILED`。消せなかったパス）を加える。ただし、安全の決まりに反する事象を検出した Run
+ *   （`progress.safetyViolationDetected` が真）は、後で調べられるよう、`FINISHED` でも片付けない（ページの保存と `state.prev.json` を残す。
+ *   再開はしない）。
  * - `ABANDON`: `abandon()` を呼ぶ。
  * - `NONE`: 何もしない。
  * どれも、終了コードを変えない（Run Status のとおり）。警告を、起きた順に返す。
@@ -730,7 +774,7 @@ async function concludeCheckpoint(input: {
     await session.abandon();
     return [{ kind: 'CHECKPOINT_FINISH_FAILED' }];
   }
-  if (conclusion.checkpoint.state !== 'FINISHED') {
+  if (conclusion.checkpoint.state !== 'FINISHED' || conclusion.checkpoint.progress.safetyViolationDetected) {
     return [];
   }
   try {

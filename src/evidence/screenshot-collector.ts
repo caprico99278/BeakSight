@@ -1,7 +1,12 @@
-import { resolve } from 'node:path';
+import { rm } from 'node:fs/promises';
+import { basename, dirname, resolve } from 'node:path';
 import type { Page } from 'playwright';
 import { readDocumentScrollPosition, scrollDocumentToOrigin } from '../browser/controlled-scroll.js';
-import { isPortableRelativeArtifactPath } from '../core/artifact-layout.js';
+import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
+import { fullPagePartRelativePath, isPortableRelativeArtifactPath } from '../core/artifact-layout.js';
+import { fullPagePiecesOf, type FullPagePieceBox } from '../core/full-page-pieces.js';
+import { isPositiveFiniteNumber, isRecord } from '../core/guards.js';
+import type { ProgressSignals } from '../core/progress-watch.js';
 import { VIEWPORT_PROFILES, type PageId, type ViewportProfile } from '../core/contracts.js';
 import type { EvidenceStateMark, RevealCaptureEvidence, ScreenshotEvidence } from '../core/evidence-types.js';
 import { readStateMark } from './state-mark.js';
@@ -74,6 +79,125 @@ export class ScreenshotWatchEndedError extends Error {
  */
 const NO_SCREENSHOT_TIMEOUT_MS = 0;
 
+/** DEF-376: 分けて撮る全体の画像の途中で、撮影が失敗したことを表す。`captured` は、それまでに撮り終えた Evidence（ファイルは書いてある）、`cause` は失敗。 */
+export class ScreenshotPiecesFailedError extends Error {
+  readonly captured: readonly ScreenshotEvidence[];
+
+  constructor(captured: readonly ScreenshotEvidence[], cause: unknown) {
+    super('a piece of the full-page screenshot failed', { cause });
+    this.name = 'ScreenshotPiecesFailedError';
+    this.captured = Object.freeze([...captured]);
+  }
+}
+
+/** 文書の大きさ（CSS の px）と、端末の画素の比。 */
+interface DocumentSize {
+  readonly width: number;
+  readonly height: number;
+  readonly devicePixelRatio: number;
+}
+
+/** DEF-376: ページの中で、文書の大きさを Playwright の全体の画像と同じ式で読む（DOM clobbering を受けないよう、標準の getter で読む）。読むだけ。 */
+function documentSizeReader(R: StandardReaders): DocumentSize {
+  const root = R.documentProperty<HTMLElement | null>('documentElement');
+  const body = R.documentProperty<HTMLElement | null>('body');
+  const largest = (names: readonly ('scroll' | 'client')[], offset: string, side: 'Width' | 'Height'): number => Math.max(0, ...[root, body].flatMap((element) => {
+    if (element === null) return [];
+    const sizes = names.map((name) => R.standardGetter<number>(Element.prototype, `${name}${side}`)(element));
+    return element instanceof HTMLElement ? [...sizes, R.standardGetter<number>(HTMLElement.prototype, offset)(element)] : sizes;
+  }));
+  return {
+    width: largest(['scroll', 'client'], 'offsetWidth', 'Width'),
+    height: largest(['scroll', 'client'], 'offsetHeight', 'Height'),
+    devicePixelRatio: window.devicePixelRatio,
+  };
+}
+const documentSizeInPage = composeInPage(documentSizeReader);
+
+/** DEF-376: 文書の大きさ（読めない・形が違えば `null`。分けずに、今までの 1 枚で撮る。REV-375 の M-8: 読みの失敗で、撮影を失敗にしない）。 */
+async function readDocumentSize(page: Page): Promise<DocumentSize | null> {
+  const size: unknown = await page.evaluate(documentSizeInPage).catch(() => null);
+  return isRecord(size) && isPositiveFiniteNumber(size['width']) && isPositiveFiniteNumber(size['height']) && isPositiveFiniteNumber(size['devicePixelRatio'])
+    ? { width: size['width'], height: size['height'], devicePixelRatio: size['devicePixelRatio'] }
+    : null;
+}
+
+/**
+ * DEF-376（設計書 `2026-12-01-beaksight-def-376-tall-full-page-image-design.md` 1 章）: 縦に長いページの全体の画像を、分けて撮る（枚数の上限は置かない。終わりは、
+ * 撮り始めの文書の高さ）。撮り終えた枚を `captured` に足す。伸びた分は追わず、縮んでなくなった所は撮らない。撮り終えた後（REV-375 の M-6: 元へ戻っていれば、枚の間）に
+ * 読んだ、撮り始めと違う高さを、撮った枚の全部に残す。M-7: 見張りが終えたら、次の枚を撮り始めない。
+ * 2 枚目からの途中で失敗したら、書きかけのファイルを消し、撮り終えた枚を持った `ScreenshotPiecesFailedError` を投げる（1 枚目の失敗は、今までどおりそのまま投げる）。
+ */
+async function capturePieces(
+  page: Page,
+  full: ScreenshotEvidence,
+  outputPath: string,
+  size: DocumentSize,
+  pieces: readonly FullPagePieceBox[],
+  signals: ProgressSignals,
+  captured: ScreenshotEvidence[],
+): Promise<void> {
+  const firstAt = captured.length;
+  let otherHeight: number | null = null;
+  const noteHeight = (read: DocumentSize | null): void => {
+    if (read !== null && read.height !== size.height) {
+      otherHeight = read.height;
+    }
+  };
+  /** 撮り始めと違う高さを、撮った枚の全部に残す。 */
+  const recordOtherHeight = (): void => {
+    if (otherHeight === null) {
+      return;
+    }
+    for (let at = firstAt; at < captured.length; at += 1) {
+      const shot = captured[at];
+      if (shot?.piece !== undefined) {
+        captured[at] = Object.freeze({ ...shot, piece: Object.freeze({ ...shot.piece, documentHeightAfter: otherHeight }) });
+      }
+    }
+  };
+  for (const [index, piece] of pieces.entries()) {
+    if (signals.signal.aborted) {
+      return;
+    }
+    const part = index + 1;
+    const path = resolve(dirname(outputPath), fullPagePartRelativePath(basename(outputPath), part));
+    try {
+      const now = index === 0 ? size : await signals.track(readDocumentSize(page));
+      noteHeight(now);
+      recordOtherHeight();
+      if (signals.signal.aborted) {
+        return;
+      }
+      const left = now === null ? piece.height : now.height - piece.y;
+      if (left <= 0) {
+        break;
+      }
+      const height = Math.min(piece.height, left);
+      const shot = page.screenshot({ path, type: 'png', fullPage: true, clip: { x: 0, y: piece.y, width: size.width, height }, timeout: NO_SCREENSHOT_TIMEOUT_MS });
+      if (index > 0) {
+        // 見張りが終えた後に書き終えた（記録に残らない）ファイルと、書きかけのファイルを残さない。
+        const remove = (): Promise<void> => rm(path, { force: true }).catch(() => undefined);
+        shot.then(() => (signals.signal.aborted ? remove() : undefined), remove).catch(() => undefined);
+      }
+      await signals.track(shot);
+      captured.push(Object.freeze({
+        ...full,
+        relativePath: fullPagePartRelativePath(full.relativePath, part),
+        piece: Object.freeze({ index, count: pieces.length, y: piece.y, height, documentHeight: size.height }),
+      }));
+    } catch (error) {
+      if (index === 0 || signals.signal.aborted) {
+        throw error;
+      }
+      recordOtherHeight();
+      throw new ScreenshotPiecesFailedError(captured, error);
+    }
+  }
+  noteHeight(await signals.track(readDocumentSize(page)).catch(() => null));
+  recordOtherHeight();
+}
+
 /**
  * 要求された2枚のPNGキャプチャを書き出し、Task 14での組み立て用に生のメタデータを返す。
  * どちらも、文書のスクロール位置を先頭（0, 0）へ戻してから撮る（viewport のキャプチャは initial viewport になる）。
@@ -125,14 +249,15 @@ export async function captureScreenshots(
       return Object.freeze([...captured]);
     }
     const fullPageScrollPosition = await signals.track(scrollDocumentToOrigin(page));
-    await signals.track(page.screenshot({ path: fullPageOutputPath, type: 'png', fullPage: true, timeout: NO_SCREENSHOT_TIMEOUT_MS }));
-    captured.push(Object.freeze({
-      pageId,
-      viewport,
-      relativePath: fullPageRelativePath,
-      captureType: 'FULL_PAGE' as const,
-      scrollPosition: fullPageScrollPosition,
-    }));
+    const full = Object.freeze({ pageId, viewport, relativePath: fullPageRelativePath, captureType: 'FULL_PAGE' as const, scrollPosition: fullPageScrollPosition });
+    const size = await signals.track(readDocumentSize(page));
+    const pieces = size === null ? [] : fullPagePiecesOf(size.height, size.devicePixelRatio);
+    if (size === null || pieces.length < 2) {
+      await signals.track(page.screenshot({ path: fullPageOutputPath, type: 'png', fullPage: true, timeout: NO_SCREENSHOT_TIMEOUT_MS }));
+      captured.push(full);
+      return Object.freeze([...captured]);
+    }
+    await capturePieces(page, full, fullPageOutputPath, size, pieces, signals, captured);
     return Object.freeze([...captured]);
   }, options.watch ?? {});
   switch (outcome.status) {
@@ -162,11 +287,15 @@ export async function captureViewportScreenshot(
     readonly reveal?: RevealCaptureEvidence | undefined;
     /** AUD-4: 状態の画像なら、直前の layout の対象の selector（状態の印に、対象の矩形を読み直して記録する）。 */
     readonly markTargets?: readonly string[] | undefined;
+    /** DEF-375: 状態の画像でも、先頭へ戻さずに今の位置（その状態を測った位置）のまま撮る（開いた状態の画像・その確かめ直し・窓を開くボタンの確かめの前後）。 */
+    readonly keepPosition?: boolean | undefined;
   },
 ): Promise<ScreenshotEvidence> {
   const relativePath = portableRelativeArtifactPath(path.relativeArtifactPath);
-  const scrollPosition = target.reveal === undefined ? await scrollDocumentToOrigin(page) : await readDocumentScrollPosition(page);
-  // AUD-4: 状態の画像（先頭へ戻して撮る画像）だけ、撮る直前に状態の印を読む。
+  const scrollPosition = target.reveal === undefined && target.keepPosition !== true
+    ? await scrollDocumentToOrigin(page)
+    : await readDocumentScrollPosition(page);
+  // AUD-4: 状態の画像（対象まで動かして撮った画像でないもの）だけ、撮る直前に状態の印を読む。
   const stateMark = target.reveal === undefined ? await stateMarkOrNull(page, target.markTargets) : null;
   await page.screenshot({ path: path.outputPath, type: 'png', fullPage: false, timeout: NO_SCREENSHOT_TIMEOUT_MS });
   return Object.freeze({

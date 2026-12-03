@@ -19,6 +19,8 @@ export interface CoverageSafetyArrival {
   /** Referer と Cookie の header（目印の値が届いたかを数えるため。なければ空）。 */
   readonly referer: string;
   readonly cookie: string;
+  /** PERF-06 の D8: `Sec-Fetch-Dest`（文書の読み込みは `document`。なければ空）。 */
+  readonly dest: string;
 }
 
 /** many の画面のボタンの数。 */
@@ -294,17 +296,22 @@ const sceneOf = (path: string): string | null => {
   return null;
 };
 
-/** 仮のサイトの受け手（届いた要求を `arrivals` に入れる）。 */
-export const coverageSafetySiteHandler = (arrivals: CoverageSafetyArrival[]) => (request: IncomingMessage, response: ServerResponse): void => {
+/**
+ * 仮のサイトの受け手（届いた要求を `arrivals` に入れる）。PERF-06 の D8: `extraScenes` は、ここの場面にない path の HTML を足す（省略は今のまま）。
+ */
+export const coverageSafetySiteHandler = (arrivals: CoverageSafetyArrival[], extraScenes?: (path: string) => string | null) => (
+  request: IncomingMessage,
+  response: ServerResponse,
+): void => {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1');
   const chunks: Buffer[] = [];
   request.on('data', (chunk: Buffer) => chunks.push(chunk));
   request.on('end', () => {
     arrivals.push({
       at: Date.now(), method: request.method ?? '', path: url.pathname, search: url.search, body: Buffer.concat(chunks).toString('utf8'),
-      referer: request.headers.referer ?? '', cookie: request.headers.cookie ?? '',
+      referer: request.headers.referer ?? '', cookie: request.headers.cookie ?? '', dest: String(request.headers['sec-fetch-dest'] ?? ''),
     });
-    const html = request.method === 'GET' ? sceneOf(url.pathname) : null;
+    const html = request.method === 'GET' ? sceneOf(url.pathname) ?? extraScenes?.(url.pathname) ?? null : null;
     if (html !== null) {
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       response.end(html);

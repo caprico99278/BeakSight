@@ -10,7 +10,7 @@
     "beaksight": "./dist/cli/index.js"
   },
   "scripts": {
-    "build": "node --input-type=module -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.build.json && node --input-type=module -e \"import { cpSync } from 'node:fs'; cpSync('schemas', 'dist/schemas', { recursive: true });\"",
+    "build": "node tools/build/build.mjs product",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
     "test:unit": "vitest run tests/unit tests/component",
@@ -20,14 +20,14 @@
     "test:safety": "node tests/run-suite.mjs safety",
     "test:full": "node tests/run-suite.mjs full",
     "verify": "npm run typecheck && npm run build && npm run build:ui && npm run typecheck:ui && npm run test:full",
-    "build:ui": "vite build apps/local-ui",
+    "build:ui": "node tools/build/build.mjs ui",
     "typecheck:ui": "tsc -p apps/local-ui/tsconfig.json --noEmit && tsc -p apps/local-ui/tsconfig.config.json --noEmit",
     "test:ui": "vitest run --config apps/local-ui/vitest.config.ts",
     "verify:ui": "npm run build:ui && npm run typecheck:ui && npm run test:ui",
     "verify:all": "npm run verify",
     "ui:dev": "vite dev apps/local-ui",
     "setup:local": "npm run build && node dist/control/setup-local.js",
-    "ui": "npm run build && npm run build:ui && node apps/local-ui/launcher/serve.ts"
+    "ui": "node tools/build/build.mjs product --if-changed && node tools/build/build.mjs ui --if-changed && node apps/local-ui/launcher/serve.ts"
   },
   "dependencies": {
     "@axe-core/playwright": "4.14.0",

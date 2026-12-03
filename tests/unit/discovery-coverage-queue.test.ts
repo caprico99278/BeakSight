@@ -60,6 +60,17 @@ describe('CoverageQueue', () => {
     expect(order).toEqual([`${BASE}/p`, `${BASE}/q`, `${BASE}/1`, `${BASE}/2`]);
   });
 
+  it('PERF-06 D3: 取り出しの条件に合わない状態は飛ばし（順の位置は保つ）、取れる状態がなければ終わっていなくても渡さない', () => {
+    const queue = new CoverageQueue();
+    queue.enqueue(link('/items/1'));
+    queue.enqueue(link('/other'));
+    const notItems = (item: { readonly url: string }): boolean => !item.url.includes('/items/');
+    expect(queue.next(notItems)?.url).toBe(`${BASE}/other`);
+    expect(queue.next(notItems)).toBeUndefined();
+    expect(queue.isFinished).toBe(false);
+    expect(queue.next()?.url).toBe(`${BASE}/items/1`);
+  });
+
   it('押す辺の採否: (構造の鍵・候補の識別・順番) が未見のときだけ真', () => {
     const queue = new CoverageQueue();
     expect(queue.acceptPress({ structureKey: S1, candidateIdentityDigest: CANDIDATE, ordinal: 0 })).toBe(true);

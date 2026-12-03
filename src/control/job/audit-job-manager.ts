@@ -10,11 +10,14 @@
 //   3. `withWriteTransaction` の中で、プロファイルが変わっていないことを確かめ直し、サイトごとに同時に 1 つの決まり（PAR-b。同じプロファイル、
 //      許可 Origin が重なるほかのプロファイル、知らない終わっていない行、2 本目からの空きメモリ。`#concurrencyRejectionWith`）を確かめて、
 //      `STARTING` の行を作る（表のプロファイルごとの一意の部分索引も、最後の守りになる）。拒むときは、行を作らず、ワーカーを起動しない。
-//   4. ワーカー（`dist/worker/audit-worker.js`。パスは呼び出し側が渡す）を `fork` する（IPC つき、`detached: false`、cwd はリポジトリの root、
+//   4. ワーカー（今の版の `dist/worker/audit-worker.js`。パスは呼び出し側が渡す。SWAP-2 束 C1: 新しい作業の版は `worker-versions.ts` が決め、READY の前に
+//      倒れた候補からは、その process の終わりの後に、同じ行のまま動いていた版で 1 回だけ起こす）を `fork` する（IPC つき、`detached: false`、cwd はリポジトリの root、
 //      標準入出力は捨てる、`execArgv` は空（画面のサーバの起動の引数（inspector など）を引き継がない））。`READY` を待って `START` を送る。
 // IPC: 受けた値は、どれも `validateWorkerToParentMessage` を通してから使う。形が違う値と、順の違うメッセージ（`START` の前の `RUN_STARTED`
 //   など）を受けたら、そのワーカーを信用しない（止めて、ジョブを `FAILED`（`PROTOCOL_VIOLATION`））。
 // 停止（`stopAuditJob`）: `STOP` を送り `STOPPING`。強制は `STOP`（`force`）で、名前つきの時間の後も終わらなければワーカーを止める（kill）。
+// 引き継ぎ（SWAP-2 束 C2a）: ログインなしの点検の途中で、入れ替えてよい候補の版が現れたら、`HANDOVER` を 1 回送る。`FINISHED.handedOver` を受けたら、そのワーカーの
+//   終わりの後に、行を締めず・終わりにせず、同じジョブの行と ID のまま、候補（戻れば動いていた版）のワーカーで同じ Run の続きだけを起こす（`#continueHandedOver`）。
 // 見張り: `HEARTBEAT` が名前つきの時間より長く来なければ、ワーカーを止めて `INTERRUPTED`（`WORKER_UNRESPONSIVE`）。
 // ワーカーの終わり（DEF-084）: `exit` を受けたら、ジョブに「process は終わった」の印を付け、IPC が切れる（`disconnect`）か、名前つきの期限
 //   （`ipcDrainWaitMs`）の早い方まで待つ（IPC がもう切れていれば待たない）。Node.js の `fork` では、混雑の下で、子が最後に送ったメッセージより
@@ -169,7 +172,13 @@ import { readLedgerUniqueEachRunFieldNames } from '../approval/scenario-facts.js
 import { uniqueEachRunFieldNamesOf } from '../data-rules/varying-values.js';
 import { readLatestRuleSet } from '../data-rules/rule-store.js';
 import { generateScenarioData } from '../data-rules/scenario-data.js';
-import { FORM_NAVIGATION_TRANSPORT, loginTransportOf, type AuthSetup, type AuthSetupValidationError } from '../auth/auth-setup-contracts.js';
+import {
+  FORM_NAVIGATION_TRANSPORT,
+  SCRIPT_REQUEST_TRANSPORT,
+  loginTransportOf,
+  type AuthSetup,
+  type AuthSetupValidationError,
+} from '../auth/auth-setup-contracts.js';
 import {
   automatedLoginSwitchOf,
   manualLoginEveryTimeApplies,
@@ -208,7 +217,7 @@ import {
 import { isAcceptedTargetConfigPath, validateSiteProfile, type ProfileValidationContext } from '../profile-policy.js';
 import { CURRENT_AUTH_SETUP_FRESHNESS, getAuthSetup, saveAuthSetup, type StoredAuthSetup } from '../store/auth-setup-store.js';
 import type { ControlDatabase } from '../store/control-database.js';
-import { getProfile, readProfileDisplaySettings, updateProfile, type StoredProfile } from '../store/profile-store.js';
+import { getProfile, readProfileDisplaySettings, updateProfile, type ProfileDisplaySettings, type StoredProfile } from '../store/profile-store.js';
 import { ACTIVE_PROFILE_STATUS } from '../store/profile-records.js';
 import { saveProfileAndAuthSetup } from '../store/profile-auth-setup-store.js';
 import { loginRegistrationAfterLoginOf, manualLoginRegistrationOf } from '../manual-login-registration.js';
@@ -263,11 +272,19 @@ import {
   type WorkerWriteRecheckRejectionReason,
   type WorkerWriteSubmissionMessage,
 } from '../worker-protocol.js';
-import { AUTO_LOGIN_MIN_INTERVAL_MS, dateOfCompactUtcTimestamp, decideAutoLoginStart, type AutoLoginLimitDecision } from './auto-login-limits.js';
+import {
+  AUTO_LOGIN_LIMIT_REJECTION_REASONS,
+  AUTO_LOGIN_MIN_INTERVAL_MS,
+  dateOfCompactUtcTimestamp,
+  decideAutoLoginStart,
+  type AutoLoginLimitDecision,
+} from './auto-login-limits.js';
 import { checkAutoLoginStart } from './auto-login-preflight.js';
 import {
+  autoLoginResultHolds,
   closeOrphanedAutoLoginAttempts,
   closePendingAutoLoginAttempt,
+  holdDeferredAutoLoginResult,
   readAutoLoginLimitInputs,
   readAutoLoginLimitInputsWith,
   recordAutoLoginResult,
@@ -310,7 +327,10 @@ import {
   renewControlInstanceLock,
   type ControlInstanceLock,
 } from './instance-lock.js';
-import { hasMemoryForAnotherJob, readMachineMemory, type MachineMemory } from './machine-memory.js';
+import { readMachineMemory, type MachineMemory } from '../../core/machine-resources.js';
+import { hasMemoryForAnotherJob } from './machine-memory.js';
+import { continuesAfterHandover } from './handover-policy.js';
+import { WorkerVersionSelector, type AuditWorkerVersions, type WorkerVersionLaunch } from './worker-versions.js';
 import {
   activeJobsWith,
   readActiveJobs,
@@ -383,6 +403,8 @@ const standaloneReadChecksOf = (database: ControlDatabase, profileId: string): r
   return listReadChecks(database, profileId).filter(({ readCheckId, definition }) => !verificationOnly.has(readCheckId)
     && (definition.targetPagePath === undefined || !isReadCheckPageTemplatePath(definition.targetPagePath)));
 };
+/** SWAP-2 束 C1: 版を読む口（定義は `worker-versions.ts`）。 */
+export type { AuditWorkerVersions } from './worker-versions.js';
 export type AuditJobContextResolver = (
   targetConfigPath: string,
 ) => Promise<ProfileValidationContext | undefined> | ProfileValidationContext | undefined;
@@ -437,8 +459,10 @@ export interface AuditJobManagerOptions {
   readonly database: ControlDatabase;
   /** リポジトリの root（絶対パス）。ワーカーの cwd にする（ワーカーは、ターゲット JSON と出力先を cwd から解決する）。 */
   readonly repositoryRoot: string;
-  /** ワーカーの入口（絶対パス。本番は `<root>/dist/worker/audit-worker.js`）。 */
+  /** ワーカーの入口（絶対パス。本番は `<root>/builds/<buildId>/dist/worker/audit-worker.js`。起動のときの版）。 */
   readonly workerPath: string;
+  /** SWAP-2 束 C1: 新しい作業を、条件を満たせば新しい版で始めるための口（省略は、この管理の間は起動のときの版のまま）。 */
+  readonly workerVersions?: AuditWorkerVersions;
   readonly resolveContext: AuditJobContextResolver;
   /** 今の時刻（記録の日時。既定は `new Date()`）。 */
   readonly now?: () => Date;
@@ -466,9 +490,15 @@ export interface AuditJobManagerOptions {
    */
   readonly reloginWait?: (untilMs: number, signal: AbortSignal) => Promise<void>;
   /**
-   * PAR-b: 端末の空きと全体のメモリを読む関数（テストは値を差し込む）。既定は、端末の今の値（`machine-memory.ts` の `readMachineMemory`）。
+   * PAR-b: 端末の空きと全体のメモリを読む関数（テストは値を差し込む）。既定は、端末の今の値（`src/core/machine-resources.ts` の `readMachineMemory`）。
    */
   readonly machineMemory?: () => MachineMemory;
+  /**
+   * PERF-06 L4（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 点検 → 操作のさがしの段の移りで、2 本目のログインの印（`laneLogin`）と試しの
+   * 記録を付けるか。既定は偽（付けない。今と同じ）。ワーカーの側（L3・L5）と適格の条件（D7）が入るまでは切のまま（ワーカーが結果を返さない試しは、ジョブの終わりで
+   * 「分からない」として閉じ、自動ログインを止めるため）。
+   */
+  readonly discoveryLaneLogin?: boolean;
 }
 
 /** PAR-c: 開始の画面の押す前の確かめで出す、サイトごとに同時に 1 つの決まりの理由（`startConcurrencyBlockerOf`）。 */
@@ -673,6 +703,8 @@ type JobEnding =
     readonly entryCheck: WorkerEntryCheckSummary | null;
     /** FM2d: まとめて実行の段の未完了の理由のコード（まとめて実行の段の Run を実行した結果だけ。ほかは空）。 */
     readonly incompleteReasonCodes: readonly IncompleteReasonCode[];
+    /** SWAP-2 束 C2a: 引き継ぎのために画面の区切りで止めた（`FINISHED.handedOver`）。ワーカーは次の段を待たずに終わる。 */
+    readonly handedOver: boolean;
   }
   | { readonly kind: 'LOGIN_CHECKED' }
   | { readonly kind: 'ENDED'; readonly state: 'FAILED' | 'INTERRUPTED'; readonly reason: AuditJobFailureReason };
@@ -737,8 +769,11 @@ const READ_CHECK_RESULT_INVALID: JobResultVerdict = Object.freeze({ kind: 'INVAL
 /** 索引に記録する発見の Run の状態（画面を読んだ Run。`FAILED` と `ABORTED_BY_SAFETY` は記録しない。T27d）。 */
 const DISCOVERY_INDEXED_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>(['COMPLETE', 'PARTIAL']);
 
-/** ワーカーの起動の値（`#launchWorker` の引数。T27d で 1 つの値にまとめた）。 */
-interface WorkerLaunch {
+/**
+ * ワーカーの起動の値（`#launchWorker` の引数。T27d で 1 つの値にまとめた）。SWAP-2 束 C1: この作業の版（`version`）と戻り先（`fallback`）を持つ。同じワーカーで
+ * 続ける段（連鎖の次の段・ログインし直し・書き込みの段）は、その作業の版のまま、戻り先なし。
+ */
+interface WorkerLaunch extends WorkerVersionLaunch {
   readonly jobId: string;
   readonly jobKind: AuditJobKind;
   readonly profileId: string;
@@ -757,6 +792,14 @@ interface WorkerLaunch {
   readonly chainStageIndex: number;
   /** DEF-180: ワーカーが読み込むサイト（ターゲット設定の許可 Origin）。ワーカーが終わった時刻を、この Origin ごとに記録する。 */
   readonly siteOrigins: readonly string[];
+  /** SWAP-2 束 C2a: 始めたときのプロファイルの改訂（引き継ぐ前と後の確かめ）。 */
+  readonly profileRevision: number;
+  /** SWAP-2 束 C2a: ターゲット設定が Run の時間の上限（`maxRuntimeMs`）を指定したか（引き継がない）。 */
+  readonly runtimeLimited: boolean;
+  /** SWAP-2 束 C2a: 最初の `START` で送った、ブラウザの表示と送信の扱い（引き継いだ続きの `START` も同じ値を送る。まだ送っていなければ `null`）。 */
+  readonly startSettings: ProfileDisplaySettings | null;
+  /** SWAP-2 束 C2a: 引き継いだ続きなら、続ける Run の ID と、引き継いだワーカーの終わり方（ほかは `null`）。 */
+  readonly handedOver: { readonly runId: RunId; readonly ending: Extract<JobEnding, { readonly kind: 'FINISHED' }> } | null;
 }
 
 /**
@@ -774,6 +817,11 @@ interface ChainRun {
   readonly stages: WorkerChainStageSequence;
   /** ターゲット設定の開始の URL（READ の確かめの画面の path の定義の対象の画面を決めるため。開始の直前に読み直したもの）。 */
   readonly startUrl: string | null;
+  /**
+   * REV-PARALLEL の M-2: ターゲット設定が読む画面の数（`maxPages`）か時間（`maxRuntimeMs`）の上限を指定したか（開始の直前に読み直したもの）。ワーカーは上限のある Run の
+   * 操作のさがしを P=1 にする（`discoveryParallelismOf` の `limited`）ので、真なら 2 本目のログインを付けない（`#laneLoginPreflight`）。
+   */
+  readonly crawlLimited: boolean;
   /** 段ごとの状態とジョブの ID。 */
   readonly stageStates: { state: ChainStageState; jobId: string | null }[];
   state: ChainState;
@@ -915,6 +963,11 @@ interface TrackedJob extends WorkerLaunch {
    * DEF-200: ログインし直して始めたジョブなら、その段のログインし直しの回数と、前のジョブが終えたページの数（すぐ切れたかの判定に使う）。ほかは `null`。
    */
   relogin: { readonly count: number; readonly pagesBefore: number } | null;
+  /**
+   * PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章・8 章の 1）: 2 本目のログインの印（`laneLogin`）を付けた操作のさがしの段の
+   * ジョブなら、止めるかの判断を待っているか（`holdDeferred`。2 本目が送ったのに成功しなかった）と、1 本目の系列の確かめ（`LANE_CHECKED`）を受けたか。ほかは `null`。
+   */
+  laneLogin: { holdDeferred: boolean; checked: boolean } | null;
   /** DEF-200: 受けた進み具合の、監査を終えたページの数の最大（Run の全体。受けていなければ 0）。 */
   pagesFinished: number;
   /** ML-a: 最後に受けた認証の状態（`AUTH_STATE`。受けていなければ `null`）。「ログインを終えた」の口が、ログインを待っているかを見る。 */
@@ -937,11 +990,22 @@ interface TrackedJob extends WorkerLaunch {
   readonly write: WriteJobState | null;
   /** `START` を送った（T26d-2 round 1。送っていなければ、ワーカーはログインの POST を送れない）。 */
   startSent: boolean;
+  startSettings: ProfileDisplaySettings | null;
+  /**
+   * SWAP-2 束 C2a: 点検の引き継ぎの段階。`CHECKING` は設定の確かめ中（`RECHECK` は、その途中に次の進みを受けた）、`SENT` は `HANDOVER` を送った（1 つのワーカーで 1 回だけ）、`ACCEPTED` は引き継ぎの
+   * `FINISHED` を受け、ワーカーの終わりの後に続ける。ほかは `null`。
+   */
+  handover: 'CHECKING' | 'RECHECK' | 'SENT' | 'ACCEPTED' | null;
   phase: WorkerPhase;
   /** `RUN_STARTED` で受けた Run の ID と Run のディレクトリ（`FINISHED` と照らし合わせる。T24h-1 の M1）。 */
   runStarted: { readonly runId: RunId; readonly runDirectory: string } | null;
   /** 決まった終わり方（ワーカーが終わったときに記録する。T24h-1 の M2）。決まっていなければ `null`。 */
   ending: JobEnding | null;
+  /**
+   * SWAP-2 束 C1: 戻り先のある版が READY の前に倒れた終わり方（process の終わりを待つ間。待つ間に止める要求を受けられるよう、まだ決めない）。戻らないときは、
+   * これを終わり方にする。倒れていなければ `null`。
+   */
+  endingBeforeReady: JobEnding | null;
   exitTimer: NodeJS.Timeout | undefined;
   /**
    * ワーカーの process が終わった（`exit` を受けた。DEF-084）。真の間は、IPC の終わりを待っている（または記録の途中）。見張り・`READY` の期限・
@@ -1119,7 +1183,8 @@ export function createAuditJobManager(options: AuditJobManagerOptions): AuditJob
 class JobManager implements AuditJobManager {
   readonly #database: ControlDatabase;
   readonly #repositoryRoot: string;
-  readonly #workerPath: string;
+  /** SWAP-2 束 C1: 新しい作業の版。 */
+  readonly #workerVersions: WorkerVersionSelector;
   readonly #resolveContext: AuditJobContextResolver;
   readonly #now: () => Date;
   /** DEF-200: 自動ログインの間隔が明けるまで待つ関数。 */
@@ -1135,6 +1200,8 @@ class JobManager implements AuditJobManager {
   readonly #siteWorkerEndedAtMs = new Map<string, number>();
   /** PAR-b: 端末のメモリを読む関数（2 本目からの開始の確かめ）。 */
   readonly #machineMemory: () => MachineMemory;
+  /** PERF-06 L4: 操作のさがしの段に 2 本目のログインの印と試しの記録を付けるか（既定は偽）。 */
+  readonly #discoveryLaneLogin: boolean;
   /**
    * PAR-b: 行を作った後、ワーカーの今の段に移す前に待っている、この管理のジョブの ID（連鎖の書き込みの段の準備の間だけ。メモリの中だけ）。
    * 前の画面のサーバの行を中断に直す確かめと、知らない終わっていない行の確かめで、この管理のジョブとして数える。
@@ -1169,7 +1236,6 @@ class JobManager implements AuditJobManager {
     this.#instanceLock = instanceLock;
     this.#database = options.database;
     this.#repositoryRoot = options.repositoryRoot;
-    this.#workerPath = options.workerPath;
     this.#resolveContext = options.resolveContext;
     this.#now = options.now ?? ((): Date => new Date());
     this.#reloginWait = options.reloginWait ?? ((untilMs: number, signal: AbortSignal): Promise<void> => new Promise((resolvePromise) => {
@@ -1180,9 +1246,11 @@ class JobManager implements AuditJobManager {
       }, { once: true });
     }));
     this.#machineMemory = options.machineMemory ?? readMachineMemory;
-    this.#forkWorker = options.forkWorker ?? ((modulePath, args, forkOptions) => fork(modulePath, [...args], forkOptions));
+    this.#discoveryLaneLogin = options.discoveryLaneLogin === true;
+    this.#forkWorker =options.forkWorker ?? ((modulePath, args, forkOptions) => fork(modulePath, [...args], forkOptions));
     this.#timing = Object.freeze({ ...AUDIT_JOB_TIMING, ...options.timing });
     this.#onBackgroundError = options.onBackgroundError ?? ((): void => undefined);
+    this.#workerVersions = new WorkerVersionSelector(options.workerPath, options.workerVersions ?? null, this.#onBackgroundError);
     this.#onUnexpectedWorkerExit = options.onUnexpectedWorkerExit ?? ((): void => undefined);
     this.#credentialRoot = options.credentials?.root ?? options.repositoryRoot;
     this.#credentialStore = options.credentials?.store ?? null;
@@ -1785,6 +1853,7 @@ class JobManager implements AuditJobManager {
         profileRevision: expectedRevision,
         stages: chainStages,
         startUrl: context.targetConfig.site.startUrl,
+        crawlLimited: context.targetConfig.crawl.maxPages !== undefined || context.targetConfig.crawl.maxRuntimeMs !== undefined,
         stageStates: chainStages.map((_kind, index) => (index === 0
           ? { state: RUNNING_CHAIN_STAGE_STATE, jobId }
           : { state: PENDING_CHAIN_STAGE_STATE, jobId: null })),
@@ -1809,6 +1878,8 @@ class JobManager implements AuditJobManager {
     this.#launchWorker({
       jobId, jobKind, profileId, outputDirectory, targetConfigPath, startNew, targetConfigSha256: digestBefore, authentication, readChecks, searchChecks,
       chain, chainStageIndex: 0, siteOrigins,
+      profileRevision: expectedRevision, runtimeLimited: context.targetConfig.crawl.maxRuntimeMs !== undefined, startSettings: null, handedOver: null,
+      ...this.#workerVersions.next(),
     });
     const job = readJob(this.#database, jobId);
     if (job === null) {
@@ -1926,20 +1997,151 @@ class JobManager implements AuditJobManager {
     }
   }
 
-  /** ワーカーを起動できなかった（追う前）。 */
+  /** ワーカーを起動できなかった（追う前）。SWAP-2 束 C1: 戻れるなら、動いていた版で 1 回だけ起こす。 */
   #failLaunch(launch: WorkerLaunch): void {
-    this.#endUntracked(launch.jobId, 'FAILED', 'WORKER_START_FAILED');
+    const fallback = this.#fallbackLaunchOf(launch, false);
+    if (fallback === null) {
+      this.#endUntracked(launch.jobId, 'FAILED', 'WORKER_START_FAILED');
+      // DEF-337: ワーカーを起こせなかった連鎖は、段の失敗（止める要求があれば利用者の停止）で止まる（新しく始めるときも、引き継いだ続きも）。
+      if (launch.chain !== null) {
+        this.#closeChain(launch.chain, launch.chain.stopRequested ? 'USER_STOPPED' : 'STAGE_FAILED', NOT_STARTED_CHAIN_STAGE_STATE);
+      }
+    } else {
+      this.#launchWorker(fallback);
+    }
+  }
+
+  /**
+   * SWAP-2 束 C1（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 候補の版が READY の前に倒れた。その版を使わない版にし、戻ってよければ、戻り先の
+   * 起動の値（戻りは 1 回だけ）を返す。戻るのは、戻り先があり、止める要求がなく、閉じておらず、管理のロックを持っているとき（管理データで確かめ直す）だけ。
+   * 呼ぶのは、前の process がないか、終わった後だけ（`START` は送っていない）。
+   */
+  #fallbackLaunchOf(launch: WorkerLaunch, stopRequested: boolean): WorkerLaunch | null {
+    if (launch.fallback === null) {
+      return null;
+    }
+    this.#workerVersions.drop(launch);
+    if (stopRequested || launch.chain?.stopRequested === true || this.#closing) {
+      return null;
+    }
+    let locked = false;
+    this.#guarded(() => {
+      this.#renewInstanceLock();
+      locked = !this.#instanceLockLost;
+    });
+    return locked ? { ...launch, version: launch.fallback, fallback: null } : null;
+  }
+
+  /** SWAP-2 束 C1: 終わったワーカー（または起動できなかった process）が READY の前なら、戻れるときに、同じジョブの行のまま戻り先の版で起こす。起こしたら真。 */
+  #relaunchedBeforeReady(launch: WorkerLaunch, job: TrackedJob): boolean {
+    if (job.phase !== 'FORKED') {
+      return false;
+    }
+    const fallback = this.#fallbackLaunchOf(launch, job.stopRequested);
+    if (fallback === null) {
+      return false;
+    }
+    // 追うジョブの置き換えは await を挟まない（ほかの開始・回復の確かめに隙間を作らない）。
+    this.#clearTimers(job);
+    job.phase = 'DONE';
+    this.#jobs.delete(job.jobId);
+    this.#launchWorker(fallback);
+    return true;
+  }
+
+  /**
+   * SWAP-2 束 C2a（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 引き継げる種類の点検か。ログインなしの点検（連鎖でないもの・連鎖の点検の段）で、
+   * Run の時間の上限がないもの。
+   */
+  #canHandOver(job: TrackedJob): boolean {
+    return job.jobKind === WORKER_AUDIT_JOB_KIND && (job.authentication === null || job.authentication.setup === null) && !job.runtimeLimited && job.relogin === null;
+  }
+
+  /**
+   * SWAP-2 束 C2a: 引き継いでよい今の状態か（送る直前と、起こす直前に同期で見る）。止める要求がなく、閉じておらず、管理のロックを持ち、プロファイルの改訂と、読み直した
+   * ターゲット JSON の SHA-256（`digest`）が、始めたときと同じ。
+   */
+  #handoverStillAllowed(job: TrackedJob, digest: string | null): boolean {
+    if (job.stopRequested || job.chain?.stopRequested === true || this.#closing || digest !== job.targetConfigSha256) {
+      return false;
+    }
+    this.#renewInstanceLock();
+    const stored = getProfile(this.#database, job.profileId);
+    return !this.#instanceLockLost && stored !== null && stored.status === ACTIVE_PROFILE_STATUS && stored.profile.revision === job.profileRevision;
+  }
+
+  /**
+   * SWAP-2 束 C2a: 進みを受けるたびに、候補へ引き継げる点検に `HANDOVER` を 1 回だけ送る。設定が `START` の値と同じかを確かめ（ターゲット JSON を読む）、送る直前に
+   * 全部を同期で見直す。違えば、次の進みで見直す。
+   */
+  #askHandover(job: TrackedJob): void {
+    const swappable = (): boolean => this.#workerVersions.nextOf(job.version).fallback !== null;
+    if (job.handover === 'CHECKING') {
+      // 確かめの途中に来た進みを捨てない（確かめが外れたら、この進みで見直す）。
+      job.handover = 'RECHECK';
+    }
+    if (job.handover !== null || !this.#canHandOver(job) || !swappable()) {
+      return;
+    }
+    job.handover = 'CHECKING';
+    void this.#targetConfigDigest(job.targetConfigPath).then((digest) => this.#guarded(() => {
+      const recheck = job.handover === 'RECHECK';
+      job.handover = null;
+      if (job.phase !== 'RUN' || job.processExited || job.finalizing) {
+        return;
+      }
+      if (!this.#handoverStillAllowed(job, digest)
+        || readProfileDisplaySettings(this.#database, job.profileId).auditSendPolicy !== job.startSettings?.auditSendPolicy || !swappable()) {
+        if (recheck) {
+          this.#askHandover(job);
+        }
+        return;
+      }
+      job.handover = 'SENT';
+      this.#send(job, { protocol: WORKER_PROTOCOL_VERSION, type: 'HANDOVER', jobId: job.jobId });
+    }));
+  }
+
+  /**
+   * SWAP-2 束 C2a: 引き継いだワーカーの終わりの後に、同じジョブの行のまま（行を締めず、ジョブの ID も変えずに）、続きのワーカーを起こす。起こしたら真。版は候補を読み直して
+   * 決める（引き継げなければ、動いていた版のまま）。状態が変わっていれば起こさない（受けた `FINISHED` の終わり方で終わる）。
+   */
+  async #continueHandedOver(launch: WorkerLaunch, job: TrackedJob): Promise<boolean> {
+    if (job.handover !== 'ACCEPTED') {
+      return false;
+    }
+    const digest = await this.#targetConfigDigest(launch.targetConfigPath);
+    let continued = false;
+    this.#guarded(() => {
+      const { ending, runStarted } = job;
+      if (ending?.kind !== 'FINISHED' || runStarted === null || !this.#handoverStillAllowed(job, digest)) {
+        return;
+      }
+      // 追うジョブの置き換えは await を挟まない（ほかの開始・回復の確かめに隙間を作らない）。
+      continued = true;
+      this.#jobs.delete(job.jobId);
+      this.#clearTimers(job);
+      this.#launchWorker({
+        ...launch,
+        ...this.#workerVersions.nextOf(launch.version),
+        startNew: false,
+        startSettings: job.startSettings,
+        handedOver: { runId: runStarted.runId, ending },
+      });
+    });
+    return continued;
   }
 
   #launchWorker(launch: WorkerLaunch): void {
     const { jobId } = launch;
-    if (!existsSync(this.#workerPath)) {
+    const { workerPath } = launch.version;
+    if (!existsSync(workerPath)) {
       this.#failLaunch(launch);
       return;
     }
     let child: ChildProcess;
     try {
-      child = this.#forkWorker(this.#workerPath, WORKER_ARGS, {
+      child = this.#forkWorker(workerPath, WORKER_ARGS, {
         cwd: this.#repositoryRoot,
         detached: false,
         stdio: WORKER_STDIO,
@@ -1962,6 +2164,7 @@ class JobManager implements AuditJobManager {
       child,
       automatedLoginReported: false,
       relogin: null,
+      laneLogin: null,
       pagesFinished: 0,
       lastAuthState: null,
       loginConfirmSent: false,
@@ -1975,6 +2178,8 @@ class JobManager implements AuditJobManager {
       phase: 'FORKED',
       runStarted: null,
       ending: null,
+      endingBeforeReady: null,
+      handover: null,
       exitTimer: undefined,
       processExited: false,
       stopRequested: false,
@@ -2011,9 +2216,21 @@ class JobManager implements AuditJobManager {
       const stageJob = current();
       stageJob.processExited = true;
       void this.#drainIpc(stageJob)
-        .then(() => {
+        .then(async () => {
+          // SWAP-2 束 C2a: 引き継いだ点検は、同じジョブの行のまま続きを起こした。このジョブは終わっていない。
+          if (await this.#continueHandedOver(launch, stageJob)) {
+            return undefined;
+          }
+          // SWAP-2 束 C1: 候補の版が READY の前に倒れ、動いていた版で起こした。このジョブは終わっていない（行を締めず、記録しない）。
+          let relaunched = false;
+          this.#guarded(() => {
+            relaunched = this.#relaunchedBeforeReady(launch, stageJob);
+          });
+          if (relaunched) {
+            return undefined;
+          }
           // DEF-146: IPC の終わりを待っても終わり方が決まっていない（結果の前に落ちた）ジョブは、親が分かる終わり方を受け手に渡す。
-          if (stageJob.ending === null) {
+          if (stageJob.ending === null && stageJob.endingBeforeReady === null) {
             this.#guarded(() => this.#onUnexpectedWorkerExit(Object.freeze({
               jobId: stageJob.jobId,
               jobKind: stageJob.jobKind,
@@ -2027,11 +2244,19 @@ class JobManager implements AuditJobManager {
           // FM2d: まとめて実行の途中の段で記録済みなら、読み直さない。
           return stageJob.recordedResult !== null ? null : this.#readJobResult(stageJob);
         })
-        .then((verdict) => this.#guarded(() => this.#exited(stageJob, code, verdict)))
+        .then((verdict) => this.#guarded(() => (verdict === undefined ? undefined : this.#exited(stageJob, code, verdict))))
         .finally(resolveExited);
     });
     if (child.pid === undefined) {
       // 起動できなかった（`error` の事象が後から来る。`exit` は来ないことがあるので、ここで記録して管理から外す）。
+      let relaunched = false;
+      this.#guarded(() => {
+        relaunched = this.#relaunchedBeforeReady(launch, job);
+      });
+      if (relaunched) {
+        resolveExited();
+        return;
+      }
       this.#guarded(() => this.#end(job, 'FAILED', 'WORKER_START_FAILED'));
       this.#guarded(() => this.#exited(job, null));
       resolveExited();
@@ -2072,7 +2297,7 @@ class JobManager implements AuditJobManager {
   // -------------------------------------------------------------------------------------------------------------
 
   #receive(job: TrackedJob, value: unknown): void {
-    if (job.phase === 'DONE') {
+    if (job.phase === 'DONE' || job.endingBeforeReady !== null) {
       return;
     }
     const checked = validateWorkerToParentMessage(value);
@@ -2087,6 +2312,11 @@ class JobManager implements AuditJobManager {
           this.#violate(job);
           return;
         }
+        // SWAP-2 束 C1: 戻り先のある版の、process の終わりより後に届いた READY は受けない（`START` を送れないので、READY の前の終わりとして戻る）。
+        if (job.fallback !== null && job.processExited) {
+          return;
+        }
+        this.#workerVersions.adopt(job);
         clearTimeout(job.readyTimer);
         job.phase = 'STARTED';
         this.#heartbeat(job);
@@ -2098,6 +2328,8 @@ class JobManager implements AuditJobManager {
         job.startSent = true;
         // DEF-180（OP-DEF 修正の 1 回目）: 同じサイトを読んだ前のワーカーが終わった時刻（ただの数）。ワーカーの pacer が、ここから読み込みの間隔を空ける。
         const previousNavigationAtMs = this.#previousNavigationAtMsOf(job.siteOrigins);
+        // FM-2・AS-b: プロファイルの表示と送信の扱いの設定は、ジョブの開始のときに読む。SWAP-2 束 C2a: 引き継いだ続きは、最初に送った値のまま。
+        job.startSettings ??= readProfileDisplaySettings(this.#database, job.profileId);
         this.#send(job, {
           protocol: WORKER_PROTOCOL_VERSION,
           type: 'START',
@@ -2111,12 +2343,12 @@ class JobManager implements AuditJobManager {
           ...(job.searchChecks === null ? {} : { searchChecks: job.searchChecks }),
           // FM-2: Run の Browser を起動するジョブは、プロファイルの表示の設定（既定は表示）を、ジョブの開始のときに読んで渡す。
           ...(WORKER_JOB_KINDS_WITH_JOB_BROWSER.includes(job.jobKind)
-            ? { showJobBrowser: readProfileDisplaySettings(this.#database, job.profileId).showJobBrowser }
+            ? { showJobBrowser: job.startSettings.showJobBrowser }
             : {}),
           // AS-b: 監査・発見・READ の確かめのジョブは、プロファイルの監査の段の送信の扱い（既定は読み取りだけ）を、ジョブの開始のときに読んで渡す。OP-N（設計書
           // 4.1.7 の N2）: 書き込みのジョブも渡す（書き込みの段の Context にも、監査の段と同じ送信の扱いを当てる）。
           ...(WORKER_JOB_KINDS_ACCEPTING_AUDIT_SEND_POLICY.includes(job.jobKind)
-            ? { auditSendPolicy: readProfileDisplaySettings(this.#database, job.profileId).auditSendPolicy }
+            ? { auditSendPolicy: job.startSettings.auditSendPolicy }
             : {}),
           // PRE42-BN（2026-10-24 のユーザーの判断）: 監査のジョブは、プロファイルの名前（画面の「名前（profileId）」をそのまま）を渡す。ChatGPT 用バンドルの
           // ファイル名だけに使う（ワーカーは管理データを読まないので、`START` で渡す。成果物の中身には入れない）。
@@ -2133,12 +2365,15 @@ class JobManager implements AuditJobManager {
             },
           }),
           ...(previousNavigationAtMs === null ? {} : { previousNavigationAtMs }),
+          ...(job.handedOver === null ? {} : { resumeRunId: job.handedOver.runId }),
         });
         return;
       case 'RUN_STARTED':
         // Run のディレクトリは、その Run の ID の名前（新しい Run も、再開する Run も。T24h-1 の M1）。違えば信用しない。ログインの検証は
         // Run を作らない（T26d-2）。
-        if (job.phase !== 'STARTED' || message.runDirectory !== message.runId || job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND) {
+        // SWAP-2 束 C2a: 引き継いだ続きは、その Run の続きだけ。
+        if (job.phase !== 'STARTED' || message.runDirectory !== message.runId || job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND
+          || (job.handedOver !== null && (message.runId !== job.handedOver.runId || message.resumeDecision.kind !== 'RESUME'))) {
           this.#violate(job);
           return;
         }
@@ -2156,6 +2391,7 @@ class JobManager implements AuditJobManager {
         // DPROG (b): このワーカーの実行の最初の進みを、見積もりの基準に覚える（続きの実行では、前の実行の分を 1 画面の時間に入れない）。
         job.progressBaseline ??= { pagesFinished: message.report.pagesFinished, elapsedMs: message.report.elapsedMs };
         this.#progress(job, message.report);
+        this.#askHandover(job);
         return;
       case 'NOTICE':
         if (job.phase !== 'RUN') {
@@ -2171,13 +2407,18 @@ class JobManager implements AuditJobManager {
         // FM2d: まとめて実行の 2 つ目からの段は、ログインの段を持たない（セッションの切れだけを受ける）。
         // DEF-200: ログインし直して始めたジョブ（段の途中でも）は、ログインの段の結果を 1 回受ける。
         // NL-2: ログインなし（`setup` が null）のジョブは、ログインの段もセッションの切れの判定も持たないので、受けたら信用しない。
+        // PERF-06 L3: 2 本目のログインの印を付けた操作のさがしの段も、その結果を 1 回受ける。
         if (job.authentication === null || job.authentication.setup === null || job.phase !== (sessionLost ? 'RUN' : 'STARTED')
-          || (job.chainStageIndex > 0 && !sessionLost && job.relogin === null)) {
+          || (job.chainStageIndex > 0 && !sessionLost && job.relogin === null && job.laneLogin === null)) {
           this.#violate(job);
           return;
         }
         if (sessionLost) {
           job.sessionLost = true;
+          // PERF-06 L3（8 章の 1）: 1 本目の系列の確かめの前に切れた＝1 本目も切れていた。2 本目の失敗を今の決まりで止める（ログインし直しの確かめより前に）。
+          if (job.laneLogin !== null && !job.laneLogin.checked) {
+            this.#settleLaneLoginHold(job, false);
+          }
         }
         // T26d-2: 自動ログインのジョブのログインの段は、結果つきの状態を 1 回だけ送る。手動のログインのジョブは、結果を送らない。
         const report = message.automatedLogin;
@@ -2193,7 +2434,13 @@ class JobManager implements AuditJobManager {
             return;
           }
           job.automatedLoginReported = true;
+          // PERF-06 L3（8 章の 1）: 2 本目のログインが送ったのに成功しなかったら、止めるかを 1 本目の系列の確かめまで待つ（試しは結果で閉じる）。
+          const deferHold = job.laneLogin !== null && autoLoginResultHolds(report.result, report.submitted);
+          if (deferHold && job.laneLogin !== null) {
+            job.laneLogin.holdDeferred = true;
+          }
           recordAutoLoginResult(this.#database, {
+            ...(deferHold ? { deferHold } : {}),
             jobId: job.jobId,
             result: report.result,
             submitted: report.submitted,
@@ -2279,6 +2526,15 @@ class JobManager implements AuditJobManager {
         }
         return;
       }
+      case 'LANE_CHECKED':
+        // PERF-06 L3（8 章の 1）: 2 本目のログインの印を付けた操作のさがしの段の、Run の途中に 1 回だけ。1 本目が無事なら止めない、切れていたら止める。
+        if (job.laneLogin === null || job.laneLogin.checked || job.phase !== 'RUN') {
+          this.#violate(job);
+          return;
+        }
+        job.laneLogin.checked = true;
+        this.#settleLaneLoginHold(job, message.firstLaneAlive);
+        return;
       case 'CREDENTIAL_SAVED': {
         // OP-1: 受け取った値を書いたかの知らせは、許しを送って待っているときだけ（1 回）。
         const registration = job.loginRegistration;
@@ -2316,9 +2572,12 @@ class JobManager implements AuditJobManager {
         // T43c: 入口の確かめの件数の要約も同じ（入口の確かめのジョブの Run を実行した結果だけが、必ず持つ）。
         const expectsEntryCheckSummary = job.jobKind === WORKER_ENTRY_CHECK_JOB_KIND && ran;
         // FM2d: まとめて実行の段の Run を実行した結果だけが、未完了の理由のコードを必ず持つ（ほかは持たない）。
-        const expectsReasonCodes = job.chain !== null && ran;
+        // SWAP-2 束 C2a: 引き継ぎの印は、`HANDOVER` を送った点検のジョブだけ。印のある結果は、連鎖でなくても理由のコードを持つ。
+        const handedOver = message.handedOver === true;
+        const expectsReasonCodes = (job.chain !== null || handedOver) && ran;
         if (
           (job.phase !== 'STARTED' && job.phase !== 'RUN')
+          || (handedOver && job.handover !== 'SENT')
           || !this.#matchesRunStarted(job, message.outcome)
           || job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND
           || expectsSummary !== (message.discovery !== undefined)
@@ -2329,14 +2588,30 @@ class JobManager implements AuditJobManager {
           this.#violate(job);
           return;
         }
-        this.#settle(job, {
+        const ending: Extract<JobEnding, { readonly kind: 'FINISHED' }> = {
           kind: 'FINISHED',
           outcome: message.outcome,
           discovery: message.discovery ?? null,
           readCheck: message.readCheck ?? null,
           entryCheck: message.entryCheck ?? null,
           incompleteReasonCodes: message.incompleteReasonCodes ?? [],
-        });
+          handedOver,
+        };
+        this.#settle(job, ending);
+        if (handedOver) {
+          // SWAP-2 束 C2a: 続けてよければ、ワーカーの終わりの後に続きを起こす（`#continueHandedOver`）。続けなければ、この終わり方で終わる（連鎖はワーカーの終わりの
+          // ときに止める。ワーカーは次の段を待たないので、`CHAIN_END` は送らない）。
+          if (!this.#instanceLockLost && continuesAfterHandover({
+            stopRequested: job.stopRequested || job.chain?.stopRequested === true || this.#closing,
+            sessionLost: job.sessionLost,
+            stageRunStatus: ending.outcome.runStatus,
+            incompleteReasonCodes: ending.incompleteReasonCodes,
+          })) {
+            job.handover = 'ACCEPTED';
+          }
+          this.#awaitExit(job);
+          return;
+        }
         // FM2d: まとめて実行の途中の段は、ワーカーを終えさせずに、次の段へ進めるかを決める（ワーカーは `NEXT_STAGE`・`CHAIN_END` を待つ）。
         const { chain } = job;
         if (chain !== null && this.#chainAwaitsParent(job, chain)) {
@@ -2744,6 +3019,22 @@ class JobManager implements AuditJobManager {
     } else {
       closePendingAutoLoginAttempt(this.#database, job.jobId, at);
     }
+    // PERF-06 L3（8 章の 1）: 1 本目の系列の確かめが届かないまま段が終わったら、2 本目の失敗を今の決まりで止める（fail-closed）。
+    this.#settleLaneLoginHold(job, false, at);
+  }
+
+  /**
+   * PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 8 章の 1）: 止めるかの判断を待っている 2 本目のログインの失敗を決める。1 本目の系列が
+   * 無事（`firstLaneAlive`）なら止めない。ほかは今の決まりで止める（`holdDeferredAutoLoginResult`）。待っていなければ何もしない。1 回だけ。
+   */
+  #settleLaneLoginHold(job: TrackedJob, firstLaneAlive: boolean, at: string = this.#timestamp()): void {
+    if (job.laneLogin === null || !job.laneLogin.holdDeferred) {
+      return;
+    }
+    job.laneLogin.holdDeferred = false;
+    if (!firstLaneAlive) {
+      this.#guarded(() => holdDeferredAutoLoginResult(this.#database, job.jobId, at));
+    }
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -2798,6 +3089,11 @@ class JobManager implements AuditJobManager {
     }
     const failedReason = verdict === null ? null : this.#recordJobResult(job, verdict, this.#timestamp());
     job.recordedResult = { failedReason };
+    // PERF-06 L4: 操作のさがしの段へ移るなら、2 本目のログインの開始の前の確かめ（await はここまで。下の判定と行の作りの間に挟まない）。
+    const laneLogin = nextKind === WORKER_DISCOVERY_JOB_KIND ? await this.#laneLoginPreflight(job, chain) : null;
+    if (job.processExited) {
+      return;
+    }
     const decide = (): ChainAdvanceDecision => {
       const current = getProfile(this.#database, chain.profileId);
       return chainAdvanceDecisionOf({
@@ -2854,7 +3150,28 @@ class JobManager implements AuditJobManager {
       await this.#advanceToWriteStage(job, chain, ending);
       return;
     }
-    this.#advanceToNextStage(job, chain, ending, nextKind, readChecks, searchChecks);
+    this.#advanceToNextStage(job, chain, ending, nextKind, readChecks, searchChecks, laneLogin);
+  }
+
+  /**
+   * PERF-06 L4（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 操作のさがしの段で 2 本目のログインを送ってよいか。適格な Run（自動ログイン
+   * （手動のログインでない＝自動でログインし直せる）、スクリプトで送るログイン、プロファイルの改訂が同じ）で、今の開始の前の確かめ（`#autoLoginPreflight`。資格情報・
+   * 暗号化・止めているか・上限）を通ったときだけ、試しの記録に書く資格情報の改訂を返す。ほかは `null`（その段は P=1。間隔の中でも待たない）。
+   * ログインし直した段（`RELOGIN_STAGE`）には付けない（ここは `NEXT_STAGE` だけ）。REV-PARALLEL の M-2: 読む画面の数か時間の上限のある Run にも付けない（ワーカーが P=1 に
+   * するので、2 本目のログインを送らない）。
+   */
+  async #laneLoginPreflight(job: TrackedJob, chain: ChainRun): Promise<{ readonly credentialRevision: number } | null> {
+    const authentication = job.authentication;
+    if (!this.#discoveryLaneLogin || chain.crawlLimited || authentication === null || authentication.setup === null || authentication.automatedLogin === undefined
+      || loginTransportOf(authentication.setup) !== SCRIPT_REQUEST_TRANSPORT) {
+      return null;
+    }
+    const current = getProfile(this.#database, chain.profileId);
+    if (current === null || current.status !== ACTIVE_PROFILE_STATUS || current.profile.revision !== chain.profileRevision) {
+      return null;
+    }
+    const preflight = await this.#autoLoginPreflight(current.profile, authentication.setup);
+    return 'ok' in preflight ? null : { credentialRevision: preflight.automatedLogin.credentialRevision };
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -3146,6 +3463,11 @@ class JobManager implements AuditJobManager {
   ): void {
     const next: TrackedJob = {
       ...job,
+      // SWAP-2 束 C1: 同じワーカー（その作業の版）のまま。READY の後なので戻らない。
+      fallback: null,
+      // SWAP-2 束 C2a: 引き継ぎの段階と、続ける Run の指定は、その点検の段だけ（持ち越さない）。
+      handover: null,
+      handedOver: null,
       jobId: nextJobId,
       jobKind,
       startNew: true,
@@ -3161,6 +3483,7 @@ class JobManager implements AuditJobManager {
       automatedLoginReported: true,
       // DEF-200: 書き込みの段ではログインし直さない（印を持ち越さない）。
       relogin: null,
+      laneLogin: null,
       pagesFinished: 0,
       loginConfirmSent: true,
       manualLoginRecords: job.manualLoginRecords,
@@ -3216,12 +3539,14 @@ class JobManager implements AuditJobManager {
     nextKind: WorkerNextStageJobKind,
     readChecks: readonly WorkerStartReadCheck[] | null,
     searchChecks: readonly WorkerStartSearchCheck[] | null,
+    /** PERF-06 L4: 2 本目のログインの開始の前の確かめを通ったときの、試しの記録の値（`#laneLoginPreflight`。なければ `null`）。 */
+    laneLogin: { readonly credentialRevision: number } | null = null,
   ): void {
     const at = this.#timestamp();
     this.#recordJobRow(job, ending, ending.outcome.exitCode, job.recordedResult?.failedReason ?? null, at);
     job.rowRecorded = true;
     const nextJobId = randomUUID();
-    const created = createStartingJob<AuditJobStartRejectionReason>(this.#database, {
+    const createNext = (attempt: { readonly credentialRevision: number } | null) => createStartingJob<AuditJobStartRejectionReason>(this.#database, {
       jobId: nextJobId,
       jobKind: nextKind,
       profileId: chain.profileId,
@@ -3229,29 +3554,56 @@ class JobManager implements AuditJobManager {
       // 発見と READ の確かめは再開しない（いつも新しい Run）。
       startNew: true,
       createdAt: at,
+      ...(attempt === null ? {} : { autoLoginAttempt: attempt }),
     }, (connection) => {
       if (!this.#holdsInstanceLock(connection)) {
         return 'CONTROL_INSTANCE_LOCK_LOST';
       }
       const current = getProfile(this.#database, chain.profileId);
-      return current === null || current.status !== ACTIVE_PROFILE_STATUS || current.profile.revision !== chain.profileRevision ? 'PROFILE_REVISION_CONFLICT' : null;
+      if (current === null || current.status !== ACTIVE_PROFILE_STATUS || current.profile.revision !== chain.profileRevision) {
+        return 'PROFILE_REVISION_CONFLICT';
+      }
+      if (attempt === null) {
+        return null;
+      }
+      // PERF-06 L4: 自動ログインの上限を、試しの記録つきの行を作るのと同じトランザクションの中で確かめ直す（`#reloginStage` と同じ部品）。
+      const now = this.#now();
+      const decision = decideAutoLoginStart({ ...readAutoLoginLimitInputsWith(connection, chain.profileId, now), now });
+      return decision.ok ? null : decision.reason;
     });
+    // PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: 2 本目のログインの印を付けた操作のさがしの段（ログインし直した段は
+    // 印を持たない）の次の READ の段だけ、2 系列の持ち越しを使ってよい印を付ける（新しいログインはしない。使うかはワーカーが判断の P2 で決める）。
+    const laneSeries = nextKind === WORKER_READ_CHECK_JOB_KIND && job.jobKind === WORKER_DISCOVERY_JOB_KIND && job.laneLogin !== null;
+    let created = createNext(laneLogin);
+    let laneLoginGranted = laneLogin !== null && created.ok;
+    if (!created.ok && laneLogin !== null && (AUTO_LOGIN_LIMIT_REJECTION_REASONS as readonly string[]).includes(created.reason)) {
+      // 確かめの後に上限に当たった: 印も試しの行も付けずに、その段を P=1 で始める（待たない）。
+      created = createNext(null);
+      laneLoginGranted = false;
+    }
     if (!created.ok) {
       this.#stopChainAt(job, chain, created.reason === 'PROFILE_REVISION_CONFLICT' ? 'PROFILE_REVISION_CHANGED' : 'NEXT_STAGE_REJECTED');
       return;
     }
     const next: TrackedJob = {
       ...job,
+      // SWAP-2 束 C1: 同じワーカー（その作業の版）のまま。READY の後なので戻らない。
+      fallback: null,
+      // SWAP-2 束 C2a: 引き継ぎの段階と、続ける Run の指定は、その点検の段だけ（持ち越さない）。
+      handover: null,
+      handedOver: null,
       jobId: nextJobId,
       jobKind: nextKind,
       startNew: true,
       readChecks,
       searchChecks,
       chainStageIndex: job.chainStageIndex + 1,
-      // 2 つ目からの段は、ログインの段を持たない（自動ログインの結果も、ログインを終えたの知らせも受けない）。
-      automatedLoginReported: true,
+      // 2 つ目からの段は、ログインの段を持たない（自動ログインの結果も、ログインを終えたの知らせも受けない）。PERF-06 L3: 2 本目のログインの印を付けた
+      // 操作のさがしの段だけは、その結果を 1 回受ける。
+      automatedLoginReported: !laneLoginGranted,
       // DEF-200: ログインし直しの印と読んだ数は、段ごと（前の段から持ち越さない）。
       relogin: null,
+      laneLogin: laneLoginGranted ? { holdDeferred: false, checked: false } : null,
       pagesFinished: 0,
       loginConfirmSent: true,
       // ML-a: 手動のログインの自動の登録は、連鎖の最後に 1 回だけ（最後の段のジョブへ移す）。
@@ -3303,6 +3655,8 @@ class JobManager implements AuditJobManager {
       jobKind: nextKind,
       ...(readChecks === null ? {} : { readChecks }),
       ...(searchChecks === null ? {} : { searchChecks }),
+      ...(laneLoginGranted ? { laneLogin: true as const } : {}),
+      ...(laneSeries ? { laneSeries: true as const } : {}),
     });
   }
 
@@ -3429,6 +3783,11 @@ class JobManager implements AuditJobManager {
     chain.relogins[group] = count + 1;
     const next: TrackedJob = {
       ...job,
+      // SWAP-2 束 C1: 同じワーカー（その作業の版）のまま。READY の後なので戻らない。
+      fallback: null,
+      // SWAP-2 束 C2a: 引き継ぎの段階と、続ける Run の指定は、その点検の段だけ（持ち越さない）。
+      handover: null,
+      handedOver: null,
       jobId: nextJobId,
       jobKind: kind,
       startNew,
@@ -3437,6 +3796,8 @@ class JobManager implements AuditJobManager {
       // 新しいジョブは、ログインの段の結果を 1 回受ける（自動ログイン）。
       automatedLoginReported: false,
       relogin: { count: count + 1, pagesBefore: kind === WORKER_DISCOVERY_JOB_KIND ? (ending.discovery?.pagesRead ?? 0) : job.pagesFinished },
+      // PERF-06 L3: ログインし直した段の残りは P=1（2 本目のログインを持たない）。
+      laneLogin: null,
       pagesFinished: job.pagesFinished,
       loginConfirmSent: true,
       manualLoginRecords: job.manualLoginRecords,
@@ -3545,14 +3906,15 @@ class JobManager implements AuditJobManager {
    * FM2d: ワーカーが終わったときの連鎖の終わり方。止める要求なら利用者の停止、`FINISHED` を受けていなければ段の失敗（FM2R の I-5: 最後の段でも同じ）。途中の段
    * なら段の失敗（次の段へ進まずに終わった）。最後の段を `FINISHED` で終えたら、途中の段と同じ進むかの判定（`chainAdvanceDecisionOf`）で決め、止める理由が
    * あればその理由で止まった（FM2R 確かめ直しの R-1: Run の状態・理由のコード・結果を読めたか・セッションの切れを見る）、なければ最後まで行った。最後の段の後に
-   * 始める段はないので、改訂の変化は見ない（段のジョブの行は、始めた時の改訂で記録する）。
+   * 始める段はないので、改訂の変化は見ない（段のジョブの行は、始めた時の改訂で記録する）。SWAP-2 束 C2a: 引き継ぎで止めて続けなかった点検の段も、同じ判定
+   * （`RUN_INTERRUPTED` の停止）で止まる。
    */
   #closeChainAtExit(job: TrackedJob, chain: ChainRun, failedReason: AuditJobFailureReason | null): void {
     const lastStage = job.chainStageIndex >= chain.stages.length - 1;
     const ending = job.ending;
     if (job.stopRequested || chain.stopRequested) {
       this.#closeChain(chain, 'USER_STOPPED', NOT_STARTED_CHAIN_STAGE_STATE);
-    } else if (!lastStage || ending?.kind !== 'FINISHED') {
+    } else if (ending?.kind !== 'FINISHED' || (!lastStage && !ending.handedOver)) {
       this.#closeChain(chain, 'STAGE_FAILED', NOT_STARTED_CHAIN_STAGE_STATE);
     } else {
       const decision = chainAdvanceDecisionOf({
@@ -4404,13 +4766,23 @@ class JobManager implements AuditJobManager {
       return;
     }
     this.#flushProgress(job);
-    job.ending = ending;
+    // SWAP-2 束 C2a: 引き継いだ続きを、`START` の前に止める要求で終えたら、引き継いだワーカーの終わり方（保存と報告が残る利用者の停止）で終わる。
+    const stoppedBeforeStart = job.handedOver !== null && job.stopRequested && !job.startSent && ending.kind === 'ENDED' && ending.state === 'INTERRUPTED';
+    job.ending = stoppedBeforeStart && job.handedOver !== null ? job.handedOver.ending : job.endingBeforeReady ?? ending;
     job.phase = 'DONE';
     this.#clearTimers(job);
   }
 
-  /** ジョブを `FAILED` か `INTERRUPTED` に決める（まだ決まっていなければ）。 */
+  /**
+   * ジョブを `FAILED` か `INTERRUPTED` に決める（まだ決まっていなければ）。SWAP-2 束 C1: 戻り先のある版の READY の前の失敗は、process の終わりまで決めない
+   * （`#relaunchedBeforeReady`。終わりのときに戻らなければ、この失敗に決める）。
+   */
   #end(job: TrackedJob, state: 'FAILED' | 'INTERRUPTED', reason: AuditJobFailureReason): void {
+    if (state === 'FAILED' && job.fallback !== null && job.phase === 'FORKED') {
+      clearTimeout(job.readyTimer);
+      job.endingBeforeReady ??= { kind: 'ENDED', state, reason };
+      return;
+    }
     this.#settle(job, { kind: 'ENDED', state, reason });
   }
 
@@ -4515,6 +4887,13 @@ class JobManager implements AuditJobManager {
         const stored = readJob(this.#database, preparing.jobId);
         return stored === null ? stopRejected('JOB_NOT_FOUND') : Object.freeze({ ok: true, job: stored });
       }
+    }
+    if (job !== undefined && job.phase === 'DONE' && job.handover === 'ACCEPTED') {
+      // SWAP-2 束 C2a: 引き継ぎの `FINISHED` の後、続きを起こす前の「止める」: 続きを起こさずに、利用者の停止として終える。
+      job.stopRequested = true;
+      recordStopping(this.#database, job.jobId, this.#timestamp());
+      const stored = readJob(this.#database, job.jobId);
+      return stored === null ? stopRejected('JOB_NOT_FOUND') : Object.freeze({ ok: true, job: stored });
     }
     if (job === undefined || job.phase === 'DONE') {
       const stored = typeof jobId === 'string' ? readJob(this.#database, jobId) : null;

@@ -398,6 +398,10 @@ describe('R4a2b: a Run interrupted after the k-th page checkpoint and resumed is
       { startedAt: saved.state.executions[0].startedAt, finishedAt: saved.state.savedAt, endReason: 'INTERRUPTED_ABNORMALLY' },
       { startedAt: state.executions[1]?.startedAt, finishedAt: resumed.run.finishedAt, endReason: 'COMPLETED' },
     ]);
+    // SWAP-3: 画面ごとに、結果を作った実行の番号が残る（保存から読み直しても同じ）。
+    const expected = pageIds.map((_, index) => (index < PAGES_BEFORE_INTERRUPTION ? 0 : 1));
+    expect(pages.map(({ result }) => result.executionIndex)).toEqual(expected);
+    expect(resumed.pages.map(({ executionIndex }) => executionIndex)).toEqual(expected);
   });
 });
 

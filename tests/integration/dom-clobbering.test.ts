@@ -112,7 +112,8 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-069: DOM clobbering of form prope
       expect(evidence.visibleText.regions.filter(({ kind }) => kind === 'form')).toEqual(
         CLOBBERING_FIELD_NAMES.map((name) => ({ kind: 'form', text: `Field ${name} Send ${name}`, ariaHidden: false, truncated: false })),
       );
-      expect(evidence.duplicateIds).toEqual([{ id: DUPLICATED_FORM_ID, count: DUPLICATED_ID_COUNT, truncated: false }]);
+      // fixture には、その id を参照する要素（label[for]・aria の id の参照・href の #id）がない。
+      expect(evidence.duplicateIds).toEqual([{ id: DUPLICATED_FORM_ID, count: DUPLICATED_ID_COUNT, truncated: false, referenceCount: 0 }]);
     });
   });
 

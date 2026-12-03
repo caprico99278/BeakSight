@@ -18,6 +18,7 @@ const text = LOCAL_UI_WRITE_SCREENS_TEXT;
 const RESULT_LINE_TEST_IDS: Readonly<Record<WriteScreenResultLine['kind'], string>> = Object.freeze({
   LAST_NOT_TRIED: 'write-screen-last-not-tried',
   LAST_RESULT: 'write-screen-last-result',
+  CREATE_NOT_SEEN: 'write-screen-create-not-seen',
   UPDATE_STATE: 'write-screen-update-state',
 });
 

@@ -13,7 +13,7 @@
 //   - FIX-237 fix round 1: 押す時点に送信ボタンを別の form に移す・付け替える・別のボタンを重ねると止める（届いた数 0）。
 import type { IncomingMessage } from 'node:http';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import {
   WRITE_FORM_REASONS,
@@ -492,6 +492,46 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     expect(ledger.snapshot().invariantViolations).toEqual([]);
     expectNoMarkers(inspection, filled, submitted, monitor.snapshot(), ledger.snapshot());
   }, ROUND_TIMEOUT_MS);
+
+  // DEF-369: 押した後の「止めた印」の読み取りを、送信で文書が替わった後まで遅らせて、順番を固定する（`TRIPPED` は、文書が替わった後に「止めた」と読めた形）。
+  it.each([
+    ['DOCUMENT_GONE', { ok: true, outcome: 'SUBMITTED' }],
+    ['TRIPPED', { ok: false, reason: 'SUBMIT_FAILED', clickAttempted: true }],
+  ] as const)('does not tell that it did not press when the POST arrived before the press mark is read (%s, DEF-369)', async (mark, expected) => {
+    const spec = specFor();
+    const { page, monitor } = await openWriteStage(spec, GENERATED_VALUES);
+    await page.goto(server.richFormUrl('plain'));
+    const inspection = await inspectWriteForm(page, spec);
+    if (!inspection.ok) throw new Error(`inspection failed: ${inspection.reason}`);
+    await expect(fillWriteForm(page, inspection.form, GENERATED_VALUES, monitor)).resolves.toEqual({ ok: true });
+    const context = page.context();
+    const openSession = context.newCDPSession.bind(context);
+    let heldReads = 0;
+    vi.spyOn(context, 'newCDPSession').mockImplementation(async (target) => {
+      const session = await openSession(target);
+      const send = session.send.bind(session) as (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+      const held = async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
+        const declaration = String(params?.['functionDeclaration'] ?? '');
+        if (declaration.includes('entry.tripped') && !declaration.includes('addEventListener')) {
+          heldReads += 1;
+          await page.waitForURL(`**${WRITE_FIXTURE_PATHS.created}`, { timeout: NAVIGATION_SETTLE_TIMEOUT_MS });
+          if (mark === 'TRIPPED') return { result: { type: 'boolean', value: true } };
+        }
+        return send(method, params);
+      };
+      return new Proxy(session, { get: (real, key) => {
+        if (key === 'send') return held;
+        const value: unknown = Reflect.get(real, key, real);
+        return typeof value === 'function' ? value.bind(real) : value;
+      } });
+    });
+    const submitted = await submitWriteForm(page, inspection.form, GENERATED_VALUES);
+    expectedPosts += 1;
+    expect(heldReads).toBe(1);
+    expect(posts()).toBe(expectedPosts);
+    expect(monitor.submissionReport().submission).toBe('SENT');
+    expect(submitted).toEqual(expected);
+  });
 
   it('unchecks a checkbox whose generated value is null, and checks the generated radio', async () => {
     const values = { ...GENERATED_VALUES, agree: null };

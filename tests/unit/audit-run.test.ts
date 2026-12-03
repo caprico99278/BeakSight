@@ -15,6 +15,7 @@ import {
   AUDIT_RUN_RESUME_DECISION_KINDS,
   AUDIT_RUN_START_NOTICE_KINDS,
   executeAuditRun,
+  PRODUCTION_RUN_DEPENDENCIES,
   type AuditRunDependencies,
   type AuditRunObserver,
   type AuditRunOutcome,
@@ -28,7 +29,8 @@ import {
   checkpointArtifactRelativePath,
   runArtifactDirectory,
 } from '../../src/core/artifact-layout.js';
-import type { AuditRunResult, RunProgressReport } from '../../src/core/contracts.js';
+import type { AuditRunResult, RunId, RunProgressReport } from '../../src/core/contracts.js';
+import { PRODUCTION_RUN_LANE_GOVERNOR } from '../../src/core/run-lane-governor.js';
 import { readPlaywrightVersion, readToolVersion } from '../../src/orchestration/environment.js';
 import { checkRunCheckpointConsistency } from '../../src/orchestration/run-checkpoint.js';
 import { RunCheckpointSession } from '../../src/orchestration/run-checkpoint-session.js';
@@ -242,6 +244,17 @@ describe('executeAuditRun: a new Run (RAN)', () => {
     expect(created[0]?.stopSignal).toBe(controller.signal);
   });
 
+  // PERF-09 G5（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 7 章）: 本番の入口は、製品の天井（4）と本物の governor で点検の段を並べる。
+  it('hands the production ceiling and the production governor of the lanes to the Run Coordinator', async () => {
+    expect(PRODUCTION_RUN_DEPENDENCIES.runLanes).toEqual({ parallelism: 4, governor: PRODUCTION_RUN_LANE_GOVERNOR });
+    const { dependencies, created } = fakeDependencies();
+    await executeAuditRun(configFor('run-lanes'), { ...dependencies, runLanes: PRODUCTION_RUN_DEPENDENCIES.runLanes }, { startNew: true });
+    expect(created[0]).toMatchObject({ pageWorkParallelism: 4, runLaneGovernor: PRODUCTION_RUN_LANE_GOVERNOR });
+    const fixed = fakeDependencies();
+    await executeAuditRun(configFor('run-lanes-fixed'), fixed.dependencies, { startNew: true });
+    expect(fixed.created[0]?.runLaneGovernor).toBeUndefined();
+  });
+
   it('reports the failures of the checkpoint conclusion as warnings, without changing the exit code', async () => {
     const config = configFor('checkpoint-warnings');
     const runDirectory = runArtifactDirectory(config.output.directory, FIXTURE_RUN_ID);
@@ -261,6 +274,26 @@ describe('executeAuditRun: a new Run (RAN)', () => {
       exitCode: EXIT_CODES.COMPLETE,
       checkpointWarnings: [{ kind: 'CHECKPOINT_CLEANUP_FAILED', path: blockedPath }],
     });
+  });
+
+  it('keeps the checkpoint files of a Run that finished because of a safety violation', async () => {
+    const config = configFor('checkpoint-safety-violation');
+    const runDirectory = runArtifactDirectory(config.output.directory, FIXTURE_RUN_ID);
+    const cleanUp = vi.spyOn(ArtifactWriter.prototype, 'removeFinishedCheckpointFiles');
+    const finished = sampleRunCheckpoint({ state: 'FINISHED' });
+    const { dependencies } = fakeDependencies({
+      run: startingRun(runDirectory),
+      conclusion: {
+        action: 'FINISH',
+        checkpoint: { ...finished, progress: { ...finished.progress, safetyViolationDetected: true } },
+        finishEvenIfOutputFails: false,
+      },
+    });
+
+    const outcome = await executeAuditRun(config, dependencies, { startNew: false });
+
+    expect(cleanUp).not.toHaveBeenCalled();
+    expect(outcome).toMatchObject({ kind: 'RAN', checkpointWarnings: [] });
   });
 
   it('reports the failure to write the final checkpoint as a warning', async () => {
@@ -501,6 +534,66 @@ describe('executeAuditRun: the choice of the Run to resume', () => {
         resumeDecision: { kind: 'NEW_RUN' },
         notices: [{ kind: 'CONFIG_DIFFERS', runId: FIXTURE_RUN_ID, differences: ['audit.sendPolicy'] }],
       });
+    });
+  });
+
+  // SWAP-2 B2（設計書 `doc/design/2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 続きの Run の指定（`resumeRunId`）。その Run の続きでなければ、新しい
+  // Run を始めず、保存も変えずに終わる。
+  describe('SWAP-2 B2: the Run to continue (resumeRunId)', () => {
+    const OTHER_RUN_ID = 'RUN-20261130010000' as RunId;
+    /** 出力先の中のファイルと中身（並びはパスの順）。 */
+    const filesOf = async (directory: string): Promise<readonly (readonly [string, string])[]> => {
+      const paths = (await readdir(directory, { recursive: true, withFileTypes: true }))
+        .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name)).sort();
+      return Promise.all(paths.map(async (path) => [path, await readFile(path, 'utf8')] as const));
+    };
+
+    it('resumes the Run when it is the one that was chosen', async () => {
+      const config = configFor('continue');
+      const runDirectory = await writeSampleCheckpoint(config.output.directory);
+      const { dependencies, created } = fakeDependencies();
+      const outcome = await executeAuditRun(config, dependencies, { startNew: false, resumeRunId: FIXTURE_RUN_ID });
+      expect(created[0]?.resumeFrom?.runDirectory).toBe(runDirectory);
+      expect(outcome).toMatchObject({ kind: 'RAN', resumeDecision: { kind: 'RESUME', runId: FIXTURE_RUN_ID } });
+    });
+
+    it.each<[string, string, Record<string, unknown>, RunId, Partial<AuditConfig['crawl']>]>([
+      ['the configuration differs', 'RESUME_UNAVAILABLE', {}, FIXTURE_RUN_ID, { maxPages: 7 }],
+      ['the checkpoint cannot be read', 'RESUME_UNAVAILABLE', { unreadable: true }, FIXTURE_RUN_ID, {}],
+      ['the Run has finished', 'RESUME_UNAVAILABLE', { ...sampleRunCheckpoint({ state: 'FINISHED' }) }, FIXTURE_RUN_ID, {}],
+      ['the Run can only be finalized', 'RESUME_UNAVAILABLE',
+        { progress: { ...sampleRunCheckpoint({ startPageFinished: true }).progress, safetyViolationDetected: true } }, FIXTURE_RUN_ID, {}],
+      ['another Run was chosen', 'RESUME_UNAVAILABLE', {}, OTHER_RUN_ID, {}],
+      ['the version differs', 'VERSION_MISMATCH', { toolVersion: '0.0.0-saved-by-another-version' }, FIXTURE_RUN_ID, {}],
+    ])('starts no Run and leaves the checkpoint when %s', async (name, kind, overrides, resumeRunId, crawl) => {
+      const outputDirectory = join(workDirectory, `continue-${name.replaceAll(' ', '-')}`);
+      const { unreadable, ...state } = overrides;
+      const runDirectory = await writeSampleCheckpoint(outputDirectory, state);
+      if (unreadable === true) {
+        await writeFile(artifactFilePath(runDirectory, checkpointArtifactRelativePath('state')), '{ not json', 'utf8');
+      }
+      const before = await filesOf(outputDirectory);
+      const config = createTestConfig(FIXTURE_ORIGIN, '/', { output: { directory: outputDirectory }, crawl });
+      const { observer, calls } = recordingObserver();
+      const { dependencies, created } = fakeDependencies();
+
+      const outcome = await executeAuditRun(config, dependencies, { startNew: false, resumeRunId }, observer);
+
+      expect(outcome).toMatchObject({ kind, exitCode: RUN_UNAVAILABLE_EXIT_CODE });
+      if (kind === 'RESUME_UNAVAILABLE') {
+        expect(outcome).toMatchObject({ runId: resumeRunId, runDirectory: runArtifactDirectory(outputDirectory, resumeRunId), reason: 'CHECKPOINT_STORE_FAILED' });
+      }
+      expect(created).toEqual([]);
+      expect(calls).toEqual([]);
+      expect(await filesOf(outputDirectory)).toEqual(before);
+    });
+
+    it('hands the handover port to the Run Coordinator as it is', async () => {
+      const port = { requested: () => false, taken: () => undefined };
+      const { dependencies, created } = fakeDependencies();
+      await executeAuditRun(configFor('handover'), { ...dependencies, handover: port }, { startNew: true });
+      await executeAuditRun(configFor('handover-absent'), dependencies, { startNew: true });
+      expect(created.map(({ handover }) => handover)).toEqual([port, undefined]);
     });
   });
 

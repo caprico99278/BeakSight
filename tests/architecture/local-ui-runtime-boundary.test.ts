@@ -9,6 +9,8 @@
  * - (4) ワーカーの入口の本番の値（`audit-worker.js` の名前）を画面のコードに書くのは owner だけ。
  * - (5) 端末のメモリの読み取りの差し替え（ジョブの管理のオプション `machineMemory`）を渡す製品のコードはない。ジョブの管理は、渡されなければ端末の今の値を読む
  *   （REV-PAR の m-5。テストだけが値を差し込む）。
+ * - (7)(8) SWAP-1: 今の版を取る所は、owner と起動の部品だけ。開発のサーバは、画面の版の置き場を監視しない。
+ * - (9) SWAP-2 束 C1: 入れ替え先の版を取る所は、owner だけ。
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,6 +30,13 @@ import {
 const OWNER_PATH = 'apps/local-ui/src/server/local-ui-runtime.ts';
 const BRIDGE_PATH = 'apps/local-ui/src/server/launcher-bridge.ts';
 const TEST_LAUNCHER_PATH = 'apps/local-ui/tests/helpers/ui-test-launcher.ts';
+/** SWAP-1: 今の版を読む部品。 */
+const BUILD_VERSIONS_PATH = 'src/core/build-versions.ts';
+/** SWAP-1: 今の版を取る関数と、呼んでよい所。 */
+const CLAIM_NAME = 'claimCurrentBuild';
+const CLAIM_CALLERS: readonly string[] = ['apps/local-ui/launcher/serve.ts', OWNER_PATH];
+/** SWAP-2 束 C1: 入れ替え先の版を取る関数。 */
+const SWAP_CLAIM_NAME = 'claimBuild';
 const VITE_CONFIG_PATH = 'apps/local-ui/vite.config.ts';
 const INSTALL_NAME = 'installLocalUiRuntime';
 const OWNER_ONLY_NAMES: readonly string[] = ['productionLocalUiRuntimeOptions', 'repositoryRootOf'];
@@ -89,8 +98,39 @@ describe('local-ui-runtime-boundary: the data root and the worker entry are inst
       .toEqual(['apps/local-ui/src/server/audit-jobs.ts']);
   });
 
-  it('(3) the owner reads neither the environment variables nor the command arguments', () => {
+  // PERF-09 G5（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 7 章の 1）: 本番のジョブの管理は、操作のさがしの 2 本目のログインを入れる。
+  it('(6) the production job manager of the local UI turns the second login of the discovery on', () => {
+    const jobs = PRODUCTION_FILES.find((file) => file.path === 'apps/local-ui/src/server/audit-jobs.ts');
+    expect(jobs?.code).toMatch(/createAuditJobManager\(\{[^}]*\bdiscoveryLaneLogin: true\b/su);
+  });
+
+  // SWAP-1: 起動のときに 1 回だけ版を取る所は、owner（ワーカーの版）と起動の部品（画面の版）だけ（動いている間に取り直す所を足さない）。
+  it('(7) only the owner and the launcher claim the current build version', () => {
+    const callersOf = (files: readonly (ScannedSource & { readonly path: string })[]): readonly string[] =>
+      files.filter((file) => file.path !== BUILD_VERSIONS_PATH && findCallSites(file.bare, CLAIM_NAME).length > 0).map((file) => file.path).sort();
+    expect(callersOf(PRODUCTION_FILES)).toEqual(CLAIM_CALLERS);
+    expect(callersOf([sample('src/control/job/audit-job-manager.ts', `const build = ${CLAIM_NAME}(directory);`)])).toEqual(['src/control/job/audit-job-manager.ts']);
+  });
+
+  // SWAP-2 束 C1: 入れ替え先の版を取る所は owner だけ（ジョブの管理には、owner の口 `workerVersions` だけを渡す）。
+  it('(9) only the owner claims a version to swap to, and the job manager gets the ports of the owner', () => {
+    const callersOf = (files: readonly (ScannedSource & { readonly path: string })[]): readonly string[] =>
+      files.filter((file) => file.path !== BUILD_VERSIONS_PATH && findCallSites(file.bare, SWAP_CLAIM_NAME).length > 0).map((file) => file.path);
+    expect(callersOf(PRODUCTION_FILES)).toEqual([OWNER_PATH]);
+    expect(callersOf([sample('src/control/job/worker-versions.ts', `const build = ${SWAP_CLAIM_NAME}(directory, buildId);`)])).toEqual(['src/control/job/worker-versions.ts']);
+    expect(PRODUCTION_FILES.find((file) => file.path === 'apps/local-ui/src/server/audit-jobs.ts')?.code).toContain('const { workerVersions } = localUiRuntimeOptions();');
+  });
+
+  // SWAP-1（レビューの I-1）: 開発のサーバの監視が組み立ての途中のフォルダを開くと、Windows では版の名前への変更が失敗する。
+  it('(8) the development server does not watch the build versions of the UI', () => {
+    const config = PRODUCTION_FILES.find((file) => file.path === VITE_CONFIG_PATH);
+    expect(config?.code).toMatch(/watch:\s*\{\s*ignored:\s*\[`\*\*\/apps\/local-ui\/\$\{BUILDS_DIRECTORY_NAME\}\/\*\*`\]/u);
+  });
+
+  // SWAP-1: 版を決める部品（`src/core/build-versions.ts`）も同じ（利用者が版を選べる口を作らない）。
+  it('(3) the owner and the build version reader read neither the environment variables nor the command arguments', () => {
     expect(ARGUMENT_READS.test(owner?.code ?? 'process.env')).toBe(false);
+    expect(ARGUMENT_READS.test(PRODUCTION_FILES.find((file) => file.path === BUILD_VERSIONS_PATH)?.code ?? 'process.env')).toBe(false);
     expect(ARGUMENT_READS.test(scanSource('const root = process.env.ROOT;').code)).toBe(true);
   });
 });

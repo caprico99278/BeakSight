@@ -384,6 +384,51 @@ describe('PL-2: the estimate while waiting (13 章の 11。DEF-192: 2026-11-04 �
     }).estimate).toBeNull();
   });
 
+  describe('DEF-332: from the work time of the pages the audit sends', () => {
+    type Input = Parameters<typeof progressRemainingMs>[0];
+    const remainingOf = (pageWork: Input['pageWork'], input: Partial<Input> = {}) =>
+      progressRemainingMs({ pagesFinished: 4, pagesTotal: 10, elapsedMs: 400, maxRuntimeMs: undefined, baseline: FROM_START, ...input, pageWork });
+
+    it('is the remaining work (less the part of the pages in progress, up to the mean page) over the degree of parallel work', () => {
+      // 途中の画面がない: 平均 100、並びの度合い 400 ÷ 400 = 1。残り 6 画面 = 600。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] })).toBe(600);
+      // 途中の画面 1 つ（40）: 残りの仕事 600 − 40、度合い (400 + 40) ÷ 440 = 1。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [40] }, { elapsedMs: 440 })).toBe(560);
+      // 途中の画面が平均より長い（500）: 引くのは平均まで。度合い 900 ÷ 900 = 1。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [500] }, { elapsedMs: 900 })).toBe(500);
+      // 並列: 平均 100、度合い (400 + 200) ÷ 150 = 4。残りの仕事 600 − (50 + 100 + 0) = 450。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [50, 150, 0] }, { elapsedMs: 150 })).toBe(112.5);
+      // 時間の上限の残りとの小さい方。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] }, { maxRuntimeMs: 450 })).toBe(50);
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] }, { maxRuntimeMs: 300 })).toBe(0);
+    });
+
+    it('asks for a page read in this run after a resume, and never divides by zero, is negative or is not finite', () => {
+      // 再開の後、まだ 1 画面も読み終えていない（前の実行の 4 画面の時間は入れない）。
+      expect(remainingOf({ finishedWorkMs: 0, finishedPages: 0, inProgressMs: [300] })).toBeNull();
+      // 再開の後の最初の 1 画面（100）: 基準からの進みが 0 でも求める。
+      expect(remainingOf({ finishedWorkMs: 100, finishedPages: 1, inProgressMs: [] }, { elapsedMs: 100, baseline: { pagesFinished: 4, elapsedMs: 100 } })).toBe(600);
+      expect(remainingOf({ finishedWorkMs: 0, finishedPages: 4, inProgressMs: [0] })).toBe(0);
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] }, { elapsedMs: 0 })).toBe(0);
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [100, 100] }, { pagesTotal: 5 })).toBe(0);
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] }, { pagesTotal: 3 })).toBe(0);
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(remainingOf({ finishedWorkMs: bad, finishedPages: 4, inProgressMs: [] })).toBeNull();
+        expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [bad] })).toBeNull();
+      }
+    });
+
+    it('is used by the estimate of the job, and without it the estimate stays the same', () => {
+      const estimateOf = (pageWork: Input['pageWork']) => jobSummaryOf(
+        { ...BASE, ...running, lastProgress: { ...progressOf(4, 10, 1000, 400), ...(pageWork === undefined ? {} : { pageWork }) } },
+        { estimateLimits: limits, awaitingRegistration: false },
+      ).estimate?.remainingMs;
+      expect(estimateOf({ finishedWorkMs: 800, finishedPages: 4, inProgressMs: [] })).toBe(600);
+      expect(estimateOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [100, 100] })).toBe(400 * 400 / 600);
+      expect(estimateOf(undefined)).toBe(600);
+    });
+  });
+
   it('divides by the found pages up to the page limit, which grows with the found pages', () => {
     const at = (pagesDiscovered: number) =>
       jobSummaryOf({ ...BASE, ...running, lastProgress: progressOf(140, pagesDiscovered, 1000, 140 * 50_000) }, { estimateLimits: limits, awaitingRegistration: false }).estimate;

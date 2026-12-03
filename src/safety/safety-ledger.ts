@@ -21,6 +21,8 @@ import {
   type FrameClassificationFailureEvent,
   type FrameClassificationFailuresRecord,
   type InteractionRejectionReasonEvidence,
+  type OwnerCleanupAnomaliesRecord,
+  type OwnerCleanupAnomalyCode,
   type ReadNavigationFailureEvent,
   type ReadNavigationFailuresRecord,
   type PassedAuditSendRequestsRecord,
@@ -225,6 +227,8 @@ export class SafetyLedger {
   #readNavigationFailureCount = 0;
   /** CDPX: 許した要求を続ける命令が、OOPIF の target が先に外れたために送れなかった数（違反でない）。 */
   #detachedTargetContinueCount = 0;
+  /** DEF-417: 確かめの持ち主の close の後片付けの不調（違反でない）。 */
+  readonly #ownerCleanupAnomalies: { readonly code: OwnerCleanupAnomalyCode }[] = [];
   readonly #invariantViolations: InvariantViolationEvent[] = [];
   #invariantViolationCount = 0;
   /** AS-a: 監査の段の送信の扱いで通した読み取りでない要求（総数、method ごとの数、method・Origin・path ごとの行、一覧に入れなかった数）。 */
@@ -508,6 +512,19 @@ export class SafetyLedger {
   }
 
   /**
+   * DEF-417（改訂 1）: 確かめの持ち主の close の後片付けの不調を 1 件記録する（違反の数に入れない。Run を止めない）。止める場合（期限の後に読み取りでない要求が
+   * 通った）は、呼び出し側が `recordInvariantViolation` に記録する。
+   */
+  recordOwnerCleanupAnomaly(code: OwnerCleanupAnomalyCode): void {
+    this.#pushEvent(this.#ownerCleanupAnomalies, { code });
+  }
+
+  /** m-4: 不変条件の違反の数だけを読む（`snapshot` と同じ値。写しを作らない。待つ間に何度も確かめる所が使う）。 */
+  get invariantViolationCount(): number {
+    return this.#invariantViolationCount;
+  }
+
+  /**
    * 不変条件の違反を記録する。DEF-144: 違反が 1 つの要求に結びつくとき（`request`）は、その method と、URL から取り出した Origin と path を残す（通した要求の
    * 記録と同じ部品 `#originAndPathOf`。query・fragment・本文・値は持たない。Origin を作れない URL は Origin を `null`、path を空にする）。
    */
@@ -598,6 +615,10 @@ export class SafetyLedger {
     // CDPX: target が外れて送れなかった続ける命令の数も、1 件でもあったときだけ入れる。
     const detachedTargetContinues: { readonly detachedTargetContinues?: DetachedTargetContinuesRecord } =
       this.#detachedTargetContinueCount === 0 ? {} : { detachedTargetContinues: Object.freeze({ count: this.#detachedTargetContinueCount }) };
+    // DEF-417: 後片付けの不調の記録も、1 件でもあったときだけ入れる。
+    const ownerCleanupAnomalies: { readonly ownerCleanupAnomalies?: OwnerCleanupAnomaliesRecord } = this.#ownerCleanupAnomalies.length === 0
+      ? {}
+      : { ownerCleanupAnomalies: Object.freeze({ count: this.#ownerCleanupAnomalies.length, events: immutableEvents(this.#ownerCleanupAnomalies) }) };
     return Object.freeze({
       blockedRequestsByMethod: Object.freeze(Object.assign(
         Object.create(null) as Record<string, number>,
@@ -632,6 +653,7 @@ export class SafetyLedger {
       ...frameClassificationFailures,
       ...readNavigationFailures,
       ...detachedTargetContinues,
+      ...ownerCleanupAnomalies,
     });
   }
 

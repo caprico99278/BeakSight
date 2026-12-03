@@ -356,6 +356,24 @@ export interface DiscoveryDocument {
    * あるので、秘密の query の値は元に戻らない）。0 のときは持たない（今の文書の形を変えない。前の書き手の成果物にもない）。
    */
   readonly resumedRedactedUrlPages?: number;
+  /**
+   * PERF-06 L6（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 操作のさがしのレーンの判断（段の始めに 2 本目のログインがあり、判断が出た Run
+   * だけ。ほかは持たない）。画面と報告には出さない。
+   */
+  readonly discoveryLanes?: DiscoveryLanesRecord;
+}
+
+/**
+ * PERF-06 L6: 操作のさがしのレーンの判断の閉じた一覧（成果物の `discoveryLanes.decision` の値。schema の enum はこの一覧と同じ）。`P2` は 2 本で読んだ、
+ * `P1_SINGLE_SESSION` は 1 本目が切れて 2 本目で 1 つずつ、`P1_LANE_LOGIN_FAILED` は 2 本目のログインが成功せず 1 本目で 1 つずつ、`P1_NOT_ELIGIBLE` は並べる
+ * 条件に合わず 1 つずつ。
+ */
+export const DISCOVERY_LANES_DECISIONS = Object.freeze(['P2', 'P1_SINGLE_SESSION', 'P1_LANE_LOGIN_FAILED', 'P1_NOT_ELIGIBLE'] as const);
+export type DiscoveryLanesDecision = (typeof DISCOVERY_LANES_DECISIONS)[number];
+
+/** PERF-06 L6: 成果物の `discoveryLanes`（判断だけ。値・URL を持たない）。 */
+export interface DiscoveryLanesRecord {
+  readonly decision: DiscoveryLanesDecision;
 }
 
 /** T44c: 押す数の上限で押せなかった、登録・更新の語の候補の数。 */

@@ -40,6 +40,8 @@ import {
   type DiscoverySite,
   type DiscoverySitePageFault,
 } from '../helpers/discovery-site-fixture.js';
+import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
+import { recordingLoadsWithInterval, type RecordedLoad } from '../helpers/navigation-pacer.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
 const TEST_TIMEOUT_MS = 120_000;
@@ -139,9 +141,21 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS.map(([label, launch], index) => [label, la
     expect(refusedArrivals).toBeLessThanOrEqual(refusedLoads * 2);
   };
 
-  const discover = async (): Promise<{ readonly document: DiscoveryDocument; readonly notices: readonly JobSiteNotice[] }> => {
+  /** DEF-340: 不調の読み込み（`path` の最初の読み込み）の次から、どの読み込みも、Run 全体の前の読み込みから、上げる前は設定、上げた後は 2 倍の間隔を空けたか。 */
+  const expectRunWideAfter = (recorded: readonly RecordedLoad[], path: string): void => {
+    const first = loads.indexOf(path);
+    const gaps = recorded.slice(1).map(({ startedAtMs }, index) => startedAtMs - (recorded[index]?.startedAtMs ?? Number.NaN));
+    expect(recorded).toHaveLength(loads.length);
+    // 確かめ直しの読み込み（同じ画面の中）も、設定の間隔を空ける。
+    expect(gaps[first]).toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
+    expect(gaps.slice(first + 1).length).toBeGreaterThan(0);
+    expect(gaps.slice(first + 1).filter((gap) => !(gap >= NAVIGATION_INTERVAL_MS * 2))).toEqual([]);
+  };
+
+  const discover = async (navigationPacer?: NavigationPacer): Promise<{ readonly document: DiscoveryDocument; readonly notices: readonly JobSiteNotice[] }> => {
     const notices: JobSiteNotice[] = [];
     const outcome = await executeDiscoveryRun({
+      ...(navigationPacer === undefined ? {} : { navigationPacer }),
       config: configFor(), jobId: 'job-def136-discovery', authentication: authenticationFor(), launchBrowser: observedLaunch, clock: () => new Date(),
       now: () => Date.now(), stopSignal: new AbortController().signal, siteUnavailableRecheckDelayMs: RECHECK_DELAY_MS,
     }, { onRunStarted: () => undefined, onSessionLost: () => undefined, onNotice: (notice) => notices.push(notice) });
@@ -183,7 +197,9 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS.map(([label, launch], index) => [label, la
   // 受け入れ条件 1: 確かめ直しで戻れば続け、読み込みの間隔を 2 倍にする。
   it('continues the discovery when the recheck passes, and doubles the navigation interval', async () => {
     site.setPageFault(P.list, STATUS_503_ONCE);
-    const { document, notices } = await discover();
+    const recorded = recordingLoadsWithInterval(NAVIGATION_INTERVAL_MS);
+    const { document, notices } = await discover(recorded.pacer);
+    expectRunWideAfter(recorded.loads, P.list);
     expect(document).toMatchObject({ endReason: 'COMPLETED' });
     expect(stateOf(document, P.list)).toBe('READ');
     expect(stateOf(document, P.detail)).toBe('READ');
@@ -218,10 +234,11 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS.map(([label, launch], index) => [label, la
   });
   const readChecks = (): readonly WorkerStartReadCheck[] => [pageCheck('read-list', P.list), pageCheck('read-search', P.search), pageCheck('read-create', P.create)];
 
-  const checkReads = async (): Promise<{ readonly document: ReadEvidenceDocument; readonly notices: readonly JobSiteNotice[] }> => {
+  const checkReads = async (navigationPacer?: NavigationPacer, checks: readonly WorkerStartReadCheck[] = readChecks()): Promise<{ readonly document: ReadEvidenceDocument; readonly notices: readonly JobSiteNotice[] }> => {
     const notices: JobSiteNotice[] = [];
     const outcome = await executeReadCheckRun({
-      config: configFor(), jobId: 'job-def136-read', authentication: authenticationFor(), readChecks: readChecks(), launchBrowser: observedLaunch,
+      ...(navigationPacer === undefined ? {} : { navigationPacer }),
+      config: configFor(), jobId: 'job-def136-read', authentication: authenticationFor(), readChecks: checks, launchBrowser: observedLaunch,
       clock: () => new Date(), now: () => Date.now(), stopSignal: new AbortController().signal, siteUnavailableRecheckDelayMs: RECHECK_DELAY_MS,
     }, { onRunStarted: () => undefined, onSessionLost: () => undefined, onNotice: (notice) => notices.push(notice) });
     if (outcome.kind !== 'RAN') throw new Error(`the READ check did not run: ${outcome.kind}`);
@@ -248,10 +265,15 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS.map(([label, launch], index) => [label, la
 
   it('continues the READ checks when the recheck passes', async () => {
     site.setPageFault(P.search, STATUS_503_ONCE);
-    const { document, notices } = await checkReads();
+    const recorded = recordingLoadsWithInterval(NAVIGATION_INTERVAL_MS);
+    // 同じ画面の 2 つ目の定義（画面の中の読み込み）も、減速の後は間隔を空ける。
+    const { document, notices } = await checkReads(recorded.pacer, [
+      pageCheck('read-list', P.list), pageCheck('read-search', P.search), pageCheck('read-search-2', P.search), pageCheck('read-create', P.create),
+    ]);
     expect(document.endReason).toBe('COMPLETED');
-    expect(outcomesOf(document)).toEqual(['read-list:EXECUTED', 'read-search:EXECUTED', 'read-create:EXECUTED']);
-    expect(adminDocuments()).toEqual([P.list, P.search, P.search, P.create]);
+    expect(outcomesOf(document)).toEqual(['read-list:EXECUTED', 'read-search:EXECUTED', 'read-search-2:EXECUTED', 'read-create:EXECUTED']);
+    expect(adminDocuments()).toEqual([P.list, P.search, P.search, P.search, P.create]);
+    expectRunWideAfter(recorded.loads, P.search);
     expect(notices.map(({ kind }) => kind)).toEqual(['SITE_UNAVAILABLE_RECHECK', 'SITE_UNAVAILABLE_SLOWDOWN']);
   }, TEST_TIMEOUT_MS);
 });

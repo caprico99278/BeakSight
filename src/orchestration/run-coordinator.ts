@@ -1,4 +1,4 @@
-import type { Browser } from 'playwright';
+import type { Browser, BrowserContext, Page } from 'playwright';
 import { evaluateCrossPageRules } from '../audit/cross-page-rules.js';
 import {
   crossPageFactsOfSummary,
@@ -9,9 +9,11 @@ import {
 import type { BrowserContextFactory, SafetyLedgerFactory } from '../browser/context-factory.js';
 import type { MainFrameLoadObservation } from '../browser/main-frame-load.js';
 import { ResourceCache } from '../browser/resource-delivery.js';
+import { WorkContextFactory } from '../browser/work-context-factory.js';
 import type { AuditConfig } from '../config/types.js';
 import { createRunArtifactDirectoryForStart, revisitIndexOfScreenshotPath, type RunArtifactDirectoryCreation } from '../core/artifact-layout.js';
 import { auditSendPolicyOf } from '../core/audit-send-policy.js';
+import { buildLocationOf } from '../core/build-versions.js';
 import type {
   AuditRunResult,
   CrawlLimitState,
@@ -42,7 +44,7 @@ import { CHECKED_WRITE_SCREENS_SCOPE, type RunPageScopeRecord } from '../core/au
 import { resolveTimeoutMs, wait } from '../core/deadline.js';
 import type { NormalizedHttpUrlEvidence, SessionLossEvidence, SitemapEvidence } from '../core/evidence-types.js';
 import { safeErrorMessage } from '../core/errors.js';
-import { isRecord } from '../core/guards.js';
+import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { deepFreeze } from '../core/immutable.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
 import { createDebugTimingLog, DEBUG_TIMING_OFF, type DebugTimingLog, type DebugTimingSwitch } from '../core/debug-timing.js';
@@ -60,7 +62,14 @@ import {
 import { crawlableLinkUrlsOf } from '../crawl/internal-navigable-links.js';
 import { crawlUrlHasDestructiveWord } from '../discovery/destructive-action.js';
 import { createLoadMeter, type RunLoadMeter } from '../crawl/load-meter.js';
-import { createNavigationPacer, type NavigationPacer, type NavigationPacerSnapshot } from '../crawl/navigation-pacer.js';
+import {
+  createNavigationPacer,
+  isLaneNavigationPacer,
+  navigationPacerForLane,
+  wrapNavigationPacer,
+  type NavigationPacer,
+  type NavigationPacerSnapshot,
+} from '../crawl/navigation-pacer.js';
 import { normalizeUrl } from '../crawl/normalize-url.js';
 import { collectSiteMetadata as collectSiteMetadataDefault, type SiteMetadataResult } from '../crawl/site-metadata.js';
 import { sitemapEvidenceFromMetadata } from '../crawl/sitemap-evidence.js';
@@ -76,6 +85,7 @@ import {
   isExcludedCrawlCandidate,
   isOutsideRunAuditScope,
   runCheckpointAuthenticationOf,
+  pageWorkParallelismOf,
   type RunAuthentication,
 } from './authenticated-run.js';
 import {
@@ -83,8 +93,7 @@ import {
   auditStageCountsOf,
   hasServiceRequestLimitRefusal,
   resumedAuditStageCounts,
-  serviceUnauthorizedCountOf,
-  serviceUnauthorizedSessionLostDetailOf,
+  serviceUnauthorizedSessionLostDetailFor,
   sessionKeyLostDetailOf,
   auditStageFactoryOptions,
   createAuditStageRunState,
@@ -106,10 +115,29 @@ import {
 } from './environment.js';
 import { IdAllocator } from './id-allocator.js';
 import { PageAuditor, type PageAuditorDependencies } from './page-auditor.js';
+import type { PageWorkId } from './page-work.js';
+import { holdSavedInteractions, RunAuditMemory, savedInteractionReusesOf, type HeldSavedInteraction } from './run-audit-memory.js';
+import { runLaneLimitOf, type RunLaneGovernorFactory } from '../core/run-lane-governor.js';
+import {
+  laneSchedulerOptionsOf,
+  schedulePageWorks,
+  type PageWorkClaim,
+  type PageWorkCommitOutcome,
+  type PageWorkRunOutcome,
+  type ScheduledPageWork,
+} from './page-work-scheduler.js';
+import { PageWorkHalt } from './page-work-halt.js';
+import { PageWorkTimes } from './page-work-times.js';
+import { TabOwnerStage, type OpenStageTabOwner } from './tab-owner-stage.js';
+import { viewportSizeFor } from '../config/viewport-size.js';
 import {
   SAFETY_VIOLATION_ABORT_REASON,
   acceptsAsSamenessReference,
+  expectedSamenessAnswersOf,
+  pageReferenceRecordOf,
   samenessAnswersOf,
+  samenessDecisionHolds,
+  violationAbortedSamenessResultOf,
   type PageAuditDepthDecision,
   type PageSamenessAnswers,
   type PageSamenessDecision,
@@ -218,6 +246,13 @@ export interface RunCoordinatorResumeInput {
   readonly pages: readonly RunCheckpointPage[] | RestoredRunPages;
 }
 
+/**
+ * DEF-410（測りの記録の語）: 並べた点検の確定のときの照らしの条件（`DUP_DECISION` は DUP の決め、`INTERACTION_REUSE` は `interactionReuseHolds`、
+ * `OPENED_REFUSALS` は `openedRefusalsHold`）。成り立たなかった物を `PAGE_WORK` の行に書く。
+ */
+export const SAMENESS_CHECK_CONDITIONS = Object.freeze(['DUP_DECISION', 'INTERACTION_REUSE', 'OPENED_REFUSALS'] as const);
+type SamenessCheckCondition = (typeof SAMENESS_CHECK_CONDITIONS)[number];
+
 /** 印（`RestoredRunPages` を配列や、ほかの値と見分ける）。 */
 const RESTORED_RUN_PAGES_KIND = 'RESTORED_RUN_PAGES';
 
@@ -233,6 +268,10 @@ export interface RestoredRunPages {
   readonly safety: RunSafetyTotals;
   /** EV-5: 読み直す候補のページ（URL を鍵に。`needsRevisit` のページだけ）。 */
   readonly revisits: Map<string, RevisitCandidate>;
+  /** DEF-328: 使い回せる Interaction の記録（候補の鍵ごとに 1 つ）。 */
+  readonly interactionReuses: Map<string, HeldSavedInteraction>;
+  /** DEF-330: 開いた状態の構造の鍵を監査した画面（I-2: 2 つ以上ありうる）。 */
+  readonly openedStructureOwners: Map<string, Set<PageId>>;
 }
 
 /**
@@ -252,9 +291,6 @@ interface RevisitCandidate {
   readonly previousDepth: PageAuditDepthDecision;
 }
 
-/** DUP: Page Auditor が今のページで知らせた深さ（口の中で書き換わるので、関数で読む）。 */
-const decidedSamenessOf = (state: { readonly decision: PageSamenessDecision | null }): PageSamenessDecision | null => state.decision;
-
 /** DUP: 結果の点検の深さ（記録がなければ、しっかり点検した）。 */
 const depthOfResult = (result: Pick<PageAuditResult, 'sameness'>): PageAuditDepthDecision =>
   (result.sameness === undefined ? { depth: 'FULL', sameAs: null } : { depth: result.sameness.depth, sameAs: result.sameness.sameAs });
@@ -266,7 +302,13 @@ const nextRevisitIndexOf = (result: PageAuditResult): number =>
     return index === null ? [] : [index];
   })) + 1;
 
-const isRestoredRunPages = (value: unknown): value is RestoredRunPages => isRecord(value) && value.kind === RESTORED_RUN_PAGES_KIND;
+/** DEF-330: 開いた状態の証拠がこの記録にある構造の鍵（「見た」構造として監査しなかったものは除く）。 */
+const auditedOpenedStructureKeysOf = (evidence: readonly EvidenceRecord[]): readonly string[] =>
+  evidence.flatMap((record) => (record.type === 'interaction' && record.payload.openedState !== undefined && record.payload.openedState.status !== 'SAME_STRUCTURE_SEEN'
+    ? [record.payload.openedState.structureKey]
+    : []));
+
+const isRestoredRunPages =(value: unknown): value is RestoredRunPages => isRecord(value) && value.kind === RESTORED_RUN_PAGES_KIND;
 
 /**
  * MEM-3c（DEF-266）: 保存のページを 1 つずつ置き場所に入れる口（`ArtifactWriter.readCheckpointCollected` に渡す）。ページの保存の値は、入れたら捨てる。
@@ -282,8 +324,10 @@ export function restoredRunPagesCollector(): {
         pages: createRunPageStore<RunPageSummary>(),
         safety: new RunSafetyTotals(),
         revisits: new Map(),
+        interactionReuses: new Map(),
+        openedStructureOwners: new Map(),
       };
-      const retryEvidence = new Map<string, readonly EvidenceRecord[]>();
+      const retryEvidence =new Map<string, readonly EvidenceRecord[]>();
       return {
         add: async ({ url, result, retryEvidence: earlier, safetyLedgerSnapshots }) => {
           await storeRunPage({ results: restored.results, pages: restored.pages, retryEvidence }, url, result, earlier);
@@ -300,6 +344,12 @@ export function restoredRunPagesCollector(): {
               revisitIndex: nextRevisitIndexOf(withLeadingEvidence(result, earlier)),
               previousDepth: depthOfResult(result),
             });
+          }
+          holdSavedInteractions(
+            restored.interactionReuses, url, savedInteractionReusesOf({ result, safetyLedgerSnapshots }), (pageUrl) => restored.revisits.has(pageUrl),
+          );
+          for (const structureKey of auditedOpenedStructureKeysOf([...earlier, ...result.evidence])) {
+            restored.openedStructureOwners.set(structureKey, (restored.openedStructureOwners.get(structureKey) ?? new Set<PageId>()).add(result.pageId));
           }
         },
         finish: () => restored,
@@ -393,6 +443,11 @@ export interface RunCoordinatorDependencies {
   readonly outputDirectory: string;
   /** `PageAuditor` を作る関数（テストで偽の Page Auditor を渡すため）。省略すると `new PageAuditor(dependencies)`。 */
   readonly createPageAuditor?: (dependencies: PageAuditorDependencies) => RunPageAuditor;
+  /**
+   * PERF-AUTH T8: 認証つきの P≥2 の点検の段の持ち主を作る関数（テストだけが渡す。本物は `tab-owner-stage.ts` の `openTabContextOwner`）。DEF-338: 省略すると
+   * 認証つきの点検は並び 1。CLI とワーカーの本番の入口は渡さない。
+   */
+  readonly openTabContextOwner?: OpenStageTabOwner<BrowserContext, Page> | undefined;
   /** robots.txt と sitemap.xml の取得（テスト用の差し替え口）。省略すると `collectSiteMetadata`。 */
   readonly collectSiteMetadata?: typeof collectSiteMetadataDefault;
   /**
@@ -405,6 +460,18 @@ export interface RunCoordinatorDependencies {
    * スクロールの待ち）に渡す。省略すると本番の値。CLI とワーカーの本番の入口は渡さない。
    */
   readonly observationWindows?: ObservationWindows | undefined;
+  /**
+   * PERF-02 の S8（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 1 章）: 点検の段のページの作業の並列度 P（正の安全な整数。省略すると 1）。
+   * EV-5 の読み直し、確かめ直しは、いつも 1 本で行う。認証つきの Run は、適格（`pageWorkParallelismOf`。PERF-AUTH T8）のときだけ段の持ち主のタブで 2 本以上、
+   * ほかは 1 本（DEF-338: 本番の入口では 1 本）。作業ごとの帰属・pacer の予約・共有の覚え（S4〜S7）ができるまでは、2 以上はテストの偽の
+   * Page Auditor でだけ使う（利用者の口は PERF-09）。正の安全な整数でない場合は、コンストラクタが `RangeError` を投げる。
+   */
+  readonly pageWorkParallelism?: number | undefined;
+  /**
+   * PERF-09 G4（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 2 章・3 章）: 点検の段の並列度を自動で上げ下げする governor を作る口。あれば、段の上限を
+   * `runLaneLimitOf`（適格の結果と製品の天井の小さい方）にし、その枠でスケジューラを動かす。減速は、この実行で間隔を設定より上げたか。省略は今と同じ固定。
+   */
+  readonly runLaneGovernor?: RunLaneGovernorFactory | undefined;
   /**
    * DBG-1（設計書 `2026-11-20-beaksight-discovery-skip-and-debug-timing-design.md` 2.2）: 測りの記録の入切を読む口（起動の入口が作る。Run の始めに 1 回呼ぶ）。
    * 入なら、Run のフォルダの測りの記録（`src/core/debug-timing.ts`）を Page Auditor に渡し、Run の終わりにまとめて書く。省略すると切。
@@ -483,6 +550,8 @@ export interface RunCoordinatorDependencies {
    * その印と回数（ワーカーだけが渡す）。この実行の記録（保存と `run.json`）に任意の項目として残す。省略は今のまま（項目を書かない）。
    */
   readonly automaticRelogin?: RunExecutionAutomaticRelogin | undefined;
+  /** SWAP-3（テストだけが渡す）: この実行が動いている版の ID。省略すると、このモジュールの版（版のフォルダの外なら、なし）。 */
+  readonly buildId?: string | undefined;
   /**
    * WSO: 「チェックした画面だけ」の点検で読む画面の URL（ワーカーだけが渡す。1 件以上）。渡すと、開始の URL の代わりに、この画面だけを渡した順に待ち行列に入れ、
    * 読んだ画面の辺（リンク・SPA の経路など）は、この画面のどれかに当たるものだけを入れる（ほかの画面へ広げない）。巡回の候補の除外（読まないパス・危険な語）と
@@ -504,6 +573,14 @@ export interface RunCoordinatorDependencies {
    * `AbortSignal` でない値は、コンストラクタが `TypeError` を投げる。
    */
   readonly stopSignal?: AbortSignal | undefined;
+  /**
+   * SWAP-2 B1（設計書 `doc/design/2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 引き継ぎの口。省略すると、今と完全に同じ。`requested()` が真の間、
+   * 取得の口が、引き継いでよい画面の区切り（止める理由・違反・不調・切れ・確かめ直し・取り直し・読み直し・減速がなく、待ち行列に画面が残り、この実行で
+   * 1 画面以上を確定した）でだけ、新しく取らずに実行中の作業を確定させ、残りの URL を理由 `RUN_INTERRUPTED` の SKIPPED にして終える（再開できる）。
+   * そのときだけ `taken()` を 1 回呼ぶ。`stopSignal` は使わない（不調の待ちの打ち切りや、並列の作業の捨てを起こさない）。
+   * 渡す場合は `checkpointSession` も必須。関数を持たない値は、コンストラクタが `TypeError` を投げる。
+   */
+  readonly handover?: RunHandoverPort | undefined;
   /**
    * 認証つきの Run の指定（Task 25 の設計書 3 章、4.3、4.7。T25c。`src/orchestration/authenticated-run.ts`）。省略すると、今と完全に同じ
    * （公開監査）。呼び出し側（ワーカー。T25d）が、ログインの段の後に渡す。渡すと、次のとおりにする。
@@ -535,6 +612,14 @@ export interface RunCoordinatorDependencies {
    * 今と完全に同じ（CLI は渡さない）。`record` が投げても Run を止めない。
    */
   readonly stageCarry?: RunStageCarry | undefined;
+}
+
+/** SWAP-2 B1: 引き継ぎの口（`RunCoordinatorDependencies.handover`）。 */
+export interface RunHandoverPort {
+  /** 引き継ぎを求めているか（取得のたびに読む。途中で偽に戻れば、今のまま進む）。 */
+  requested(): boolean;
+  /** 引き継ぎのために残りの画面を始めないと決めた（実行中の作業はない）。1 回だけ呼ぶ。 */
+  taken(): void;
 }
 
 /** 外から渡す pacer が持つべき操作の名前（CCX-22）。 */
@@ -825,6 +910,78 @@ type RunPageAudit = Pick<
   'result' | 'siteUnavailableDetail' | 'authSessionLostDetail' | 'authSessionLoss'
 >;
 
+/** PERF-02 の S8: 点検の段の 1 つの作業の記録（取得で決め、実行と確定で読む）。 */
+interface PageWorkItem {
+  readonly entry: CrawlUrlEntry;
+  /** EV-5 の読み直しなら、その候補（ほかは `null`）。 */
+  readonly revisiting: RevisitCandidate | null;
+  /** この記録を、この実行で確かめ直した回数（0 なら 1 回目の試行）。 */
+  readonly recheckCount: number;
+  readonly rechecking: boolean;
+  /** EV-5: 読み直しの前の結果の再試行の記録（読み直しを捨てるときに戻す）。 */
+  readonly earlierRetries: readonly RunRetryRecord[];
+  /** PERF-03 の S10: この作業の DUP の口の状態。 */
+  readonly sameness: PageWorkSameness;
+}
+
+/**
+ * PERF-03 の S10（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 2 章）: 1 つの作業の DUP の口の状態。`decision` は Page Auditor が知らせた
+ * 決め（ほかの作業の見込みに公開する。まだ決めていなければ `null`）。
+ */
+interface PageWorkSameness {
+  /** 読み直しなら前の結果の深さ（ほかは `null`）。 */
+  readonly previousDepth: PageAuditDepthDecision | null;
+  decision: PageSamenessDecision | null;
+}
+
+/**
+ * PERF-03 の S7（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 3 章）: 作業の覚え（`RunAuditMemory`）と開いた状態の予約（`CrawlFrontier`）を
+ * 決着させる。
+ * - 確定（結果を残す作業）は、Run に残る Evidence（I-3: Interaction の記録を残す範囲）を渡す。読み直しなら、置き換える前の Interaction の記録も外す。
+ * - `DISCARD`（DEF-330: 不調・切れ・捨てる読み直し）は、FRET・通知の鍵だけを今の直列と同じく確定し、Interaction の記録と開いた状態の予約を外す。
+ * - `RELEASE`（DUP の作り直し・捨てる作業）は、どれも外す。
+ * 外した構造を「見た」とした、ほかの作業の Interaction の記録も外す（DEF-330）。
+ */
+const settlePageWorkReservations = (
+  owners: { readonly memory: RunAuditMemory; readonly frontier: Pick<CrawlFrontier, 'confirmOpenedReservations' | 'releaseOpenedReservations' | 'holdsOpenedStructure'> },
+  work: PageWorkId,
+  settlement: { readonly keptEvidence: readonly EvidenceRecord[] } | 'DISCARD' | 'RELEASE',
+): void => {
+  if (settlement === 'RELEASE') {
+    owners.memory.release(work);
+  } else if (settlement === 'DISCARD') {
+    owners.memory.confirm(work, () => false);
+  } else {
+    // DEF-330: 記録した時点より前に外された構造を「見た」とした記録も残さない。
+    const kept = new Set(settlement.keptEvidence.flatMap((record) => (
+      record.type === 'interaction' && record.payload.openedState?.status === 'SAME_STRUCTURE_SEEN'
+        && !owners.frontier.holdsOpenedStructure(record.payload.openedState.structureKey) ? [] : [record.evidenceId])));
+    owners.memory.confirm(work, (evidenceId) => kept.has(evidenceId));
+    if (work.revisit !== null) {
+      owners.memory.forgetEarlierInteractionsOfPage(work);
+    }
+    owners.memory.forgetSeenStructures(owners.frontier.confirmOpenedReservations(work));
+    return;
+  }
+  owners.memory.forgetSeenStructures(owners.frontier.releaseOpenedReservations(work));
+};
+
+/**
+ * PERF-02 の S8: 1 つの作業の実行の結果。PERF-03 の S6: その作業の Ledger（発行の順）と 401 の数は、作業の帰属（`WorkContextFactory`）から読む（Run 全体の
+ * 登録の位置や数の差で読まない。ほかのレーンの作業の分が混ざらない）。
+ */
+interface PageWorkRun {
+  /** PERF-03 の S11: `null` は、止めた pacer に許可を断られて監査が例外で終わった作業（確定せずに捨てる）。 */
+  readonly audit: RunPageAudit | null;
+  /** PERF-03 の S11: この作業の間に、止めた pacer に読み込みの許可を断られたか（断られた作業は捨てる）。 */
+  readonly haltRejected: boolean;
+  readonly ledgers: readonly SafetyLedger[];
+  readonly unauthorizedResponses: number;
+  /** PERF-03 の S10: 実行したレーンと、実行を終えた時刻（ms。DTIME の `PAGE_WORK` の確定を待った ms）。 */
+  readonly lane: number;
+  readonly finishedAtMs: number;
+}
+
 /** 1回の `run()` の途中の状態。 */
 interface RunProgress {
   readonly reasons: IncompleteReason[];
@@ -857,13 +1014,18 @@ interface RunProgress {
    * `#safetyViolationRecorded` が真を返したときに真にする。
    */
   stoppedBySafetyViolation: boolean;
-  /** 今のページの監査を始めた時点の、Ledger の登録の件数（Page Auditor の中の確かめは、ここから後の Ledger を調べる）。 */
-  pageLedgerStart: number;
   /**
    * この Run の、ページの読み込みの間隔を守る部品（サイトへの負荷の制御の設計書 4.1）。Run の初めに1つだけ作り、robots.txt と
    * sitemap.xml の取得と、Page Auditor に、同じものを渡す。
    */
   readonly navigationPacer: NavigationPacer;
+  /** PERF-09 G5: この Run（と、外の pacer を使うなら前の段）で間隔を設定より上げたか（`intervalTrackingNavigationPacer` の `slowed`。governor の減速）。 */
+  readonly navigationSlowed: () => boolean;
+  /**
+   * PERF-03 fix round 1（I-1）: 捨てた作業（記録は `AUDITING` のまま。再開で読み直す）のうち、この実行で取り直さずに終えた URL の、直列なら付く SKIPPED の理由
+   * （新しいページを始めない理由か、違反の後の理由）。Run の終わりに結果を作るときだけ読む（保存の記録は `AUDITING` のまま）。
+   */
+  readonly unreclaimedWorkReasons: Map<string, IncompleteReason>;
   /**
    * この Run の、監査対象のサイトに送った要求の実績を数える部品（サイトへの負荷の制御の設計書 4.5）。Run の初めに1つだけ作り、
    * PREFLIGHT に `contextFactoryOptions` で渡す（PREFLIGHT が、Run のすべての Context を作る factory に渡す）。
@@ -890,6 +1052,10 @@ interface RunProgress {
   readonly retryEvidence: Map<string, readonly EvidenceRecord[]>;
   /** EV-5: 保存から戻した、読み直す候補のページ（再開した Run だけ。URL を鍵に）。 */
   readonly revisits: ReadonlyMap<string, RevisitCandidate>;
+  /** DEF-328: 保存から戻した、使い回せる Interaction の記録（再開した Run だけ。候補の鍵ごとに 1 つ）。 */
+  readonly interactionReuses: ReadonlyMap<string, HeldSavedInteraction>;
+  /** DEF-330: 保存から戻した、開いた状態の構造の鍵を監査した画面（再開した Run だけ）。 */
+  readonly openedStructureOwners: ReadonlyMap<string, ReadonlySet<PageId>>;
   /**
    * 実行時間の上限を超えたか（設計書 5.6.3）。ページとページの間でだけ確かめるので、最後のページで超え、監査していない URL が
    * 残らない場合も、事実として `crawlLimits.maxRuntimeReached` に記録する（その場合は、Run の理由は付けない。R15 の Minor-4）。
@@ -938,11 +1104,16 @@ export class RunCoordinator {
   readonly #now: () => number;
   readonly #outputDirectory: string;
   readonly #createPageAuditor: (dependencies: PageAuditorDependencies) => RunPageAuditor;
+  readonly #openTabContextOwner: OpenStageTabOwner<BrowserContext, Page> | undefined;
   readonly #collectSiteMetadata: typeof collectSiteMetadataDefault;
   /** DEF-245: 進みの見張りの反応なしの長さ（テスト用。省略は `undefined`）。 */
   readonly #progressWatchQuietLimitMs: number | undefined;
   /** RB-2: 観察の窓の一式の注入（`RunCoordinatorDependencies.observationWindows`）。なければ factory と Page Auditor の本番の値。 */
   readonly #observationWindows: ObservationWindows | undefined;
+  /** PERF-02 の S8: 点検の段のページの作業の並列度（`RunCoordinatorDependencies.pageWorkParallelism`。既定 1）。 */
+  readonly #pageWorkParallelism: number;
+  /** PERF-09 G4: 点検の段の governor を作る口（`RunCoordinatorDependencies.runLaneGovernor`）。 */
+  readonly #runLaneGovernor: RunLaneGovernorFactory | undefined;
   /** DBG-1: 測りの記録の入切を読む口と、この Run の測りの記録（`run` が Run のディレクトリで作る。切なら何もしない口）。 */
   readonly #debugTimingSwitch: DebugTimingSwitch | undefined;
   #debugTimingLog: DebugTimingLog = DEBUG_TIMING_OFF;
@@ -960,6 +1131,8 @@ export class RunCoordinator {
   readonly #checkpointSession: RunCoordinatorCheckpointSession | undefined;
   readonly #resumeFrom: RunCoordinatorResumeInput | undefined;
   readonly #stopSignal: AbortSignal | undefined;
+  /** SWAP-2 B1: 引き継ぎの口（`RunCoordinatorDependencies.handover`）。 */
+  readonly #handover: RunHandoverPort | undefined;
   /** 認証つきの Run の指定（T25c）。公開監査では `null`。 */
   readonly #authentication: RunAuthentication | null;
   /** 外から渡した pacer（CCX-22）。渡さなければ `null`（自分で作る）。 */
@@ -968,6 +1141,8 @@ export class RunCoordinator {
   readonly #stageCarry: RunStageCarry | null;
   /** DEF-200: この実行のログインし直しの印と回数（なければ `null`）。 */
   readonly #automaticRelogin: RunExecutionAutomaticRelogin | null;
+  /** SWAP-3: この実行が動いている版の ID（版のフォルダの外なら `null`）。 */
+  readonly #buildId: string | null;
   /** WSO: 「チェックした画面だけ」の点検で読む画面（正規化した URL。渡した順。範囲がなければ `null`）。 */
   readonly #pageScope: readonly NormalizedHttpUrlEvidence[] | null;
 
@@ -981,9 +1156,12 @@ export class RunCoordinator {
     return this.#pageScope === null || this.#pageScope.includes(url as NormalizedHttpUrlEvidence);
   }
 
-  /** DEF-200: 実行の記録に足す、ログインし直しの印の部分（なければ空）。 */
-  #automaticReloginPart(): { readonly automaticRelogin?: RunExecutionAutomaticRelogin } {
-    return this.#automaticRelogin === null ? {} : { automaticRelogin: this.#automaticRelogin };
+  /** 実行の記録（保存と `run.json`）に足す任意の部分。DEF-200: ログインし直しの印と回数。SWAP-3: 動いている版の ID。どちらも、なければ書かない。 */
+  #executionOptionalPart(): Pick<RunExecution, 'automaticRelogin' | 'buildId'> {
+    return {
+      ...(this.#automaticRelogin === null ? {} : { automaticRelogin: this.#automaticRelogin }),
+      ...(this.#buildId === null ? {} : { buildId: this.#buildId }),
+    };
   }
   /** 保存に記録する Run の種類（T25g-2。`runCheckpointAuthenticationOf`）。公開監査では `null`。 */
   readonly #checkpointAuthentication: RunCheckpointAuthentication | null;
@@ -1013,6 +1191,7 @@ export class RunCoordinator {
     }
     for (const [name, value] of [
       ['createPageAuditor', dependencies.createPageAuditor],
+      ['openTabContextOwner', dependencies.openTabContextOwner],
       ['collectSiteMetadata', dependencies.collectSiteMetadata],
       ['runPreflight', dependencies.runPreflight],
       ['collectRunEnvironment', dependencies.collectRunEnvironment],
@@ -1054,6 +1233,15 @@ export class RunCoordinator {
     if (stopSignal !== undefined && !(stopSignal instanceof AbortSignal)) {
       throw new TypeError('RunCoordinator stopSignal must be an AbortSignal when given');
     }
+    const handover: unknown = dependencies.handover;
+    if (handover !== undefined) {
+      if (!isRecord(handover) || typeof handover.requested !== 'function' || typeof handover.taken !== 'function') {
+        throw new TypeError('RunCoordinator handover must have requested and taken functions when given');
+      }
+      if (checkpointSession === undefined) {
+        throw new TypeError('RunCoordinator handover requires a checkpointSession');
+      }
+    }
     const authentication: unknown = dependencies.authentication;
     if (authentication !== undefined) {
       assertRunAuthentication(authentication, config);
@@ -1078,6 +1266,7 @@ export class RunCoordinator {
     }
     this.#stageCarry = stageCarry ?? null;
     this.#automaticRelogin = dependencies.automaticRelogin === undefined ? null : Object.freeze({ count: dependencies.automaticRelogin.count });
+    this.#buildId = dependencies.buildId ?? buildLocationOf(import.meta.url)?.buildId ?? null;
     this.#authentication = authentication ?? null;
     // REV-WSO の M-1: 範囲は、読める画面だけにする（読まない画面は数えない）。
     this.#pageScope = dependencies.pageScope === undefined
@@ -1093,9 +1282,16 @@ export class RunCoordinator {
     this.#now = now;
     this.#outputDirectory = outputDirectory;
     this.#createPageAuditor = dependencies.createPageAuditor ?? ((pageAuditorDependencies) => new PageAuditor(pageAuditorDependencies));
+    this.#openTabContextOwner = dependencies.openTabContextOwner;
     this.#collectSiteMetadata = dependencies.collectSiteMetadata ?? collectSiteMetadataDefault;
     this.#progressWatchQuietLimitMs = dependencies.progressWatchQuietLimitMs;
     this.#observationWindows = dependencies.observationWindows;
+    const pageWorkParallelism = dependencies.pageWorkParallelism ?? 1;
+    if (!isPositiveSafeInteger(pageWorkParallelism)) {
+      throw new RangeError('RunCoordinator pageWorkParallelism must be a positive safe integer when given');
+    }
+    this.#pageWorkParallelism = pageWorkParallelism;
+    this.#runLaneGovernor = dependencies.runLaneGovernor;
     this.#debugTimingSwitch = dependencies.debugTimingSwitch;
     this.#runPreflight = dependencies.runPreflight ?? runPreflightDefault;
     this.#collectRunEnvironment = dependencies.collectRunEnvironment ?? collectRunEnvironmentDefault;
@@ -1108,6 +1304,7 @@ export class RunCoordinator {
     this.#checkpointSession = dependencies.checkpointSession;
     this.#resumeFrom = dependencies.resumeFrom;
     this.#stopSignal = dependencies.stopSignal;
+    this.#handover = dependencies.handover;
     // 期限の値の検証は、期限の部品と同じもので行う（正の安全な整数でなければ `RangeError`）。
     this.#browserCloseTimeoutMs = resolveTimeoutMs(dependencies.browserCloseTimeoutMs, BROWSER_CLOSE_TIMEOUT_MS);
     // 作成・終了の期限は、ここで検証し、既定値で埋めたものを下へ渡す（RP18 の指摘2）。
@@ -1268,15 +1465,24 @@ export class RunCoordinator {
       now: this.#now,
       sleep: this.#sleep,
       ...(saved === undefined ? {} : { initial: resumedNavigationPacerRecord(saved.load.pacer, startedAtMs) }),
+      // DEF-338 の M-6: 前の実行がサイトの不調で止まった再開は、始めから Run 全体の間隔。
+      runWideInterval: stoppedBySiteUnavailabilityBefore(saved ?? null),
     });
     // FM2R の C-1: 上げた最小の間隔を覚える（まとめて実行の次の段へ持ち越す。再開のときも同じ）。
+    // PERF-09 G5: 外の pacer（前の段の持ち越しから作ったもの）を使う新しい Run は、前の段で上げた間隔を始めの値にする（再開は自分の pacer なので渡さない）。
+    const usesExternalPacer = this.#externalNavigationPacer !== null && saved === undefined;
     const intervalTracking = intervalTrackingNavigationPacer(
-      this.#externalNavigationPacer !== null && saved === undefined
+      usesExternalPacer && this.#externalNavigationPacer !== null
         ? runScopedNavigationPacer(this.#externalNavigationPacer)
         : ownNavigationPacer,
       config.crawl.minNavigationIntervalMs,
+      usesExternalPacer ? this.#stageCarry?.carriedMinIntervalMs : undefined,
     );
     const intervalPacer = intervalTracking.pacer;
+    // DEF-338 の M-6: 減速も始めから（governor が見る減速と、次の段への持ち越しにも入る）。設定の値なら何も変わらない。
+    if (saved !== undefined) {
+      intervalPacer.raiseMinimumInterval(startingMinIntervalMsOf(config, saved));
+    }
     // T35c（Task 35 の設計書 3.4）: スクリプトで送るログインの監査の Run だけ、この実行の監査の段の部品を作り、負荷の部品に承認したサービスの Origin の
     // 区分を持たせる（再開のときは、保存の区分と数から続ける。上限の数は、保存と負荷の記録の大きい方から。T35R2-fix）。
     const auditStage = auditStageRequests === undefined
@@ -1313,8 +1519,9 @@ export class RunCoordinator {
       // 再試行の前の Evidence を、保存から作り直す（`restoredRunProgress`）。PREFLIGHT の失敗と Guard の有無は、この実行の PREFLIGHT で決める。
       ...await restoredRunProgress(resume),
       safetyLedgers: [],
-      pageLedgerStart: 0,
       navigationPacer,
+      navigationSlowed: intervalTracking.slowed,
+      unreclaimedWorkReasons: new Map(),
       loadMeter,
       auditStage,
       maxRuntimeExceeded: false,
@@ -1438,7 +1645,7 @@ export class RunCoordinator {
         // 実行の記録は、前の回までの記録（再開のとき。前の回のプロセスが途中で終わった実行は、閉じたもの。R4b1）に、この実行の分を
         // 1件加えたもの（設計書 4.8）。この実行の分の終わりの時刻と終わり方は、実行の途中なので `null`（最後の状態の保存で決める）。
         const execution: RunCheckpointExecution = {
-          startedAt: executionStartedAtIso, finishedAt: null, endReason: null, environment, ...this.#automaticReloginPart(),
+          startedAt: executionStartedAtIso, finishedAt: null, endReason: null, environment, ...this.#executionOptionalPart(),
         };
         const checkpoint: RunCheckpointContext | null = checkpointSession === undefined
           ? null
@@ -1516,7 +1723,6 @@ export class RunCoordinator {
       progress,
       previousExecutions: previousRunExecutions,
       executionStartedAt: executionStartedAtIso,
-      automaticRelogin: this.#automaticRelogin,
     });
     const { result } = finalized;
     if (directoryFailure !== null) {
@@ -1715,31 +1921,143 @@ export class RunCoordinator {
         await saveState(checkpoint);
       }
 
-      // DUP（設計書 `2026-11-18-beaksight-same-structure-pages-design.md` 2 章）: 同じ作りの画面の口。1 回目の表は巡回の記録（checkpoint に残る）。今のページの
-      // 答え方（読み直しは前の深さのまま）と、Page Auditor が知らせた深さは、ページを始めるたびに戻す。チェックした画面だけの点検（WSO）では渡さない。
-      const samenessTable: PageSamenessAnswers = {
-        referenceOf: (templateKey) => frontier.pageReferenceOf(templateKey),
-        sameContentAs: (templateKey, contentDigest) => frontier.samePageOf(templateKey, contentDigest),
+      // DUP（設計書 `2026-11-18-beaksight-same-structure-pages-design.md` 2 章）: 同じ作りの画面の口。1 回目の表は巡回の記録（checkpoint に残る）。チェックした画面
+      // だけの点検（WSO）では渡さない。
+      // PERF-03 の S10（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 2 章。案 C）: 口の状態は取った作業ごと（`PageWorkSameness`。取った順に
+      // `samenessWorks` に並び、確定で外す）。決め所の答えは、確定済みの表に、実行中の先行が公開した決めを認められる見込みで足したもの（判定は
+      // `expectedSamenessAnswersOf` の 1 か所）。読み直しは前の深さのまま（`samenessAnswersOf`）。先行のない作業（P=1 と、確定のとき）は確定済みの表だけ。
+      const samenessWorks: PageWorkSameness[] = [];
+      const samenessAnswersFor = (work: PageWorkSameness): PageSamenessAnswers => {
+        const index = samenessWorks.indexOf(work);
+        const predecessors = (index < 0 ? [] : samenessWorks.slice(0, index)).map(({ decision }) => decision);
+        return samenessAnswersOf(expectedSamenessAnswersOf(frontier.pageReferences(), predecessors), work.previousDepth);
       };
-      const pageSameness = { answers: samenessTable, decision: null as PageSamenessDecision | null };
-      const samenessPort: PageSamenessPort | undefined = this.#pageScope !== null ? undefined : {
-        referenceOf: (templateKey) => pageSameness.answers.referenceOf(templateKey),
-        sameContentAs: (templateKey, contentDigest) => pageSameness.answers.sameContentAs(templateKey, contentDigest),
-        decided: (decision) => {
-          pageSameness.decision = decision;
+      /** レーンごとの、今実行している作業の DUP の口の状態（`runPageWork` が始めに置く）。 */
+      const laneSameness = new Map<number, PageWorkSameness>();
+      const laneSamenessOf = (lane: number): PageWorkSameness => {
+        const work = laneSameness.get(lane);
+        if (work === undefined) {
+          throw new Error(`page audit lane ${lane} has no page work`);
+        }
+        return work;
+      };
+      /** レーンの Page Auditor に渡す DUP の口（そのレーンの今の作業の状態に聞く。WSO では渡さない）。 */
+      const samenessPortPartFor = (lane: number): { readonly pageSameness?: PageSamenessPort } => (this.#pageScope !== null ? {} : {
+        pageSameness: {
+          referenceOf: (templateKey) => samenessAnswersFor(laneSamenessOf(lane)).referenceOf(templateKey),
+          sameContentAs: (templateKey, contentDigest) => samenessAnswersFor(laneSamenessOf(lane)).sameContentAs(templateKey, contentDigest),
+          // DEF-403: 家族の 1 件目（同じ表と見込みから聞く）。
+          familyReferenceOf: (familyKey) => samenessAnswersFor(laneSamenessOf(lane)).familyReferenceOf?.(familyKey) ?? null,
+          decided: (decision) => {
+            laneSamenessOf(lane).decision = decision;
+          },
         },
-      };
+      });
       // 6. BFS。
-      const auditor = this.#createPageAuditor({
+      // PERF-03 の S7（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 3 章）: Page Auditor はレーンごとに 1 つ（レーンは 1 度に 1 作業。P=1 では
+      // 今と同じ 1 つ）。FRET の押した鍵と通知の枠の digest は、Run で 1 つの共有の覚え（`RunAuditMemory`）を全レーンに注入し、開いた状態の構造の鍵と押す組は、
+      // 巡回の記録に作業ごとの予約として受け付ける（どちらも確定の口で確定し、DUP の作り直しで外す）。
+      // DEF-330 の I-1: 「見た」構造の証拠を持つ画面と、まだ列に残る読み直しの画面を、覚えが聞く。
+      const auditMemory = new RunAuditMemory({
+        ownersOf: (structureKey) => frontier.openedStructureOwners(structureKey),
+        rereadPending: (pageId) => revisitQueue.some(({ entry }) => entry.pageId === pageId),
+      });
+      /** レーンごとの、今実行している作業（`runPageWork` が始めに置く）。 */
+      const laneWorks = new Map<number, PageWorkId>();
+      const laneWorkOf = (lane: number): PageWorkId => {
+        const work = laneWorks.get(lane);
+        if (work === undefined) {
+          throw new Error(`page audit lane ${lane} has no page work`);
+        }
+        return work;
+      };
+      // PERF-03 の S6（設計書 3 章）: レーンごとの、今実行している作業の帰属（Ledger・401・送った時刻のレーン。`runPageWork` が作業ごとに作る）。
+      const laneWorkFactories = new Map<number, WorkContextFactory>();
+      // REV-PARALLEL の I-2: この段で作ったすべての作業の帰属（どの作業にも帰属しない Ledger＝持ち主の Context の Ledger を見分ける。`ownerContextViolated`）。
+      const stageWorkFactories: WorkContextFactory[] = [];
+      const laneWorkFactoryOf = (lane: number): WorkContextFactory => {
+        const workFactory = laneWorkFactories.get(lane);
+        if (workFactory === undefined) {
+          throw new Error(`page audit lane ${lane} has no page work`);
+        }
+        return workFactory;
+      };
+      // 実行の枠の数。PERF-AUTH T8（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 5 章）: 適格の判定は 1 か所（`pageWorkParallelismOf`）。認証つきの P≥2 は
+      // 段の持ち主（1 つの認証の Context のタブ）で読み、ほかの認証つきの Run は 1 本（今の道）。DEF-338: 持ち主を作る口は、本番の入口では渡さない（1 本）。
+      const openTabContextOwner = this.#openTabContextOwner;
+      const mode = pageWorkParallelismOf({
+        requested: this.#pageWorkParallelism,
+        authentication: this.#authentication,
+        automaticReloginCount: this.#automaticRelogin?.count ?? 0,
+        auditSendPolicy: auditSendPolicyOf(config),
+        lanePacer: isLaneNavigationPacer(progress.navigationPacer),
+        tabOwnerGiven: openTabContextOwner !== undefined,
+      });
+      // PERF-09 G4: governor があれば、上限は適格の結果と製品の天井の小さい方。
+      const parallelism = runLaneLimitOf(mode.parallelism, this.#runLaneGovernor);
+      // PERF-AUTH T8（設計書 1 章・3 章）: 段の持ち主の命と、refresh のゲートで包んだ pacer（止めの制御の halt はこの包みを通す）。
+      const scriptLogin = this.#authentication?.auditStage?.scriptLogin;
+      const tabStage = mode.tabOwner && openTabContextOwner !== undefined && scriptLogin !== undefined && isLaneNavigationPacer(progress.navigationPacer)
+        ? new TabOwnerStage<BrowserContext, Page>({
+          factory,
+          viewport: viewportSizeFor(config, 'desktop'),
+          parallelism,
+          scriptLogin,
+          pacer: progress.navigationPacer,
+          open: openTabContextOwner,
+        })
+        : null;
+      // DEF-338: 1 つの Context のタブの読み込みは、Run 全体の間隔と許可で離す（この部品を確かめた条件のまま）。
+      if (tabStage !== null && isLaneNavigationPacer(progress.navigationPacer)) {
+        progress.navigationPacer.useRunWideInterval();
+      }
+      const stagePacer = tabStage?.pacer ?? progress.navigationPacer;
+      // PERF-AUTH T8（設計書 2 章・4 章）: 段の持ち主で読む段の止め（違反・切れ・不調）で、最初に止めた作業（ほかの確定していない作業はすべて捨てる）。
+      let haltTrigger: PageWorkItem | null = null;
+      // DEF-320: 持ち主を閉じる。違反で Guard が持ち主の Context を無効にした後は、閉じる処理が無効化の誤りで断られる（Context は Guard が閉じた）ので、その誤りでは
+      // 巡回を止めない（違反の止めの道に乗せる）。違反のないときの誤りは今どおり投げる。
+      const closeTabStage = async (): Promise<void> => {
+        try {
+          await tabStage?.close();
+        } catch (error) {
+          if (!this.#detectSafetyViolationIn(progress, progress.safetyLedgers)) {
+            throw error;
+          }
+        }
+      };
+      // 持ち主のない段は今どおり同期で止める（閉じる約束は持ち主のある段だけ）。
+      const haltWork = (item: PageWorkItem): Promise<void> | null => {
+        if (!pageWorkHalt.halted) {
+          haltTrigger = item;
+        }
+        pageWorkHalt.halt();
+        // DEF-327: 前の作業の確かめを待つ作業を起こす。
+        auditMemory.wakeWaiters();
+        return tabStage === null ? null : closeTabStage();
+      };
+      // PERF-03 の S11（設計書 6 章）: 並列度が 2 以上で、ある作業がサイトの不調・違反・セッションの切れを見つけたら（どのレーンでも）、Run の印を
+      // 立てて Run で 1 つの pacer を止める（`halt`）。印の間は新しく取らない。止めた pacer に許可を断られた作業と、同じ止めの中で 2 つ目に
+      // 不調を見つけた作業は、確定せずに捨てる（`AUDITING` のまま取った順に残し、確かめ直しで通った後に待ち行列より先に取り直す）。確かめ直しは
+      // きっかけの作業だけ。印は、止めの中のすべての作業が確定するか捨てられた後の取得で外す（pacer の `resume`。その後は、
+      // きっかけの作業の確定が決めた確かめ直し（直列）か、止める理由の SKIPPED に進む）。halt・resume を呼ぶのは、この部品だけ。
+      // PERF-06 の D7: 止めの制御は操作のさがしと共通の部品（`PageWorkHalt`）。捨てた作業は `AUDITING` のままの記録。
+      const pageWorkHalt = new PageWorkHalt<CrawlUrlEntry>(parallelism, stagePacer);
+      // レーンの Page Auditor に渡す pacer（並列度が 2 以上なら、止めた pacer に許可を断られたレーンを覚える包み。P=1 は Run で 1 つの pacer そのもの）。
+      const haltTrackingPacer = pageWorkHalt.trackingPacer(stagePacer);
+      const createLaneAuditor = (lane: number): RunPageAuditor => this.#createPageAuditor({
         contextFactory: factory,
+        // PERF-03 の S6: このレーンの今の作業の帰属（Context の作成と pacer のレーン）。
+        workContextFactory: () => laneWorkFactoryOf(lane),
         config,
         allocator,
         clock: this.#clock,
         now: this.#now,
         screenshotRootDirectory: runDirectory,
         deadlines: this.#deadlines,
-        // metadata の取得と同じ、Run で1つの pacer（サイトへの負荷の制御の設計書 4.1）。
-        navigationPacer: progress.navigationPacer,
+        // metadata の取得と同じ、Run で1つの pacer（サイトへの負荷の制御の設計書 4.1）。PERF-03 の S11: 断られたレーンを覚える包み。
+        navigationPacer: haltTrackingPacer,
+        // PERF-AUTH T8: 認証つきの P≥2 は、段の持ち主のタブで読む（Context を作らない）。
+        ...(tabStage === null ? {} : { tabContextOwner: tabStage.owner }),
         ...(this.#progressWatchQuietLimitMs === undefined ? {} : { progressWatchQuietLimitMs: this.#progressWatchQuietLimitMs }),
         ...(this.#observationWindows === undefined ? {} : { observationWindows: this.#observationWindows }),
         // DBG-1: 測りの記録（入のときだけ渡す）。
@@ -1748,15 +2066,24 @@ export class RunCoordinator {
         // L14 の後の段: 指定がなければ期限なし（進みの見張りで待つ）。
         ...(maxRuntimeMs === undefined ? {} : { runDeadlineAtMs: startedAtMs + maxRuntimeMs }),
         // ページの中（次のビューポート、幅の走査の次の幅、Interaction の次の候補の前）の確かめ。今のページで作った Ledger を調べる
-        // （それより前の Ledger は、ページを始める前に調べた）。
-        safetyViolationRecorded: () => this.#safetyViolationRecorded(progress, progress.pageLedgerStart),
+        // （それより前の Ledger は、ページを始める前に調べた）。PERF-03 の S6: このレーンの作業の帰属の Ledger。
+        safetyViolationRecorded: () => this.#safetyViolationRecordedIn(progress, laneWorkFactoryOf(lane).safetyLedgers()),
         // DEF-236 の修正: 次の読み込みの前に見せたまま待つかを決める確かめ。同じ Ledger を調べるが、止めたことは記録しない。
-        safetyViolationDetected: () => this.#detectSafetyViolation(progress, progress.pageLedgerStart),
-        // COV-4 の区切り 3: 開いた状態の構造の鍵を、Run の巡回の記録（checkpoint に残る）で 1 回だけ受け付ける。
-        acceptOpenedStructure: (structureKey) => frontier.acceptOpenedStructure(structureKey),
-        // COV-4 の区切り 3（入れ子の開いた状態）: 開いた状態の中で押した組も、巡回の記録（checkpoint に残る）で 1 回だけ受け付ける。
-        acceptOpenedPress: (press) => frontier.acceptOpenedPress(press),
-        ...(samenessPort === undefined ? {} : { pageSameness: samenessPort }),
+        safetyViolationDetected: () => this.#detectSafetyViolationIn(progress, laneWorkFactoryOf(lane).safetyLedgers()),
+        // COV-4 の区切り 3: 開いた状態の構造の鍵を、Run の巡回の記録（checkpoint に残る）で 1 回だけ受け付ける（PERF-03 の S7: このレーンの作業の予約）。
+        acceptOpenedStructure: (structureKey) => frontier.acceptOpenedStructure(structureKey, laneWorkOf(lane)),
+        // M-3: 記録を残さずに終わった確かめの鍵を外す（その構造を「見た」とした記録も使い回さない）。
+        releaseOpenedStructure: (structureKey) => {
+          if (frontier.releaseOpenedStructure(structureKey, laneWorkOf(lane))) {
+            auditMemory.forgetSeenStructures(new Set([structureKey]));
+          }
+        },
+        // COV-4 の区切り 3（入れ子の開いた状態）: 開いた状態の中で押した組も、巡回の記録（checkpoint に残る）で 1 回だけ受け付ける（同じく予約）。
+        acceptOpenedPress: (press) => frontier.acceptOpenedPress(press, laneWorkOf(lane)),
+        // PERF-03 の S7: Run で 1 つの共有の覚えの、このレーンの口。
+        // DEF-327: 止めの中では、前の作業の確かめを待たない（M-3: 利用者の停止では、今の画面を最後まで行うので待ち続ける）。
+        auditMemory: auditMemory.claimsFor(() => laneWorkOf(lane), () => pageWorkHalt.halted),
+        ...samenessPortPartFor(lane),
         // T25c: 認証つきの Run だけ、セッションの切れを確かめさせる（Task 25 の設計書 4.3）。
         ...(this.#authentication === null ? {} : { sessionLostPathPrefix: this.#authentication.sessionLostPathPrefix }),
         // SD-2（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.4）: 点検の範囲の外へ移った画面は点検しない。
@@ -1764,11 +2091,24 @@ export class RunCoordinator {
         // DEF-138: セッションの切れの証拠の Origin の区別に、承認したサービスの Origin を渡す（スクリプトで送るログインの Run だけ）。
         ...(this.#authentication?.auditStage === undefined ? {} : { approvedServiceOrigins: this.#authentication.auditStage.approvedServiceOrigins }),
       });
+      // レーン 0 の Page Auditor は今と同じ時点に作り、ほかのレーンは初めて使うときに作る（P=1 では 1 つ）。
+      const laneAuditors = new Map<number, RunPageAuditor>([[0, createLaneAuditor(0)]]);
+      const laneAuditorOf = (lane: number): RunPageAuditor => {
+        let auditor = laneAuditors.get(lane);
+        if (auditor === undefined) {
+          auditor = createLaneAuditor(lane);
+          laneAuditors.set(lane, auditor);
+        }
+        return auditor;
+      };
       // 新しいページを始めない理由（保存の失敗、サイトの不調、ページ数の上限、実行時間の上限、止める印）。決まった後の URL は、すべてこの
       // 理由の SKIPPED にする。
       let stopReason: IncompleteReason | null = null;
       // 監査を終えたページの数（進み具合の事実。サイトへの負荷の制御の設計書 4.8）。再開のときは、再開の前に終わったページを含める。
       let pagesFinished = saved?.completedPageIds.length ?? 0;
+      // DEF-332: この実行の、画面の作業の時間（進み具合の事実）。
+      const pageWorkTimes = new PageWorkTimes<PageWorkItem>(this.#now);
+      const progressFacts = () => ({ pagesFinished, pagesDiscovered: frontier.discoveredCount, startedAtMs, pageWorkTimes });
       // 段階的に確かめ直す（サイトが応答しないときに Run を止める設計書 3.5.2、3.6.2）。不調で捨てたページを、待った後にもう 1 回監査する
       // ときは、待ち行列を通さずに、その記録（`recheckEntry`）を次に監査する。URL ごとの確かめ直しの回数（`recheckedUrls`）は、1 つの実行の
       // 中で同じ URL につき `SITE_UNAVAILABLE_RECHECK_DELAYS_MS` の数（4 回）までにするために持つ（最後の確かめ直しの試行でまた不調なら、
@@ -1776,9 +2116,10 @@ export class RunCoordinator {
       let recheckEntry: CrawlUrlEntry | null = null;
       const recheckedUrls = new Map<string, number>();
       // この実行の、pacer の今の最小の間隔（設計書 3.6.2。確かめ直しで通るたびに、`SITE_UNAVAILABLE_SLOWDOWN_FACTOR` 倍にする。上限は設定の
-      // `SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR` 倍）。この実行の間だけで、保存しない（次の起動は設定の値から始める。保存の形を変えないため）。
+      // `SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR` 倍）。この実行の間だけで、保存しない（次の起動は設定の値から始める。保存の形を変えないため。DEF-338 の M-6:
+      // 前の実行がサイトの不調で止まった再開は、1 段の減速から始める。`startingMinIntervalMsOf`）。
       // 間隔の意味の owner は pacer のまま（ここは倍率の規則だけを持つ）。
-      let slowedMinIntervalMs = config.crawl.minNavigationIntervalMs;
+      let slowedMinIntervalMs = startingMinIntervalMsOf(config, saved);
       const slowDownAfterRecheckPassed = (): void => {
         // DEF-136: 倍率と上限の規則は、ジョブと共有する部品（`slowedNavigationIntervalMs`）。
         const raisedMs = slowedNavigationIntervalMs(slowedMinIntervalMs, config.crawl.minNavigationIntervalMs);
@@ -1801,111 +2142,256 @@ export class RunCoordinator {
             return candidate === undefined ? [] : [{ entry, candidate, fact: candidate.fact }];
           }))]
         : [];
-      // 次に監査する記録と、それが読み直しなら、その候補（ほかは `null`）。
-      const nextEntry = (): { readonly entry: CrawlUrlEntry; readonly revisiting: RevisitCandidate | null } | undefined => {
+      // DEF-328: 再開の後も、確かめた候補の結果を使う（保存済みの確定した画面の記録から覚えを作り直す。この後に読み直す画面の記録は使わない）。
+      // DEF-330: 開いた状態の鍵の持ち主も、保存済みの画面の記録から作り直す（読み直す画面が持ち主の「見た」構造の記録は使わない）。
+      const rereadPageIds = new Set(revisitQueue.map(({ entry }) => entry.pageId));
+      if (saved !== null) {
+        frontier.adoptOpenedStructureOwners(progress.openedStructureOwners);
+      }
+      auditMemory.adoptSavedInteractions(
+        progress.interactionReuses,
+        new Set(revisitQueue.map(({ entry }) => entry.url)),
+        (structureKey) => [...frontier.openedStructureOwners(structureKey)].some((owner) => !rereadPageIds.has(owner)),
+      );
+      // 次に監査する記録と、それが読み直しなら、その候補（ほかは `null`）。`reclaimed` は、捨てた作業の取り直し（PERF-03 の S11。記録は `AUDITING` のまま）。
+      type NextEntry = { readonly entry: CrawlUrlEntry; readonly revisiting: RevisitCandidate | null; readonly reclaimed: boolean };
+      const nextEntry = (): NextEntry | undefined => {
         if (recheckEntry === null) {
           const queued = revisitQueue.shift();
           if (queued !== undefined) {
-            return { entry: queued.entry, revisiting: queued.candidate };
+            return { entry: queued.entry, revisiting: queued.candidate, reclaimed: false };
+          }
+          const dropped = pageWorkHalt.takeDropped();
+          if (dropped !== undefined) {
+            return { entry: dropped, revisiting: null, reclaimed: true };
           }
           const entry = frontier.next();
-          return entry === undefined ? undefined : { entry, revisiting: null };
+          return entry === undefined ? undefined : { entry, revisiting: null, reclaimed: false };
         }
         const entry = recheckEntry;
         recheckEntry = null;
-        return { entry, revisiting: null };
+        return { entry, revisiting: null, reclaimed: false };
       };
-      for (let next = nextEntry(); next !== undefined; next = nextEntry()) {
-        // SLIM（設計書 `2026-11-25-beaksight-discovery-input-check-slim-design.md` 2.3 (a)）: 測りの記録を 1 ページごとに書き出す（前のページの行。どの終わり方の
-        // ページも次の輪の先頭を通る。最後のページの行は Run の終わりの `flush`。切なら何もしない）。
-        await this.#debugTimingLog.flush();
+      // PERF-02 の S8（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 1 章・5 章）: 1 ページの輪を、取得（claim）・実行・確定に分け、
+      // スケジューラ（`schedulePageWorks`）で動かす。取得と確定はこの輪の 1 つの owner で、確定は取った順（論理の順）。並列度の既定は 1（今の輪と同じ順）。
+      // 確定していない作業の数と、読み直し・確かめ直しの作業が確定していないか（それらは、ほかの作業と重ねない。設計書 1 章の「直列に戻すもの」）。
+      // （数と印は `pageWorkHalt` が持つ。）
+      // 取得: 始めない理由の確かめ・待ち行列の取り出し・`AUDITING` への印を、await を挟まずに続けて行う。始めない記録は、ここで SKIPPED にして次を取る。
+      // 新しいページを始めない今の理由（違反と引き継ぎを除く）。次のページを始める前に、毎回、保存の失敗（中断した Run の再開の設計書 4.3）、サイトの不調
+      // （この実行で不調を検知した。サイトが応答しないときに Run を止める設計書 3.2）、セッションの切れ、ページ数（EV-5: 読み直しは数えない）、実行時間、止める印
+      // （中断した Run の再開の設計書 4.6.1）の順に確かめる（同時に当てはまる場合は、前のものの理由にする）。
+      const currentStopReason = (newPage: boolean): IncompleteReason | null => {
+        if (checkpointFailed) {
+          return CHECKPOINT_WRITE_FAILED_SKIP_REASON;
+        }
+        if (progress.siteUnavailableDetail !== null) {
+          return SITE_UNAVAILABLE_SKIP_REASON;
+        }
+        if (progress.authSessionLostDetail !== null) {
+          return AUTH_SESSION_LOST_SKIP_REASON;
+          // LZ-3c: 承認したサービスの Origin への要求の上限で次のページを始めない分岐（前の T35c）は、L11 から届かない（上限がない）ので捨てた。
+        }
+        if (newPage && pageLimitReached()) {
+          return crawlLimitReason('MAX_PAGES_REACHED');
+        }
+        if (runtimeLimitReached()) {
+          return crawlLimitReason('MAX_RUNTIME_REACHED');
+        }
+        return this.#stopRequested() ? RUN_INTERRUPTED_SKIP_REASON : null;
+      };
+      // SWAP-2 B1: 引き継ぎを受けてよい画面の区切りか（実行中の作業の有無は見ない）。1 つでも欠ければ、求められていても今のまま進む。
+      // pacer の止め（halt）の中では呼ばない（取得の口が先に返す）。捨てた作業の取り直しも、不調の片付けの続きなので先に終える。
+      const finishedBeforeExecution = pagesFinished;
+      const acceptsHandover = (): boolean =>
+        this.#handover?.requested() === true
+        && checkpoint !== null
+        && pagesFinished > finishedBeforeExecution
+        && stopReason === null
+        && currentStopReason(true) === null
+        && recheckEntry === null
+        && revisitQueue.length === 0
+        && !pageWorkHalt.hasDropped
+        && !progress.navigationSlowed()
+        && frontier.entries().some(({ state }) => state === 'QUEUED')
+        && !this.#detectSafetyViolation(progress, 0);
+      const claimPageWork = (): PageWorkClaim<PageWorkItem> | undefined => {
+        if (pageWorkHalt.worksInFlight > 0 && (recheckEntry !== null || revisitQueue.length > 0)) {
+          return undefined;
+        }
+        // PERF-03 の S11: 止めの中の作業がすべて確定するか捨てられたら、印を外す（この後は、きっかけの作業の確定が決めた確かめ直しか、止める理由の SKIPPED）。
+        if (!pageWorkHalt.admitsClaim()) {
+          return undefined;
+        }
+        haltTrigger = null;
+        // SWAP-2 B1: 引き継ぎを受けてよければ、新しく取らずに実行中の作業を確定させてから見直し（その間に条件が崩れれば今のまま進む）、0 なら今の中断の道で終える。
+        if (acceptsHandover()) {
+          if (pageWorkHalt.worksInFlight > 0) {
+            return undefined;
+          }
+          stopReason = RUN_INTERRUPTED_SKIP_REASON;
+          this.#handover?.taken();
+        }
+        for (let next = nextEntry(); next !== undefined; next = nextEntry()) {
+          const claimed = claimEntry(next);
+          if (claimed !== undefined) {
+            pageWorkHalt.claimed(claimed.item.revisiting !== null || claimed.item.rechecking);
+            return claimed;
+          }
+        }
+        return undefined;
+      };
+      // 取り出した記録を始めるか決め、始めるなら印を付けて作業にする（始めないなら `undefined`）。
+      const claimEntry = (next: NextEntry): PageWorkClaim<PageWorkItem> | undefined => {
         // EV-5: 読み直すページ（終えたページ）は、止める理由があれば、記録を変えずに飛ばす（前の結果のまま）。ページ数の上限は、新しいページの数なので見ない。
-        const { entry, revisiting } = next;
+        // PERF-03 の S11: 捨てた作業の取り直しも、止める理由があれば記録を変えない（`AUDITING` のまま。再開で読み直す。S10 の捨て方と同じ）。
+        const { entry, revisiting, reclaimed } = next;
         // この記録を、この実行で何回確かめ直したか（0 なら 1 回目の試行）。1 回以上なら、待った後の確かめ直し（`requeueForRecheck` で
         // `AUDITING` に戻してある）。
         const recheckCount = recheckedUrls.get(entry.url) ?? 0;
         const rechecking = recheckCount > 0;
         // 違反を検出した後は、新しいページを始めない（Task 19 の前の整理の設計書 4.5）。ページを始める前に、Run の間に作ったすべての
         // Ledger を調べる。違反の後の URL は、保存の失敗と上限より先に、理由 `SAFETY_VIOLATION_ABORT` の SKIPPED にする。
+        // fix round 1（I-1）: 取り直さない捨てた作業は、記録を `AUDITING` のまま（再開で読み直す）にし、結果の理由だけを直列と同じにする。
+        const skipEntry = (reason: IncompleteReason): undefined => {
+          if (reclaimed) {
+            progress.unreclaimedWorkReasons.set(entry.url, reason);
+          } else if (revisiting === null) {
+            frontier.markSkipped(entry.url, reason);
+          }
+          return undefined;
+        };
         if (stopReason === null && this.#safetyViolationRecorded(progress, 0)) {
-          if (revisiting === null) {
-            frontier.markSkipped(entry.url, SAFETY_VIOLATION_ABORT_REASON);
-          }
-          continue;
+          return skipEntry(SAFETY_VIOLATION_ABORT_REASON);
         }
-        // 次のページを始める前に、毎回、保存の失敗（中断した Run の再開の設計書 4.3）、サイトの不調（この実行で不調を検知した。サイトが
-        // 応答しないときに Run を止める設計書 3.2）、ページ数、実行時間、止める印（中断した Run の再開の設計書 4.6.1）の順に確かめる（同時に
-        // 当てはまる場合は、前のものの理由にする）。止める印は、ここでだけ確かめる（今のページは、再試行を含めて最後まで行う）。
-        if (stopReason === null) {
-          if (checkpointFailed) {
-            stopReason = CHECKPOINT_WRITE_FAILED_SKIP_REASON;
-          } else if (progress.siteUnavailableDetail !== null) {
-            stopReason = SITE_UNAVAILABLE_SKIP_REASON;
-          } else if (progress.authSessionLostDetail !== null) {
-            stopReason = AUTH_SESSION_LOST_SKIP_REASON;
-            // LZ-3c: 承認したサービスの Origin への要求の上限で次のページを始めない分岐（前の T35c）は、L11 から届かない（上限がない）ので捨てた。
-          } else if (revisiting === null && pageLimitReached()) {
-            stopReason = crawlLimitReason('MAX_PAGES_REACHED');
-          } else if (runtimeLimitReached()) {
-            stopReason = crawlLimitReason('MAX_RUNTIME_REACHED');
-          } else if (this.#stopSignal?.aborted === true) {
-            stopReason = RUN_INTERRUPTED_SKIP_REASON;
-          }
-        }
+        // 止める印は、ここでだけ確かめる（今のページは、再試行を含めて最後まで行う）。
+        stopReason ??= currentStopReason(revisiting === null);
         if (stopReason !== null) {
-          if (revisiting === null) {
-            frontier.markSkipped(entry.url, stopReason);
-          }
-          continue;
+          return skipEntry(stopReason);
         }
         // EV-5: 読み直しは、新しいページとして数えない（ページ数の上限と進み具合）。前の結果の再試行の記録は、読み直しを残すときに消す（捨てるときは戻す）。
         const earlierRetries = revisiting === null ? [] : progress.retries.filter(({ url }) => url === entry.url);
-        // EV-5: 読み直しを捨てる（前の結果のまま終えた記録に戻し、前の再試行の記録を戻して、状態を保存する）。前の結果・画像・ページの保存（Ledger の snapshot を
-        // 含む）は変えない。この読み直しの Ledger はページの Ledger に入れないので、ページの外の Ledger として保存と Run の集計に入る。
-        const dropRevisit = async (candidate: RevisitCandidate): Promise<void> => {
-          frontier.markFinished(entry.url, candidate.status);
-          removeRetryRecordsOf(progress.retries, entry.url);
-          progress.retries.push(...earlierRetries);
-          progress.retryEvidence.delete(entry.url);
-          if (checkpoint !== null && !checkpointFailed) {
-            await saveState(checkpoint);
-          }
-        };
         if (revisiting === null) {
           pagesStarted += 1;
         } else {
           removeRetryRecordsOf(progress.retries, entry.url);
         }
-        progress.pageLedgerStart = progress.safetyLedgers.length;
-        // DUP: 読み直しは前の深さのまま（軽い点検は軽い点検のまま）。知らせた深さは、ページごとに戻す。
-        pageSameness.answers = samenessAnswersOf(samenessTable, revisiting?.previousDepth ?? null);
-        pageSameness.decision = null;
+        // DUP: 読み直しは前の深さのまま（軽い点検は軽い点検のまま）。PERF-03 の S10: 口の状態は作業ごとに作り、取った順に並べる。
+        const sameness: PageWorkSameness = { previousDepth: revisiting?.previousDepth ?? null, decision: null };
+        samenessWorks.push(sameness);
         // 確かめ直しの記録は、捨てたときに `AUDITING` に戻してある（`requeueForRecheck`）。
         if (revisiting !== null) {
           frontier.reopenForRevisit(entry.url);
-          this.#reportProgress(progress, { pagesFinished, pagesDiscovered: frontier.discoveredCount, startedAtMs }, entry.url);
+          this.#reportProgress(progress, progressFacts(), entry.url);
         } else if (!rechecking) {
-          frontier.markAuditing(entry.url);
+          // PERF-03 の S11: 捨てた作業の取り直しは、`AUDITING` のまま。
+          if (!reclaimed) {
+            frontier.markAuditing(entry.url);
+          }
           // L0: 始めたページの URL を知らせる（止まったページが、最後の進み具合の記録に残る）。
-          this.#reportProgress(progress, { pagesFinished, pagesDiscovered: frontier.discoveredCount, startedAtMs }, entry.url);
+          this.#reportProgress(progress, progressFacts(), entry.url);
         }
-        // DEF-233: 読み込みの前の、承認したサービスの Origin からの 401 の数（後と比べて、このページの 401 を見分ける）。
-        const unauthorizedBefore = serviceUnauthorizedCountOf(progress.auditStage);
-        const {
-          result,
-          siteUnavailableDetail,
-          authSessionLostDetail: pathSessionLostDetail,
-          authSessionLoss,
-        } = await this.#auditWithRetry(
+        return {
+          pageId: entry.pageId,
+          revisit: revisiting?.revisitIndex ?? null,
+          item: { entry, revisiting, recheckCount, rechecking, earlierRetries, sameness },
+        };
+      };
+      // 実行: 1 ページの監査（再試行を含む `#auditWithRetry` まで）。共有の状態には書かない（確定で書く）。
+      const runPageWork = async ({ id, item }: ScheduledPageWork<PageWorkItem>, lane: number): Promise<PageWorkRunOutcome<PageWorkRun>> => {
+        // PERF-03 の S7: このレーンの Page Auditor が覚え・予約に使う作業。
+        laneWorks.set(lane, id);
+        // DEF-332: 画面の作業の時間（読み直しは、残りの画面ではない）。
+        pageWorkTimes.start(item, item.revisiting === null);
+        // PERF-03 の S10: このレーンの DUP の口が聞く作業の状態（作り直しの試行は、決めを戻してから始める）。
+        item.sameness.decision = null;
+        laneSameness.set(lane, item.sameness);
+        // PERF-03 の S6: この作業の帰属（このレーンの Page Auditor が作る Context の Ledger・401・送った時刻のレーン）。
+        const workFactory = new WorkContextFactory(factory, lane);
+        laneWorkFactories.set(lane, workFactory);
+        stageWorkFactories.push(workFactory);
+        pageWorkHalt.startLane(lane);
+        try {
+          // PERF-AUTH T8: halt で閉じた後に段が続く（不調の確かめ直し）なら、持ち主を開き直す（段の始めに開いていれば何もしない）。
+          if (tabStage !== null) {
+            await tabStage.ensureOpen();
+          }
+          // SLIM（設計書 `2026-11-25-beaksight-discovery-input-check-slim-design.md` 2.3 (a)）: 測りの記録を 1 ページごとに書き出す（前のページの行。最後のページの行は
+          // Run の終わりの `flush`。切なら何もしない）。
+          await this.#debugTimingLog.flush();
+          let audit: RunPageAudit | null;
+          try {
+            audit = await auditPageWork(laneAuditorOf(lane), item);
+          } catch (error) {
+            // PERF-03 の S11: 止めた pacer に許可を断られて監査が例外で終わった作業は、結果なしで返す（確定の口が捨てる）。ほかの例外は今どおり投げる。
+            if (!pageWorkHalt.isHaltRefusal(error, lane)) {
+              throw error;
+            }
+            audit = null;
+          }
+          const ledgers = workFactory.safetyLedgers();
+          // DEF-320: 段の持ち主で読む段は、どの作業の Ledger にもない違反（持ち主の Context の Ledger。どのタブで起きたか分からない要求）も、見つけた作業が止める
+          // （その作業が止めの中で最初に止めた作業になり、ほかの確定していない作業は確定せずに捨てる）。どのタブか分かる違反は、そのタブの作業の Ledger にある。
+          // REV-PARALLEL の I-2: 見るのは、どの作業にも帰属しない Ledger だけ（ほかの作業のタブの Ledger の違反は、その作業が自分の違反として止める）。
+          const ownerContextViolated = (): boolean => tabStage !== null
+            && progress.safetyLedgers.some((ledger) => ledger.snapshot().invariantViolationCount > 0
+              && !stageWorkFactories.some((work) => work.safetyLedgers().includes(ledger)));
+          // PERF-03 の S11（設計書 6 章）: この作業がサイトの不調・違反・セッションの切れを見つけたら、すぐに Run の印を立てて pacer を止める（ほかのレーンの
+          // 次の読み込みを送らない）。
+          // DEF-338（設計書 2 章の 4）: 不調（429・503 などの応答を含む）を見つけたら、この実行の残り（確かめ直しから）は、画面の中も含めて Run 全体で間隔を空ける。
+          if (audit !== null && audit.siteUnavailableDetail !== null && isLaneNavigationPacer(progress.navigationPacer)) {
+            progress.navigationPacer.useRunWideInterval();
+          }
+          // PERF-AUTH T8（設計書 2 章・4 章）: 段の持ち主で読む段は、止めると持ち主を閉じる（Context ごと全タブを止める）。止めていなければ、作業の終わりに持ち主の
+          // Context の状態を読み、鍵の消失を早く見つける（サイトへの要求は出さない。消えていれば止める。切れの判定は確定の口の `sessionKeyLostDetailOf`）。
+          if (
+            audit !== null && (
+              audit.siteUnavailableDetail !== null
+              || (audit.authSessionLostDetail ?? null) !== null
+              || ledgers.some((ledger) => ledger.snapshot().invariantViolationCount > 0)
+              || ownerContextViolated()
+            )
+          ) {
+            const closing = haltWork(item);
+            if (closing !== null) {
+              await closing;
+            }
+          } else if (audit !== null && tabStage !== null && !pageWorkHalt.halted && await tabStage.readSessionKey() === 'LOST') {
+            await haltWork(item);
+          }
+          // DEF-233: このページの間に受けた、承認したサービスの Origin からの 401 の数（PERF-03 の S6: 作業の帰属の数）。
+          return {
+            kind: 'FINISHED',
+            result: {
+              audit,
+              haltRejected: audit === null || pageWorkHalt.rejected(lane),
+              ledgers,
+              unauthorizedResponses: workFactory.serviceUnauthorizedResponseCount(),
+              lane,
+              finishedAtMs: this.#now(),
+            },
+          };
+        } finally {
+          // DEF-327: この作業の確かめの印を残さない（例外・断りでも、待つ後の作業を必ず起こす）。
+          auditMemory.endInteractionChecks(id);
+          // PERF-03 の S6（設計書 4 章の (d)）: レーンの作業の終わりに、そのレーンの許可・予約を必ず決着させる（持ったまま終わるレーンを作らない）。
+          navigationPacerForLane(progress.navigationPacer, () => lane).releaseNavigationPermit();
+          pageWorkTimes.stop(item);
+        }
+      };
+      // 1 ページの監査（再試行を含む `#auditWithRetry`）。
+      const auditPageWork = (auditor: RunPageAuditor, item: PageWorkItem): Promise<RunPageAudit> => {
+        const { entry, revisiting } = item;
+        return this.#auditWithRetry(
           auditor,
           entry,
           progress,
           // DEF-236（設計書 `2026-11-09-beaksight-visible-pacing-wait-design.md` 3.1 の 4）: このページの後に次のページを読み込むか（最後のビューポートを閉じる前に、
-          // 前の画面を見せたまま待つかを決める）。次のページを始める前の確かめ（下のループの先頭）と同じ理由で始めないなら偽。待ち行列か、このページの Link に、
-          // これから監査する URL があれば真。
+          // 前の画面を見せたまま待つかを決める）。次のページを始める前の確かめ（取得の口）と同じ理由で始めないなら偽。待ち行列か、このページの Link に、
+          // これから監査する URL があれば真。PERF-03 の S6（設計書 0 章）: 並列度が 2 以上なら偽（次の作業は、ほかのレーンが自分で待つ）。
           (evidence) => {
             if (
-              checkpointFailed
+              parallelism >= 2
+              || checkpointFailed
               || progress.siteUnavailableDetail !== null
               || progress.authSessionLostDetail !== null
               || pageLimitReached()
@@ -1926,6 +2412,156 @@ export class RunCoordinator {
           // EV-5: 読み直しの画像は、前の結果の画像と別の場所（読み直しの番号のディレクトリ）に置く。
           revisiting?.revisitIndex ?? null,
         );
+      };
+      // PERF-03 の S10（設計書 2 章。fix round 1 の設計者の判断）: 確定のときの照らし。並列度が 2 以上（P=1 では見込みは起きない）で、本物の表で決め直した答えが
+      // 作業の決めと違うとき:
+      // - この試行に違反があれば `KEEP`（違反の証拠と指摘を残すため確定し、`violationAbortedSamenessResultOf` で PARTIAL にする。設計者の判断の案 B）。
+      // - Run が止まる（この試行の不調・セッションの切れか、新しいページを始めない理由: 保存の失敗・不調・セッションの切れ・時間の上限・止める印）なら `DROP`
+      //   （確定せずに捨てる。それらの後に読み込みを足さず、失敗・未確定のページを参照する決めも残さない）。
+      // - ほかは `REDO`（作り直し。作り直しの試行は先頭の作業で見込みがないので必ず合う。1 ページ 1 回の上限は `transitionPageWork` が守る）。
+      // PERF-03 の S11: この試行の不調は、照らしによらず `HOLDS`（結果は捨てて、きっかけのページとして確かめ直す道に乗せる。前の実行のきっかけのページ（設計書 3.2.1）
+      // は結果を残すので、今どおり `DROP`）。
+      // DEF-325（DEF-317 の設計書 5 章）: 見込みで使い回した前の作業の Interaction の記録が、その作業の作り直し・捨てで Run の記録でなくなったときも、照らしが違う
+      // として同じ道（作り直し・捨てる）に乗せる。
+      /** 確定のときの照らしの条件のうち、成り立たない物（判定はここだけ。並列度 1 では照らさないので空）。 */
+      const failedSamenessConditionsOf = (id: PageWorkId, item: PageWorkItem): readonly SamenessCheckCondition[] => {
+        if (parallelism < 2) {
+          return [];
+        }
+        const { decision } = item.sameness;
+        const holds: Readonly<Record<SamenessCheckCondition, () => boolean>> = {
+          DUP_DECISION: () => decision === null || samenessDecisionHolds(decision, samenessAnswersFor(item.sameness)),
+          INTERACTION_REUSE: () => auditMemory.interactionReuseHolds(id),
+          // I-2: 前の作業の予約を見て受け付けなかった構造・組が、その作業の作り直し・捨てで Run の記録でなくなったときも同じ。
+          OPENED_REFUSALS: () => frontier.openedRefusalsHold(id),
+        };
+        return SAMENESS_CHECK_CONDITIONS.filter((condition) => !holds[condition]());
+      };
+      const samenessCheckOf = (
+        id: PageWorkId,
+        item: PageWorkItem,
+        audit: RunPageAudit,
+        ledgers: readonly SafetyLedger[],
+      ): 'HOLDS' | 'KEEP' | 'DROP' | 'REDO' => {
+        if (failedSamenessConditionsOf(id, item).length === 0) {
+          return 'HOLDS';
+        }
+        if (this.#detectSafetyViolationIn(progress, ledgers)) {
+          return 'KEEP';
+        }
+        if (audit.siteUnavailableDetail !== null && item.revisiting === null && !previousTriggerUrls.has(item.entry.url)) {
+          return 'HOLDS';
+        }
+        // PERF-03 の S11: pacer を止めている間も作り直さない（読み込みは断られる。捨てて、印を外した後に取り直す）。
+        const runStops = pageWorkHalt.halted
+          || audit.siteUnavailableDetail !== null
+          || (audit.authSessionLostDetail ?? null) !== null
+          || checkpointFailed
+          || progress.siteUnavailableDetail !== null
+          || progress.authSessionLostDetail !== null
+          || runtimeLimitReached()
+          || this.#stopSignal?.aborted === true;
+        return runStops ? 'DROP' : 'REDO';
+      };
+      // 確定: 論理の順に 1 件ずつ、今の確定と保存の順（設計書 5 章）で、共有の状態に書く。
+      const commitPageWork = async ({ id, item }: ScheduledPageWork<PageWorkItem>, run: PageWorkRun): Promise<PageWorkCommitOutcome> => {
+        // PERF-03 の S10（設計書 7 章）: 作業の試行と、確定を待った ms（作り直しは `pass` が 2 の行で数える）。
+        // DEF-410: 確定のときの照らしで成り立たなかった条件（`redoBy`）と、外れた使い回しの数（記録が入のときだけ求める。動きは変えない）。
+        this.#debugTimingLog.record(() => {
+          const failed = failedSamenessConditionsOf(id, item);
+          return {
+            point: 'PAGE_WORK',
+            pageId: id.pageId,
+            lane: run.lane,
+            counts: {
+              pass: id.pass, commitWaitMs: Math.max(0, this.#now() - run.finishedAtMs),
+              ...(failed.includes('INTERACTION_REUSE') ? { reuseBroken: auditMemory.brokenInteractionReuses(id) } : {}),
+            },
+            ...(failed.length === 0 ? {} : { labels: { redoBy: failed.join(':') } }),
+          };
+        });
+        // PERF-03 の S10（設計書 2 章・5 章）: DUP の照らし（予約の確定より前）。先行はすべて確定済みなので、本物の表で決め直す。違えば、作り直すか、確定せずに
+        // 捨てる。どちらも試行の結果を書かない（覚えと予約を外し、frontier は `AUDITING` のまま。この試行の Ledger はページの Ledger に入れないので、ページの外の
+        // Ledger として残る。この試行の再試行の記録と、その前の試行の Evidence は捨てる。結果がないので `evidenceIds` の行き先がなくなるため）。
+        const releaseAttempt = (): void => {
+          settlePageWorkReservations({ memory: auditMemory, frontier }, id, 'RELEASE');
+          removeRetryRecordsOf(progress.retries, item.entry.url);
+          progress.retryEvidence.delete(item.entry.url);
+          item.sameness.decision = null;
+        };
+        // 捨てる（設計書 6 章: 止まった作業は frontier の順のまま（`AUDITING`）残し、確かめ直しで通った後か再開で読み直す）。監査を始めたページの数からも外す
+        // （読み直しで二重に数えない）。
+        const dropWork = (): 'DROPPED' => {
+          releaseAttempt();
+          samenessWorks.splice(samenessWorks.indexOf(item.sameness), 1);
+          pageWorkHalt.settled();
+          pagesStarted -= 1;
+          pageWorkHalt.drop(item.entry);
+          return 'DROPPED';
+        };
+        // PERF-03 の S11（設計書 6 章）: 止めた pacer に許可を断られた作業と、同じ止めの中できっかけの作業の後に不調を見つけた作業（確かめ直しはきっかけだけ。AT-06）は、
+        // 確定せずに捨てる。この作業の Ledger に違反があれば、今どおり確定して違反の証拠を残す（結果のない作業は残せないので捨てる）。
+        const { audit } = run;
+        const workViolated = run.ledgers.some((ledger) => ledger.snapshot().invariantViolationCount > 0);
+        // PERF-AUTH T8（設計書 2 章・4 章）: 段の持ち主で読む段の止めの中は、最初に止めた作業と違反のある作業のほかは、すべて確定せずに捨てる（持ち主の Context を
+        // 閉じたので、ほかの作業の結果は途中で切れている）。
+        const droppedByTabHalt = tabStage !== null && pageWorkHalt.halted && haltTrigger !== item;
+        if (
+          audit === null
+          || (!workViolated && (run.haltRejected || droppedByTabHalt || (audit.siteUnavailableDetail !== null && pageWorkHalt.laterTrigger())))
+        ) {
+          return dropWork();
+        }
+        if (audit.siteUnavailableDetail !== null) {
+          pageWorkHalt.commitTrigger();
+        }
+        const samenessCheck = samenessCheckOf(id, item, audit, run.ledgers);
+        if (samenessCheck === 'REDO') {
+          releaseAttempt();
+          return 'RETRY';
+        }
+        if (samenessCheck === 'DROP') {
+          // この試行の不調・セッションの切れは、Run の印に残す（次のページを始めない）。
+          progress.siteUnavailableDetail ??= audit.siteUnavailableDetail;
+          progress.authSessionLostDetail ??= audit.authSessionLostDetail ?? null;
+          return dropWork();
+        }
+        // fix round 1（M-1）: この作業の決めは、表への受け付け（`acceptPageReference`）の後まで見込みに残す（確定の途中の await のすき間で、後の作業の見込みから
+        // 先行の決めが消え、不要な作り直しを起こさないため）。表に入れない道（下の早い戻り）は、その道の初めに外す。
+        const leaveSamenessWorks = (): void => {
+          const index = samenessWorks.indexOf(item.sameness);
+          if (index >= 0) {
+            samenessWorks.splice(index, 1);
+          }
+        };
+        pageWorkHalt.settled();
+        // PERF-03 の S7: この作業の覚えと開いた状態の予約の決着（どの確定の道も、この続きの同期の中で、状態の保存より前に 1 回だけ呼ぶ）。
+        // I-3: 残す Interaction の記録は、Run に残る Evidence（この結果と、再試行の前の試行）のものだけ。DEF-330: 結果を捨てる道は `DISCARD`。
+        const settleWork = (settlement: 'KEEP' | 'DISCARD'): void => settlePageWorkReservations({ memory: auditMemory, frontier }, id, settlement === 'DISCARD'
+          ? 'DISCARD'
+          : { keptEvidence: [...audit.result.evidence, ...progress.retryEvidence.get(item.entry.url) ?? []] });
+        const { entry, revisiting, recheckCount, rechecking, earlierRetries } = item;
+        // PERF-03 の S6: この作業の Ledger と 401 の数は、作業の帰属から読む（P=1 では、今までの登録の位置と数の差と同じ値）。
+        const { result: auditedResult, siteUnavailableDetail, authSessionLostDetail: pathSessionLostDetail, authSessionLoss } = audit;
+        const { ledgers: workLedgers, unauthorizedResponses } = run;
+        // PERF-03 の S10（設計者の判断の案 B）: 違反があり照らしが違う試行は、証拠と指摘を残すため確定し、違反で止めた未完了（PARTIAL）にする（1 回目とも認めない）。
+        // SWAP-3: 残す結果に、作った実行の番号（この実行の、`executions` の添字）を付ける（付けるのはここだけ。捨てた試行・読み直しは残らない）。
+        const result: PageAuditResult = Object.freeze({
+          ...(samenessCheck === 'KEEP' ? violationAbortedSamenessResultOf(auditedResult) : auditedResult),
+          executionIndex: saved?.executions.length ?? 0,
+        });
+        // EV-5: 読み直しを捨てる（前の結果のまま終えた記録に戻し、前の再試行の記録を戻して、状態を保存する）。前の結果・画像・ページの保存（Ledger の snapshot を
+        // 含む）は変えない。この読み直しの Ledger はページの Ledger に入れないので、ページの外の Ledger として保存と Run の集計に入る。
+        const dropRevisit = async (candidate: RevisitCandidate): Promise<void> => {
+          settleWork('DISCARD');
+          frontier.markFinished(entry.url, candidate.status);
+          removeRetryRecordsOf(progress.retries, entry.url);
+          progress.retries.push(...earlierRetries);
+          progress.retryEvidence.delete(entry.url);
+          if (checkpoint !== null && !checkpointFailed) {
+            await saveState(checkpoint);
+          }
+        };
         // T35c（Task 35 の設計書 3.5）: ログインの状態の鍵がなくなった（factory が状態を読み直したときに見た）なら、そのページでセッションが切れたと
         // みなす（今の `AUTH_SESSION_LOST` の流れ。場所は `SESSION_KEY_LOST_DETAIL` で、path の切れと区別する）。T37a: 判定は、発見と READ の確かめの
         // ジョブと共有する 1 か所（`sessionKeyLostDetailOf`）。
@@ -1933,7 +2569,7 @@ export class RunCoordinator {
         // セッションが切れたとみなす（場所は `SERVICE_UNAUTHORIZED`。判定は操作さがし・READ の確かめと共有する 1 か所。監査では 401 そのものを描けなかった印とする）。
         const authSessionLostDetail = pathSessionLostDetail
           ?? sessionKeyLostDetailOf(progress.auditStage)
-          ?? serviceUnauthorizedSessionLostDetailOf(progress.auditStage, unauthorizedBefore, true, this.#authentication?.automatedRelogin === true);
+          ?? serviceUnauthorizedSessionLostDetailFor(progress.auditStage, unauthorizedResponses, true, this.#authentication?.automatedRelogin === true);
         // T25c: 認証つきの Run で、セッションの切れを検知した（Task 25 の設計書 4.3）。そのページの Ledger に違反がなければ、ページを捨てる
         // （ログインの画面を管理画面として監査しない。結果、ページの保存、Link、進み具合には入れない。監査を始めたページの数からも外す）。巡回の
         // 記録で、理由 `AUTH_SESSION_LOST`（`detail` は当たった場所）の SKIPPED にし（再開のときに待ち行列に戻す）、この実行の印を残して、
@@ -1942,8 +2578,10 @@ export class RunCoordinator {
         if (
           authSessionLostDetail !== undefined
           && authSessionLostDetail !== null
-          && !this.#detectSafetyViolation(progress, progress.pageLedgerStart)
+          && !this.#detectSafetyViolationIn(progress, workLedgers)
         ) {
+          leaveSamenessWorks();
+          settleWork('DISCARD');
           progress.authSessionLostDetail ??= authSessionLostDetail;
           // DEF-138: path の切れの証拠（Page Auditor が組み立てたもの）を、この実行の記録に残す（最初の 1 件。鍵の消失は証拠を持たない）。
           const sessionLoss = pathSessionLostDetail === undefined || pathSessionLostDetail === null ? null : authSessionLoss ?? null;
@@ -1963,20 +2601,23 @@ export class RunCoordinator {
           if (checkpoint !== null && !checkpointFailed) {
             await saveState(checkpoint);
           }
-          continue;
+          return 'COMMITTED';
         }
         // サイトの不調の印（サイトが応答しないときに Run を止める設計書 3.2、3.2.1）。まず、そのページの Ledger の違反を確かめる。違反が
         // あれば、ページを捨てずに、今のとおり普通の結果として保存し、違反で止める（違反の Evidence をページに残すため。違反の優先）。
         // 違反がなければ、この実行の不調の詳細を残し（次のページを始めない）、前の実行のきっかけのページでなければ、ページを捨てる。前の実行の
         // きっかけのページなら、捨てずに、普通の結果として保存する（同じページで止まり続けないため。設計書 3.2.1）。
-        if (siteUnavailableDetail !== null && !this.#detectSafetyViolation(progress, progress.pageLedgerStart)) {
+        if (siteUnavailableDetail !== null && !this.#detectSafetyViolationIn(progress, workLedgers)) {
           progress.siteUnavailableDetail ??= siteUnavailableDetail;
           // EV-5: 読み直しなら、読み直しを捨て、前の結果のまま終えた記録に戻す（確かめ直しはしない。次のページは始めない）。
           if (revisiting !== null) {
+            leaveSamenessWorks();
             await dropRevisit(revisiting);
-            continue;
+            return 'COMMITTED';
           }
           if (!previousTriggerUrls.has(entry.url)) {
+            leaveSamenessWorks();
+            settleWork('DISCARD');
             // ページを捨てる。巡回の記録で、理由 `SITE_UNAVAILABLE`（`detail` は不調の詳細。止まるきっかけのページの印）の SKIPPED にする
             // （再開のときに、待ち行列に戻す）。結果、ページの保存、終わったページの ID、Link、進み具合には入れない。監査を始めたページの数
             // からも外す（再開で監査し直すときに、二重に数えないため）。そのページの Ledger は `pageLedgers` に入れないので、ページの外の
@@ -2007,7 +2648,7 @@ export class RunCoordinator {
               frontier.requeueForRecheck(entry.url);
               recheckEntry = entry;
             }
-            continue;
+            return 'COMMITTED';
           }
         }
         // REV-EV5 の I-1: 読み直しが時間切れで途中になり、前の結果より見たビューポートが少ないなら、読み直しを捨てて前の結果を残す（`keepsRevisit`）。違反があれば、
@@ -2015,25 +2656,30 @@ export class RunCoordinator {
         if (
           revisiting !== null
           && !keepsRevisit(revisiting.fact, pageRevisitFactOf(result))
-          && !this.#detectSafetyViolation(progress, progress.pageLedgerStart)
+          && !this.#detectSafetyViolationIn(progress, workLedgers)
         ) {
+          leaveSamenessWorks();
           await dropRevisit(revisiting);
-          continue;
+          return 'COMMITTED';
         }
         // 確かめ直しで通った（その試行に不調の印がない）ので、減速して続ける（設計書 3.6.2。何回目の確かめ直しで通ったかによらず 1 回）。
         if (rechecking && siteUnavailableDetail === null) {
           slowDownAfterRecheckPassed();
         }
+        // ここから先は結果を残す（I-3・DEF-330: 読み直しが置き換える、この画面の前の Interaction の記録と開いた状態の鍵も外す）。
+        settleWork('KEEP');
         // MEM-3b: ページの結果は、ここで置き場所に入れる（再試行の前の試行の Evidence は、本体に加えて消す。保存には、下で同じ値を渡す）。
         const pageRetryEvidence = progress.retryEvidence.get(entry.url) ?? [];
         await storeRunPage(progress, entry.url, result, pageRetryEvidence);
         frontier.markFinished(entry.url, result.status);
         // DUP（設計書 2 章）: 点検を終えた画面を、同じ作りの表に入れる（しっかり点検した 1 回目と、中身が同じ画面を省く相手）。途中で止まった画面は入れない
         // （次の同じ作りの画面をしっかり点検する）。省いた画面（SAME）は入れない。表は、下の状態の保存で checkpoint に残る。
-        const decided = decidedSamenessOf(pageSameness);
-        if (decided !== null && decided.templateKey !== null && decided.depth !== 'SAME' && acceptsAsSamenessReference(result)) {
-          frontier.acceptPageReference({ templateKey: decided.templateKey, pageId: entry.pageId, depth: decided.depth, contentDigest: decided.contentDigest });
+        const decided = item.sameness.decision;
+        const reference = decided === null ? null : pageReferenceRecordOf(decided);
+        if (reference !== null && acceptsAsSamenessReference(result)) {
+          frontier.acceptPageReference({ ...reference, pageId: entry.pageId });
         }
+        leaveSamenessWorks();
         // Link は、Desktop の `link` の Evidence から取り、`INTERNAL_NAVIGABLE` のものだけをキューに入れる（ARCH03）。
         // T25c: 認証つきの Run では、監査の段の除外に当たる URL と、セッションの切れの path の URL を入れない（Task 25 の設計書 4.2、4.7）。
         // SD-1: 公開監査でも、削除の語の URL とリンクを入れない。
@@ -2054,8 +2700,8 @@ export class RunCoordinator {
           // 保存の前に、そのページの Ledger を調べ、保存の「違反の検出」のフラグに、そのページの違反を含める（ページの中の最後の確かめの
           // 後に記録された違反も含む。中断した Run の再開の設計書 4.2）。ここでは監査を止めないので、止めたことは記録しない（残りの URL は、
           // 次のページを始める前の確かめで止める）。
-          this.#detectSafetyViolation(progress, progress.pageLedgerStart);
-          const ledgers = progress.safetyLedgers.slice(progress.pageLedgerStart);
+          this.#detectSafetyViolationIn(progress, workLedgers);
+          const ledgers = workLedgers;
           for (const ledger of ledgers) {
             pageLedgers.add(ledger);
           }
@@ -2080,7 +2726,7 @@ export class RunCoordinator {
               candidate: {
                 fact: after,
                 status: result.status,
-                safetyLedgerSnapshots: [...revisiting.safetyLedgerSnapshots, ...progress.safetyLedgers.slice(progress.pageLedgerStart).map((ledger) => ledger.snapshot())],
+                safetyLedgerSnapshots: [...revisiting.safetyLedgerSnapshots, ...workLedgers.map((ledger) => ledger.snapshot())],
                 // 採った読み直しの画像を上書きしないよう、次の番号に置く。
                 revisitIndex: revisiting.revisitIndex + 1,
                 previousDepth: revisiting.previousDepth,
@@ -2096,7 +2742,36 @@ export class RunCoordinator {
         if (revisiting === null) {
           pagesFinished += 1;
         }
-        this.#reportProgress(progress, { pagesFinished, pagesDiscovered: frontier.discoveredCount, startedAtMs });
+        pageWorkTimes.finish(item);
+        this.#reportProgress(progress, progressFacts());
+        return 'COMMITTED';
+      };
+      // DEF-332: 結果を残さない確定・捨てた作業は、読んでいる途中の画面から外す（作り直しは残す）。
+      const settlePageWork: typeof commitPageWork = async (work, run) => {
+        const outcome = await commitPageWork(work, run);
+        if (outcome !== 'RETRY') {
+          pageWorkTimes.discard(work.item);
+        }
+        return outcome;
+      };
+      // PERF-AUTH T8（設計書 1 章）: 段の持ち主は段の始めに開き、段の終わりに閉じる（halt で閉じていれば何もしない）。
+      try {
+        if (tabStage !== null) {
+          await tabStage.ensureOpen();
+        }
+        // PERF-09 G4・G5: 減速は、この実行か前の段で間隔を設定より上げたか（`intervalTrackingNavigationPacer` の `slowed`）。
+        await schedulePageWorks(
+          { claim: claimPageWork, run: runPageWork, commit: settlePageWork },
+          // DEF-338: 点検の段の間隔はレーンごとなので、間隔の使われ方（DEF-326）は見ない（PERF-09 のメモリ・CPU・減速の決まりだけ）。
+          laneSchedulerOptionsOf(parallelism, this.#runLaneGovernor, {
+            decelerated: progress.navigationSlowed,
+            debugTiming: this.#debugTimingLog,
+            // DEF-414: 枠の読み直しの待ちは、止める印で打ち切る。
+            stopSignal: this.#stopSignal,
+          }),
+        );
+      } finally {
+        await closeTabStage();
       }
       // 実行時間の上限を超えたかを、事実として記録する。最後のページで超え、監査していない URL が残らない場合も含む
       // （その場合、SKIPPED の URL がないので、Run の理由は付かない）。
@@ -2201,7 +2876,12 @@ export class RunCoordinator {
    */
   #reportProgress(
     progress: RunProgress,
-    facts: { readonly pagesFinished: number; readonly pagesDiscovered: number; readonly startedAtMs: number },
+    facts: {
+      readonly pagesFinished: number;
+      readonly pagesDiscovered: number;
+      readonly startedAtMs: number;
+      readonly pageWorkTimes: Pick<PageWorkTimes<PageWorkItem>, 'snapshot'>;
+    },
     currentPageUrl?: string,
   ): void {
     const onProgress = currentPageUrl === undefined ? this.#onProgress : this.#onPageStarted;
@@ -2224,6 +2904,7 @@ export class RunCoordinator {
         pacingWaitMs: pacer.totalWaitMs,
         requests: progress.loadMeter.snapshot(),
         recentPerMinute: progress.loadMeter.recentPerMinute(),
+        pageWork: facts.pageWorkTimes.snapshot(),
         ...urlPart,
       });
       // 型は `void` を返す関数だが、async の関数も渡せるので、返った Promise の reject も握りつぶす（扱われない reject にしない）。
@@ -2332,15 +3013,34 @@ export class RunCoordinator {
    *   調べる（この実行の PREFLIGHT、環境の記録、取得の Ledger と、保存した snapshot。R5-fix-round-1）。取得でサイトの不調を検知した場合の、
    *   不調の詳細を残すかを決める前の確かめも、Run の初めから調べる（サイトが応答しないときに Run を止める設計書 3.1。SU3b）。
    * - 一度検出したら、それ以後は、調べずに真を返す（Ledger の違反は減らないため）。
-   * 違反の種類は問わない。件数は、Ledger の snapshot の `invariantViolationCount` で読む（Run の Safety の集計と同じ値）。
+   * 違反の種類は問わない。件数は、Ledger の `invariantViolationCount` で読む（snapshot の値と同じ。Run の Safety の集計と同じ値）。
    */
   #detectSafetyViolation(progress: RunProgress, fromIndex: number): boolean {
     if (!progress.safetyViolationDetected) {
-      const hasViolation = (snapshot: SafetyLedgerSnapshot): boolean => snapshot.invariantViolationCount > 0;
       progress.safetyViolationDetected = (fromIndex === 0 && progress.savedSafety.hasInvariantViolation)
-        || progress.safetyLedgers.slice(fromIndex).some((ledger) => hasViolation(ledger.snapshot()));
+        || this.#detectSafetyViolationIn(progress, progress.safetyLedgers.slice(fromIndex));
     }
     return progress.safetyViolationDetected;
+  }
+
+  /**
+   * PERF-03 の S6: `ledgers`（1 つの作業の帰属の Ledger）だけを調べる `#detectSafetyViolation`（ページの中の確かめと、確定の口の確かめ）。保存した snapshot は
+   * 調べない（ページを始める前に調べた）。一度検出したら、調べずに真を返す。
+   */
+  #detectSafetyViolationIn(progress: RunProgress, ledgers: readonly SafetyLedger[]): boolean {
+    if (!progress.safetyViolationDetected) {
+      progress.safetyViolationDetected = ledgers.some((ledger) => ledger.invariantViolationCount > 0);
+    }
+    return progress.safetyViolationDetected;
+  }
+
+  /** PERF-03 の S6: `ledgers` だけを調べる `#safetyViolationRecorded`（ページの中で、次の監査を始める前の確かめ）。 */
+  #safetyViolationRecordedIn(progress: RunProgress, ledgers: readonly SafetyLedger[]): boolean {
+    const detected = this.#detectSafetyViolationIn(progress, ledgers);
+    if (detected) {
+      progress.stoppedBySafetyViolation = true;
+    }
+    return detected;
   }
 
   /**
@@ -2429,9 +3129,7 @@ export class RunCoordinator {
     readonly previousExecutions: readonly RunExecution[];
     /** この実行の開始の時刻（ISO 8601）。 */
     readonly executionStartedAt: string;
-    /** DEF-200: この実行のログインし直しの印と回数（なければ `null`）。 */
-    readonly automaticRelogin: RunExecutionAutomaticRelogin | null;
-  }): Promise<RunFinalization> {
+  }):Promise<RunFinalization> {
     const config = this.#config;
     const { progress } = input;
 
@@ -2445,7 +3143,9 @@ export class RunCoordinator {
     let startPosition = -1;
     for (const entry of progress.frontier?.entries() ?? []) {
       if (!progress.results.has(entry.url)) {
-        const skipped = skippedPageResult(entry.url, entry.pageId, entry.skipReason ?? EXECUTION_INCOMPLETE_REASON);
+        // PERF-03 fix round 1（I-1）: 取り直さずに終えた捨てた作業（記録は `AUDITING`）は、直列と同じ理由にする。
+        const reason = entry.skipReason ?? progress.unreclaimedWorkReasons.get(entry.url) ?? EXECUTION_INCOMPLETE_REASON;
+        const skipped = skippedPageResult(entry.url, entry.pageId, reason);
         await storeRunPage(progress, entry.url, skipped, progress.retryEvidence.get(entry.url) ?? []);
       }
       if (entry.url === progress.startUrl) {
@@ -2587,8 +3287,7 @@ export class RunCoordinator {
       startedAt: input.executionStartedAt,
       finishedAt,
       endReason: decideRunExecutionEndReason({ runStatus, skipReasonCodes: skipCodes }),
-      // DEF-200: ログインし直して自動で始めた実行の印と回数（あるときだけ）。
-      ...(input.automaticRelogin === null ? {} : { automaticRelogin: input.automaticRelogin }),
+      ...this.#executionOptionalPart(),
     });
     const run: RunSummary = {
       schemaVersion: 'run-schema/1.0',
@@ -2713,7 +3412,21 @@ const SITE_UNAVAILABLE_END_REASON: Extract<RunExecutionEndReason, 'STOPPED_BY_SI
  * 新しい Run（保存なし）では偽。最後の実行は core の `lastRunExecutionOf` で選ぶ（PRE42-CC 組 UI-K。CC-048）。
  */
 function stoppedAtSiteMetadataBefore(saved: RunCheckpoint | null): boolean {
-  return saved !== null && saved.siteMetadata === null && lastRunExecutionOf(saved.executions)?.endReason === SITE_UNAVAILABLE_END_REASON;
+  return saved !== null && saved.siteMetadata === null && stoppedBySiteUnavailabilityBefore(saved);
+}
+
+/** 再開の入力の保存の、最後の実行がサイトの不調で止まったか（新しい Run では偽）。 */
+function stoppedBySiteUnavailabilityBefore(saved: RunCheckpoint | null): boolean {
+  return saved !== null && lastRunExecutionOf(saved.executions)?.endReason === SITE_UNAVAILABLE_END_REASON;
+}
+
+/**
+ * DEF-338 の M-6: この実行の始めの最小の間隔。前の実行がサイトの不調で止まった Run の再開は、確かめ直しで通った後と同じ 1 段の減速
+ * （`slowedNavigationIntervalMs`）から始める（画面の中も Run 全体で空ける）。ほかは設定の値（保存の形は変えない。実行の記録から判定する）。
+ */
+function startingMinIntervalMsOf(config: AuditConfig, saved: RunCheckpoint | null): number {
+  const configuredMs = config.crawl.minNavigationIntervalMs;
+  return stoppedBySiteUnavailabilityBefore(saved) ? slowedNavigationIntervalMs(configuredMs, configuredMs) : configuredMs;
 }
 
 /**
@@ -2787,6 +3500,8 @@ async function restoredRunProgress(resume: RunCoordinatorResumeInput | undefined
   | 'pages'
   | 'retryEvidence'
   | 'revisits'
+  | 'interactionReuses'
+  | 'openedStructureOwners'
 >> {
   if (resume === undefined) {
     return {
@@ -2800,6 +3515,8 @@ async function restoredRunProgress(resume: RunCoordinatorResumeInput | undefined
       pages: createRunPageStore<RunPageSummary>(),
       retryEvidence: new Map(),
       revisits: new Map(),
+      interactionReuses: new Map(),
+      openedStructureOwners: new Map(),
     };
   }
   const { checkpoint } = resume;
@@ -2821,6 +3538,8 @@ async function restoredRunProgress(resume: RunCoordinatorResumeInput | undefined
     pages: restored.pages,
     retryEvidence: new Map(),
     revisits: restored.revisits,
+    interactionReuses: restored.interactionReuses,
+    openedStructureOwners: restored.openedStructureOwners,
   };
 }
 
@@ -2948,9 +3667,8 @@ function resumedNavigationPacerRecord(saved: NavigationPacerSnapshot, executionS
  */
 function runScopedNavigationPacer(pacer: NavigationPacer): NavigationPacer {
   const baseline = pacer.snapshot();
-  return Object.freeze({
-    beforeNavigation: () => pacer.beforeNavigation(),
-    waitUntilNextNavigationDue: () => pacer.waitUntilNextNavigationDue(),
+  // PERF-03 S6: レーンとレーンの口は、包みの共通の形でそのまま渡す。
+  return wrapNavigationPacer(pacer, {
     snapshot: (): NavigationPacerSnapshot => {
       const current = pacer.snapshot();
       return Object.freeze({
@@ -2959,8 +3677,6 @@ function runScopedNavigationPacer(pacer: NavigationPacer): NavigationPacer {
         lastNavigationStartedAtMs: current.lastNavigationStartedAtMs,
       });
     },
-    raiseMinimumInterval: (minIntervalMs: number) => pacer.raiseMinimumInterval(minIntervalMs),
-    recordDocumentRequestSent: () => pacer.recordDocumentRequestSent(),
   });
 }
 
@@ -3142,12 +3858,18 @@ function executionsEndingWith<TExecution>(earlier: readonly TExecution[], last: 
  * で防いでいるので、起きない）。
  */
 function runExecutionRecord(execution: RunCheckpointExecution): RunExecution {
-  const { startedAt, finishedAt, endReason, automaticRelogin } = execution;
+  const { startedAt, finishedAt, endReason, automaticRelogin, buildId } = execution;
   if (finishedAt === null || endReason === null) {
     throw new TypeError('an earlier execution of the checkpoint is not closed: its finishedAt or endReason is null');
   }
   // DEF-200: ログインし直して自動で始めた実行の印は、前の回の記録にも残す（あるときだけ）。
-  return Object.freeze({ startedAt, finishedAt, endReason, ...(automaticRelogin === undefined ? {} : { automaticRelogin }) });
+  return Object.freeze({
+    startedAt,
+    finishedAt,
+    endReason,
+    ...(automaticRelogin === undefined ? {} : { automaticRelogin }),
+    ...(buildId === undefined ? {} : { buildId }),
+  });
 }
 
 /**
