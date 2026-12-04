@@ -11,7 +11,6 @@ BeakSight を開発する人のための、npm のスクリプト、ローカル
 | `npm run build` | 監査の本体を、新しい版のフォルダ `builds/<版>/` に作り、今の版（`builds/current.json`）にします。管理画面のサーバや監査が動いている間に流してもよいです（動いているものは、始めた版を使い続けます。「[版ごとの組み立て](#版ごとの組み立て)」）。 |
 | `npm run typecheck` | 型チェックだけを行います（ファイルは出力しません）。 |
 | `npm test` | ルートのテスト（`tests/` の unit・integration・heavy の project）を、既定の Chromium で 1 回ずつ実行します。画面のテストと CLI の回は含みません。 |
-| `npm run test:unit` | 単体のテストと、部品のテスト（`tests/unit`、`tests/component`）を実行します。 |
 | `npm run test:fast` | 単体の系（`tests/unit`、`tests/component`、`tests/architecture`）を実行します（「[テストの組](#テストの組)」）。 |
 | `npm run test:integration` | 結合のテストのうち、重い組でないものを実行します。 |
 | `npm run test:heavy` | 結合のテストのうち、重い組を実行します。 |
