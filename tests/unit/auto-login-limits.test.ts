@@ -15,14 +15,12 @@ import {
   AUTO_LOGIN_DAILY_MAX_ATTEMPTS,
   AUTO_LOGIN_DAILY_WINDOW_MS,
   AUTO_LOGIN_MAX_LOGIN_POSTS_PER_JOB,
-  AUTO_LOGIN_MAX_RETRY_AFTER_MS,
   AUTO_LOGIN_MIN_INTERVAL_MS,
-  AUTO_LOGIN_RESULT_TIMEOUT_MS,
   dateOfCompactUtcTimestamp,
   decideAutoLoginStart,
-  retryAfterUntilOf,
   type AutoLoginAttemptForLimits,
 } from '../../src/control/job/auto-login-limits.js';
+import { AUTO_LOGIN_MAX_RETRY_AFTER_MS, AUTO_LOGIN_RESULT_TIMEOUT_MS, retryAfterUntilOf } from '../../src/control/auth/automated-login-timing.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 
 const SECOND_MS = 1_000;

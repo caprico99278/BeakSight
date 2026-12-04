@@ -4,8 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import { REDACTED } from '../../src/core/redaction.js';
 import { redactUrlCredentials } from '../../src/crawl/normalize-url.js';
+import { SECRET_URL_QUERY_PARAMETER_NAMES } from '../../src/core/secret-query-names.js';
 import {
-  SECRET_URL_QUERY_PARAMETER_NAMES,
   isSecretUrlQueryParameterName,
   redactUrlSecrets,
   redactUrlSecretsInText,

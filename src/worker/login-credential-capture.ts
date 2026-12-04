@@ -42,16 +42,6 @@ const CAPTURE_BINDING_NAME = 'beaksightLoginCapture';
 /** 写す読み取りでない要求の数の上限（超えた要求は写さない）。 */
 export const MAX_CAPTURE_REQUESTS = 50;
 
-/** この部品が送る CDP の命令（閉じた一覧）。 */
-export const LOGIN_CAPTURE_CDP_COMMANDS = Object.freeze([
-  'Runtime.enable',
-  'Runtime.addBinding',
-  'Page.getFrameTree',
-  'Page.createIsolatedWorld',
-  'Page.addScriptToEvaluateOnNewDocument',
-  'Runtime.evaluate',
-] as const);
-
 /** 読み取りの script の入力（binding の名前と、ユーザー名の欄の type）。 */
 interface CaptureInput {
   readonly binding: string;

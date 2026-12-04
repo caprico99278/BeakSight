@@ -170,10 +170,7 @@ import {
 import { createMeasurementTagCollector, type MeasurementTagsView } from './measurement-tags.js';
 import { createKeyActionCollector, fixedOverlapKeyActionsOf, type FixedOverlapKeyActionView, type KeyActionsView } from './key-actions.js';
 
-export type { BeakSightBlockRefView, BeakSightBlockRelationView } from './beaksight-block-relation.js';
-export type { ArtifactReferenceView } from './artifact-references.js';
-export type { FindingGroupView } from './finding-groups.js';
-export type { MeasurementTagView, MeasurementTagsView } from './measurement-tags.js';
+export type { MeasurementTagsView } from './measurement-tags.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // 型

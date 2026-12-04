@@ -33,7 +33,6 @@ import {
 } from '../../../../src/control/discovery-view.js';
 import {
   candidateOfDiscoveryDocument,
-  candidateOfDiscoveryDocumentByShape,
   mergedDiscoveryCandidatesOf,
   submissionProbesOfDiscoveryDocument,
 } from '../../../../src/control/discovery-candidate-lookup.js';
@@ -182,10 +181,6 @@ export const mergedCandidatesOf: (document: DiscoveryDocument | null) => readonl
 /** 文書の、識別の digest の候補（まとめた後。なければ null。読み方の owner の公開し直し）。 */
 export const candidateOfDocument: (document: DiscoveryDocument | null, identityDigest: string) => DiscoveryCandidate | null =
   candidateOfDiscoveryDocument;
-
-/** T38f: 文書の、識別の digest と型の digest の候補の行（なければ null。読み方の owner の公開し直し。API のシナリオの作成と変更の画面）。 */
-export const candidateOfDocumentByShape: (document: DiscoveryDocument | null, identityDigest: string, shapeDigest: string) => DiscoveryCandidate | null =
-  candidateOfDiscoveryDocumentByShape;
 
 /** T37c: 文書の、識別の digest の候補の probe の結果（型ごとの行の順。読み方の owner の公開し直し）。 */
 export const submissionProbesOfDocument: (document: DiscoveryDocument | null, identityDigest: string) => readonly SubmissionProbeRecord[] =

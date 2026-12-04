@@ -351,9 +351,9 @@ describe('renderHtmlReport: contents (plan Task 16 Step 4)', () => {
     expect(interactions).toContain(escapeHtml(INTERACTION_NOT_VERIFIABLE_KIND_CATALOG.CHECK_NOT_COMPLETED.label));
     // C18o: 理由は、コード、日本語の説明、詳細で示す。見本の危険な文字列は、理由の詳細（`reasonDetail`）にある（C18n）。OP-3: 本文は説明だけで、コードと
     // 詳細は記録の段。
-    expect(interactions).not.toContain('CANDIDATE_REDISCOVERY_INCOMPLETE');
-    expect(record).toContain(renderCode('CANDIDATE_REDISCOVERY_INCOMPLETE').html);
-    expect(interactions).toContain(escapeHtml(describeInteractionReason('CANDIDATE_REDISCOVERY_INCOMPLETE')));
+    expect(interactions).not.toContain('CANDIDATE_IDENTITY_NOT_REDISCOVERED');
+    expect(record).toContain(renderCode('CANDIDATE_IDENTITY_NOT_REDISCOVERED').html);
+    expect(interactions).toContain(escapeHtml(describeInteractionReason('CANDIDATE_IDENTITY_NOT_REDISCOVERED')));
     expect(interactions).not.toContain(escapeHtml(HOSTILE_TEXT));
     expect(record).toContain(escapeHtml(HOSTILE_TEXT));
     expect(interactions).not.toContain(HOSTILE_STRINGS.scriptTag);

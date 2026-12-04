@@ -37,9 +37,7 @@ export const LIST_ROW_PRESS_PATHS = Object.freeze({
 /** LU-SFIX2-A: 入れ替えの時間（ms。本物を見せる時間と、偽物を見せる時間。LU-SREV2 の再現と同じ）。 */
 export const LIST_ROW_PRESS_SWAP_MS = Object.freeze({ real: 4, fake: 70 } as const);
 
-/** LU-SFIX3-A: 書き換えの画面の形（`mode`）と、`requestAnimationFrame` ごとに書き換える `ms` の値。 */
-export const LIST_ROW_PRESS_REWRITE_MODES = Object.freeze(['content', 'attr'] as const);
-export type ListRowPressRewriteMode = (typeof LIST_ROW_PRESS_REWRITE_MODES)[number];
+/** LU-SFIX3-A: `requestAnimationFrame` ごとに書き換える `ms` の値。 */
 export const LIST_ROW_PRESS_REWRITE_EVERY_FRAME = 'frame';
 
 /** LU-SFIX2-A: 入れ替えを止める query。 */

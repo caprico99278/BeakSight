@@ -3,7 +3,6 @@
  * 中身を `src/control/auth/credential-request-rejection.ts` へ移した（ジョブの管理の、ログインの直後の自動ログインへの切り替えも使うため）。ここは同じ名前で公開し直す。
  */
 export {
-  CREDENTIAL_REQUEST_REJECTION_REASONS,
   credentialRejection,
   credentialRejectionOf,
   type CredentialRequestRejection,

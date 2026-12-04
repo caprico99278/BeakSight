@@ -16,7 +16,6 @@ import {
   SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR,
   slowedNavigationIntervalMs,
 } from '../../src/orchestration/site-availability.js';
-import * as runCoordinator from '../../src/orchestration/run-coordinator.js';
 import {
   JOB_SITE_UNAVAILABLE_RECHECK_DELAY_MS,
   createJobSiteRecheck,
@@ -69,12 +68,9 @@ describe('DEF-136: the slowdown shared with the read-only audit (slowedNavigatio
     expect(slowedNavigationIntervalMs(0, 0)).toBe(0);
   });
 
-  it('uses the first wait of the read-only audit (the same named constant), and the run coordinator re-exports the constants', () => {
+  it('uses the first wait of the read-only audit (the same named constant)', () => {
     expect(JOB_SITE_UNAVAILABLE_RECHECK_DELAY_MS).toBe(SITE_UNAVAILABLE_RECHECK_DELAYS_MS[0]);
     expect(JOB_SITE_UNAVAILABLE_RECHECK_DELAY_MS).toBe(60_000);
-    expect(runCoordinator.SITE_UNAVAILABLE_RECHECK_DELAYS_MS).toBe(SITE_UNAVAILABLE_RECHECK_DELAYS_MS);
-    expect(runCoordinator.SITE_UNAVAILABLE_SLOWDOWN_FACTOR).toBe(SITE_UNAVAILABLE_SLOWDOWN_FACTOR);
-    expect(runCoordinator.SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR).toBe(SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR);
   });
 });
 

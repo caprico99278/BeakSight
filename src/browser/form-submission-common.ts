@@ -154,16 +154,3 @@ export interface WriteInputFieldFacts {
   readonly type: string | null;
   readonly attributes: readonly WriteInputFieldAttribute[] | null;
 }
-
-/**
- * 失敗の記録（値と、値の長さは持たない）。`reason` は、それぞれの部品の理由の語（`API_WRITE_INPUT_REASONS`・`WRITE_FORM_REASONS`）。
- * `fieldPosition` は、入れる欄の順（API は指定の `fields`、form は送る欄の名前）の 0 から。分からなければ null。
- */
-export interface WriteInputFailure {
-  readonly stage: WriteInputFailureStage;
-  readonly reason: string;
-  readonly fieldPosition: number | null;
-  readonly fieldType: string | null;
-  readonly fieldAttributes: readonly WriteInputFieldAttribute[] | null;
-  readonly valueChange: WriteInputValueChange | null;
-}

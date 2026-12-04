@@ -684,13 +684,6 @@ export const artifactFilePath = (runDirectory: string, relativePath: string): st
   join(runDirectory, ...relativePath.split('/'));
 
 /**
- * Windows の予約されたデバイス名（DEF-056。Task 24 の設計書 4.7）。区切りの、最初の `.` より前の部分（その末尾の空白を除く）が、大文字と
- * 小文字を問わずこのどれかなら、その区切りを拒む（`NUL.txt`、`con`、`CON .txt` も、Windows ではデバイスを指すことがあるため）。
- * 一覧の owner は、`node:` の部品を読まない `windows-reserved-names.ts`（CC-101。画面のブラウザ側も読むため分けた）。ここは同じ一覧を公開し直す。
- */
-export { WINDOWS_RESERVED_DEVICE_NAMES } from './windows-reserved-names.js';
-
-/**
  * パスのどこにも含めない `:`（DEF-056）。NTFS の代替データストリーム（`run.json:stream`）、Windows のドライブ（`C:`）、URL のスキーム
  * （`file:`）を、まとめて拒む。
  */

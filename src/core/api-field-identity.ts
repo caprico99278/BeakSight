@@ -5,7 +5,6 @@
 
 /** 欄の識別の種類（閉じた一覧）。 */
 export const API_FIELD_IDENTITY_KINDS = Object.freeze(['NAME', 'SELECTOR'] as const);
-export type ApiFieldIdentityKind = (typeof API_FIELD_IDENTITY_KINDS)[number];
 
 /** 欄の識別（値は持たない）。 */
 export type ApiFieldIdentity =

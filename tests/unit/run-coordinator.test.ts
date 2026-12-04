@@ -79,9 +79,6 @@ import {
   RunDirectoryUnavailableError,
   RunNotResumableError,
   RunResumeUnavailableError,
-  SITE_UNAVAILABLE_RECHECK_DELAYS_MS,
-  SITE_UNAVAILABLE_SLOWDOWN_FACTOR,
-  SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR,
   type RunCoordinatorCheckpointConclusion,
   type RunCoordinatorDependencies,
   type RunCoordinatorResumeInput,
@@ -105,7 +102,12 @@ import type {
   RunCheckpointSessionStart,
   RunCheckpointSessionStartOptions,
 } from '../../src/orchestration/run-checkpoint-session.js';
-import { SITE_UNAVAILABLE_SKIP_REASON } from '../../src/orchestration/site-availability.js';
+import {
+  SITE_UNAVAILABLE_RECHECK_DELAYS_MS,
+  SITE_UNAVAILABLE_SKIP_REASON,
+  SITE_UNAVAILABLE_SLOWDOWN_FACTOR,
+  SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR,
+} from '../../src/orchestration/site-availability.js';
 import { safetyEventsEvidenceFromSnapshot, SafetyLedger, summarizePageSafety } from '../../src/safety/safety-ledger.js';
 import { runPageCountOf } from '../../src/core/run-page-store.js';
 import {

@@ -14,7 +14,7 @@ import { localUiCredentialBaseDependencies } from './credential-dependencies';
 import { removeCredentialOfRetiredProfile } from './credential-service';
 import { retireUnusableProfiles, unusableProfileRetirementLinesOf } from './unusable-profile-retirement';
 
-export { closeLocalUiStore, prepareLocalUiStore, type LocalUiStorePreparation } from './control-store';
+export { closeLocalUiStore, prepareLocalUiStore } from './control-store';
 export { runningLocalUiAuditJobCount, shutdownLocalUiAuditJobs } from './audit-jobs';
 // T26e（Task 26 の設計書 4.1 の「起動のとき」）: 資格情報のフォルダの一時のファイルの片付けと、暗号化の確かめ（待ち受けの前に 1 回）。
 export { prepareLocalUiCredentials } from './credential-runtime';

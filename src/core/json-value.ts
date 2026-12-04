@@ -14,7 +14,6 @@ import type { ApiJsonValueType } from './api-request-shape.js';
 
 /** 変えられる JSON の型（閉じた一覧。object・array は変えない）。 */
 export const JSON_SCALAR_VALUE_TYPES = Object.freeze(['string', 'number', 'boolean', 'null'] as const satisfies readonly ApiJsonValueType[]);
-export type JsonScalarValueType = (typeof JSON_SCALAR_VALUE_TYPES)[number];
 
 /**
  * 変えられない理由（閉じた一覧）。

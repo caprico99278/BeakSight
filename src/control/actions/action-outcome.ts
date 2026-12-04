@@ -58,7 +58,7 @@ export const reservationSettlementOf = (submission: SubmissionState, responseRec
  * 登録の ID として使える形（最大長・文字・判定）。LU-5（設計書 `2026-11-02-beaksight-list-row-update-design.md` 5.3 の 1）で、書き込みの段の照合
  * （`src/safety/api-write-payload-policy.ts`）と共用するため `src/core/record-id-path-pattern.ts` へ移した。今の呼び手のために公開し直す。
  */
-export { SAFE_RECORD_ID_PATTERN, isUsableRecordId } from '../../core/record-id-path-pattern.js';
+export { isUsableRecordId } from '../../core/record-id-path-pattern.js';
 
 /**
  * 成果物（`action-run.json`）の `recordId` に記録してよい値か（1 文字以上、制御文字・行の区切り・対でないサロゲートを含まない）。L12b（設計書

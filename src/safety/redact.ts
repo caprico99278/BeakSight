@@ -23,7 +23,7 @@ export function redactHeaders(headers: Record<string, string>): Record<string, s
 
 // T27c: 値を伏せる query の名前の一覧と判定の owner は `src/core/secret-query-names.ts`（`src/control/` からも使うため）。ここは今の名前のまま
 // 公開し直す（振る舞いは変えない）。
-export { SECRET_URL_QUERY_PARAMETER_NAMES, isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
+export { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
 
 /** query の始まり（伏せる対象になりうる URL の候補の印）。 */
 const QUERY_START = '?';

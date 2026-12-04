@@ -405,7 +405,6 @@ const UPDATE_FINISHED_SQL = `UPDATE jobs SET state = 'FINISHED', exit_code = ?, 
   WHERE job_id = ? AND state IN (SELECT value FROM json_each(?))`;
 const UPDATE_ENDED_SQL = `UPDATE jobs SET state = ?, failure_reason = ?, exit_code = COALESCE(?, exit_code), finished_at = ?
   WHERE job_id = ? AND state IN (SELECT value FROM json_each(?))`;
-const UPDATE_EXIT_CODE_SQL = 'UPDATE jobs SET exit_code = ? WHERE job_id = ? AND exit_code IS NULL';
 /** 書き込みのジョブの報告の確かめの結果（T32g。まだ記録していない書き込みのジョブの行だけ。1 回だけ書く）。 */
 const UPDATE_WRITE_REPORT_CHECK_SQL = `UPDATE jobs SET write_report_check = ?
   WHERE job_id = ? AND write_report_check IS NULL AND job_kind IN (SELECT value FROM json_each(?))`;
@@ -905,13 +904,6 @@ export const recordWriteReportCheck = (database: ControlDatabase, jobId: string,
   }
   return withWriteTransaction(database, (connection) =>
     changedOne(connection.prepare(UPDATE_WRITE_REPORT_CHECK_SQL).run(check, jobId, WRITE_JOB_KINDS_JSON).changes));
-};
-
-/** 終わったジョブに、まだ記録のない終了コードを記録する（`FAILED` を受けた後にワーカーが終わったときなど）。 */
-export const recordExitCode = (database: ControlDatabase, jobId: string, exitCode: number): void => {
-  withWriteTransaction(database, (connection) => {
-    connection.prepare(UPDATE_EXIT_CODE_SQL).run(exitCode, jobId);
-  });
 };
 
 /**

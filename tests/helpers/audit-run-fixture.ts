@@ -863,7 +863,7 @@ export function edgeCaseAuditRun(): AuditRunResult {
   const finalDom = dom(3, PAGE_1, 'desktop', `${JAPANESE_TEXT}\n${HOSTILE_TEXT}`, { title: `日本語の題名 ${HOSTILE_STRINGS.scriptTag}` });
   const interactionEvidence = interaction(8, PAGE_1, 'NOT_VERIFIABLE', 'CHECK_NOT_COMPLETED', {
     accessibleName: `メニュー ${HOSTILE_STRINGS.attributeBreak}`,
-    reason: 'CANDIDATE_REDISCOVERY_INCOMPLETE',
+    reason: 'CANDIDATE_IDENTITY_NOT_REDISCOVERED',
     reasonDetail: HOSTILE_TEXT,
   });
   const safetyEvidence = safety(9, PAGE_1, 'desktop');

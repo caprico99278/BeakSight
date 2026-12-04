@@ -12,12 +12,7 @@ import type { AuditSendPolicyName } from '../core/audit-send-policy.js';
 import type { BeakSightBlockRelationReason } from '../core/beaksight-block-relation.js';
 import type { FindingCategory, IncompleteReasonCode, JobSafetyViolationStage, PageSamenessDepth } from '../core/contracts.js';
 import { isOutsideAuditScopeNavigation } from '../core/contracts.js';
-import {
-  INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES,
-  type BLOCKED_REQUEST_REASONS,
-  type InteractionLegacyNotVerifiableReasonCode,
-  type InteractionReasonCode,
-} from '../core/evidence-types.js';
+import type { BLOCKED_REQUEST_REASONS, InteractionReasonCode } from '../core/evidence-types.js';
 import { deepFreeze } from '../core/immutable.js';
 import { MAX_PROFILE_DISPLAY_NAME_LENGTH, REPORT_RULE_DIGEST_EXAMPLE_COUNT } from '../core/limits.js';
 
@@ -572,15 +567,6 @@ export const nextStepOfIncompleteReasonOf = (reason: { readonly code: Incomplete
   isOutsideAuditScopeNavigation(reason) ? OUTSIDE_AUDIT_SCOPE_NAVIGATION_TEXT.nextStep : nextStepOfIncompleteReason(reason.code);
 
 /**
- * Interaction の理由のコードごとの、日本語の説明（Task 19 の前の整理の設計書 5.1.2 の「表示」。C18o）。
- * コードの一覧と、status ごとの対応は、`src/core/evidence-types.ts` の `INTERACTION_REASON_CODES`、`INTERACTION_REASON_CODES_BY_STATUS`。
- * 技術的な詳細（completeness や identityStatus の値、エラーの文言）は Evidence の `reasonDetail` にあるので、説明には書かない。
- * 「確認の期限」は、1つの操作の候補を確かめる期限。「安全のために通信を止める」は、クリックの前の Safety の凍結。
- * SPEC-5: 前の版だけが書いたコード（`INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES`。読むだけ）は、1 つの説明にまとめる。
- */
-const LEGACY_INTERACTION_REASON_DESCRIPTION = '前の版の確かめ方で記録した理由です。';
-
-/**
  * SD-1（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.3）: 削除に関する操作なので押さなかった理由（`DESTRUCTIVE_ACTION_SKIPPED`）の文。Interaction の
  * 理由の説明と、発見の probe の理由の表示（`src/presentation/catalog.ts`）が同じ文を使う。
  */
@@ -589,10 +575,13 @@ export const DESTRUCTIVE_ACTION_SKIPPED_TEXT = '消す・取り消すなどの�
 /** AIW（ユーザーの判断 2026-11-20）: AI のボタンなので押さなかった理由（`AI_ACTION_SKIPPED`）の文。Interaction の理由の説明と、発見の probe の理由の表示が同じ文を使う。 */
 export const AI_ACTION_SKIPPED_TEXT = 'AI を動かすボタンなので、押しませんでした';
 
+/**
+ * Interaction の理由のコードごとの、日本語の説明（Task 19 の前の整理の設計書 5.1.2 の「表示」。C18o）。
+ * コードの一覧と、status ごとの対応は、`src/core/evidence-types.ts` の `INTERACTION_REASON_CODES`、`INTERACTION_REASON_CODES_BY_STATUS`。
+ * 技術的な詳細（completeness や identityStatus の値、エラーの文言）は Evidence の `reasonDetail` にあるので、説明には書かない。
+ * 「確認の期限」は、1つの操作の候補を確かめる期限。「安全のために通信を止める」は、クリックの前の Safety の凍結。
+ */
 export const INTERACTION_REASON_DESCRIPTIONS = deepFreeze({
-  ...(Object.fromEntries(
-    INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES.map((code) => [code, LEGACY_INTERACTION_REASON_DESCRIPTION]),
-  ) as Record<InteractionLegacyNotVerifiableReasonCode, string>),
   // VERIFIED
   OBSERVABLE_STATE_CHANGED: 'クリックの後に、ページの状態が変わることを観測しました。',
   // REJECTED_UNSAFE（`classifyInteractionCandidate` の除外の理由）
@@ -3907,7 +3896,7 @@ export const LOCAL_UI_AUTH_TEXT = deepFreeze({
 
 /**
  * 資格情報の画面の要求（登録、変更、入れ直し、削除、自動ログインの停止の解除）を拒む理由ごとの説明と手順。理由の一覧は
- * `apps/local-ui/src/server/credential-errors.ts` の `CREDENTIAL_REQUEST_REJECTION_REASONS`（資格情報のファイルの部品の誤りのコードと、画面の
+ * `src/control/auth/credential-request-rejection.ts` の `CREDENTIAL_REQUEST_REJECTION_REASONS`（資格情報のファイルの部品の誤りのコードと、画面の
  * サーバの理由）。書き漏れと余分は、画面の側（`apps/local-ui/src/display/catalog-coverage.ts`）で型で確かめる。説明と手順に、値を入れない。
  */
 export const CREDENTIAL_REQUEST_REJECTION_DESCRIPTIONS = deepFreeze({

@@ -9,11 +9,9 @@ import {
   NO_LOGIN_AUTH_STRATEGY,
   type AuditMode,
   type AuthStrategy,
-  type EnvironmentKind,
 } from '../../../../src/control/contracts.js';
 import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import type { AutomatedLoginResult, AutomatedLoginSubmission } from '../../../../src/control/auth/automated-login-results.js';
-import type { CredentialChangeKind } from '../../../../src/control/credentials/credential-store.js';
 import type { AuthSetupFreshness } from '../../../../src/control/store/auth-setup-store.js';
 import type { LoginTransport } from '../../../../src/control/auth/auth-setup-contracts.js';
 import type { EntryCheckEndReason, EntryCheckFormPlacement } from '../../../../src/control/entry-check.js';
@@ -26,33 +24,18 @@ import { LOCAL_UI_JOB_NEXT_STEPS, LOCAL_UI_SAFETY_VIOLATION_TEXT, nextStepOfInco
 import { HTTP_METHOD_LABELS, HTTP_METHOD_OTHER_LABEL, REQUEST_RESOURCE_TYPE_LABELS } from '../../../../src/presentation/catalog.js';
 import type {
   CandidateClassification,
-  CandidateKind,
   DiscoveryEndReason,
   ReadCheckEndReason,
   ReadCheckExpectationKind,
   ReadCheckResult,
-  SubmissionProbeReason,
-  SubmissionProbeResult,
 } from '../../../../src/control/discovery-view.js';
-import type { DiscoveryIndexDrift } from '../../../../src/control/job/discovery-index-store.js';
 import type {
-  ApprovalDigestItem,
   ApprovalInvalidityReason,
-  ApprovalReceiptKind,
-  RevocationReason,
   ScenarioKind,
-  SideEffectConfirmation,
 } from '../../../../src/control/approval-view.js';
 import type { ScenarioDisplayState } from './scenarios';
 import type { ChainStageState, ChainState, ChainStopReason } from '../../../../src/control/job/stage-chain-policy.js';
 import type {
-  ExternalDeliveryKind,
-  FieldRelationKind,
-  FieldRuleStatus,
-  GenerationMethod,
-  RuleOrigin,
-  RuleSource,
-  SemanticKind,
 } from '../../../../src/control/data-rules-view.js';
 import type { InputRuleState } from './data-rules';
 import type {
@@ -63,15 +46,13 @@ import type {
   SettledReservationState,
   SubmissionState,
 } from '../../../../src/control/actions/action-contracts.js';
-import type { DraftValueOrigin, RecordIdSource, ScenarioTransport, ScenarioVerificationItem } from '../../../../src/control/approval-view.js';
+import type { DraftValueOrigin, ScenarioTransport } from '../../../../src/control/approval-view.js';
 import {
   ACTION_BLOCK_REASON_CATALOG,
   ACTION_OUTCOME_REASON_CATALOG,
   ACTION_RESULT_CATALOG,
-  RECORD_ID_SOURCE_CATALOG,
   RESPONSE_JUDGEMENT_CATALOG,
   SCENARIO_TRANSPORT_CATALOG,
-  SCENARIO_VERIFICATION_ITEM_CATALOG,
   STAGE_CHAIN_STATE_CATALOG,
   STAGE_CHAIN_STAGE_STATE_CATALOG,
   STAGE_CHAIN_STOP_REASON_CATALOG,
@@ -80,31 +61,16 @@ import {
   WRITE_REPORT_CHECK_CATALOG,
 } from '../../../../src/presentation/catalog.js';
 import {
-  EXTERNAL_DELIVERY_KIND_CATALOG,
-  FIELD_RELATION_KIND_CATALOG,
-  FIELD_RULE_STATUS_CATALOG,
-  GENERATION_METHOD_CATALOG,
   INPUT_RULE_STATE_CATALOG,
-  RULE_ORIGIN_CATALOG,
   DRAFT_VALUE_ORIGIN_CATALOG,
-  RULE_SOURCE_CATALOG,
-  SEMANTIC_KIND_CATALOG,
 } from '../../../../src/presentation/catalog.js';
 import {
-  APPROVAL_DIGEST_ITEM_CATALOG,
   APPROVAL_INVALIDITY_REASON_CATALOG,
-  APPROVAL_RECEIPT_KIND_CATALOG,
-  REVOCATION_REASON_CATALOG,
   SCENARIO_DISPLAY_STATE_CATALOG,
   SCENARIO_KIND_CATALOG,
-  SIDE_EFFECT_CONFIRMATION_CATALOG,
   AUDIT_JOB_AUTH_STATE_CATALOG,
   CANDIDATE_CLASSIFICATION_CATALOG,
-  CANDIDATE_KIND_CATALOG,
-  DISCOVERY_DRIFT_CATALOG,
   DISCOVERY_END_REASON_CATALOG,
-  SUBMISSION_PROBE_REASON_CATALOG,
-  SUBMISSION_PROBE_RESULT_CATALOG,
   READ_CHECK_END_REASON_CATALOG,
   READ_CHECK_EXPECTATION_KIND_CATALOG,
   READ_CHECK_RESULT_CATALOG,
@@ -112,7 +78,6 @@ import {
   AUDIT_JOB_KIND_CATALOG,
   AUTOMATED_LOGIN_RESULT_CATALOG,
   AUTOMATED_LOGIN_SUBMISSION_CATALOG,
-  CREDENTIAL_CHANGE_KIND_CATALOG,
   CREDENTIAL_ENVIRONMENT_CATALOG,
   AUDIT_JOB_STATE_CATALOG,
   AUDIT_MODE_CATALOG,
@@ -123,7 +88,6 @@ import {
   ENTRY_CHECK_FORM_PLACEMENT_CATALOG,
   AUTH_STRATEGY_CATALOG,
   ENVIRONMENT_KIND_CATALOG,
-  PROFILE_STATUS_CATALOG,
   RUN_EXECUTION_END_REASON_CATALOG,
   RUN_STATUS_CATALOG,
   sortByDisplayOrder,
@@ -138,9 +102,6 @@ export interface DisplayValue {
   readonly description: string | null;
 }
 
-/** プロファイルの状態（`src/control/store/profile-records.ts` の `PROFILE_STATUSES` の値）。 */
-export type ProfileStatusValue = keyof typeof PROFILE_STATUS_CATALOG;
-
 /**
  * 点検のしかた（監査モード）の表示。NL-3（設計書 `2026-11-06-beaksight-no-login-test-site-design.md` 3.3 の 4）: モードと方式の組から決める（表示面ごとに
  * 作り直さない）。ログインのないテスト用のサイト（ログインしない方式で、`AUDIT_MODE_NO_LOGIN_CATALOG` にあるテストのモード）は、ログインの語のない表示。
@@ -149,9 +110,7 @@ export const auditModeDisplay = (mode: AuditMode, auth: AuthStrategy): DisplayVa
   auth === NO_LOGIN_AUTH_STRATEGY && Object.hasOwn(AUDIT_MODE_NO_LOGIN_CATALOG, mode)
     ? AUDIT_MODE_NO_LOGIN_CATALOG[mode as keyof typeof AUDIT_MODE_NO_LOGIN_CATALOG]
     : AUDIT_MODE_CATALOG[mode];
-export const environmentDisplay = (environment: EnvironmentKind): DisplayValue => ENVIRONMENT_KIND_CATALOG[environment];
 export const authStrategyDisplay = (auth: AuthStrategy): DisplayValue => AUTH_STRATEGY_CATALOG[auth];
-export const profileStatusDisplay = (status: ProfileStatusValue): DisplayValue => PROFILE_STATUS_CATALOG[status];
 /** 監査のジョブの状態（T24f）。 */
 export const auditJobStateDisplay = (state: AuditJobState): DisplayValue => AUDIT_JOB_STATE_CATALOG[state];
 /** 監査のジョブの終わり方（監査の中核の結果の種類。T24f）。 */
@@ -177,22 +136,13 @@ export const automatedLoginResultDisplay = (result: AutomatedLoginResult): Displ
 /** 自動ログインで、ログインの POST を送ったか（T26e）。 */
 export const automatedLoginSubmissionDisplay = (submitted: AutomatedLoginSubmission): DisplayValue =>
   AUTOMATED_LOGIN_SUBMISSION_CATALOG[submitted];
-/** 保存した資格情報の最後の変更の種類（T26e）。 */
-export const credentialChangeKindDisplay = (kind: CredentialChangeKind): DisplayValue => CREDENTIAL_CHANGE_KIND_CATALOG[kind];
 /** 資格情報の暗号化を、この環境で使えるか（サーバが判定した結果。T26e）。 */
 export const credentialEnvironmentDisplay = (state: CredentialEnvironmentState): DisplayValue => CREDENTIAL_ENVIRONMENT_CATALOG[state];
 /** 操作の候補の分類（T27f）。 */
 export const candidateClassificationDisplay = (classification: CandidateClassification): DisplayValue =>
   CANDIDATE_CLASSIFICATION_CATALOG[classification];
-/** 操作の候補の種類（フォーム、ボタン。T27f）。 */
-export const candidateKindDisplay = (kind: CandidateKind): DisplayValue => CANDIDATE_KIND_CATALOG[kind];
-/** 候補の索引のドリフト（T27f）。 */
-export const discoveryDriftDisplay = (drift: DiscoveryIndexDrift): DisplayValue => DISCOVERY_DRIFT_CATALOG[drift];
 /** 発見のジョブの終わり方（T27f）。 */
 export const discoveryEndReasonDisplay = (reason: DiscoveryEndReason): DisplayValue => DISCOVERY_END_REASON_CATALOG[reason];
-/** T37c: 送らずに観察する probe の結果と理由。 */
-export const submissionProbeResultDisplay = (result: SubmissionProbeResult): DisplayValue => SUBMISSION_PROBE_RESULT_CATALOG[result];
-export const submissionProbeReasonDisplay = (reason: SubmissionProbeReason): DisplayValue => SUBMISSION_PROBE_REASON_CATALOG[reason];
 /** READ の確かめの結果（期待 1 件の結果にも使う。T27f）。 */
 export const readCheckResultDisplay = (result: ReadCheckResult): DisplayValue => READ_CHECK_RESULT_CATALOG[result];
 /** READ の確かめの期待の種類（T27f）。 */
@@ -205,32 +155,10 @@ export const scenarioKindDisplay = (kind: ScenarioKind): DisplayValue => SCENARI
 export const scenarioDisplayStateDisplay = (state: ScenarioDisplayState): DisplayValue => SCENARIO_DISPLAY_STATE_CATALOG[state];
 /** 再承認が要る理由（T28e）。 */
 export const approvalInvalidityReasonDisplay = (reason: ApprovalInvalidityReason): DisplayValue => APPROVAL_INVALIDITY_REASON_CATALOG[reason];
-/** 副作用の確認の項目（T28e）。 */
-export const sideEffectConfirmationDisplay = (item: SideEffectConfirmation): DisplayValue => SIDE_EFFECT_CONFIRMATION_CATALOG[item];
-/** 承認の digest の項目（最後の承認との差分の項目名。T28e）。 */
-export const approvalDigestItemDisplay = (item: ApprovalDigestItem): DisplayValue => APPROVAL_DIGEST_ITEM_CATALOG[item];
-/** 承認の記録の種類（T28e）。 */
-export const approvalReceiptKindDisplay = (kind: ApprovalReceiptKind): DisplayValue => APPROVAL_RECEIPT_KIND_CATALOG[kind];
-/** 撤回の理由（T28e）。 */
-export const revocationReasonDisplay = (reason: RevocationReason): DisplayValue => REVOCATION_REASON_CATALOG[reason];
-/** 入力の規則の、欄の意味の種類（T29e）。 */
-export const semanticKindDisplay = (kind: SemanticKind): DisplayValue => SEMANTIC_KIND_CATALOG[kind];
-/** 入力の規則の、値の作り方（T29e）。 */
-export const generationMethodDisplay = (method: GenerationMethod): DisplayValue => GENERATION_METHOD_CATALOG[method];
-/** 入力の規則の、欄どうしの関係（T29e）。 */
-export const fieldRelationKindDisplay = (kind: FieldRelationKind): DisplayValue => FIELD_RELATION_KIND_CATALOG[kind];
-/** 入力の規則の、欄の規則の出どころ（T29e）。 */
-export const ruleSourceDisplay = (source: RuleSource): DisplayValue => RULE_SOURCE_CATALOG[source];
-/** 入力の規則の、保存した規則の出どころの印（FM2c）。 */
-export const ruleOriginDisplay = (origin: RuleOrigin): DisplayValue => RULE_ORIGIN_CATALOG[origin];
 /** 自動で作る下書きの案の出どころの印（FM2b。表示カタログの 1 か所）。 */
 export const draftValueOriginDisplay = (origin: DraftValueOrigin): DisplayValue => DRAFT_VALUE_ORIGIN_CATALOG[origin];
-/** 入力の規則の、欄ごとの判定の状態（T29e）。 */
-export const fieldRuleStatusDisplay = (status: FieldRuleStatus): DisplayValue => FIELD_RULE_STATUS_CATALOG[status];
 /** シナリオの入力の規則の状態（T29e。選び方は `data-rules.ts`）。 */
 export const inputRuleStateDisplay = (state: InputRuleState): DisplayValue => INPUT_RULE_STATE_CATALOG[state];
-/** 入力の規則の、外部到達の種類（T29e）。 */
-export const externalDeliveryKindDisplay = (kind: ExternalDeliveryKind): DisplayValue => EXTERNAL_DELIVERY_KIND_CATALOG[kind];
 
 /** 選択肢（値とラベル。表示の順）。 */
 export interface SelectOption<TValue extends string> {
@@ -309,10 +237,6 @@ export const responseJudgementDisplay = (judgement: ResponseJudgement): DisplayV
 export const actionOutcomeReasonDisplay = (reason: ActionOutcomeReason): DisplayValue => ACTION_OUTCOME_REASON_CATALOG[reason];
 
 export const settledReservationStateDisplay = (state: SettledReservationState): DisplayValue => SETTLED_RESERVATION_STATE_CATALOG[state];
-
-export const scenarioVerificationItemDisplay = (item: ScenarioVerificationItem): DisplayValue => SCENARIO_VERIFICATION_ITEM_CATALOG[item];
-
-export const recordIdSourceDisplay = (source: RecordIdSource): DisplayValue => RECORD_ID_SOURCE_CATALOG[source];
 
 /** FM2d・FM2R の Minor 3: まとめて実行の状態、段の状態、止めた理由。 */
 export const stageChainStateDisplay = (state: ChainState): DisplayValue => STAGE_CHAIN_STATE_CATALOG[state];

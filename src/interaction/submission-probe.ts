@@ -1591,9 +1591,6 @@ const pressReadinessFactOf = (message: string): ReadinessReason | null => {
   return reason;
 };
 
-/** DEF-295: 準備の確かめが窓の中で済まなかった理由（純粋）。待った事実が分からなければ、止まらない側（`TARGET_NOT_STABLE`）。 */
-export const pressReadinessReasonOf = (message: string): ReadinessReason => pressReadinessFactOf(message) ?? TARGET_NOT_STABLE_PROBE_REASON;
-
 /**
  * DEF-295（設計書 2 の 1）・DEF-299: 本当の押下の前に、押さずに確かめる呼び出し（`hover({ trial: true })`。押す事象を出さず、スクロールと
  * hover の事象だけ）を、確かめの窓で切って呼ぶ。窓の中で準備ができなければ、待った事実から理由を返す（呼ぶ側は押さずに次の対象へ進む）。的の要素が作り直された・

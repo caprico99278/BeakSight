@@ -19,4 +19,3 @@ export const DEFAULT_EXCLUDED_URL_WORDS = Object.freeze([
   'destroy',
   'cancel',
 ] as const);
-export type DefaultExcludedUrlWord = (typeof DEFAULT_EXCLUDED_URL_WORDS)[number];

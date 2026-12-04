@@ -629,9 +629,6 @@ export const notificationFrameDigestOf = (facts: NotificationFrameIdentityFacts)
       : facts.closeButtonNames.map((name) => foldNfkcCase(name.slice(0, NOTIFICATION_FRAME_DIGEST_NAME_LENGTH)).replace(/\s+/gu, ' ').trim()),
   ]));
 
-/** 見分けた枠の状態の閉じた一覧（定義は Evidence の型 `src/core/evidence-types.ts` の `NOTIFICATION_FRAME_STATUSES`）。 */
-export { NOTIFICATION_FRAME_STATUSES, type NotificationFrameStatus } from '../core/evidence-types.js';
-
 /** 見分けから外した理由（3.1 の 2 と、入れ子の外側。RVP-3: 自分の閉じるボタンの見つからない、モーダルでない前面の窓）。 */
 export const NOTIFICATION_FRAME_EXCLUSIONS = Object.freeze(['IN_LAYOUT_LANDMARK', 'CONTAINS_FRAME', 'FRONT_WINDOW'] as const);
 export type NotificationFrameExclusion = (typeof NOTIFICATION_FRAME_EXCLUSIONS)[number];
