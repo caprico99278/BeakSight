@@ -100,7 +100,7 @@ import { captureScreenshots } from '../../src/evidence/screenshot-collector.js';
 import type { InteractionAuditResult } from '../../src/interaction/isolated-auditor.js';
 import type { PageAuditCollectors } from '../../src/orchestration/page-auditor.js';
 import type { InteractionCandidate, InteractionRejectionReason } from '../../src/safety/interaction-policy.js';
-import { SafetyLedger, safetyEventsEvidenceFromSnapshot } from '../../src/safety/safety-ledger.js';
+import { SafetyLedger, safetyEventsEvidenceFromSnapshot, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
 import {
   createEvidenceId,
   createFindingFingerprint,
@@ -644,8 +644,8 @@ describe('C8: evidence payload types', () => {
     }
     const ledgerSource = await readFile(join(repositoryRoot, 'src/safety/safety-ledger.ts'), 'utf8');
     expect(ledgerSource).toContain("from '../core/evidence-types.js'");
-    // snapshot の型は、Evidence の項目を並べ直さず、Evidence の型から導く（BN-a: 読み込みの印 `load` は Evidence だけの項目）。
-    expect(ledgerSource).toMatch(/^export interface SafetyLedgerSnapshot extends Omit<SafetyEventsEvidence, 'scope' \| 'load'> \{$/mu);
+    // snapshot の型は、Evidence の項目から違反の記録の 2 つを足した形（BN-a: 読み込みの印 `load` は Evidence だけの項目）。
+    expectTypeOf<Omit<SafetyLedgerSnapshot, 'invariantViolations' | 'invariantViolationCount'>>().toEqualTypeOf<Omit<SafetyEventsEvidence, 'scope' | 'load'>>();
   });
 
   it('defines the closed lists of the safety Evidence scopes and the Interaction rejection reasons once (T12d0)', () => {
@@ -715,10 +715,7 @@ describe('C8: evidence payload types', () => {
     expectTypeOf<InteractionEvidence['notVerifiableKind']>().toEqualTypeOf<InteractionNotVerifiableKind | null>();
   });
 
-  it('defines the closed list of scroll incomplete reasons once, as a frozen constant, and derives the type from it (F11)', async () => {
-    const source = await readFile(join(repositoryRoot, 'src/core/evidence-types.ts'), 'utf8');
-
-    expect(source).toMatch(/^export type ScrollIncompleteReason = \(typeof SCROLL_INCOMPLETE_REASONS\)\[number\];$/mu);
+  it('defines the closed list of scroll incomplete reasons once, as a frozen constant, and derives the type from it (F11)', () => {
     expect(SCROLL_INCOMPLETE_REASONS).toEqual([
       ...PARTIAL_FAILURE_REASONS,
       'SCROLL_TARGET_UNRESOLVED',

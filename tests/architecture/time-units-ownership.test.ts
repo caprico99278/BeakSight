@@ -13,7 +13,7 @@
  * - 対象は `src/**` と、画面の `apps/local-ui/src/**`（`.ts`、`.tsx`）。1 ファイル 1 秒以内に終える。
  */
 import { describe, expect, it } from 'vitest';
-import { MAX_GATE_MS, loadLocalUiSourceFiles, loadSourceFiles, scanSource, startCpuStopwatch, type SourceFile } from './source-scan.js';
+import { MAX_GATE_MS, exportedNamesOf, loadLocalUiSourceFiles, loadSourceFiles, scanSource, startCpuStopwatch, type SourceFile } from './source-scan.js';
 
 const SOURCE_FILES: readonly SourceFile[] = [...loadSourceFiles(), ...loadLocalUiSourceFiles()];
 const TIME_UNITS_OWNER = 'src/core/time-units.ts';
@@ -50,7 +50,7 @@ describe('Gate: the time units have one owner (CCX-19)', () => {
     expect(matched.filter((line) => DEFERRED_DEFINITIONS[pathOf(line)] === undefined)).toEqual([]);
     // 使われなくなった除外を残さない。
     expect(Object.keys(DEFERRED_DEFINITIONS).filter((path) => !matched.some((line) => pathOf(line) === path))).toEqual([]);
-    expect(SOURCE_FILES.find(({ path }) => path === TIME_UNITS_OWNER)?.bare).toMatch(/export const MINUTE_MS = /u);
+    expect(exportedNamesOf(SOURCE_FILES.find(({ path }) => path === TIME_UNITS_OWNER)?.bare ?? '')).toContain('MINUTE_MS');
     expect(stopwatch.elapsedMs()).toBeLessThan(MAX_GATE_MS * SOURCE_FILES.length);
   });
 

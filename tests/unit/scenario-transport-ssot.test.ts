@@ -10,7 +10,9 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { API_SCENARIO_TRANSPORT, FORM_SCENARIO_TRANSPORT, SCENARIO_TRANSPORTS } from '../../src/control/approval/scenario-contracts.js';
+import { SCENARIO_TRANSPORTS as CORE_SCENARIO_TRANSPORTS } from '../../src/core/scenario-transport.js';
 import { WORKER_API_WRITE_TRANSPORT } from '../../src/control/worker-protocol.js';
+import { countDefinitions, exportedNamesOf, scanSource } from '../architecture/source-scan.js';
 
 const sourceOf = (path: string): string => readFileSync(resolve(process.cwd(), path), 'utf8');
 
@@ -51,12 +53,13 @@ describe('T40R-fix-B: the transport values', () => {
   });
 
   it('defines the transport values once in core, and the scenario contracts re-export them (the IPC reads core to avoid a cycle)', () => {
-    const core = sourceOf('src/core/scenario-transport.ts');
-    expect(core).toMatch(/export const FORM_SCENARIO_TRANSPORT\b/u);
-    expect(core).toMatch(/export const API_SCENARIO_TRANSPORT\b/u);
+    const names = ['FORM_SCENARIO_TRANSPORT', 'API_SCENARIO_TRANSPORT', 'SCENARIO_TRANSPORTS'];
+    const core = scanSource(sourceOf('src/core/scenario-transport.ts')).bare;
+    expect(names.map((name) => countDefinitions(core, name))).toEqual([1, 1, 1]);
     const contracts = sourceOf('src/control/approval/scenario-contracts.ts');
-    expect(contracts).not.toMatch(/export const (?:FORM_SCENARIO_TRANSPORT|API_SCENARIO_TRANSPORT|SCENARIO_TRANSPORTS)\b/u);
-    expect(contracts).toMatch(/export \{ API_SCENARIO_TRANSPORT, FORM_SCENARIO_TRANSPORT, SCENARIO_TRANSPORTS \} from '\.\.\/\.\.\/core\/scenario-transport\.js';/u);
+    expect(exportedNamesOf(contracts)).toEqual(expect.arrayContaining(names));
+    expect(names.map((name) => countDefinitions(scanSource(contracts).bare, name))).toEqual([0, 0, 0]);
+    expect(SCENARIO_TRANSPORTS).toBe(CORE_SCENARIO_TRANSPORTS);
   });
 });
 

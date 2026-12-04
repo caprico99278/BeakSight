@@ -9,6 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_GATE_MS,
+  exportedNamesOf,
   judgeWithFileExceptions,
   loadSourceFiles,
   sourceFileOf,
@@ -68,7 +69,7 @@ describe('Q18 detector', () => {
 describe('Q18 Gate: src reads the current time only through the clock (A-03)', () => {
   it('reads the source files once, and the clock is the owner', () => {
     const owner = SOURCE_FILES.find((file) => file.path === CLOCK_OWNER);
-    expect(owner?.bare ?? '').toMatch(/\bexport\s+const\s+SYSTEM_CLOCK\b/u);
+    expect(exportedNamesOf(owner?.bare ?? '')).toContain('SYSTEM_CLOCK');
   });
 
   it('reads Date.now() and performance.now() only in the clock and the closed list of exceptions', () => {

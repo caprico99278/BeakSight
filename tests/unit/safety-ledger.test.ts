@@ -649,8 +649,7 @@ describe('P18b: Safety Ledger types (CC-015, CC-028)', () => {
     }
 
     expect(declaringFiles).toEqual(['core/contracts.ts']);
-    const ledgerSource = await readFile(join(sourceRoot, 'safety/safety-ledger.ts'), 'utf8');
-    expect(ledgerSource).toMatch(/^export type InvariantViolationEvent = SafetyInvariantViolationSummary;$/mu);
+    // Ledger の型が core の型と同じであることは、型の確かめ（CC-015 の上の場面）が確かめる。
   });
 
   // CC-028: Ledger の記録の分類の名前は、事象の一覧の名前（core の `SafetyEventKind`）と `'invariantViolations'` に限る。

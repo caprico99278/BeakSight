@@ -20,6 +20,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_GATE_MS,
+  exportedNamesOf,
   findCallSites,
   judgeWithFileExceptions,
   loadSourceFiles,
@@ -194,7 +195,7 @@ describe('CCX-7 detectors', () => {
 describe('PRE42-CC group G Gate: the tests read wait from src/core/deadline.ts', () => {
   it('(c) no test defines its own wait helper, besides the closed exceptions', () => {
     const stopwatch = startCpuStopwatch();
-    expect(SOURCE_FILES.find((file) => file.path === DEADLINE_OWNER)?.bare ?? '').toMatch(/\bexport\s+function\s+wait\s*\(/u);
+    expect(exportedNamesOf(SOURCE_FILES.find((file) => file.path === DEADLINE_OWNER)?.bare ?? '')).toContain('wait');
     expect(WAIT_TEST_FILES.length).toBeGreaterThan(0);
     const { found, unusedExceptions } = judgeWithFileExceptions(WAIT_TEST_FILES, findWaitDefinitions, WAIT_DEFINITION_EXCEPTIONS);
     expect(found).toEqual([]);
@@ -231,7 +232,7 @@ describe('CCX-7 Gate: the main frame load settlement and the deadline within a t
     const owner = SOURCE_FILES.find((file) => file.path === DEADLINE_OWNER);
 
     expect(found.filter((entry) => !MIN_OF_NOW_PLUS_EXCLUSIONS.has(entry))).toEqual([]);
-    expect(owner?.bare ?? '').toMatch(/\bexport\s+function\s+deadlineWithinTimeoutAtMs\s*\(/u);
+    expect(exportedNamesOf(owner?.bare ?? '')).toContain('deadlineWithinTimeoutAtMs');
   });
 
   it('(b) every exclusion is still used, so that stale exclusions do not hide new calculations', () => {

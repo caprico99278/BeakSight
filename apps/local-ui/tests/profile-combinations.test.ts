@@ -16,6 +16,7 @@ import {
   environmentAcceptsEvidence,
 } from '../../../src/control/profile-combinations.js';
 import { validateSiteProfile } from '../../../src/control/profile-policy.js';
+import { countDefinitions, scanSource } from '../../../tests/architecture/source-scan.js';
 import { REPO_ROOT } from './helpers/local-server.ts';
 
 /** 検証の文脈（テスト環境の Origin を受けるターゲット設定の要点だけ）。 */
@@ -59,6 +60,7 @@ describe('T43a fix round 1: the first values of the combination table', () => {
   it('keeps the tables in one place (profile-policy.ts does not copy them)', () => {
     const policy = readFileSync(`${REPO_ROOT}/src/control/profile-policy.ts`, 'utf8');
     expect(policy).toContain("from './profile-combinations.js'");
-    expect(policy).not.toMatch(/const (?:ENVIRONMENTS_BY_MODE|AUTH_STRATEGIES_BY_MODE|TEST_ORIGIN_MODES)\b/u);
+    const bare = scanSource(policy).bare;
+    expect(['ENVIRONMENTS_BY_MODE', 'AUTH_STRATEGIES_BY_MODE', 'TEST_ORIGIN_MODES'].map((name) => countDefinitions(bare, name))).toEqual([0, 0, 0]);
   });
 });

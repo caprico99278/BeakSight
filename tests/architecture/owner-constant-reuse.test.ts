@@ -36,6 +36,7 @@ import {
 } from '../../src/core/artifact-layout.js';
 import { ACTIVE_PROFILE_STATUS, RETIRED_PROFILE_STATUS } from '../../src/control/store/profile-records.js';
 import {
+  exportedNamesOf,
   findModuleReferences,
   LOCAL_UI_SOURCE_DIRECTORY,
   MAX_GATE_MS,
@@ -197,7 +198,8 @@ describe('Architecture Gate: the owner constants are read, not copied (PRE42-CC 
     const stopwatch = startCpuStopwatch();
     const files = filesWithActiveText();
     const owner = files.find(({ path }) => path === PROFILE_STATUS_OWNER);
-    expect(owner?.code).toMatch(/export const ACTIVE_PROFILE_STATUS = 'ACTIVE';/u);
+    expect(exportedNamesOf(owner?.code ?? '')).toContain('ACTIVE_PROFILE_STATUS');
+    expect(ACTIVE_PROFILE_STATUS).toBe('ACTIVE');
     const copies = files
       .filter(({ path }) => path !== PROFILE_STATUS_OWNER && OTHER_MEANING_FILES[path] === undefined)
       .filter((file) => activeLiteralCountOf(file) > 0)
@@ -344,7 +346,8 @@ describe('Architecture Gate: the owner values and functions are read, not copied
       .map((file) => scanFile(file));
     expect(files.flatMap((file) => matchingCodeLines(file, SCENARIO_KIND_COPY_SHAPES))).toEqual([]);
     const owner = scanFile(PRODUCTION_FILES.find(({ path }) => path === SCENARIO_KIND_OWNER) ?? { path: SCENARIO_KIND_OWNER, content: '' });
-    expect(owner.code).toMatch(/export const SCENARIO_KINDS = Object\.freeze\(\['CREATE', 'UPDATE'\] as const\);/u);
+    // 値（CREATE と UPDATE）と凍結は、単体のテスト `tests/unit/scenario-kind.test.ts` が確かめる。
+    expect(exportedNamesOf(owner.code)).toContain('SCENARIO_KINDS');
     // 除いたファイルが、今も写しを持つ（使われなくなった除外を残さない）。
     expect(Object.keys(SCENARIO_KIND_FROZEN_COPY_FILES).filter((path) =>
       matchingCodeLines(scanFile(PRODUCTION_FILES.find((file) => file.path === path) ?? { path, content: '' }), SCENARIO_KIND_COPY_SHAPES).length === 0))
@@ -360,7 +363,7 @@ describe('Architecture Gate: the owner values and functions are read, not copied
       .map((file) => scanFile(file));
     expect(files.flatMap((file) => matchingCodeLines(file, API_FIELD_IDENTITY_VALUE_SHAPES))).toEqual([]);
     const owner = scanFile(PRODUCTION_FILES.find(({ path }) => path === API_FIELD_IDENTITY_OWNER) ?? { path: API_FIELD_IDENTITY_OWNER, content: '' });
-    expect(owner.code).toMatch(/export const apiFieldIdentityValueOf\b/u);
+    expect(exportedNamesOf(owner.code)).toContain('apiFieldIdentityValueOf');
     expect(matchingCodeLines(owner, API_FIELD_IDENTITY_VALUE_SHAPES)).toHaveLength(1);
     expect(stopwatch.elapsedMs()).toBeLessThan(MAX_MS_PER_FILE * Math.max(files.length + 1, 1));
   });

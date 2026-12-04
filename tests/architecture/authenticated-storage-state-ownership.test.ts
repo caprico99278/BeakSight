@@ -20,6 +20,7 @@ import { AUTHENTICATED_STATE_SAME_SITE_VALUES } from '../../src/core/authenticat
 import {
   LOCAL_UI_SOURCE_DIRECTORY,
   MAX_GATE_MS,
+  exportedNamesOf,
   findModuleSpecifiers,
   readTypeScriptFilesUnder,
   scanSource,
@@ -130,11 +131,11 @@ describe('Architecture Gate: the authenticated storage state shape (PRE42-CC gro
     expect(owner, OWNER).toBeDefined();
     const code = scanSource(owner?.content ?? '').code;
     expect(findModuleSpecifiers(code), `${OWNER} imports nothing`).toEqual([]);
-    expect(code).toMatch(/\bexport\s+const\s+AUTHENTICATED_STATE_SAME_SITE_VALUES\s*=\s*Object\.freeze\(/u);
+    expect(exportedNamesOf(code)).toContain('AUTHENTICATED_STATE_SAME_SITE_VALUES');
     expect(Object.isFrozen(AUTHENTICATED_STATE_SAME_SITE_VALUES)).toBe(true);
     expect([...AUTHENTICATED_STATE_SAME_SITE_VALUES]).toEqual(['Strict', 'Lax', 'None']);
     for (const name of OWNER_TYPES) {
-      expect(code, name).toMatch(new RegExp(String.raw`\bexport\s+interface\s+${name}\b`, 'u'));
+      expect(code, name).toMatch(new RegExp(String.raw`^export\s+(?:interface|type)\s+${name}\b`, 'mu'));
     }
     expect(code).not.toMatch(/\bpartitionKey\b/u);
   });

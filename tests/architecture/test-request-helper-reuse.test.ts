@@ -16,9 +16,11 @@
  * - 1 ファイル 1 秒以内に終える。本文の文字列で絞ってから走査する（走査は文字ずつで重いため。DEF-107）。
  */
 import { describe, expect, it } from 'vitest';
+import { READ_METHODS } from '../helpers/leak-places.js';
 import {
   MAX_GATE_MS,
   TEST_SOURCE_DIRECTORIES,
+  exportedNamesOf,
   findCallSites,
   judgeWithFileExceptions,
   readLfTypeScriptFilesUnder,
@@ -119,9 +121,9 @@ describe('Gate: the tests read the request helpers (PRE42-CC group 7, CC-093 and
     const paths = FILES.map(({ path }) => path);
     expect(paths).toEqual(expect.arrayContaining([READ_METHODS_OWNER, FAKE_REQUEST_OWNER, 'apps/local-ui/tests/helpers/scenario-marker-flow.ts']));
     const owner = FILES.find(({ path }) => path === READ_METHODS_OWNER)?.content ?? '';
-    expect(owner).toMatch(/^export const READ_METHODS: ReadonlySet<string> = new Set\(\['GET', 'HEAD'\]\);$/mu);
-    expect(owner).toMatch(/^export const nonReadRequestsOf = /mu);
-    expect(FILES.find(({ path }) => path === FAKE_REQUEST_OWNER)?.content ?? '').toMatch(/^export function fakePlaywrightRequest\(/mu);
+    expect(exportedNamesOf(owner)).toEqual(expect.arrayContaining(['READ_METHODS', 'nonReadRequestsOf']));
+    expect([...READ_METHODS].sort()).toEqual(['GET', 'HEAD']);
+    expect(exportedNamesOf(FILES.find(({ path }) => path === FAKE_REQUEST_OWNER)?.content ?? '')).toContain('fakePlaywrightRequest');
   });
 
   it('(a) writes the read request methods only in tests/helpers/leak-places.ts (CC-093)', () => {
