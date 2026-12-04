@@ -459,7 +459,7 @@ describe('SLIM-1: the component test ledger and the covers marks', () => {
   it('names existing components and test files, without duplicates', () => {
     const components = COMPONENT_TEST_LEDGER.map(({ component }) => component);
     expect(duplicatesOf(components)).toEqual([]);
-    expect(components.filter((component) => !existsSync(component) || !/^(?:src|apps\/local-ui\/src|schemas)\//u.test(component))).toEqual([]);
+    expect(components.filter((component) => !existsSync(component) || !/^(?:(?:src|apps\/local-ui\/src|schemas|tools|\.claude\/hooks)\/|(?:BeakSight\.cmd|beaksight\.sh)$)/u.test(component))).toEqual([]);
     expect(COMPONENT_TEST_LEDGER.filter(({ tests }) => tests.length === 0 || duplicatesOf(tests).length > 0 || tests.some((test) => !isTestFilePath(test))))
       .toEqual([]);
   });

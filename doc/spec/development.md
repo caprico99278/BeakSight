@@ -115,11 +115,12 @@ node tests/run-suite.mjs related src/core/deadline.ts   # 変えたファイル�
 - 安全の不具合を直す束では、`--with-safety`（安全の一覧と両方の Chromium）を使います。安全の不具合の RED と GREEN は、両方の Chromium で確かめます（直したファイルは `--both-chromium` で流します）。
 - 組: 遅い組は `tests/suites.ts` の `SLOW_TEST_FILES` です（一時のビルドの本番を子の process で動かすテスト、画面のサーバを起こすテスト、CLI の Chromium を起こすテスト、1 ファイルが 2 分を超えたテスト）。漏れの確かめの一覧（`BOTH_CHROMIUM_LEAK_CHECK_FILES`）は、その束で両方の Chromium に広げる一覧で、遅い組の一覧ではありません（載るファイルは、CLI の Chromium を起こすので遅い組に入ります）。ほかは速い組です（単体・部品・architecture、同じ process の中だけで済む 2 分以内の結合と画面のテスト）。CLI の回は遅い組の回です。一覧と構造の条件（`tests/architecture/test-group-criteria.ts`）が合うことは、Architecture Gate が確かめます。2 分を超えた結合を細くしたら、`SLOW_LONG_TEST_FILES` から外します。
 - 変えたファイルは、引数で渡したファイルです。渡さなければ、Git の表示（`git diff --name-only HEAD` と、`git status --porcelain` の未追跡のファイル）から読みます。
-- 台帳: 広く import される部品（`src/safety/redact.ts`・`src/core/contracts.ts`・`src/presentation/messages.ts` など）は、import をたどるとほぼ全部のテストが選ばれます。台帳（`tests/component-test-ledger.ts`）に載る部品を変えたときは、台帳の組だけを選びます。組には、部品の振る舞いを網羅する単体と、本番の通り道で使うことの代表の結合を書きます。
+- 台帳: 広く import される部品（`src/safety/redact.ts`・`src/core/contracts.ts`・`src/presentation/messages.ts` など）は、import をたどるとほぼ全部のテストが選ばれます。テストが子の process やパスの文字列で使う部品（伏せる語の検査 `tools/secret-terms/scan.mjs`・`.claude/hooks/block-secret-terms.mjs`、起動の部品 `tools/launcher/`・`BeakSight.cmd`・`beaksight.sh`）は、import のたどりで選べません。これらも台帳（`tests/component-test-ledger.ts`）に載せ、載る部品を変えたときは、台帳の組だけを選びます。組には、部品の振る舞いを網羅する単体と、本番の通り道で使うことの代表の結合を書きます。
 - ほかの変えたファイルは、テストのファイルの import のたどり（Vitest の `related`。ルートの設定と、画面のテストの設定のそれぞれ）で選びます。
 - ビルドした本番（ワーカー・CLI・画面のサーバ）を子の process で動かすテストは、import からは見えません。テストのファイルに通る部品の印（`// covers: src/discovery/, src/control/job/` の 1 行）があれば、印の部品に入る変えたファイルがあるときに選びます。印がなければ、変えたファイルが本番の入口から import でたどれる（`tests/architecture/source-scan.ts` の `reachableFiles`）ときに選びます。
 - 出力には、安全の一覧と漏れの確かめの一覧のファイルに印を付けます。CLI の回の一覧のファイルは、遅い組で CLI の Chromium の回でも流します。画面のテストを含むときは、先に `npm run build` と `npm run build:ui` が要ります。
 - `--` で始まるほかの引数（`--reporter=verbose` のように、値を `=` でつなぐ）は、どの回の Vitest にも渡します。
+- 流す組（速い組、`--slow` などでは遅い組）に選んだテストが 0 件のときは、何も流さなかったことを 1 行で出し、終了コード 0 で終わります（テストのないファイルだけの変更でも、同じ手順で使えるように）。関係するテストがあるのに 0 件なら、台帳に足します。
 
 ### テストの環境変数
 

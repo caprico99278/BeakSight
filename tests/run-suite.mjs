@@ -186,10 +186,12 @@ async function relatedSteps(args) {
   // SLIM-GROUP: 両方に広げる回では、選ばれた Chromium の版を上げるときの束も、遅い組のルートの回に足す。
   const slowGroup = bothChromium ? { root: [...selection.slow.root, ...selection.upgrade], ui: selection.slow.ui } : selection.slow;
   const slowSteps = [...stepsOf('related-slow', '関係する遅い組', slowGroup), ...(cliFiles.length > 0 ? [{ ...CLI_RUN, id: 'related-cli', args: cliFiles }] : [])];
-  if (!runSlow) {
-    return stepsOf('related-fast', '関係する速い組', selection.fast);
+  const steps = runSlow ? (bothChromium ? withEnvironment(BOTH_CHROMIUM_RUN_ENVIRONMENT, slowSteps) : slowSteps) : stepsOf('related-fast', '関係する速い組', selection.fast);
+  // N15: 0 件は、黙って通さず 1 行で出す（終了コードは 0。テストのないファイルだけの変更や、遅い組のない変更でも同じ形で使えるように）。
+  if (steps.length === 0) {
+    console.log(`[run-suite] related: ${runSlow ? '遅い組' : '速い組'}に選んだテストが 0 件なので、何も流していません。関係するテストがあるのに選ばれないときは、台帳（tests/component-test-ledger.ts）に足します。`);
   }
-  return bothChromium ? withEnvironment(BOTH_CHROMIUM_RUN_ENVIRONMENT, slowSteps) : slowSteps;
+  return steps;
 }
 
 const [suiteName, ...arguments_] = process.argv.slice(2);
