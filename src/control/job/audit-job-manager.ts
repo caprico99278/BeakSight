@@ -119,6 +119,7 @@ import { isRecord } from '../../core/guards.js';
 import { currentProcessRunLockHost, isProcessRunning } from '../../core/process-lock.js';
 import { sortedKeysJsonOf } from '../../core/sorted-keys-json.js';
 import { formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
+import { isWorkerPresent } from '../../core/worker-presence.js';
 import { deepFreeze } from '../../core/immutable.js';
 import { validateArtifact, type ArtifactSchemaName } from '../../core/schema-validator.js';
 import type { CandidateLocation } from '../../discovery/candidate-contracts.js';
@@ -1327,13 +1328,19 @@ class JobManager implements AuditJobManager {
   }
 
   /**
-   * ほかの管理の、終わっていないジョブのワーカーが、まだ動いているか（T24h-6）。ワーカーの process が動いていて（起動の前なら問わない）、最後の
-   * 合図の記録が名前つきの時間（`unownedWorkerStaleAfterMs`）の中なら真。process の ID の使い回しは、合図の記録の新しさで見分ける（合図を
-   * 記録するのは、そのワーカーを動かしている画面のサーバだけ）。
+   * ほかの管理の、終わっていないジョブのワーカーが、まだ動いているか（T24h-6）。ワーカーの process が動いていて（起動の前なら問わない）、次のどちらかなら真。
+   * - Q24（D-08）: その process がワーカーの生存の印（`worker-presence.ts`）を持つ。合図を記録する画面のサーバが落ちた後も、ワーカーが終わるまで真。
+   * - 最後の合図の記録が名前つきの時間（`unownedWorkerStaleAfterMs`）の中（合図を記録するのは、そのワーカーを動かしている画面のサーバだけ）。
+   * 印がなく記録が古ければ、process の ID の使い回しとみなす。
    */
   #isUnownedWorkerRunning(job: UnownedActiveJob): boolean {
-    if (job.workerPid !== null && !isProcessRunning(job.workerPid)) {
-      return false;
+    if (job.workerPid !== null) {
+      if (!isProcessRunning(job.workerPid)) {
+        return false;
+      }
+      if (isWorkerPresent(job.workerPid)) {
+        return true;
+      }
     }
     const freshSince = formatCompactUtcTimestamp(
       new Date(this.#now().getTime() - this.#timing.unownedWorkerStaleAfterMs),

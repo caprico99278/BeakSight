@@ -58,7 +58,7 @@ export const resumableRecoveredLocalUiJobCount = (): number => {
 /**
  * MI-F3 項目 6（ユーザーの指示 2026-10-26「フォームやボタンは増やさない。基本的に自動化を厳守する」）: 起動のときに 1 回、使えないプロファイルを自動で取り消し、
  * 画面のサーバのログに出す行（取り消したプロファイルごとに 1 行）を返す。起動の部品が、管理データの準備・ジョブの管理の準備（管理のロック、中断に直す）・資格情報の
- * 準備の後、待ち受けの前に呼ぶ。処理は `unusable-profile-retirement.ts`、本番の部品（管理データ、終わっていないジョブ、資格情報の片付け
+ * 準備の後、token の URL を出す前に呼ぶ。処理は `unusable-profile-retirement.ts`、本番の部品（管理データ、終わっていないジョブ、資格情報の片付け
  * `removeCredentialOfRetiredProfile`。画面の「取り消す」と同じ部品）はここで組み立てる。
  */
 export const retireUnusableLocalUiProfiles = async (): Promise<readonly string[]> => {

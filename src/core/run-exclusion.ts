@@ -18,6 +18,7 @@
  * - `node:net` は `createServer` と `listen` だけを使う（送る口は使わない。`write-stage-boundary.test.ts` の (e)）。つないできた相手は、すぐに切る。
  * - 限界: 同じ名前のパイプを、BeakSight の外の process が先に listen すると、閉じるまで取れない（止まる側）。
  */
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, stat } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -33,6 +34,10 @@ export const RUN_EXCLUSION_DIGEST_LENGTH = 32;
 const ABSTRACT_SOCKET_PLATFORM = 'linux';
 /** 名前つきのパイプを使う環境か（Windows。資格情報の Gate (x) の除外。パイプの名前の形を選ぶためで、資格情報の保存とは意味が違う）。 */
 const USES_NAMED_PIPES = process.platform === 'win32';
+/** Windows の名前つきのパイプの置き場（パイプの名前の前に付ける）。 */
+const NAMED_PIPE_DIRECTORY = '\\\\.\\pipe\\';
+/** Linux の Unix socket の一覧（抽象の名前空間の socket は、名前の前に `@` を付けて並ぶ）。 */
+const LINUX_UNIX_SOCKET_TABLE = '/proc/net/unix';
 /** 一時のフォルダの Unix socket のファイルの名前の接尾辞。 */
 const SOCKET_FILE_SUFFIX = '.sock';
 /** 持たれている（ほかの起動が listen している）ことを表す、listen の誤りの `code`。 */
@@ -63,11 +68,37 @@ export async function outputDirectoryIdentity(outputDirectory: string): Promise<
  * 先頭の説明）。2 つの値は、区切りが紛れない JSON の配列にしてから digest にする。
  */
 function runExclusionAddressOf(identity: string, targetId: string): string {
-  const name = `${RUN_EXCLUSION_NAME_PREFIX}${sha256HexOfText(JSON.stringify([identity, targetId])).slice(0, RUN_EXCLUSION_DIGEST_LENGTH)}`;
+  return osExclusionAddressOf(`${RUN_EXCLUSION_NAME_PREFIX}${sha256HexOfText(JSON.stringify([identity, targetId])).slice(0, RUN_EXCLUSION_DIGEST_LENGTH)}`);
+}
+
+/**
+ * OS が持ち主の process の終わりと同時に放す排他の名前（`name`）の、listen する所（ファイルの先頭の説明のパイプ・socket）。監査中の印と、ワーカーの
+ * 生存の印（`worker-presence.ts`）が使う。
+ */
+export function osExclusionAddressOf(name: string): string {
   if (USES_NAMED_PIPES) {
-    return `\\\\.\\pipe\\${name}`;
+    return `${NAMED_PIPE_DIRECTORY}${name}`;
   }
   return process.platform === ABSTRACT_SOCKET_PLATFORM ? `\0${name}` : join(tmpdir(), `${name}${SOCKET_FILE_SUFFIX}`);
+}
+
+/**
+ * Q24（D-08）: 名前（`name`）の排他を、いま誰かが listen しているか（同期。つながず、listen もしない。一覧を読むだけ）。Windows はパイプの一覧
+ * （`\\.\pipe\`。パイプの名前の `stat` はつなぐので使わない）、Linux は抽象の名前空間の socket の一覧（`/proc/net/unix` の `@<名前>`）、ほかは socket の
+ * ファイルがあるか。一覧を読めなければ偽（持たれていると言えない）。
+ */
+export function isOsExclusionListening(name: string): boolean {
+  try {
+    if (USES_NAMED_PIPES) {
+      return readdirSync(NAMED_PIPE_DIRECTORY).includes(name);
+    }
+    if (process.platform === ABSTRACT_SOCKET_PLATFORM) {
+      return readFileSync(LINUX_UNIX_SOCKET_TABLE, 'utf8').split('\n').some((line) => line.endsWith(` @${name}`));
+    }
+    return existsSync(osExclusionAddressOf(name));
+  } catch {
+    return false;
+  }
 }
 
 /** server に listen する。持たれていれば `EADDRINUSE` で reject する。 */
