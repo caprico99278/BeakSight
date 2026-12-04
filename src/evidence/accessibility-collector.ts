@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { AxeBuilder } from '@axe-core/playwright';
 import type { Page } from 'playwright';
 import { readDocumentScrollPosition } from '../browser/controlled-scroll.js';
@@ -39,8 +42,19 @@ export interface AccessibilityCollectionOptions {
   // AUD-2e: 落ち着いた後の確かめ直しも全部のルールで流すので、ルールを絞る指定（AUD-2d の `runOnly`）は LZ-1 で消した。
 }
 
+let axeMinifiedSource: string | undefined;
+
+/**
+ * Q21（C-10）: 注入する axe の本文。`@axe-core/playwright` が既定で注入する axe-core（lock で 1 つだけ）と同じパッケージの圧縮形（`axe.min.js`）。
+ * 既定の本文は圧縮していない `axe.js` で、legacy の方式では 1 回の axe で 2 回注入するため、送る本文を小さくする。初めて使うときに 1 回だけ読む。
+ */
+const axeMinifiedSourceOf = (): string => {
+  axeMinifiedSource ??= readFileSync(join(dirname(createRequire(import.meta.url).resolve('axe-core')), 'axe.min.js'), 'utf8');
+  return axeMinifiedSource;
+};
+
 /** axe を流す部品（全部のルール）。 */
-const axeBuilderFor = (page: Page): AxeBuilder => new AxeBuilder({ page }).setLegacyMode(true);
+const axeBuilderFor = (page: Page): AxeBuilder => new AxeBuilder({ page, axeSource: axeMinifiedSourceOf() }).setLegacyMode(true);
 
 /**
  * 検査の範囲。レガシーの方式の axe は対象の page の中だけで実行するので、同じOriginの文書だけを検査する。
@@ -623,18 +637,19 @@ const nameContextTargetsOf = (analyzed: AxeResults): AxeNode['target'][] =>
 async function readAxFactsOf(
   page: Page,
   analyzed: AxeResults,
-  track?: <T>(work: Promise<T>) => Promise<T>,
+  track: <T>(work: Promise<T>) => Promise<T>,
 ): Promise<AxFactsOfAnalyzed> {
   const contrast = contrastTargetsOf(analyzed);
   const mismatch = nameContextTargetsOf(analyzed);
   if (contrast.length === 0 && mismatch.length === 0) {
     return NO_AX_FACTS;
   }
-  const facts = await readAccessibilityAxFacts(page, [...contrast, ...mismatch] as unknown as readonly (readonly AccessibilityTargetSelector[])[], track);
-  return {
-    contrastAxDisabled: facts.slice(0, contrast.length).map((fact) => (fact.status === 'READ' ? fact.axDisabled : null)),
-    nameContexts: facts.slice(contrast.length),
-  };
+  // Q21（C-05）: 色差の要素は無効の状態だけを使うので、ラベルの文字を読む対象（名前の対象）と分けて渡す。
+  const facts = await readAccessibilityAxFacts(page, {
+    disabledTargets: contrast as unknown as readonly (readonly AccessibilityTargetSelector[])[],
+    nameContextTargets: mismatch as unknown as readonly (readonly AccessibilityTargetSelector[])[],
+  }, track);
+  return { contrastAxDisabled: facts.axDisabled, nameContexts: facts.nameContexts };
 }
 
 /** 色差の Rule の要素の axe の target（違反、要確認の順）。 */

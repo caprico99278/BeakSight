@@ -5,7 +5,7 @@
  *   `Accessibility.getPartialAXTree({ nodeId })` と `Accessibility.getChildAXNodes` で読む。サイトへの要求と読み込みは足さない。
  * - session は、ここで開け閉めする（Guard の session とは別）。開いた domain（`DOM`・`Accessibility`）は、閉じる前に disable し、finally で session を切る。
  * - 読むもの: 算出した名前・役割・無効の状態・命名元（使われた命名元。上書きされたものは除く）・見えるラベルの文字のかたまり（要素の下の、無視されない
- *   `StaticText` の名前。木の順。数で切らない）。
+ *   `StaticText` の名前。木の順。数で切らない。名前の対象だけ。Q21（C-05）: 色差だけの対象は無効の状態だけを読む）。
  * - 読めないもの: iframe の中（`IN_FRAME`）、shadow root の中（`IN_SHADOW`）、見つからない（`NOT_FOUND`）、命令の失敗（`NOT_READ`）。
  */
 import type { CDPSession, Page } from 'playwright';
@@ -70,8 +70,17 @@ async function labelSegmentsOf(session: CDPSession, axNodeId: string): Promise<r
   return Object.freeze(segments);
 }
 
-/** 1 つの要素の AX の事実。 */
-async function readOne(session: CDPSession, rootNodeId: number, target: readonly AccessibilityTargetSelector[]): Promise<AccessibilityNameContextEvidence> {
+type UnreadableAxFact = Extract<AccessibilityNameContextEvidence, { readonly status: 'UNREADABLE' }>;
+
+/** 無効の状態だけの AX の事実（色差の対象が使うもの。名前の文脈の `READ` もこの形を満たす）。 */
+type DisabledAxFact = UnreadableAxFact | Readonly<{ status: 'READ'; axDisabled: boolean }>;
+
+/** 要素の AX の節（読めなければ理由）。 */
+async function axNodeOf(
+  session: CDPSession,
+  rootNodeId: number,
+  target: readonly AccessibilityTargetSelector[],
+): Promise<UnreadableAxFact | Readonly<{ status: 'FOUND'; node: Record<string, unknown> & { readonly nodeId: string } }>> {
   const [step] = target;
   if (target.length !== 1 || step === undefined) {
     return Object.freeze({ status: 'UNREADABLE', reason: 'IN_FRAME' });
@@ -93,6 +102,26 @@ async function readOne(session: CDPSession, rootNodeId: number, target: readonly
   if (!isRecord(node) || typeof node['nodeId'] !== 'string') {
     throw new AxReadFailure('getPartialAXTree');
   }
+  return Object.freeze({ status: 'FOUND', node: node as Record<string, unknown> & { readonly nodeId: string } });
+}
+
+/** Q21（C-05）: 色差だけの対象の AX の事実（無効の状態だけ。ラベルの文字は読まない）。 */
+async function readDisabledFact(session: CDPSession, rootNodeId: number, target: readonly AccessibilityTargetSelector[]): Promise<DisabledAxFact> {
+  const found = await axNodeOf(session, rootNodeId, target);
+  return found.status === 'FOUND' ? Object.freeze({ status: 'READ', axDisabled: disabledOf(found.node) }) : found;
+}
+
+/** 名前の対象の AX の事実（名前の文脈。ラベルの文字のかたまりを含む）。 */
+async function readNameContext(
+  session: CDPSession,
+  rootNodeId: number,
+  target: readonly AccessibilityTargetSelector[],
+): Promise<AccessibilityNameContextEvidence> {
+  const found = await axNodeOf(session, rootNodeId, target);
+  if (found.status !== 'FOUND') {
+    return found;
+  }
+  const { node } = found;
   const name = axValueOf(node['name']);
   const role = axValueOf(node['role']);
   return Object.freeze({
@@ -101,27 +130,45 @@ async function readOne(session: CDPSession, rootNodeId: number, target: readonly
     axRole: typeof role === 'string' ? role : null,
     axDisabled: disabledOf(node),
     nameSource: nameSourceOf(node['name']),
-    labelSegments: await labelSegmentsOf(session, node['nodeId']),
+    labelSegments: await labelSegmentsOf(session, node.nodeId),
   });
+}
+
+/** AX の事実を読む対象（色差の対象は無効の状態だけ、名前の対象は名前の文脈を使う）。 */
+export interface AccessibilityAxTargets {
+  readonly disabledTargets: readonly (readonly AccessibilityTargetSelector[])[];
+  readonly nameContextTargets: readonly (readonly AccessibilityTargetSelector[])[];
+}
+
+/** 読んだ AX の事実（`axDisabled` は `disabledTargets` の順で、読めなければ `null`。`nameContexts` は `nameContextTargets` の順）。 */
+export interface AccessibilityAxFacts {
+  readonly axDisabled: readonly (boolean | null)[];
+  readonly nameContexts: readonly AccessibilityNameContextEvidence[];
 }
 
 /**
  * axe の対象（target の並び）ごとに、AX の事実を読む（例外を投げない。読めなければ理由）。`track` は、進みの見張りの口（命令が返るたびに印を付ける）。
+ * Q21（C-05）: 同じ target（段の形も同じ）は 1 回だけ読み、ラベルの文字は名前の対象に含まれる要素だけで読む。
  */
 export async function readAccessibilityAxFacts(
   page: Page,
-  targets: readonly (readonly AccessibilityTargetSelector[])[],
-  track: <T>(work: Promise<T>) => Promise<T> = (work) => work,
-): Promise<readonly AccessibilityNameContextEvidence[]> {
-  const notRead: AccessibilityNameContextEvidence = Object.freeze({ status: 'UNREADABLE', reason: 'NOT_READ' });
-  if (targets.length === 0) {
-    return [];
+  targets: AccessibilityAxTargets,
+  track: <T>(work: Promise<T>) => Promise<T>,
+): Promise<AccessibilityAxFacts> {
+  const notRead: UnreadableAxFact = Object.freeze({ status: 'UNREADABLE', reason: 'NOT_READ' });
+  const axDisabledOf = (fact: DisabledAxFact): boolean | null => (fact.status === 'READ' ? fact.axDisabled : null);
+  const allNotRead = (): AccessibilityAxFacts => Object.freeze({
+    axDisabled: Object.freeze(targets.disabledTargets.map(() => null)),
+    nameContexts: Object.freeze(targets.nameContextTargets.map(() => notRead)),
+  });
+  if (targets.disabledTargets.length === 0 && targets.nameContextTargets.length === 0) {
+    return allNotRead();
   }
   let session: CDPSession;
   try {
     session = await track(page.context().newCDPSession(page));
   } catch {
-    return targets.map(() => notRead);
+    return allNotRead();
   }
   const enabled: string[] = [];
   try {
@@ -132,19 +179,28 @@ export async function readAccessibilityAxFacts(
     const document = await track(send(session, 'DOM.getDocument', { depth: 0 }));
     const root = isRecord(document['root']) ? document['root']['nodeId'] : undefined;
     if (typeof root !== 'number') {
-      return targets.map(() => notRead);
+      return allNotRead();
     }
-    const facts: AccessibilityNameContextEvidence[] = [];
-    for (const target of targets) {
-      try {
-        facts.push(await track(readOne(session, root, target)));
-      } catch {
-        facts.push(notRead);
-      }
+    // 鍵は target 全体（段の形を含む）。名前の対象を先に読み、同じ要素の色差の対象はその結果を使う。
+    const nameContextReads = new Map<string, AccessibilityNameContextEvidence>();
+    const nameContexts: AccessibilityNameContextEvidence[] = [];
+    for (const target of targets.nameContextTargets) {
+      const key = JSON.stringify(target);
+      const fact = nameContextReads.get(key) ?? await track(readNameContext(session, root, target)).catch(() => notRead);
+      nameContextReads.set(key, fact);
+      nameContexts.push(fact);
     }
-    return Object.freeze(facts);
+    const disabledReads = new Map<string, DisabledAxFact>(nameContextReads);
+    const axDisabled: (boolean | null)[] = [];
+    for (const target of targets.disabledTargets) {
+      const key = JSON.stringify(target);
+      const fact = disabledReads.get(key) ?? await track(readDisabledFact(session, root, target)).catch(() => notRead);
+      disabledReads.set(key, fact);
+      axDisabled.push(axDisabledOf(fact));
+    }
+    return Object.freeze({ axDisabled: Object.freeze(axDisabled), nameContexts: Object.freeze(nameContexts) });
   } catch {
-    return targets.map(() => notRead);
+    return allNotRead();
   } finally {
     // 開いた domain を、開いた逆の順に disable してから、session を切る（失敗しても続ける）。
     for (const domain of [...enabled].reverse()) {
