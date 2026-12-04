@@ -20,8 +20,8 @@ import {
   STALE_AUTH_SETUP_FRESHNESS,
   type AuthSetupFreshness,
 } from '../../core/auth-setup-freshness.js';
-import { isDeepStrictEqual } from 'node:util';
 import { deepFreeze } from '../../core/immutable.js';
+import { jsonCopyEquals } from '../../core/json-copy.js';
 import { isRecord } from '../../core/guards.js';
 import { formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
 import {
@@ -280,7 +280,7 @@ const storedSetupDocumentIn = (connection: SqliteConnection, profileId: string):
  * （同じ秒に入った別の保存を見落とす）。認証の設定の保存（`saveAuthSetup`）と、プロファイルと認証の設定のまとめて保存（`profile-auth-setup-store.ts`）が使う。
  */
 export const authSetupChangedRejectionIn = (connection: SqliteConnection, profileId: string, expectedStored: object | null): Rejection | null =>
-  (isDeepStrictEqual(JSON.parse(JSON.stringify(expectedStored)) as unknown, storedSetupDocumentIn(connection, profileId))
+  (jsonCopyEquals(expectedStored, storedSetupDocumentIn(connection, profileId))
     ? null
     : rejected('AUTH_SETUP_CHANGED', 'the auth setup changed after the screen read it'));
 

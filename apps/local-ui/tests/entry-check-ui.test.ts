@@ -577,7 +577,7 @@ describe('T43c: the entry check on the screens', () => {
     await tabA.getByRole('button', { name: setupText.save }).click();
     await tabA.getByTestId('auth-setup-saved').waitFor({ timeout: UI_TIMEOUT_MS });
     expect(await storedSetup()).toEqual({ ...opened, excludedPaths: addedPaths, auditPathPrefixes: ['/saved-home', '/saved-n06'] });
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // N06: 開始の画面を開いた後に、別の保存が読まないパスを変えた。開始の画面で読まないパスを変えて始めても、その変更を開いた時の一覧で置き換えない（保存せず、
   // 始めず、欄に理由を出す）。
@@ -610,7 +610,7 @@ describe('T43c: the entry check on the screens', () => {
     expect(page.url()).toBe(`${started().origin}/start/${SAVED_PROFILE}`);
     expect((await valueOf<readonly unknown[]>('listAuditJobsFn', 'GET')).length).toBe(jobsBefore);
     expect(await storedSetup()).toEqual(elsewhere);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('does not fill the auth setup with the proposal when a setup is saved', async () => {
     await runEntryCheck(SAVED_PROFILE);
