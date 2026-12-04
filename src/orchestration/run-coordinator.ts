@@ -3081,7 +3081,8 @@ export class RunCoordinator {
    *   調べる（この実行の PREFLIGHT、環境の記録、取得の Ledger と、保存した snapshot。R5-fix-round-1）。取得でサイトの不調を検知した場合の、
    *   不調の詳細を残すかを決める前の確かめも、Run の初めから調べる（サイトが応答しないときに Run を止める設計書 3.1。SU3b）。
    * - 一度検出したら、それ以後は、調べずに真を返す（Ledger の違反は減らないため）。
-   * 違反の種類は問わない。件数は、Ledger の `invariantViolationCount` で読む（snapshot の値と同じ。Run の Safety の集計と同じ値）。
+   * 違反の種類は問わない。件数は、Ledger の `invariantViolationCount` で読む（snapshot の値と同じ。Run の Safety の集計と同じ値）。DEF-418: 止めるか記録して続けるかは、
+   * Ledger が記録の時点で分け方の表（`SAFETY_RECORD_DISPOSITIONS`）で決める（内部の不調は件数に入らない）。ここはその件数だけを見る。
    */
   #detectSafetyViolation(progress: RunProgress, fromIndex: number): boolean {
     if (!progress.safetyViolationDetected) {

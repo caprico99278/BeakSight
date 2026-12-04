@@ -21,6 +21,7 @@ import {
   type ViewportRecheckRecord,
 } from './contracts.js';
 import type { AuditSendPolicyName } from './audit-send-policy.js';
+import type { InternalTroubleCode } from './safety-violation-dispositions.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // スクロール位置（controlled scroll、DOM、layout、color、accessibility、screenshot）
@@ -3423,30 +3424,20 @@ export interface SafetyEventsEvidence {
    */
   readonly detachedTargetContinues?: DetachedTargetContinuesRecord;
   /**
-   * DEF-417（改訂 1）: 確かめの持ち主の close の後片付けの不調（期限切れ・やり直しの不調と、その後に閉じ終えた事実）。Run を止める違反にしない（違反の数に入れない）。
-   * 期限の後に読み取りでない要求が通った事実があるときは、ここではなく違反に記録する。1 件でもあった Ledger の記録にだけ現れる。SAFETY の Finding にしない。
+   * DEF-418: 送信が届くおそれのない内部の不調（分け方の表 `SAFETY_RECORD_DISPOSITIONS` の `RECORD_AND_CONTINUE`。点検の Run の Ledger だけ）。Run を止める
+   * 違反にしない（違反の数に入れない）。項目の名前は、DEF-417 の確かめの後片付けの不調の記録のまま（成果物の名前を変えない）。1 件でもあった Ledger の記録に
+   * だけ現れる。SAFETY の Finding にしない。
    */
   readonly ownerCleanupAnomalies?: OwnerCleanupAnomaliesRecord;
 }
 
 /**
- * DEF-417（改訂 1）: 後片付けの不調の記録のコードの閉じた一覧。前の 4 つは、前は不変条件の違反のコードだった（同じ名前を使う）。
- * `INTERACTION_OWNER_CLOSED_LATE` は、不調の後に、同じ後片付けの中で Guard が終わりの状態になった事実。
+ * DEF-418: 内部の不調の記録（`SafetyEventsEvidence.ownerCleanupAnomalies`。起きた順）。`message` は不調の中身（DEF-418 より前の記録にはない。DEF-417 の記録は
+ * コードだけ）。
  */
-export const OWNER_CLEANUP_ANOMALY_CODES = Object.freeze([
-  'INTERACTION_OWNER_CLOSE_TIMED_OUT',
-  'INTERACTION_OWNER_CLOSE_NON_TERMINAL',
-  'INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED',
-  'INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED',
-  'INTERACTION_OWNER_CLOSED_LATE',
-] as const);
-
-export type OwnerCleanupAnomalyCode = (typeof OWNER_CLEANUP_ANOMALY_CODES)[number];
-
-/** DEF-417: 後片付けの不調の記録（`SafetyEventsEvidence.ownerCleanupAnomalies`。コードだけ、起きた順）。 */
 export interface OwnerCleanupAnomaliesRecord {
   readonly count: number;
-  readonly events: readonly { readonly code: OwnerCleanupAnomalyCode }[];
+  readonly events: readonly { readonly code: InternalTroubleCode; readonly message?: string }[];
 }
 
 /** CDPX: Guard が許した要求を続ける命令が、OOPIF の target が先に外れたために送れなかった数の記録（`SafetyEventsEvidence.detachedTargetContinues`。数だけ）。 */

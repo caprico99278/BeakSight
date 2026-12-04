@@ -1039,7 +1039,7 @@ export class PageAuditor {
 
   /**
    * B-04: 後片付けで閉じきれずに手放した Interaction の session を、ページの終わりに閉じ直す（ページの合間。レーンの最後のページの後も）。閉じ直す口が、
-   * DEF-417 の比べをその時点の数でやり直す。待つのは、どれも `INTERACTION_CLEANUP_ALLOWANCE_MS` まで（並べて待つ）。閉じ終えたものは一覧から外す。
+   * 方針で許した送信をその時点の数で数え直す（B-03）。待つのは、どれも `INTERACTION_CLEANUP_ALLOWANCE_MS` まで（並べて待つ）。閉じ終えたものは一覧から外す。
    */
   async #retryAbandonedInteractions(): Promise<void> {
     const deadlineAtMs = this.#clock.now() + INTERACTION_CLEANUP_ALLOWANCE_MS;

@@ -879,7 +879,7 @@ function renderSafety(context: RenderContext, viewModel: ReportViewModel, level:
   ];
 }
 
-/** Q12（B-08）: 記録の段の、後片付けの不調の記号ごとの数の表（不調がなければ出さない）。 */
+/** Q12（B-08）・DEF-418: 記録の段の、記録して続けた内部の不調（後片付けの不調を含む）の記号ごとの数の表（不調がなければ出さない）。 */
 function cleanupAnomalyTable(byCode: Readonly<Record<string, number>>): readonly Fragment[] {
   const rows = Object.entries(byCode).map(([code, count]) => renderTableRow([renderCode(code), formatCount(count)]));
   const text = HTML_REPORT_TEXT.safety;

@@ -27,7 +27,7 @@ import { normalizeUrl } from '../../src/crawl/normalize-url.js';
 import { discoverInteractionCandidates } from '../../src/interaction/discover-candidates.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor, type PageAuditorDependencies } from '../../src/orchestration/page-auditor.js';
-import { SafetyLedger } from '../../src/safety/safety-ledger.js';
+import { createAuditRunSafetyLedger } from '../../src/safety/safety-ledger.js';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
 import { browserOpeningPageAfterNewContext } from '../helpers/browser-opening-page.js';
 import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
@@ -79,7 +79,8 @@ class CountingFactory extends BrowserContextFactory {
   readonly #wrapSession: WrapSession;
 
   constructor(config: AuditConfig, wrapSession: WrapSession = (session) => session, targetBrowser: Browser = browser) {
-    super(targetBrowser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS);
+    // DEF-418: 点検の Run と同じ Ledger（内部の不調を記録して続ける）。
+    super(targetBrowser, config, createAuditRunSafetyLedger, TEST_FACTORY_OPTIONS);
     this.#wrapSession = wrapSession;
   }
 

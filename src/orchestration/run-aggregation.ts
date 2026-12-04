@@ -17,7 +17,7 @@ import {
   type ViewportProfile,
 } from '../core/contracts.js';
 import type { AuditSendPolicyName } from '../core/audit-send-policy.js';
-import type { OwnerCleanupAnomalyCode } from '../core/evidence-types.js';
+import type { InternalTroubleCode } from '../core/safety-violation-dispositions.js';
 import { deepFreeze } from '../core/immutable.js';
 import { saturatingAdd } from '../core/saturating-count.js';
 import { isSameContentSkipReason, isSameContentSkippedViewport } from '../core/status.js';
@@ -222,8 +222,8 @@ export class RunSafetyTotals {
   #recordTruncated = false;
   #frameClassificationFailureCount = 0;
   #readNavigationFailureCount = 0;
-  // Q12（B-08）: 後片付けの不調の、コードごとの数。
-  readonly #ownerCleanupAnomalies = new Map<OwnerCleanupAnomalyCode, number>();
+  // Q12（B-08）・DEF-418: 内部の不調（後片付けの不調を含む）の、コードごとの数。
+  readonly #ownerCleanupAnomalies = new Map<InternalTroubleCode, number>();
   #hasInvariantViolation = false;
 
   /** 足した snapshot のどれかが、不変条件の違反を持つか（`invariantViolationCount` が 0 より大きい）。 */
@@ -335,7 +335,7 @@ export class RunSafetyTotals {
       externalSchemeNavigationCount: totals.#externalSchemeNavigationCount,
       ownerCleanupAnomaliesByCode: Object.fromEntries(
         [...totals.#ownerCleanupAnomalies].sort(([left], [right]) => compareCodeUnits(left, right)),
-      ) as Partial<Record<OwnerCleanupAnomalyCode, number>>,
+      ) as Partial<Record<InternalTroubleCode, number>>,
       auditSend: {
         policy: input.auditSendPolicy,
         passedRequests: totals.#passedRequests,

@@ -31,7 +31,7 @@ import {
 } from '../../src/safety/passive-request-guard.js';
 import type { InteractionCandidate } from '../../src/safety/interaction-policy.js';
 import { destructiveActionFactsOfNames } from '../../src/discovery/destructive-action.js';
-import { SafetyLedger } from '../../src/safety/safety-ledger.js';
+import { createAuditRunSafetyLedger, SafetyLedger } from '../../src/safety/safety-ledger.js';
 import {
   canceledEvidenceDiagnosticText,
   canceledEvidenceViolation,
@@ -2119,6 +2119,31 @@ describe('installPassiveRequestGuard installation', () => {
       code: 'HTTP_FALLBACK_FAILED',
       message: 'fallback failed',
     }]);
+  });
+
+  // DEF-418: 方針で通した要求を進められず、止めることも失敗した。届いても方針の内なので、点検の Run を止めない（止める要求の abort の失敗とコードを分ける）。
+  it('keeps a failed abort of an allowed request as an internal trouble of the audit Run', async () => {
+    const harness = createGuardHarness();
+    const ledger = createAuditRunSafetyLedger();
+    await installPassiveRequestGuard(harness.context, ledger, new Set(['https://example.test']));
+    const request = fakePlaywrightRequest({ method: 'GET', url: 'https://cdn.test/asset.js', navigation: false });
+    const route = {
+      request: () => request,
+      async fallback(): Promise<void> {
+        throw new Error('fallback failed');
+      },
+      async abort(): Promise<void> {
+        throw new Error('abort failed');
+      },
+    } as unknown as Route;
+
+    await expect(Promise.resolve(harness.httpHandler?.(route))).rejects.toThrow('fallback failed');
+
+    expect(ledger.invariantViolationCount).toBe(0);
+    expect(ledger.snapshot().ownerCleanupAnomalies?.events).toEqual([
+      { code: 'HTTP_FALLBACK_FAILED', message: 'fallback failed' },
+      { code: 'HTTP_FALLBACK_ABORT_FAILED', message: 'abort failed' },
+    ]);
   });
 
   it.each([

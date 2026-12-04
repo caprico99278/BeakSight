@@ -51,7 +51,7 @@ import {
 import { classifyInteractionCandidate, type InteractionCandidate } from '../../src/safety/interaction-policy.js';
 import { destructiveActionFactsOfNames } from '../../src/discovery/destructive-action.js';
 import { CDP_SESSION_DETACHED_MESSAGE } from '../../src/safety/passive-request-guard.js';
-import { SafetyLedger } from '../../src/safety/safety-ledger.js';
+import { createAuditRunSafetyLedger, SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { chromiumRunsOf, launchCliChromium, launchHeadlessChromium, useHeadlessChromium } from '../helpers/chromium.js';
 import { createDeferred } from '../helpers/deferred.js';
 import { fakePlaywrightRequest } from '../helpers/fake-playwright-request.js';
@@ -388,7 +388,8 @@ useHeadlessChromium((launched) => {
 });
 
 beforeAll(() => {
-  factory = new BrowserContextFactory(browser, configFor(server.origin), () => new SafetyLedger(), TEST_FACTORY_OPTIONS);
+  // DEF-418: Interaction の確かめは点検の Run だけで動くので、本番と同じ点検の Run の Ledger（内部の不調を記録して続ける）で作る。
+  factory = new BrowserContextFactory(browser, configFor(server.origin), createAuditRunSafetyLedger, TEST_FACTORY_OPTIONS);
 });
 
 /**
@@ -2907,7 +2908,7 @@ describe('isolated fail-closed interaction audit', () => {
     await expect(session.activateInteractionFreeze()).rejects.toThrow(/invalid from FROZEN_ACTIVE/u);
 
     await expect.poll(() => session.page.isClosed()).toBe(true);
-    expect(session.ledger.snapshot().invariantViolations).toEqual(expect.arrayContaining([
+    expect(session.ledger.snapshot().ownerCleanupAnomalies?.events).toEqual(expect.arrayContaining([
       expect.objectContaining({ code: 'INTERACTION_FREEZE_ACTIVATION_FAILED' }),
     ]));
   });
@@ -3050,7 +3051,7 @@ describe('isolated fail-closed interaction audit', () => {
     expect(Object.hasOwn(cleanupError, 'lastCloseError')).toBe(true);
     expect(cleanupError.lastCloseError).toBeUndefined();
     // DEF-417: やり直しの使い切りは違反でない記録（close の失敗は今どおり違反）。
-    expect(cleanupError.safety.ownerCleanupAnomalies?.events).toContainEqual({ code: 'INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED' });
+    expect(cleanupError.safety.ownerCleanupAnomalies?.events.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED');
     expect(Object.isFrozen(cleanupError)).toBe(true);
     expect(Object.isFrozen(cleanupError.work)).toBe(true);
     expect(Object.isFrozen(cleanupError.lifecycle)).toBe(true);
@@ -3069,7 +3070,7 @@ describe('isolated fail-closed interaction audit', () => {
 
   it('owner cleanup retries fulfilled non-terminal close and retains the anomaly after CLOSED', async () => {
     const candidate = await candidateNamed('/accordion.html', 'Toggle details');
-    const ledger = new SafetyLedger();
+    const ledger = createAuditRunSafetyLedger();
     let closeCalls = 0;
     let closed = false;
     const session: InteractionGuardedSession = {
@@ -3104,9 +3105,9 @@ describe('isolated fail-closed interaction audit', () => {
     });
     // DEF-417: 終わりの状態にならない close は違反でない記録で、その後に閉じた事実も残る。
     expect(result.safety.invariantViolationCount).toBe(0);
-    expect(result.safety.ownerCleanupAnomalies?.events).toEqual([
-      { code: 'INTERACTION_OWNER_CLOSE_NON_TERMINAL' },
-      { code: 'INTERACTION_OWNER_CLOSED_LATE' },
+    expect(result.safety.ownerCleanupAnomalies?.events.map(({ code }) => code)).toEqual([
+      'INTERACTION_OWNER_CLOSE_NON_TERMINAL',
+      'INTERACTION_OWNER_CLOSED_LATE',
     ]);
   });
 
@@ -3177,7 +3178,7 @@ describe('isolated fail-closed interaction audit', () => {
   it('records fulfilled without terminal Guard state as a non-terminal lifecycle invariant', async () => {
     const candidate = await candidateNamed('/accordion.html', 'Toggle details');
     let closeCalls = 0;
-    const ledger = new SafetyLedger();
+    const ledger = createAuditRunSafetyLedger();
     const session: InteractionGuardedSession & { readonly isClosed: () => boolean } = {
       page: { context: fakeGuardContext, goto: async (): Promise<never> => { throw new Error('fulfilled non-terminal work failed'); } } as unknown as Page,
       ledger,
@@ -3201,7 +3202,7 @@ describe('isolated fail-closed interaction audit', () => {
     expect(closeCalls).toBe(2);
     // DEF-417: 閉じきれなくても違反でない記録（Context はその後に使わない）。
     expect(cleanupError.safety.invariantViolationCount).toBe(0);
-    expect(cleanupError.safety.ownerCleanupAnomalies?.events).toContainEqual({ code: 'INTERACTION_OWNER_CLOSE_NON_TERMINAL' });
+    expect(cleanupError.safety.ownerCleanupAnomalies?.events.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLOSE_NON_TERMINAL');
   });
 
   it.each(['INVALIDATING', 'CLOSED'] as const)(
@@ -3275,12 +3276,14 @@ describe('isolated fail-closed interaction audit', () => {
           message: CDP_SESSION_DETACHED_MESSAGE,
         },
         {
-          code: 'GUARD_LISTENER_CLEANUP_FAILED',
-          message: `late ${joinTiming} listener cleanup evidence`,
-        },
-        {
           code: 'INTERACTION_OWNER_CLOSE_FAILED',
           message: 'Passive request guard context was invalidated',
+        },
+      ]));
+      expect(result.safety.ownerCleanupAnomalies?.events).toEqual(expect.arrayContaining([
+        {
+          code: 'GUARD_LISTENER_CLEANUP_FAILED',
+          message: `late ${joinTiming} listener cleanup evidence`,
         },
       ]));
       expect(rawCloseCalls).toBe(1);
@@ -4139,7 +4142,7 @@ describe('isolated fail-closed interaction audit', () => {
         // DEF-423: やり直しは close を呼び直さず、最初の close を待ち直す。
         expect(auditCloseCalls).toBe(1);
         expect(rawCloseCalls).toBe(1);
-        expect(cleanupError.safety.ownerCleanupAnomalies?.events).toContainEqual({ code: 'INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED' });
+        expect(cleanupError.safety.ownerCleanupAnomalies?.events.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED');
       } finally {
         rawCloseGate.resolve();
         await completion?.catch(() => undefined);
@@ -4238,7 +4241,7 @@ describe('isolated fail-closed interaction audit', () => {
       const observeUnhandled = (reason: unknown) => { unhandled.push(reason); };
       const session: InteractionGuardedSession = {
         page: { context: fakeGuardContext, goto: async (): Promise<never> => { throw new Error('late rejection work'); } } as unknown as Page,
-        ledger: new SafetyLedger(),
+        ledger: createAuditRunSafetyLedger(),
         activateInteractionFreeze: async () => undefined,
         close: () => {
           closeCalls += 1;
@@ -4445,7 +4448,7 @@ describe('C3 corrections (foundation corrections design 4.2-4.8, 5.5)', () => {
       let transitionScheduled = false;
       const session: InteractionGuardedSession = {
         page: { context: fakeGuardContext, goto: async (): Promise<never> => { throw new Error('fulfilled yield work'); } } as unknown as Page,
-        ledger: new SafetyLedger(),
+        ledger: createAuditRunSafetyLedger(),
         activateInteractionFreeze: async () => undefined,
         close: async () => { closeCalls += 1; },
         isClosed: () => {

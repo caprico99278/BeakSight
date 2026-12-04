@@ -953,7 +953,7 @@ export const HTML_REPORT_TEXT = deepFreeze({
     violationsCaption: '安全の決まりに反したことの一覧',
     violationColumns: ['記号', '内容（技術のくわしい記録）'],
     /** Q12（B-08）: 記録の段の、確かめの後片付けの不調の、記号ごとの数（起きたときだけ出す。違反でない記録）。 */
-    cleanupAnomaliesCaption: '押して確かめた後に、操作用のブラウザの環境を閉じる処理がうまくいかなかったことの数（安全の決まりに反したことではありません）',
+    cleanupAnomaliesCaption: '点検を止めずに記録した、ブラウザの中の不調の数（サイトへの送信が届くおそれのないもので、安全の決まりに反したことではありません）',
     cleanupAnomalyColumns: ['記号', '数'],
     /** 事象の一覧の小見出し（C16d。設計書 6.1.10）。遮断した事象と、記録だけの事象（外部スキームへの移動の試み。C18a）の両方を含む。 */
     eventsHeading: '安全のために止めたことの一覧',

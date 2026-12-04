@@ -244,6 +244,17 @@ describe('executeAuditRun: a new Run (RAN)', () => {
     expect(created[0]?.stopSignal).toBe(controller.signal);
   });
 
+  // DEF-418: 点検の Run の Ledger は、分け方の表で内部の不調を記録して続け、送信が届いたおそれのあるコードで止める。
+  it('hands the Run Coordinator Ledgers that record an internal trouble without stopping the Run', async () => {
+    const { dependencies, created } = fakeDependencies();
+    await executeAuditRun(configFor('ledger-dispositions'), dependencies, { startNew: true });
+    const ledger = created[0]!.createSafetyLedger();
+    ledger.recordInvariantViolation({ code: 'INTERACTION_HANDLE_DISPOSE_FAILED', message: 'handle is gone' });
+    expect(ledger.invariantViolationCount).toBe(0);
+    ledger.recordInvariantViolation({ code: 'HTTP_ABORT_FAILED', message: 'abort failed' });
+    expect(ledger.invariantViolationCount).toBe(1);
+  });
+
   // PERF-09 G5（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 7 章）: 本番の入口は、製品の天井（4）と本物の governor で点検の段を並べる。
   it('hands the production ceiling and the production governor of the lanes to the Run Coordinator', async () => {
     expect(PRODUCTION_RUN_DEPENDENCIES.runLanes).toEqual({ parallelism: 4, governor: PRODUCTION_RUN_LANE_GOVERNOR });
