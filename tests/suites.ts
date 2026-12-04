@@ -210,6 +210,8 @@ export const SLOW_UI_SERVER_TEST_FILES: readonly string[] = Object.freeze([
   // 束 S5a・S5b（UI-5）: 偽のワーカーの発見・一覧でチェック・書き込みの段の画面と、手動のログイン・自動ログインの画面。
   'apps/local-ui/tests/fake-worker-screens-ui.test.ts',
   'apps/local-ui/tests/login-worker-screens-ui.test.ts',
+  // DEF-406: 作業の画面の「まとめてダウンロードする」で、11 個以上のファイルが全部保存される（Chromium の続けてのダウンロードの上限）。
+  'apps/local-ui/tests/download-all-artifacts-ui.test.ts',
 ]);
 
 /**

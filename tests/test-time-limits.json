@@ -18,6 +18,7 @@
     { "file": "apps/local-ui/tests/site-screens-ui.test.ts", "count": 6, "limitMs": 20000, "reason": "RB-7 の測り: 5 秒を超えた場面 2、最大 6.1 秒（混雑の揺れの分を足した）" },
     { "file": "apps/local-ui/tests/start-url-onboarding-ui.test.ts", "count": 8, "limitMs": 75000, "reason": "RB-7 の測り: 5 秒を超えた場面 6、最大 24 秒（混雑の揺れの分を足した）" },
     { "file": "apps/local-ui/tests/ui-close.test.ts", "count": 1, "limitMs": 60000, "reason": "RB-7 の測り: 1 場面 19 秒（混雑の揺れの分を足した）" },
+    { "file": "apps/local-ui/tests/download-all-artifacts-ui.test.ts", "count": 1, "limitMs": 15000, "reason": "DEF-406: 12 個のファイルのまとめてのダウンロードを、ビルドした画面と Chromium で 1 回。測り 3.1 秒（混雑の揺れの分を足した）" },
     { "file": "tests/component/guard-external-cancel-evidence.test.ts", "count": 1, "limitMs": 30000, "reason": "SLIM-6 で 3 秒を超えた場面が 1 件（最大 13 秒）" },
     { "file": "tests/integration/api-list-row-update-run.test.ts", "count": 11, "limitMs": 120000, "reason": "場面ごとは未測（ファイル 82 秒。RB-14a で観点がほかにある場面を消した）" },
     { "file": "tests/integration/api-tenant-filter-update-run.test.ts", "count": 6, "limitMs": 600000, "reason": "場面ごとは未測（ファイル 87 秒）" },
