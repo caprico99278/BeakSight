@@ -2802,6 +2802,94 @@ describe('RunCoordinator: checkpoints of a new Run (resumable run design 4.3, R4
   });
 });
 
+// ---------------------------------------------------------------------------------------------------------------
+// Q14（監査 C-04）: 測りの記録（DTIME）が入のとき、ページの作業（`PAGE_WORK`）の行に event loop の遅れ（サンプル数・p50・p99・最大）を足し、
+// checkpoint の保存（`CHECKPOINT_SAVE`。`part` は `STATE`・`PAGE`）とページの確定（`PAGE_COMMIT`）を測る。切のときはファイルを書かない。
+// 入でも、Run の結果と保存の依頼は切と同じ（読み取り・記録だけ）。
+// ---------------------------------------------------------------------------------------------------------------
+
+/** 測りの記録の 1 行（テストが読む項目だけ）。 */
+interface TimingRow {
+  readonly point: string;
+  readonly pageId?: string;
+  readonly part?: string;
+  readonly ms?: number;
+  readonly lane?: number;
+  readonly counts?: Readonly<Record<string, number>>;
+}
+
+const timingRowsOf = async (harness: Harness, result: AuditRunResult): Promise<TimingRow[]> => {
+  const text = await readFile(join(runArtifactDirectory(harness.outputDirectory, result.run.runId), DEBUG_TIMING_FILE_NAME), 'utf8');
+  return text.trim().split('\n').map((line) => JSON.parse(line) as TimingRow);
+};
+
+const LOOP_DELAY_VALUE_KEYS = ['loopDelayP50Ms', 'loopDelayP99Ms', 'loopDelayMaxMs'] as const;
+
+describe('RunCoordinator: the event loop delay and the checkpoint timing in the debug timing (Q14)', () => {
+  it('adds the event loop delay of the work to every PAGE_WORK row when the debug timing is on', async () => {
+    const { harness } = checkpointHarness({ site: CHECKPOINT_SITE, debugTiming: true });
+
+    const result = await harness.coordinator.run();
+
+    const pageWorks = (await timingRowsOf(harness, result)).filter(({ point }) => point === 'PAGE_WORK');
+    expect(pageWorks.map(({ pageId }) => pageId)).toEqual(result.pages.map(({ pageId }) => pageId));
+    for (const { counts } of pageWorks) {
+      const samples = counts?.['loopDelaySamples'];
+      expect(Number.isSafeInteger(samples) && (samples ?? -1) >= 0, `samples ${String(samples)}`).toBe(true);
+      const values = LOOP_DELAY_VALUE_KEYS.map((key) => counts?.[key]);
+      if (samples === 0) {
+        // サンプルがなければ、作った値（0 など）を書かない。
+        expect(values).toEqual([undefined, undefined, undefined]);
+      } else {
+        const [p50 = Number.NaN, p99 = Number.NaN, max = Number.NaN] = values;
+        expect(values.every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0), String(values)).toBe(true);
+        expect(p50 <= p99 && p99 <= max, String(values)).toBe(true);
+      }
+    }
+  });
+
+  it('measures every state save and page save of the checkpoint, and every commit of a page work, when the debug timing is on', async () => {
+    const { harness, recorder } = checkpointHarness({ site: CHECKPOINT_SITE, debugTiming: true });
+
+    const result = await harness.coordinator.run();
+
+    const rows = await timingRowsOf(harness, result);
+    const saves = rows.filter(({ point }) => point === 'CHECKPOINT_SAVE');
+    expect(saves.filter(({ part }) => part === 'STATE')).toHaveLength(recorder.states().length);
+    expect(saves.filter(({ part }) => part === 'PAGE').map(({ pageId }) => pageId)).toEqual(recorder.pages().map(({ pageId }) => pageId));
+    expect(saves.every(({ part }) => part === 'STATE' || part === 'PAGE')).toBe(true);
+    const commits = rows.filter(({ point }) => point === 'PAGE_COMMIT');
+    expect(commits.map(({ pageId, counts }) => [pageId, counts?.['pass']])).toEqual(result.pages.map(({ pageId }) => [pageId, 1]));
+    expect([...saves, ...commits].every(({ ms }) => typeof ms === 'number' && ms >= 0)).toBe(true);
+    expect(commits.every(({ lane }) => Number.isSafeInteger(lane))).toBe(true);
+  });
+
+  it('keeps the result and the checkpoint requests of a Run whose page checkpoint fails, and still writes the failed save', async () => {
+    const off = checkpointHarness({ site: CHECKPOINT_SITE }, { failPageAt: 1 });
+    const offResult = await off.harness.coordinator.run();
+    const on = checkpointHarness({ site: CHECKPOINT_SITE, debugTiming: true }, { failPageAt: 1 });
+    const onResult = await on.harness.coordinator.run();
+
+    expect(pageStates(onResult)).toEqual(pageStates(offResult));
+    expect(onResult.run.incompleteReasons).toEqual(offResult.run.incompleteReasons);
+    expect(onResult.run.runStatus).toBe(offResult.run.runStatus);
+    expect(on.recorder.calls.map(({ kind, auditCalls }) => [kind, auditCalls])).toEqual(off.recorder.calls.map(({ kind, auditCalls }) => [kind, auditCalls]));
+    const saves = (await timingRowsOf(on.harness, onResult)).filter(({ point }) => point === 'CHECKPOINT_SAVE');
+    expect(saves.map(({ part, pageId }) => [part, pageId])).toEqual([
+      ['STATE', undefined],
+      ['PAGE', on.recorder.pages()[0]?.pageId],
+    ]);
+  });
+
+  it('writes no debug timing file when the debug timing is off', async () => {
+    const { harness } = checkpointHarness({ site: CHECKPOINT_SITE });
+
+    const result = await harness.coordinator.run();
+
+    expect(await readdir(runArtifactDirectory(harness.outputDirectory, result.run.runId))).not.toContain(DEBUG_TIMING_FILE_NAME);
+  });
+});
+
 describe('RunCoordinator: a checkpoint that cannot be written (resumable run design 4.3, R4a)', () => {
   it('starts no new page after a page checkpoint fails, skips the rest with CHECKPOINT_WRITE_FAILED, and is PARTIAL', async () => {
     const { harness, recorder } = checkpointHarness({ site: CHECKPOINT_SITE }, { failPageAt: 1 });

@@ -47,7 +47,7 @@ import { safeErrorMessage } from '../core/errors.js';
 import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { deepFreeze } from '../core/immutable.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
-import { createDebugTimingLog, DEBUG_TIMING_OFF, type DebugTimingLog, type DebugTimingSwitch } from '../core/debug-timing.js';
+import { createDebugTimingLog, DEBUG_TIMING_OFF, watchEventLoopDelay, type DebugTimingLog, type DebugTimingSwitch } from '../core/debug-timing.js';
 import { createRunPageStore, forEachRunPage, type RunPages, type RunPageStore } from '../core/run-page-store.js';
 import { BROWSER_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import { lastRunExecutionOf } from '../core/run-executions.js';
@@ -980,6 +980,8 @@ interface PageWorkRun {
   /** PERF-03 の S10: 実行したレーンと、実行を終えた時刻（ms。DTIME の `PAGE_WORK` の確定を待った ms）。 */
   readonly lane: number;
   readonly finishedAtMs: number;
+  /** Q14: この作業の実行の間の event loop の遅れ（DTIME の `PAGE_WORK` の `counts` に足す。測りの記録が切なら `undefined`）。 */
+  readonly eventLoopDelay: Readonly<Record<string, number>> | undefined;
 }
 
 /** 1回の `run()` の途中の状態。 */
@@ -1897,7 +1899,8 @@ export class RunCoordinator {
       }
 
       const saveState = async (context: RunCheckpointContext): Promise<void> => {
-        checkpointFailed = !await this.#requestCheckpoint(progress, async () => {
+        // Q14（監査 C-04）: 状態の保存の時間（値を作るところから。失敗の扱いは `#requestCheckpoint` のまま）。
+        checkpointFailed = !await this.#requestCheckpoint(progress, () => this.#debugTimingLog.measure('CHECKPOINT_SAVE', () => ({ part: 'STATE' }), async () => {
           const state = runCheckpointState({
             config,
             checkpoint: context,
@@ -1908,7 +1911,7 @@ export class RunCoordinator {
           });
           await context.session.saveState(state);
           lastWritten = state;
-        });
+        }));
       };
       // 5a. robots.txt と sitemap.xml の後の、状態の保存（新しい Run では、終わったページはない。再開のときは、この実行の記録を加えた保存）。
       if (checkpoint !== null) {
@@ -2310,6 +2313,8 @@ export class RunCoordinator {
         laneWorkFactories.set(lane, workFactory);
         stageWorkFactories.push(workFactory);
         pageWorkHalt.startLane(lane);
+        // Q14（監査 C-04）: この作業の実行の間の event loop の遅れ（測りの記録が切なら何もしない）。
+        const loopDelay = watchEventLoopDelay(this.#debugTimingLog);
         try {
           // PERF-AUTH T8: halt で閉じた後に段が続く（不調の確かめ直し）なら、持ち主を開き直す（段の始めに開いていれば何もしない）。
           if (tabStage !== null) {
@@ -2368,9 +2373,12 @@ export class RunCoordinator {
               unauthorizedResponses: workFactory.serviceUnauthorizedResponseCount(),
               lane,
               finishedAtMs: this.#now(),
+              eventLoopDelay: loopDelay.end(),
             },
           };
         } finally {
+          // Q14: 例外で終わった作業も、ヒストグラムを止める（正常の終わりでは止めてあり、何もしない）。
+          loopDelay.end();
           // DEF-327: この作業の確かめの印を残さない（例外・断りでも、待つ後の作業を必ず起こす）。
           auditMemory.endInteractionChecks(id);
           // PERF-03 の S6（設計書 4 章の (d)）: レーンの作業の終わりに、そのレーンの許可・予約を必ず決着させる（持ったまま終わるレーンを作らない）。
@@ -2476,6 +2484,7 @@ export class RunCoordinator {
             counts: {
               pass: id.pass, commitWaitMs: Math.max(0, this.#now() - run.finishedAtMs),
               ...(failed.includes('INTERACTION_REUSE') ? { reuseBroken: auditMemory.brokenInteractionReuses(id) } : {}),
+              ...run.eventLoopDelay,
             },
             ...(failed.length === 0 ? {} : { labels: { redoBy: failed.join(':') } }),
           };
@@ -2710,11 +2719,16 @@ export class RunCoordinator {
             completedPageIds.push(entry.pageId);
           }
           const earlierSnapshots = revisiting?.safetyLedgerSnapshots ?? [];
-          checkpointFailed = !await this.#requestCheckpoint(progress, async () => checkpoint.session.savePage(createRunCheckpointPage({
-            result,
-            retryEvidence: pageRetryEvidence,
-            safetyLedgerSnapshots: [...earlierSnapshots, ...ledgers.map((ledger) => ledger.snapshot())],
-          }), { keptUrls: crawlKnownUrlsOf(frontier, progress.pages.summaries()) }));
+          // Q14（監査 C-04）: ページの保存の時間（伏せ字を含む値を作るところから。失敗の扱いは `#requestCheckpoint` のまま）。
+          checkpointFailed = !await this.#requestCheckpoint(progress, () => this.#debugTimingLog.measure(
+            'CHECKPOINT_SAVE',
+            () => ({ part: 'PAGE', pageId: entry.pageId, lane: run.lane }),
+            async () => checkpoint.session.savePage(createRunCheckpointPage({
+              result,
+              retryEvidence: pageRetryEvidence,
+              safetyLedgerSnapshots: [...earlierSnapshots, ...ledgers.map((ledger) => ledger.snapshot())],
+            }), { keptUrls: crawlKnownUrlsOf(frontier, progress.pages.summaries()) }),
+          ));
         }
         // EV-5: 読み直した後の事実で、もう 1 回読み直すかを決める（確かめを待つ指摘が減ったときだけ。列の先に戻す）。読み直さず、一部だけで終わったのでもなければ、
         // 読み直しを終えたページとして残す（後の再開では読み直さない）。
@@ -2748,7 +2762,12 @@ export class RunCoordinator {
       };
       // DEF-332: 結果を残さない確定・捨てた作業は、読んでいる途中の画面から外す（作り直しは残す）。
       const settlePageWork: typeof commitPageWork = async (work, run) => {
-        const outcome = await commitPageWork(work, run);
+        // Q14（監査 C-04）: ページの作業の確定の時間（ページと状態の保存を含む）。
+        const outcome = await this.#debugTimingLog.measure(
+          'PAGE_COMMIT',
+          () => ({ pageId: work.id.pageId, lane: run.lane, counts: { pass: work.id.pass } }),
+          () => commitPageWork(work, run),
+        );
         if (outcome !== 'RETRY') {
           pageWorkTimes.discard(work.item);
         }

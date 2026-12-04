@@ -5,8 +5,8 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { DEBUG_TIMING_FILE_NAME, createDebugTimingLog, debugTimingSwitchOf } from '../../src/core/debug-timing.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEBUG_TIMING_FILE_NAME, DEBUG_TIMING_OFF, createDebugTimingLog, debugTimingSwitchOf, watchEventLoopDelay } from '../../src/core/debug-timing.js';
 
 describe('DBG-1: the debug timing log', () => {
   let directory = '';
@@ -100,5 +100,57 @@ describe('DBG-1: the debug timing log', () => {
     expect(await debugTimingSwitchOf(settings)).toBe(false);
     await writeFile(settings, JSON.stringify({ debugTiming: false }), 'utf8');
     expect(await debugTimingSwitchOf(settings)).toBe(false);
+  });
+});
+
+// Q14（監査 C-04）: ページの作業ごとの event loop の遅れ（`perf_hooks.monitorEventLoopDelay`）。測りの記録が入のときだけヒストグラムを作り、作業の終わりに止めて、
+// p50・p99・最大を ms で `counts` に写す。値は差し込んだ偽のヒストグラムで決める（実時間を待たない）。
+describe('Q14: the event loop delay of a page work', () => {
+  /** 偽のヒストグラム（値は ns。node の `IntervalHistogram` と同じく `count`・`max` は値、`percentile` は関数）。 */
+  const fakeHistogram = (values: { readonly count: number; readonly p50: number; readonly p99: number; readonly max: number }) => ({
+    enable: vi.fn(() => true),
+    disable: vi.fn(() => true),
+    count: values.count,
+    max: values.max,
+    percentile: vi.fn((percentile: number) => (percentile === 50 ? values.p50 : percentile === 99 ? values.p99 : Number.NaN)),
+  });
+
+  it('does not make a histogram when the debug timing is off, and gives no values', () => {
+    const monitor = vi.fn(() => { throw new Error('a histogram is made while off'); });
+    const watch = watchEventLoopDelay(DEBUG_TIMING_OFF, monitor);
+    expect(watch.end()).toBeUndefined();
+    expect(monitor).not.toHaveBeenCalled();
+  });
+
+  it('enables one histogram for each work without a resolution, and stops it once at the end with the values in ms', () => {
+    const log = createDebugTimingLog({ enabled: true, directory: tmpdir(), now: () => 0, append: async () => undefined });
+    const histogram = fakeHistogram({ count: 4, p50: 1_500_000, p99: 12_000_000, max: 30_000_000 });
+    const monitor = vi.fn(() => histogram);
+
+    const watch = watchEventLoopDelay(log, monitor);
+
+    expect(monitor).toHaveBeenCalledOnce();
+    expect(monitor).toHaveBeenCalledWith();
+    expect(histogram.enable).toHaveBeenCalledOnce();
+    expect(histogram.disable).not.toHaveBeenCalled();
+    const values = { loopDelaySamples: 4, loopDelayP50Ms: 1.5, loopDelayP99Ms: 12, loopDelayMaxMs: 30 };
+    expect(watch.end()).toEqual(values);
+    expect(histogram.disable).toHaveBeenCalledOnce();
+    // 例外の道の `finally` でも呼ぶので、2 回目は止め直さず、同じ値を返す。
+    expect(watch.end()).toEqual(values);
+    expect(histogram.disable).toHaveBeenCalledOnce();
+
+    // 作業ごとに別のヒストグラム（Run で 1 つを使い回さない）。
+    watchEventLoopDelay(log, monitor);
+    expect(monitor).toHaveBeenCalledTimes(2);
+  });
+
+  it('writes only the number of samples when the histogram has no sample (no made-up percentile)', () => {
+    const log = createDebugTimingLog({ enabled: true, directory: tmpdir(), now: () => 0, append: async () => undefined });
+    // 空のヒストグラムの node の値（p50 は 511ns 程度、max は 0）を真似る。
+    const histogram = fakeHistogram({ count: 0, p50: 511, p99: 511, max: 0 });
+    const watch = watchEventLoopDelay(log, () => histogram);
+    expect(watch.end()).toEqual({ loopDelaySamples: 0 });
+    expect(histogram.disable).toHaveBeenCalledOnce();
   });
 });

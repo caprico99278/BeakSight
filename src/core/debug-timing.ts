@@ -11,6 +11,7 @@
 //   （`part`。コードの定数）、数（`ms`・`counts`・`phases`）と、DEF-389 の `labels`（コードの定数の語と digest の文字）だけ。
 import { appendFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { monitorEventLoopDelay, type ELDHistogram } from 'node:perf_hooks';
 
 /** 測りの記録のファイルの名前（Run のフォルダの直下）。 */
 export const DEBUG_TIMING_FILE_NAME = 'debug-timing.jsonl';
@@ -56,8 +57,17 @@ export const DEBUG_TIMING_POINTS = Object.freeze([
   /**
    * PERF-03（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 7 章）: 点検の段のページの作業の 1 つ（`pageId`・`lane`。`counts` は
    * `pass`（作業の何回目の試行か）と `commitWaitMs`（実行を終えてから確定を待った ms））。
+   * Q14（監査 C-04）: `counts` に、その作業の実行の間の event loop の遅れ（`watchEventLoopDelay`）も入れる。`loopDelaySamples` はサンプルの数で、1 件以上の
+   * ときだけ `loopDelayP50Ms`・`loopDelayP99Ms`・`loopDelayMaxMs`（ms）がある。レーンが並ぶと event loop は 1 つなので、同じ遅れが並んだ作業の行に重なって出る。
    */
   'PAGE_WORK',
+  /** Q14（監査 C-04）: 点検の段のページの作業の確定の 1 回（`pageId`・`lane`。`counts.pass` は作業の何回目の試行か。`ms` は確定の全体）。 */
+  'PAGE_COMMIT',
+  /**
+   * Q14（監査 C-04）: 再開のための保存（checkpoint）の 1 回（`part` は `STATE`（状態の保存）か `PAGE`（ページの保存。`pageId`・`lane` を付ける））。`ms` は
+   * 保存する値を作るところから書き終わり（失敗を含む）まで。
+   */
+  'CHECKPOINT_SAVE',
   /**
    * PERF-09 G5（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 4 章）: 段の実行の枠が変わった（`part` は理由の閉じた一覧 `RUN_LANE_CHANGE_REASONS`、
    * `counts.capacity` は新しい枠）。
@@ -184,6 +194,49 @@ export const DEBUG_TIMING_OFF: DebugTimingLog = Object.freeze<DebugTimingLog>({
   record: () => undefined,
   flush: async () => undefined,
 });
+
+/** Q14: event loop の遅れのヒストグラムのうち、測りに使う所（node の `monitorEventLoopDelay` が返す `ELDHistogram`。値は ns）。 */
+type EventLoopDelayHistogram = Pick<ELDHistogram, 'enable' | 'disable' | 'count' | 'percentile' | 'max'>;
+
+/** Q14: 1 つの作業の event loop の遅れの測り。`end` で止め、`PAGE_WORK` の `counts` に足す値を返す（切なら `undefined`）。2 回目からは同じ値を返す。 */
+interface EventLoopDelayWatch {
+  end(): Readonly<Record<string, number>> | undefined;
+}
+
+const EVENT_LOOP_DELAY_OFF: EventLoopDelayWatch = Object.freeze<EventLoopDelayWatch>({ end: () => undefined });
+
+const NANOSECONDS_PER_MS = 1_000_000;
+
+/**
+ * Q14（監査 C-04）: 作業の始めに呼び、その作業の間の event loop の遅れ（`perf_hooks.monitorEventLoopDelay`）を測る。切ならヒストグラムを作らない。
+ * resolution は node の既定のまま（秒の値を足さない）。`monitor` はテストだけの口（偽のヒストグラムを渡す）。
+ */
+export function watchEventLoopDelay(log: DebugTimingLog, monitor: () => EventLoopDelayHistogram = monitorEventLoopDelay): EventLoopDelayWatch {
+  if (!log.enabled) {
+    return EVENT_LOOP_DELAY_OFF;
+  }
+  const histogram = monitor();
+  histogram.enable();
+  let values: Readonly<Record<string, number>> | undefined;
+  return Object.freeze<EventLoopDelayWatch>({
+    end: () => {
+      if (values === undefined) {
+        histogram.disable();
+        const samples = histogram.count;
+        // サンプルがなければ、空のヒストグラムの値（p50 が 511ns 程度など）を遅れとして書かない。
+        values = samples === 0
+          ? { loopDelaySamples: 0 }
+          : {
+            loopDelaySamples: samples,
+            loopDelayP50Ms: histogram.percentile(50) / NANOSECONDS_PER_MS,
+            loopDelayP99Ms: histogram.percentile(99) / NANOSECONDS_PER_MS,
+            loopDelayMaxMs: histogram.max / NANOSECONDS_PER_MS,
+          };
+      }
+      return values;
+    },
+  });
+}
 
 /** 入切の設定ファイルの、リポジトリの根からの置き場（Git の管理の外の `local/`。名前を書くのはここだけ）。 */
 const DEBUG_SETTINGS_RELATIVE_PATH = ['local', 'debug-settings.json'] as const;
