@@ -43,7 +43,7 @@ import type {
   AuditView,
   CaptureLocation,
   PageAuditCollectors,
-} from '../../orchestration/page-auditor.js';
+} from '../../orchestration/page-audit/audit-ports.js';
 import { navigatePage } from '../../orchestration/page-navigation.js';
 import { closePassivePageAndContext } from '../../orchestration/passive-session-close.js';
 import {

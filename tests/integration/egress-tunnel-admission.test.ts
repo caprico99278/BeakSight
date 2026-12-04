@@ -25,7 +25,8 @@ import type { BlockedInteractionRequestEvent, NormalizedHttpUrlEvidence } from '
 import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectDomEvidence } from '../../src/evidence/dom-collector.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
-import { PageAuditor, type PageAuditCollectors } from '../../src/orchestration/page-auditor.js';
+import { PageAuditor } from '../../src/orchestration/page-auditor.js';
+import type { PageAuditCollectors } from '../../src/orchestration/page-audit/audit-ports.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { overrideBrowser } from '../helpers/browser-proxies.js';
 import { BOTH_CHROMIUM_LAUNCHERS, closeTestContexts } from '../helpers/chromium.js';

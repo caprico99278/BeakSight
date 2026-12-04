@@ -4,7 +4,7 @@
  * Run を止める（DEF-417 の振る舞いが戻る）。今は、点検の Run だけが Interaction の確かめを動かすので届かない。その前提を、次のたどりで固定する
  * （判定は `source-scan.ts` の走査だけ。近似）。
  * - (a) Interaction の確かめの入口（`INTERACTION_ENTRY_NAMES`）を `src/interaction/isolated-auditor.ts` から import するのは、監査の読み込みの口
- *   （`AUDIT_LOAD_PORTS`）と、その口の型を持つ Page Auditor（`PAGE_AUDITOR`）だけ。
+ *   （`AUDIT_LOAD_PORTS`）だけ（Q37: 口の型は `import type` で読むだけなので数えない）。
  * - (b) 口の本物（`playwrightAuditLoadPortsOf`）を呼ぶのは Page Auditor だけ。Page Auditor を作るのは Run Coordinator だけ。
  * - (c) Run Coordinator を作るのは、点検の Run の入口（`AUDIT_RUN`）と、それを包むワーカー（`AUDIT_WORKER_SESSION`。点検の Run の入口が組んだ依存を
  *   そのまま渡す）だけ。点検の Run の入口は、Run Coordinator に `createAuditRunSafetyLedger` を渡す。
@@ -38,8 +38,8 @@ const callersOf = (files: readonly SourceFile[], name: string, owner: string): r
   .map(({ path }) => path);
 
 describe('Q25b: only the audit Run, whose Ledger records internal troubles and continues, runs the Interaction check', () => {
-  it('(a) imports the Interaction entries only into the audit load ports and the Page Auditor', () => {
-    expect(importersOf(SOURCE_FILES, ISOLATED_AUDITOR, INTERACTION_ENTRY_NAMES)).toEqual([AUDIT_LOAD_PORTS, PAGE_AUDITOR]);
+  it('(a) imports the Interaction entries only into the audit load ports', () => {
+    expect(importersOf(SOURCE_FILES, ISOLATED_AUDITOR, INTERACTION_ENTRY_NAMES)).toEqual([AUDIT_LOAD_PORTS]);
   });
 
   it('(b) builds the real load ports only in the Page Auditor, and the Page Auditor only in the Run Coordinator', () => {

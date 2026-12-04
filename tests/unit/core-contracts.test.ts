@@ -98,7 +98,7 @@ import { NetworkCollector } from '../../src/evidence/network-collector.js';
 import type { PerformanceCollector } from '../../src/evidence/performance-collector.js';
 import { captureScreenshots } from '../../src/evidence/screenshot-collector.js';
 import type { InteractionAuditResult } from '../../src/interaction/isolated-auditor.js';
-import type { PageAuditCollectors } from '../../src/orchestration/page-auditor.js';
+import type { PageAuditCollectors } from '../../src/orchestration/page-audit/audit-ports.js';
 import type { InteractionCandidate, InteractionRejectionReason } from '../../src/safety/interaction-policy.js';
 import { SafetyLedger, safetyEventsEvidenceFromSnapshot, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
 import {
