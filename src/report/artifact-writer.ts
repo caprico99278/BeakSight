@@ -97,6 +97,7 @@ import { isTemporaryFileName, temporaryPathFor } from '../core/temporary-file-na
 import { compareCodeUnits } from '../core/text.js';
 import {
   createRecordedRequestUrlRedactionTableBuilder,
+  createRepeatedUrlSecretRedaction,
   redactRecordedRequestUrlsByTable,
   redactRecordedRequestUrlsInValue,
   redactUrlSecretsInValue,
@@ -851,6 +852,8 @@ export class ArtifactWriter {
   readonly #urlSecretRedaction: boolean;
   /** T35c: 承認したサービスの Origin（`ArtifactWriterOptions.serviceOrigins`）。 */
   readonly #serviceOrigins: readonly string[];
+  /** Q15（総合監査 C-02）: 保存の状態（`writeCheckpointState`）の、文字列ごとの結果を覚える伏せ字（ページごとの保存で、巡回の URL を伏せ直さない）。 */
+  readonly #checkpointStateUrlSecrets: <TValue>(value: TValue) => TValue;
   /**
    * この ArtifactWriter の名前の変更（差し替えたファイルの操作の `rename` を、待ち `#wait` で `renameWithRetry` に通したもの）。最後の
    * artifact の書き出し、保存の書き出し、`state.json` から `state.prev.json` への移し替えは、すべてこれを使う。
@@ -900,6 +903,7 @@ export class ArtifactWriter {
     this.#wait = retryWait;
     this.#urlSecretRedaction = urlSecretRedaction;
     this.#serviceOrigins = Object.freeze([...serviceOrigins]);
+    this.#checkpointStateUrlSecrets = createRepeatedUrlSecretRedaction({ serviceOrigins: this.#serviceOrigins });
   }
 
   /**
@@ -907,12 +911,17 @@ export class ArtifactWriter {
    * `redactUrlSecretsInValue` も通した写し。書き出しの関数は、値を受けたら最初にここを通す（伏せ字を通す場所を、この 1 か所にする。`writeRun` だけは、
    * 同じ段をページごとに行う `#outgoingPart` を通す。MEM-1）。
    */
-  #outgoing<TValue>(value: TValue, requestUrlRedaction: RecordedRequestUrlRedactionOptions = {}): TValue {
+  #outgoing<TValue>(
+    value: TValue,
+    requestUrlRedaction: RecordedRequestUrlRedactionOptions = {},
+    redactUrlSecrets: <TPart>(part: TPart) => TPart = this.#redactUrlSecrets,
+  ): TValue {
     // T44g（P4-1。案 2）: 公開の監査と認証つきの Run の両方で、記録した要求の URL の値を伏せ（構造を知る段）、すべての文字列の URL の秘密に見える名前の値を
     // 伏せる（名前で伏せる段）。判定は、この前（伏せる前の値）で終わっている。T44R の C-1: 記録した要求の URL と同じ値を持つほかの文字列も伏せる（値で照らす段。
     // `matchValues`）。再開の保存の状態（巡回の待ち行列の URL）は、identity を変えないよう、値で照らす段を行わない（呼び出し側が偽を渡す）。T44R3 の M-2:
     // 再開の保存のページは、巡回が知っている URL（`keptUrls`）を照らさない（呼び出し側が渡す）。
-    return this.#urlSecretsRedacted(redactRecordedRequestUrlsInValue(value, requestUrlRedaction));
+    // Q15: 保存の状態は、文字列ごとの結果を覚える伏せ字（`#checkpointStateUrlSecrets`）を渡す（結果は同じ）。
+    return this.#urlSecretsRedacted(redactRecordedRequestUrlsInValue(value, requestUrlRedaction), redactUrlSecrets);
   }
 
   /**
@@ -924,9 +933,12 @@ export class ArtifactWriter {
   }
 
   /** `urlSecretRedaction` が真（既定）なら、すべての文字列の URL の秘密に見える名前の値を伏せた写し（名前で伏せる段）。 */
-  #urlSecretsRedacted<TValue>(value: TValue): TValue {
-    return this.#urlSecretRedaction ? redactUrlSecretsInValue(value, { serviceOrigins: this.#serviceOrigins }) : value;
+  #urlSecretsRedacted<TValue>(value: TValue, redactUrlSecrets: <TPart>(part: TPart) => TPart = this.#redactUrlSecrets): TValue {
+    return this.#urlSecretRedaction ? redactUrlSecrets(value) : value;
   }
+
+  /** 名前で伏せる段の 1 回分（`redactUrlSecretsInValue`。承認したサービスの Origin を渡す）。 */
+  readonly #redactUrlSecrets = <TValue>(value: TValue): TValue => redactUrlSecretsInValue(value, { serviceOrigins: this.#serviceOrigins });
 
   /**
    * MEM-1（DEF-266）: 断片（`chunks`）を順に書き足したファイルを、ほかの artifact と同じ書き方（同じディレクトリの一時ファイルに書いてから、名前を変える。
@@ -1355,7 +1367,7 @@ export class ArtifactWriter {
     assertRunDirectory(runDirectory, 'writeCheckpointState');
     const path = artifactFilePath(runDirectory, checkpointArtifactRelativePath('state'));
     const previousPath = artifactFilePath(runDirectory, checkpointArtifactRelativePath('previousState'));
-    const data = await checkpointJson('checkpoint', path, this.#outgoing(state, { matchValues: false }));
+    const data = await checkpointJson('checkpoint', path, this.#outgoing(state, { matchValues: false }, this.#checkpointStateUrlSecrets));
     await this.#writeFileDurably(path, data, async () => {
       try {
         await this.#rename(path, previousPath);

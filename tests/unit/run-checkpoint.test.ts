@@ -19,6 +19,7 @@ import {
 import type { EffectiveAuditConfig } from '../../src/core/evidence-types.js';
 import { createPageId, createRunId } from '../../src/core/ids.js';
 import { decodeCheckpointPageRecord, encodeCheckpointPageRecord } from '../../src/core/page-record-codec.js';
+import { serializeArtifactJson } from '../../src/core/artifact-json.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { createLoadMeter } from '../../src/crawl/load-meter.js';
 import { createNavigationPacer } from '../../src/crawl/navigation-pacer.js';
@@ -319,6 +320,15 @@ describe('R2: the checkpoint content (state.json and the page checkpoint, design
     expect(frontier.snapshot()).toEqual(restored.frontier);
     expect(frontier.next()?.pageId).toBe(PAGE_3);
     expect(allocator.allocatePageId()).toBe(createPageId(4));
+  });
+
+  it('makes the same value from the frozen frontier snapshot as from a writable copy of it (Q15)', async () => {
+    const input = await sampleRunState();
+    const checkpoint = createRunCheckpoint(input);
+
+    expect(Object.isFrozen(input.frontier)).toBe(true);
+    expect(serializeArtifactJson(checkpoint)).toBe(serializeArtifactJson(createRunCheckpoint({ ...input, frontier: structuredClone(input.frontier) })));
+    expect(isDeeplyFrozen(checkpoint)).toBe(true);
   });
 
   it('copies the input instead of keeping or freezing it', async () => {

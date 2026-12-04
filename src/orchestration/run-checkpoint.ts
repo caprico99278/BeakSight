@@ -214,7 +214,9 @@ export interface RunCheckpointPageInput {
  * （入力は凍結しない。Safety Ledger の snapshot の prototype のないオブジェクトは、普通のオブジェクトになる）。ファイルは書かない。
  */
 export function createRunCheckpoint(input: RunCheckpointInput): RunCheckpoint {
-  return deepFreeze(structuredClone({
+  // Q15（総合監査 C-02）: 巡回の記録は、凍結した写し（`CrawlFrontier.snapshot`）ならもう写さない（Run の長さに比例する、いちばん大きい部分）。
+  const frontier = Object.isFrozen(input.frontier) ? input.frontier : structuredClone(input.frontier);
+  const copy: Omit<RunCheckpoint, 'frontier'> & { readonly frontier: null } = structuredClone({
     schemaVersion: RUN_CHECKPOINT_SCHEMA_VERSION,
     state: input.state,
     runId: input.runId,
@@ -223,7 +225,7 @@ export function createRunCheckpoint(input: RunCheckpointInput): RunCheckpoint {
     savedAt: input.savedAt,
     effectiveConfig: input.effectiveConfig,
     executions: input.executions,
-    frontier: input.frontier,
+    frontier: null,
     allocator: input.allocator,
     progress: input.progress,
     safetyLedgerSnapshots: input.safetyLedgerSnapshots,
@@ -236,7 +238,8 @@ export function createRunCheckpoint(input: RunCheckpointInput): RunCheckpoint {
     ...(input.authentication === undefined ? {} : { authentication: { settingsDigest: input.authentication.settingsDigest } }),
     // WSO: 範囲つきの Run だけ、範囲を記録する（サイトの全部の画面の保存の形は変えない）。
     ...(input.pageScope === undefined ? {} : { pageScope: { kind: input.pageScope.kind, pageCount: input.pageScope.pageCount } }),
-  }));
+  });
+  return deepFreeze({ ...copy, frontier });
 }
 
 /**

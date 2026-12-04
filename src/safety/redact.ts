@@ -718,19 +718,40 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
  * （キー）と、文字列でない値（数、真偽、`null`、`undefined`）、プレーンでないオブジェクト（`Uint8Array` など）は、そのまま残す。入力は変えない。
  */
 export function redactUrlSecretsInValue<T>(value: T, options: UrlSecretRedactionOptions = {}): T {
-  return redactUrlSecretsInValueBy(value, canonicalServiceOriginsOf(options)) as T;
+  const serviceOrigins = canonicalServiceOriginsOf(options);
+  return redactStringsInValue(value, (text) => redactUrlSecretsInTextBy(text, serviceOrigins)) as T;
 }
 
-/** `redactUrlSecretsInValue` の本体（`serviceOrigins` は正規化済み。Q01（総合監査 C-01）: 木をなめる前に 1 回だけ正規化した集合を渡す）。 */
-const redactUrlSecretsInValueBy = (value: unknown, serviceOrigins: ReadonlySet<string>): unknown => {
+/**
+ * Q15（総合監査 C-02）: 同じ文字列の多い値の木をくり返し伏せる呼び出し側（再開の保存の状態。巡回の URL は保存のたびに同じ）のための
+ * `redactUrlSecretsInValue`。結果は同じ。文字列ごとの結果を覚えて、次の呼び出しで使い回す。覚えは、直前の呼び出しで見た文字列だけにする（呼ぶたびに
+ * 入れ替える）ので、大きさは 1 回の値の木の文字列の数を超えない。
+ */
+export function createRepeatedUrlSecretRedaction(options: UrlSecretRedactionOptions = {}): <T>(value: T) => T {
+  const serviceOrigins = canonicalServiceOriginsOf(options);
+  let previous: ReadonlyMap<string, string> = new Map();
+  return <T>(value: T): T => {
+    const current = new Map<string, string>();
+    const redacted = redactStringsInValue(value, (text) => {
+      const known = current.get(text) ?? previous.get(text) ?? redactUrlSecretsInTextBy(text, serviceOrigins);
+      current.set(text, known);
+      return known;
+    });
+    previous = current;
+    return redacted as T;
+  };
+}
+
+/** 値の木の写しを作り、すべての文字列を `redactText` で替える（Q01（総合監査 C-01）: Origin の正規化は、木をなめる前に呼び出し側で 1 回だけ行う）。 */
+const redactStringsInValue = (value: unknown, redactText: (text: string) => string): unknown => {
   if (typeof value === 'string') {
-    return redactUrlSecretsInTextBy(value, serviceOrigins);
+    return redactText(value);
   }
   if (Array.isArray(value)) {
-    return value.map((item: unknown) => redactUrlSecretsInValueBy(item, serviceOrigins));
+    return value.map((item: unknown) => redactStringsInValue(item, redactText));
   }
   if (isPlainObject(value)) {
-    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, redactUrlSecretsInValueBy(item, serviceOrigins)]));
+    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, redactStringsInValue(item, redactText)]));
   }
   return value;
 };
