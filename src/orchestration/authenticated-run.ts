@@ -2,7 +2,7 @@
 // 2026-10-10 の Blocker の行。T25c）。監査の本体の側の、平らなデータと関数だけで、`src/control/` を読まない（Task 22 の Gate）。
 // - 指定の形と検査（`RunAuthentication`、`assertRunAuthentication`）。
 // - factory に渡す指定（`authenticatedContextOptions`。絞り込みの関数に、許可 Origin を包む）。
-// - 認証つきの Run の有効な設定（`authenticatedRunConfig`。Interaction を行わないことを `audit.interactions: false` で記録する。4.7）。
+// - 認証つきの Run の有効な設定（`authenticatedRunConfig`・`effectiveRunConfigOf`。Interaction を行わないことを `audit.interactions: false` で記録する。4.7）。
 // - 読み込みの事前の判定（`isRunNavigationBlocked`。CCX-10）: 点検の範囲の判定（`src/safety/request-policy.ts` の `isOutsideAuditScope`・`isAuditExcludedUrl`）に、
 //   許可 Origin と `auditExclusions` を渡し、あわせてセッションの切れの path を見る。止める範囲は引数で選ぶ
 //   （`AUDIT_EXCLUSION`: 監査の段の除外だけ。巡回の候補の除外。`ANY_BLOCK`: 許可 Origin の外も。READ の確かめの事前の判定
@@ -42,7 +42,7 @@ import {
   type SessionLossStorageKeyChange,
   type SessionLossStorageKind,
 } from '../core/evidence-types.js';
-import { isRecord } from '../core/guards.js';
+import { isRecord, isStringArray } from '../core/guards.js';
 import { createSha256Fingerprint } from '../core/ids.js';
 import { saturatingIncrement } from '../core/saturating-count.js';
 import { sortedKeysJsonOf } from '../core/sorted-keys-json.js';
@@ -142,9 +142,6 @@ export const AUTH_SESSION_LOST_SKIP_REASON: IncompleteReason = Object.freeze({ c
 export function authSessionLostReason(detail: string): IncompleteReason {
   return Object.freeze({ code: AUTH_SESSION_LOST_CODE, detail });
 }
-
-const isStringArray = (value: unknown): value is readonly string[] =>
-  Array.isArray(value) && value.every((item) => typeof item === 'string');
 
 /**
  * 設定の `crawl.allowedQueryParameters` のうち、URL の伏せ字の一覧に当たる名前（伏せ字の owner の `isSecretUrlQueryParameterName`。T25f round 1）。
@@ -305,6 +302,13 @@ export function pageWorkParallelismOf(facts: PageWorkParallelismFacts): PageWork
 export function authenticatedRunConfig(config: AuditConfig): AuditConfig {
   return { ...config, audit: { ...config.audit, interactions: false } };
 }
+
+/**
+ * Run の有効な設定を決める唯一の口（A-08）。認証つきの Run（`authentication` あり）は `authenticatedRunConfig`、公開監査は設定のまま。Run Coordinator が保存する
+ * 有効な設定と、再開の比べ（`executeAuditRun`）が、同じ値を使う。
+ */
+export const effectiveRunConfigOf = (config: AuditConfig, authentication: RunAuthentication | undefined): AuditConfig =>
+  authentication === undefined ? config : authenticatedRunConfig(config);
 
 /**
  * 読み込みの事前の判定で止める範囲（閉じた一覧。CCX-10）。

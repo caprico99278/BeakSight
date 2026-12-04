@@ -19,6 +19,7 @@ import { requestEndpointPartsOf } from '../core/request-endpoint-key.js';
 import { fieldNameHasStateWord } from '../discovery/classify.js';
 import { hasAllowedOrigin, isReadMethod } from './request-policy.js';
 import { requestCarriesMarker } from './write-stage-unexpected-requests.js';
+import { isStringArray } from '../core/guards.js';
 
 /**
  * 口の作成の指定（承認した API の Origin と、許可 Origin。factory が渡す）。DEF-220（設計書 `2026-11-08-beaksight-same-origin-api-and-spa-routes-design.md`
@@ -93,13 +94,11 @@ interface ObservationState {
 
 const observationStates = new WeakMap<SubmissionObservation, ObservationState>();
 
-const isStringList = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every((entry) => typeof entry === 'string');
-
 /** 送らずに観察する probe の口（既定は無効）。 */
 export class SubmissionObservation {
   constructor(options: SubmissionObservationOptions) {
-    if (typeof options !== 'object' || options === null || !isStringList(options.approvedApiOrigins) || !isStringList(options.approvedTestOrigins)
-      || !isStringList(options.allowedOrigins) || (options.freezeOnlyForReading !== undefined && options.freezeOnlyForReading !== true)) {
+    if (typeof options !== 'object' || options === null || !isStringArray(options.approvedApiOrigins) || !isStringArray(options.approvedTestOrigins)
+      || !isStringArray(options.allowedOrigins) || (options.freezeOnlyForReading !== undefined && options.freezeOnlyForReading !== true)) {
       throw new TypeError('Submission observation requires the approved API Origins, the approved test Origins and the allowed Origins as strings');
     }
     observationStates.set(this, {
@@ -132,7 +131,7 @@ export class SubmissionObservation {
       throw new Error('Submission observation has already begun');
     }
     if (typeof target !== 'object' || target === null || typeof target.pagePath !== 'string' || !target.pagePath.startsWith('/')
-      || !isStringList(target.markers)) {
+      || !isStringArray(target.markers)) {
       throw new TypeError('Submission observation requires a page path that starts with "/" and markers as strings');
     }
     state.seenMarkers.push(...target.markers);

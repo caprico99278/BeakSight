@@ -1,6 +1,6 @@
 import { AUDIT_SEND_POLICIES, isAuditSendPolicyName } from '../core/audit-send-policy.js';
 import { MAX_TIMER_DELAY_MS } from '../core/deadline.js';
-import { isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord } from '../core/guards.js';
+import { isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord, isStringArray } from '../core/guards.js';
 import {
   LOOPBACK_HOSTNAMES,
   canonicalizeAllowedOrigins,
@@ -20,8 +20,6 @@ const hasExactKeys = (value: UnknownRecord, keys: readonly string[]): boolean =>
 /** `value` から `keys` の項目を除いた写し（任意の項目を、決まった項目の確かめから外すため）。 */
 const withoutKeys = (value: UnknownRecord, keys: readonly string[]): UnknownRecord =>
   Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
-
-const isStringArray = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
 
 const validateHttpUrl = (value: string): URL | undefined => {
   try {

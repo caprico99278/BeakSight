@@ -20,6 +20,7 @@ import {
 } from '../core/contracts.js';
 import type { LinkAdmissionEvidence, NavigationOutcomeKind, NetworkEvidence, NetworkRequestEvidence } from '../core/evidence-types.js';
 import { isHttpErrorOrNonStandardStatus } from '../core/http-status.js';
+import { isMainFrameNavigation } from '../audit/rule-helpers.js';
 import { LINK_CHECK_NEXT_STEP_TEXT } from '../presentation/messages.js';
 import { earlierAttemptEvidenceIds } from './artifact-writer.js';
 
@@ -112,8 +113,6 @@ export interface LinkChecksView {
   };
   readonly links: readonly LinkCheckView[];
 }
-
-const isMainFrameNavigation = (request: NetworkRequestEvidence): boolean => request.isNavigationRequest && request.isMainFrame === true;
 
 /** 行き先のページの main frame の移動の鎖（ページの URL から始まる鎖を優先し、なければ最初の鎖。いちばん長く観測したもの）。 */
 function redirectChainOf(network: NetworkEvidence | null, pageUrl: string): readonly LinkRedirectStepView[] {

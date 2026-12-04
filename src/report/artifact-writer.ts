@@ -30,9 +30,9 @@
  *   加えて、どの書き手でも、記録した要求の URL（network の Evidence・resource timing・Safety の止めた記録）の query のすべての値・値に見える path の区切り・
  *   fragment の値・userinfo を、同じ 1 か所で伏せる（`redactRecordedRequestUrlsInValue`）。
  */
-import { lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { evidenceOfType } from '../audit/rule-helpers.js';
 import {
   CHECKPOINT_ARTIFACT_DIRECTORY,
@@ -78,6 +78,7 @@ import type {
   ViewportProfile,
 } from '../core/contracts.js';
 import { wait } from '../core/deadline.js';
+import { inspectRealArtifactEntry, isInsideDirectory } from '../core/contained-artifact-file.js';
 import { errorCodeOf, errorMessageOrString, safeErrorMessage } from '../core/errors.js';
 import { isRecord } from '../core/guards.js';
 import { isPageId, isRunId } from '../core/ids.js';
@@ -552,12 +553,6 @@ async function writeAndSync(handle: CheckpointFileHandle, data: string): Promise
   }
   await handle.close();
 }
-
-/** `path` が、`directory` の中（`directory` そのものを除く）にあるか（どちらも絶対パス）。 */
-const isInsideDirectory = (directory: string, path: string): boolean => {
-  const fromDirectory = relative(directory, path);
-  return fromDirectory.length > 0 && fromDirectory !== '..' && !fromDirectory.startsWith(`..${sep}`) && !isAbsolute(fromDirectory);
-};
 
 type CheckpointJsonReading = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly reason: string };
 
@@ -1604,13 +1599,13 @@ export class ArtifactWriter {
 /**
  * Run のディレクトリ（`root`。絶対パス）の中のディレクトリ（`relativeDirectory`。`null` は Run のディレクトリそのもの）の中身を、
  * 名前の順に返す。ない場合と、途中のどれかの区切り（例: `checkpoint/pages` の `checkpoint`）を含めて、リンク（symlink、junction）か、
- * ディレクトリでない場合は、空の一覧にする（リンクをたどらない。`lstat` は最後の区切りのリンクしか見分けないので、区切りごとに確かめる）。
+ * ディレクトリでない場合は、空の一覧にする（リンクの判定は読む側と共用の `inspectRealArtifactEntry`。A-10）。
  * 読めないほかの失敗は `ArtifactWriteError` を投げる。
  */
 async function listRealDirectory(root: string, relativeDirectory: string | null): Promise<readonly Dirent[]> {
   const path = relativeDirectory === null ? root : artifactFilePath(root, relativeDirectory);
   try {
-    if (relativeDirectory !== null && !(await hasRealDirectorySegments(root, relativeDirectory))) {
+    if (relativeDirectory !== null && (await inspectRealArtifactEntry(root, relativeDirectory)).kind !== 'DIRECTORY') {
       return [];
     }
     const entries = await readdir(path, { withFileTypes: true });
@@ -1624,37 +1619,13 @@ async function listRealDirectory(root: string, relativeDirectory: string | null)
 }
 
 /**
- * Run のディレクトリ（`root`）からの相対パス（`relativeDirectory`。区切りは `/`）の、どの区切りも、リンク（symlink、junction）でない
- * ディレクトリか（`lstat` は最後の区切りのリンクしか見分けないので、区切りごとに確かめる）。区切りがない場合は、`lstat` の `ENOENT` を
- * そのまま投げる（呼び出し側が、ないものとして扱う）。
- */
-async function hasRealDirectorySegments(root: string, relativeDirectory: string): Promise<boolean> {
-  const segments = relativeDirectory.split('/');
-  for (let count = 1; count <= segments.length; count += 1) {
-    if (!(await lstat(artifactFilePath(root, segments.slice(0, count).join('/')))).isDirectory()) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
  * Run のディレクトリ（`root`）からの相対パス（`relativePath`）に、リンクをたどらずに、その種類（`kind`）のものがあるか。親の区切りも、
- * どれもリンクでないディレクトリでなければならない。ない場合は偽。調べられないほかの失敗は `ArtifactWriteError` を投げる。
+ * どれもリンクでないディレクトリでなければならない（`inspectRealArtifactEntry`）。ない場合は偽。調べられないほかの失敗は `ArtifactWriteError` を投げる。
  */
 async function isRealEntry(root: string, relativePath: string, kind: 'directory' | 'file'): Promise<boolean> {
-  const separator = relativePath.lastIndexOf('/');
-  const path = artifactFilePath(root, relativePath);
   try {
-    if (separator > 0 && !(await hasRealDirectorySegments(root, relativePath.slice(0, separator)))) {
-      return false;
-    }
-    const entry = await lstat(path);
-    return kind === 'directory' ? entry.isDirectory() : entry.isFile();
+    return (await inspectRealArtifactEntry(root, relativePath)).kind === (kind === 'directory' ? 'DIRECTORY' : 'FILE');
   } catch (error) {
-    if (errorCodeOf(error) === 'ENOENT') {
-      return false;
-    }
-    throw new ArtifactWriteError(path, error);
+    throw new ArtifactWriteError(artifactFilePath(root, relativePath), error);
   }
 }

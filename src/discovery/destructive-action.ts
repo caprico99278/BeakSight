@@ -10,7 +10,7 @@
 // - 要素の事実はページの中の部品（`src/browser/in-page-readers.ts` の `destructiveActionFactsOf`）が読み、この形（`DestructiveActionFacts`）で渡す。
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../core/default-excluded-url-words.js';
 import { foldNfkcCase } from '../core/text.js';
-import { isRecord } from '../core/guards.js';
+import { isRecord, isStringArray } from '../core/guards.js';
 import {
   AI_ACTION_WORDS,
   AI_ICON_WORDS,
@@ -92,8 +92,6 @@ export interface DestructiveActionFacts {
 export const destructiveActionFactsOfNames = (names: readonly string[]): DestructiveActionFacts => Object.freeze({
   names, methods: [], htmxDelete: false, urls: [], baseUrl: '', chosenTexts: [], inRow: false, frame: null, confirmText: null,
 });
-
-const isStringArray = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
 
 /** ページから受け取った値を、事実の形に確かめる（形が違えば null）。 */
 export const destructiveActionFactsFrom = (value: unknown): DestructiveActionFacts | null => {

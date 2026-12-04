@@ -10,7 +10,6 @@ import type {
   NetworkEvidence,
   NetworkRequestEvidence,
   NetworkResponseEvidence,
-  RequestOriginFlags,
 } from '../core/evidence-types.js';
 import { isGuardBlockedPageError } from '../core/guard-page-exceptions.js';
 import type { FindingFingerprintIdentityField } from '../core/ids.js';
@@ -27,6 +26,7 @@ import {
   distinctSorted,
   evidenceOfType,
   isHttpStatusInRange,
+  isMainFrameNavigation,
   type HttpStatusRange,
 } from './rule-helpers.js';
 
@@ -114,10 +114,6 @@ class DetectionGroups<TFact> {
       .map(([key, group]) => ({ ...build(key, group.facts), evidenceRefs: [...group.evidenceRefs] }));
   }
 }
-
-/** メインフレームのナビゲーション（iframe の文書、サブリソース、フレームの分からないものは除く）。 */
-const isMainFrameNavigation = (flags: RequestOriginFlags): boolean =>
-  flags.isNavigationRequest && flags.isMainFrame === true;
 
 const formatStatus = (response: NetworkResponseEvidence): string =>
   response.statusText.length > 0 ? `${response.status} ${response.statusText}` : String(response.status);

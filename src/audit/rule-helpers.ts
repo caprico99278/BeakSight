@@ -1,4 +1,5 @@
 import type { EvidenceRecordFor, EvidenceType } from '../core/contracts.js';
+import type { RequestOriginFlags } from '../core/evidence-types.js';
 import { compareCodeUnits } from '../core/text.js';
 import type { PageRuleInput } from './rule.js';
 
@@ -35,3 +36,6 @@ export {
 
 /** 重複を除き、コード単位の順（`compareCodeUnits`）に並べた新しい配列。入力の順序が出力に影響しないようにするために使う。 */
 export const distinctSorted = <T extends string>(values: Iterable<T>): T[] => [...new Set(values)].sort(compareCodeUnits);
+
+/** メインフレームのナビゲーション（iframe の文書、サブリソース、フレームの分からないものは除く）。HTTP の誤りの区分・技術の Rule・リンクの確かめが共有する（A-12）。 */
+export const isMainFrameNavigation = (flags: RequestOriginFlags): boolean => flags.isNavigationRequest && flags.isMainFrame === true;
