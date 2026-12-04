@@ -333,11 +333,15 @@ describe('PageAuditor Interaction candidate discovery that never finishes (R14r2
 });
 
 describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
-  it('tries close() once on the session of InteractionOwnerCleanupError, records interaction:cleanup, and skips the rest', async () => {
+  // auditInteraction の後片付けの close の回数。
+  const OWNER_CLOSE_ATTEMPTS = 2;
+  // B-04: 手放した直後の 1 回で閉じきれなかった Context は、ページの終わりに閉じ直す（Context を残さない。`auditFixture` が確かめる）。
+  it.each([
+    { name: 'the one try right after it', closesOnCall: OWNER_CLOSE_ATTEMPTS + 1 },
+    { name: 'the retry at the end of the page', closesOnCall: OWNER_CLOSE_ATTEMPTS + 2 },
+  ])('closes the session of InteractionOwnerCleanupError by $name, records interaction:cleanup, and skips the rest', async ({ closesOnCall }) => {
     let closeCalls = 0;
-    // auditInteraction の後片付けでは、close() を呼んでも閉じない（終端に達しない）偽の session。
-    // auditInteraction が回数を使い切って InteractionOwnerCleanupError を投げた後の close() だけ、本当に閉じる。
-    const OWNER_CLOSE_ATTEMPTS = 2;
+    // auditInteraction の後片付けでは、close() を呼んでも閉じない（終端に達しない）偽の session。`closesOnCall` 回目の close() から、本当に閉じる。
     const { outcome, factory, remainingContextCount } = await auditFixture(MANY_TOGGLES_PAGE, {
       wrapSession: (session) => ({
         page: session.page,
@@ -346,7 +350,7 @@ describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
         activateInteractionFreeze: () => session.activateInteractionFreeze(),
         close: async () => {
           closeCalls += 1;
-          if (closeCalls > OWNER_CLOSE_ATTEMPTS) {
+          if (closeCalls >= closesOnCall) {
             await session.close();
           }
         },
@@ -354,8 +358,8 @@ describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
     });
     const { result } = outcome;
 
-    // auditInteraction の2回に、Page Auditor の1回を足した回数だけ呼ばれる。
-    expect(closeCalls).toBe(OWNER_CLOSE_ATTEMPTS + 1);
+    // 閉じ終えるまで呼ばれ、閉じた後は呼ばれない。
+    expect(closeCalls).toBe(closesOnCall);
     // 残りの候補は監査しない。
     expect(factory.interactionViewports).toHaveLength(1);
     expect(evidenceOf(outcome, 'interaction', 'desktop')).toHaveLength(0);

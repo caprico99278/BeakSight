@@ -1529,7 +1529,7 @@ export class BrowserContextFactory {
   readonly #activeContexts = new Set<BrowserContext>();
   /**
    * factory が自分で始めた、Context の閉じる処理（`#beginFactoryClose`）。Worker の自己検査（Shared Worker は DEF-044、Service Worker は
-   * DEF-049）と、Passive の Context の出口の中継の失敗（DEF-085）が始める。持ち主の閉じる処理（`closePassiveContext`）は、これに合流する。
+   * DEF-049）と、Context の出口の中継の失敗（DEF-085。B-06 から Interaction の Context も）が始める。持ち主の閉じる処理（`closePassiveContext`）は、これに合流する。
    */
   readonly #factoryInitiatedCloses = new WeakMap<BrowserContext, Promise<void>>();
   /**
@@ -1836,7 +1836,7 @@ export class BrowserContextFactory {
   }
 
   /**
-   * factory が自分で Context を閉じ始める（Worker の自己検査の DEF-044・DEF-049 と、Passive の Context の出口の中継の失敗の DEF-085）。すでに
+   * factory が自分で Context を閉じ始める（Worker の自己検査の DEF-044・DEF-049 と、Context の出口の中継の失敗の DEF-085・B-06）。すでに
    * 閉じ始めたか、所有していない Context には、何もしない。閉じる処理は持ち主の閉じる処理と同じ（`closePassiveContext`）で、持ち主の閉じる処理は、
    * これに合流する（`#factoryInitiatedCloses`）。閉じる処理の失敗は、ここでは投げない（呼び出し側が違反を記録する）。
    */
@@ -2576,8 +2576,8 @@ export class BrowserContextFactory {
    *   Interaction の凍結の前に、閉じる直前の凍結が起きた後の拒否は、記録しない（fix round 3。Interaction の凍結の後の拒否は、今のまま
    *   `INTERACTION_FROZEN_EGRESS`）。
    * - 中継の待ち受けの後の失敗（`onError`）は、違反 `EGRESS_PROXY_FAILED` を記録して Context を無効にする（fail-closed。Guard の
-   *   無効化の関数は公開されていないので、factory の所有の閉じる処理（`closePassiveContext`）を 1 回だけ始め、session の `close()` は
-   *   その処理に合流する）。
+   *   無効化の関数は公開されていないので、Passive と同じく factory が自分で閉じ始め（`#beginFactoryClose`。ページを離れず待たない。B-06）、session の
+   *   `close()` は `closePassiveContext` を通って、その処理に合流する）。
    * - `activateInteractionFreeze` は、Guard の凍結の後に中継を凍結する（Guard の凍結が失敗しても凍結する）。Guard の凍結の前に
    *   中継を凍結すると、まだ正当な要求（読み込みの残り）を中継が拒み、「Guard を通らずに出た要求」の記録と区別できなくなるためである。
    * - `close()` は、Context を閉じた後（失敗しても）に中継を閉じる。中継を閉じた後に Context が残っても、通信の先がないので届かない。
@@ -2586,7 +2586,6 @@ export class BrowserContextFactory {
     // PERF-AUTH T5（DEF-191）: 持ち主の Context が生きている間は作らない。
     this.#refuseWhileTabOwnerOpen();
     const ledger = this.#issueSafetyLedger();
-    let egressFailure: Promise<void> | null = null;
     let context: BrowserContext | undefined;
     // DEF-085: 中継を凍結したのが Interaction の凍結（`activateInteractionFreeze`）か。偽のまま凍結の後の拒否が来たら、Guard が閉じる直前に
     // 凍結した後の拒否である。
@@ -2624,9 +2623,9 @@ export class BrowserContextFactory {
       },
       onError: (error): void => {
         ledger.recordInvariantViolation({ code: 'EGRESS_PROXY_FAILED', message: safeErrorMessage(error) });
-        if (egressFailure === null && context !== undefined && this.#activeContexts.has(context)) {
-          egressFailure = this.closePassiveContext(context);
-          egressFailure.catch(() => undefined);
+        // B-06: Passive と同じく、factory が待たずにページも離れずに閉じる（session の `close` は、この閉じる処理に合流する）。
+        if (context !== undefined) {
+          this.#beginFactoryClose(context);
         }
       },
     });
@@ -2680,7 +2679,7 @@ export class BrowserContextFactory {
           throw new Error('Interaction owner session was already closed');
         }
         try {
-          await (egressFailure ?? this.closePassiveContext(ownedContext));
+          await this.closePassiveContext(ownedContext);
         } finally {
           closed = isPassiveRequestGuardClosed(ownedContext);
           await proxy.close();

@@ -716,7 +716,7 @@ describe('the interaction candidates', () => {
     const violating = new SafetyLedger();
     const cleanup = await run({
       candidates: (name) => (name === 'desktop' ? ['a', 'b'] : []),
-      interaction: () => ({ kind: 'CLEANUP_FAILED', safety: violating.snapshot() }),
+      interaction: () => ({ kind: 'CLEANUP_FAILED', safety: violating.snapshot(), abandoned: { isClosed: () => true, retryClose: async () => undefined } }),
     }, INTERACTIONS);
     expect(codesOf(cleanup.outcome.result.viewports.desktop.incompleteReasons)).toContain('COLLECTOR_INCOMPLETE:interaction:cleanup:remaining=1');
     expect(cleanup.fake.events.filter((event) => event.startsWith('interaction:'))).toEqual(['interaction:a']);
@@ -1094,7 +1094,7 @@ describe('DEF-317: a candidate an earlier page of the Run decided is not loaded 
   // M-3: 押下の確かめが例外・後始末の失敗・開いた状態の記録なしで終わったとき、その確かめで受け付けた構造の鍵を外す（後の画面が受け付けられる）。記録が残れば外さない。
   it.each([
     { name: 'an exception', end: (): never => { throw new Error('the check failed'); }, releases: true },
-    { name: 'a failed cleanup', end: () => ({ kind: 'CLEANUP_FAILED', safety: new SafetyLedger().snapshot() }) as never, releases: true },
+    { name: 'a failed cleanup', end: () => ({ kind: 'CLEANUP_FAILED', safety: new SafetyLedger().snapshot(), abandoned: { isClosed: () => true, retryClose: async () => undefined } }) as never, releases: true },
     { name: 'a record', end: () => ({ kind: 'AUDITED', result: verifiedInteraction('a') }) as never, releases: false },
   ])('M-3: gives up the structure accepted by a check that ended with $name', async ({ end, releases }) => {
     const accepted: string[] = [];

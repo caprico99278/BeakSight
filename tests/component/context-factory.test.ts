@@ -1524,6 +1524,21 @@ describe('BrowserContextFactory', () => {
       expect(session.ledger.snapshot().invariantViolationCount).toBe(1);
     });
 
+    // B-06: 送信を通す Interaction の Context（`PASS_EXCEPT_DELETE`）でも、中継の失敗の後は、ページを離れず待たずに閉じる（Passive と同じ fail-closed）。
+    it('closes an Interaction Context that passes page sends without leaving its page when the proxy fails (fail-closed)', async () => {
+      const factory = factoryFor(configFor(), { auditSend: { policy: 'PASS_EXCEPT_DELETE', approvedServiceOrigins: [], dangerousTerms: [] } });
+      const session = await factory.createInteractionSession(viewport);
+      contexts.push(session.page.context());
+      const goto = vi.spyOn(session.page, 'goto');
+
+      lastEgressProxy().options.onError(new Error('egress listener died'));
+      await session.close();
+
+      expect(goto).not.toHaveBeenCalled();
+      expect(session.isClosed()).toBe(true);
+      expect(session.ledger.snapshot().invariantViolations.map(({ code }) => code)).toEqual(['EGRESS_PROXY_FAILED']);
+    });
+
     // DEF-085 fix round 3（T27R2 の C1）: 閉じる直前の凍結の後の拒否は、記録しない（以前は `GUARD_BYPASS_EGRESS` を記録していた）。
     it('rejects but does not record a request after the Guard froze the proxy right before closing, before any Interaction freeze (DEF-085 round 3)', async () => {
       const server = await startFixtureServer();
