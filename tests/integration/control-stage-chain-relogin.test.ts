@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { wait as sleep } from '../../src/core/deadline.js';
 import { AUTOMATED_LOGIN_MAX_LOGIN_ATTEMPTS, type AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import { MIN_PROFILE_REVISION, type SiteProfile } from '../../src/control/contracts.js';
+import type { CredentialStore } from '../../src/control/credentials/credential-store.js';
 import type { AuditJobManager } from '../../src/control/job/audit-job-manager.js';
 import { AUTO_LOGIN_MIN_INTERVAL_MS } from '../../src/control/job/auto-login-limits.js';
 import { readAutoLoginHold, readAutoLoginLimitInputs } from '../../src/control/job/auto-login-store.js';
@@ -129,12 +130,13 @@ const fakeWorker = (chain: NonNullable<FakeWorkerValues['chain']>, document: Dis
 
 type ReloginWait = (untilMs: number, signal: AbortSignal) => Promise<void>;
 
-/** `crawlLimit` はターゲット設定に足す読む画面の数か時間の上限（省略は上限なし）。 */
+/** `crawlLimit` はターゲット設定に足す読む画面の数か時間の上限（省略は上限なし）。`store` は資格情報の部品（省略は一時のフォルダの部品）。 */
 const managerWith = (
   worker: FakeWorker,
   reloginWait?: ReloginWait,
   discoveryLaneLogin?: boolean,
   crawlLimit?: { readonly maxPages?: number; readonly maxRuntimeMs?: number },
+  store?: CredentialStore,
 ): AuditJobManager => {
   const resolveContext = withOutputDirectory(resolveTestContext, OUTPUT_DIRECTORY);
   manager = createFakeWorkerJobManager({
@@ -148,7 +150,7 @@ const managerWith = (
     },
     forkWorker: forks.fork,
     now: () => new Date(nowMs),
-    credentials: { root: credentials.root, store: credentials.store },
+    credentials: { root: credentials.root, store: store ?? credentials.store },
     // 間隔の待ちは、時計を進めるだけ（長い時間は待たない）。
     reloginWait: reloginWait ?? (async (untilMs) => {
       waits.push(untilMs);
@@ -190,6 +192,40 @@ const startChain = async (jobManager: AuditJobManager, profileId: string = PROFI
 };
 
 const relogins = (worker: FakeWorker): readonly Record<string, unknown>[] => worker.received().filter((message) => message['type'] === 'RELOGIN_STAGE');
+
+interface StopDuringProtectionCheck {
+  readonly store: CredentialStore;
+  readonly stopResults: ReturnType<AuditJobManager['stopAuditJob']>[];
+  /** 止める連鎖（始めた後に入れる。入れる前の確かめは数えない）。 */
+  chainId: string;
+}
+
+/**
+ * 連鎖を始めた後の `call` 回目の暗号化の確かめ（`checkProtection`）の間に、連鎖を止める資格情報の部品（1 回目はログインし直しの前の確かめ、2 回目は
+ * 間隔の待ちの後の確かめ直し）。`beforeStop` は止める直前に呼ぶ。
+ */
+const stopDuringProtectionCheck = (call: number, beforeStop: () => void = () => undefined): StopDuringProtectionCheck => {
+  let calls = 0;
+  const probe: StopDuringProtectionCheck = {
+    chainId: '',
+    stopResults: [],
+    store: {
+      ...credentials.store,
+      checkProtection: async () => {
+        const protection = await credentials.store.checkProtection();
+        if (probe.chainId !== '') {
+          calls += 1;
+          if (calls === call && manager !== undefined) {
+            beforeStop();
+            probe.stopResults.push(manager.stopAuditJob(probe.chainId));
+          }
+        }
+        return protection;
+      },
+    },
+  };
+  return probe;
+};
 
 const automatedProfile = (): SiteProfile => ({ ...testAuthProfile(PROFILE_ID, MIN_PROFILE_REVISION), auth: 'AUTOMATED_LOGIN' });
 
@@ -273,6 +309,49 @@ describe('DEF-200: the chained run signs in again after the sign-in is lost', ()
     expect(waits).toHaveLength(1);
     expect(jobsInOrder(jobManager).map(({ jobKind, state }) => [jobKind, state])).toEqual([['AUDIT', 'FINISHED']]);
     expect(readAutoLoginLimitInputs(database, PROFILE_ID, new Date(nowMs)).attempts).toHaveLength(1);
+  }, TEST_TIMEOUT_MS);
+
+  // 間隔の待ちの外にある確かめの間に止めても、止めた後にログインし直しを送らない（ログインの POST を出さない）。試しの記録も、新しいジョブも作らない。
+  const expectStoppedWithoutRelogin = async (jobManager: AuditJobManager, worker: FakeWorker, probe: StopDuringProtectionCheck): Promise<void> => {
+    const chain = await waitForChainEnd(jobManager, probe.chainId);
+    expect(probe.stopResults).toEqual([expect.objectContaining({ ok: true })]);
+    expect(chain).toMatchObject({ state: 'STOPPED', stopReason: 'USER_STOPPED' });
+    expect(relogins(worker)).toEqual([]);
+    expect(jobsInOrder(jobManager).map(({ jobKind, state }) => [jobKind, state])).toEqual([['AUDIT', 'FINISHED']]);
+    expect(readAutoLoginLimitInputs(database, PROFILE_ID, new Date(nowMs)).attempts).toHaveLength(1);
+  };
+
+  it('does not sign in again when the chain is stopped during the check before the re-login outside the interval', async () => {
+    const worker = fakeWorker({ runIds: RUN_IDS, sessionLosses: [1] });
+    // 確かめの間に間隔が明け（待たずに始められる）、そこで止める。
+    const probe = stopDuringProtectionCheck(1, () => {
+      nowMs = START_TIME_MS + AUTO_LOGIN_MIN_INTERVAL_MS;
+    });
+    const jobManager = managerWith(worker, undefined, undefined, undefined, probe.store);
+    probe.chainId = await startChain(jobManager);
+
+    await expectStoppedWithoutRelogin(jobManager, worker, probe);
+    expect(waits).toEqual([]);
+  }, TEST_TIMEOUT_MS);
+
+  it('does not start the interval wait when the chain is stopped during the check before the re-login within the interval', async () => {
+    const worker = fakeWorker({ runIds: RUN_IDS, sessionLosses: [1] });
+    const probe = stopDuringProtectionCheck(1);
+    const jobManager = managerWith(worker, undefined, undefined, undefined, probe.store);
+    probe.chainId = await startChain(jobManager);
+
+    await expectStoppedWithoutRelogin(jobManager, worker, probe);
+    expect(waits).toEqual([]);
+  }, TEST_TIMEOUT_MS);
+
+  it('does not sign in again when the chain is stopped during the check again after the interval wait', async () => {
+    const worker = fakeWorker({ runIds: RUN_IDS, sessionLosses: [1] });
+    const probe = stopDuringProtectionCheck(2);
+    const jobManager = managerWith(worker, undefined, undefined, undefined, probe.store);
+    probe.chainId = await startChain(jobManager);
+
+    await expectStoppedWithoutRelogin(jobManager, worker, probe);
+    expect(waits).toEqual([START_TIME_MS + AUTO_LOGIN_MIN_INTERVAL_MS]);
   }, TEST_TIMEOUT_MS);
 
   it('signs in again twice per stage group and stops at the third loss of the audit stage (SESSION_LOST)', async () => {

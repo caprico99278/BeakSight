@@ -2201,6 +2201,7 @@ class JobManager implements AuditJobManager {
     // FM2d: まとめて実行では、同じワーカーが段ごとに別のジョブになる。受け手は、そのワーカーの今の段のジョブ（`#stageJobOf`）に渡す。
     const current = (): TrackedJob => this.#stageJobs.get(child) ?? job;
     child.on('message', (value: unknown) => this.#guarded(() => this.#receive(current(), value)));
+    // 起動の失敗と kill の失敗。送信の失敗は `#send` の callback で受けるので、ここには来ない。
     child.on('error', (error) => {
       this.#onBackgroundError(error);
       this.#guarded(() => this.#end(current(), 'FAILED', 'WORKER_START_FAILED'));
@@ -2917,7 +2918,13 @@ class JobManager implements AuditJobManager {
     try {
       // DEF-084: 終わった process には送らない（IPC の終わりを待つ間も、まだつながって見えることがある）。
       if (job.child.connected && !job.processExited) {
-        job.child.send(message);
+        // Q11 の候補 12: 落ちた直後（`exit` の前）の送信の失敗（EPIPE）は callback で受ける。callback がないと `'error'` の事象になり、起動の失敗として
+        // 記録されてしまう。終わり方は、後から来る `exit` で決める（DEF-146 の記録を残す）。
+        job.child.send(message, (error) => {
+          if (error !== null) {
+            this.#onBackgroundError(error);
+          }
+        });
       }
     } catch (error) {
       this.#onBackgroundError(error);
@@ -3702,7 +3709,9 @@ class JobManager implements AuditJobManager {
         : kind === WORKER_DISCOVERY_JOB_KIND
           ? (ending.discovery?.pagesRead ?? 0) > job.relogin.pagesBefore
           : (ending.readCheck?.executed ?? 0) > 0 || executedSearchKeys.size > 0);
-    if (count >= MAX_AUTOMATIC_RELOGINS_PER_STAGE || !readSinceRelogin || job.stopRequested || chain.stopRequested || this.#closing || this.#instanceLockLost) {
+    // DEF-258・Q11 の候補 3: 止める要求などは、この後のどの await の間にも届く。await の後ごとに見直す（止めた後にログインの POST を出さない）。
+    const reloginCancelled = (): boolean => job.stopRequested || chain.stopRequested || this.#closing || this.#instanceLockLost;
+    if (count >= MAX_AUTOMATIC_RELOGINS_PER_STAGE || !readSinceRelogin || reloginCancelled()) {
       return false;
     }
     const preflightOf = async (): Promise<AutoLoginStart | AuditJobStartResult | null> => {
@@ -3715,6 +3724,9 @@ class JobManager implements AuditJobManager {
       return this.#autoLoginPreflight(current.profile, job.authentication.setup);
     };
     let preflight = await preflightOf();
+    if (job.processExited || reloginCancelled()) {
+      return false;
+    }
     const nextAllowedAtOfRejection = (value: typeof preflight): string | null =>
       (value !== null && 'ok' in value && !value.ok && value.reason === 'AUTO_LOGIN_RATE_LIMITED' && 'nextAllowedAt' in value
         && typeof value.nextAllowedAt === 'string' ? value.nextAllowedAt : null);
@@ -3732,7 +3744,7 @@ class JobManager implements AuditJobManager {
       } finally {
         chain.reloginWaitAbort = null;
       }
-      if (job.processExited || job.stopRequested || chain.stopRequested || this.#closing || this.#instanceLockLost) {
+      if (job.processExited || reloginCancelled()) {
         return false;
       }
       preflight = await preflightOf();
@@ -3748,6 +3760,10 @@ class JobManager implements AuditJobManager {
         return false;
       }
       job.recordedResult = { failedReason: verdict === null ? null : this.#recordJobResult(job, verdict, this.#timestamp()) };
+    }
+    // 最後の await の後。ここから送るまでは同期で進む（行を締め、試しを記録し、`RELOGIN_STAGE` を送る）。
+    if (reloginCancelled()) {
+      return false;
     }
     const at = this.#timestamp();
     // 前の段の行を締める（同時に 1 つの枠を空ける。次の段へ進むときと同じ順）。新しい行を作れなければ、呼ぶ側が今のとおり止める。
