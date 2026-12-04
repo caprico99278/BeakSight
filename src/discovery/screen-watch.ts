@@ -18,6 +18,7 @@ import type { Page } from 'playwright';
 import { attachPageProgressSignals } from '../browser/page-progress-signals.js';
 import { CONTENT_PROGRESS_SIGNAL_KINDS, watchProgress, type ProgressSignals, type WatchedOutcome } from '../core/progress-watch.js';
 import type { PageTimePart, PageTimeRecorder, ScreenNote } from './page-time-breakdown.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 const screenWatches = new WeakMap<Page, ProgressSignals>();
 /** DTIME: page ごとの、1 画面の時間の内訳を測る口。 */
@@ -85,7 +86,7 @@ export const pendingStepOnScreen = <T>(page: Page, step: PendingStep, work: Prom
     steps = new Set();
     pendingSteps.set(page, steps);
   }
-  const entry = { ...step, startedAt: Date.now() };
+  const entry = { ...step, startedAt: SYSTEM_CLOCK.now() };
   const held = steps;
   held.add(entry);
   return Promise.resolve(work).finally(() => held.delete(entry));
@@ -103,7 +104,7 @@ const withTimingProgress = (signals: ProgressSignals, timing: PageTimeRecorder |
   const note = (): void => {
     if (!signals.signal.aborted) {
       timing.noteProgress();
-      facts.lastContentAt = Date.now();
+      facts.lastContentAt = SYSTEM_CLOCK.now();
     }
   };
   return Object.freeze({
@@ -112,7 +113,7 @@ const withTimingProgress = (signals: ProgressSignals, timing: PageTimeRecorder |
       if (CONTENT_PROGRESS_SIGNAL_KINDS.includes(kind)) {
         note();
       } else if (!signals.signal.aborted) {
-        facts.lastPageSignal = { kind, at: Date.now() };
+        facts.lastPageSignal = { kind, at: SYSTEM_CLOCK.now() };
       }
       signals.mark(kind);
     },
@@ -167,7 +168,7 @@ export async function watchDiscoveryScreen<T>(
   options: ScreenWatchOptions = {},
 ): Promise<WatchedOutcome<T>> {
   const timing = screenTimings.get(page);
-  const facts: ScreenSignalFacts = { lastContentAt: Date.now(), lastPageSignal: null };
+  const facts: ScreenSignalFacts = { lastContentAt: SYSTEM_CLOCK.now(), lastPageSignal: null };
   const watched = await watchProgress(async (watchSignals) => {
     // DTIME: 中身の進みを、時間の内訳の口にも知らせる（口がなければ、今の口のまま）。
     const signals = withTimingProgress(watchSignals, timing, facts);
@@ -200,7 +201,7 @@ export async function watchDiscoveryScreen<T>(
  * 読んでから。読めない数は書かない。待たずに戻る）。
  */
 const noteStageEndOf = (page: Page, timing: PageTimeRecorder, end: string, facts: ScreenSignalFacts): void => {
-  const at = Date.now();
+  const at = SYSTEM_CLOCK.now();
   const steps = [...(pendingSteps.get(page) ?? [])];
   pendingSteps.delete(page);
   timing.note({

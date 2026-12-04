@@ -14,6 +14,7 @@ import type { ProgressSignals } from '../core/progress-watch.js';
 import { awaitBeforeDeadline } from '../core/deadline.js';
 import { isRecord } from '../core/guards.js';
 import { screenWatchEnded, screenWatchForBrowserResponses } from './screen-watch.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** L6/L3-1: 1 画面の見張りの中で開いた session の、見張りの口（命令が返るたびに印を付ける）。 */
 const sessionWatches = new WeakMap<CDPSession, ProgressSignals>();
@@ -53,7 +54,7 @@ export async function readWithDiscoveryCdpSession<T>(
   read: (session: CDPSession) => Promise<T>,
   release?: (session: CDPSession, releaseDeadlineAtMs: number) => Promise<unknown>,
 ): Promise<T> {
-  if ((deadlineAtMs !== undefined && (!Number.isFinite(deadlineAtMs) || deadlineAtMs <= Date.now())) || screenWatchEnded(page)) {
+  if ((deadlineAtMs !== undefined && (!Number.isFinite(deadlineAtMs) || deadlineAtMs <= SYSTEM_CLOCK.now())) || screenWatchEnded(page)) {
     // 期限を過ぎていれば（L6/L3-1: 1 画面の見張りが画面を終えた後も）、session を開かない。
     return failed;
   }
@@ -81,7 +82,7 @@ export async function readWithDiscoveryCdpSession<T>(
   } catch {
     return failed;
   } finally {
-    const releaseDeadlineAtMs = Date.now() + DISCOVERY_SESSION_DETACH_TIMEOUT_MS;
+    const releaseDeadlineAtMs = SYSTEM_CLOCK.now() + DISCOVERY_SESSION_DETACH_TIMEOUT_MS;
     if (release !== undefined) {
       await awaitBeforeDeadline(Promise.resolve().then(() => release(session, releaseDeadlineAtMs)), releaseDeadlineAtMs);
     }

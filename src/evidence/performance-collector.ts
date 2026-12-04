@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { BrowserContext, Page } from 'playwright';
-import { awaitBeforeDeadline } from '../core/deadline.js';
+import { awaitBeforeDeadline, completeBeforeDeadline, pastDeadline } from '../core/deadline.js';
 import type {
   CLSAttributionEvidence,
   HeaderEvidence,
@@ -46,6 +46,7 @@ import { deepFreeze } from '../core/immutable.js';
 import { MAX_RESOURCE_TIMING_ENTRIES } from '../core/limits.js';
 import { requestEndpointKeyOf } from '../core/request-endpoint-key.js';
 import { watchCollection, type CollectorWatchOptions } from '../browser/collector-watch.js';
+import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
 // LZ-2: ID と文の長さの上限（前の `MAX_ID_LENGTH` 256・`MAX_TEXT_LENGTH` 512）は撤廃した。
 /** Resource Timing のバッファの大きさ（ページの `setResourceTimingBufferSize` に渡す）。L2: 記録の件数の上限には使わない。 */
@@ -86,6 +87,8 @@ export interface PerformanceCollectionOptions {
    * なるまで今のまま残す。
    */
   readonly deadlineAtMs?: number | undefined;
+  /** Q18: 期限を読む時計（テストだけが差し込む）。省略すると本物の時計。 */
+  readonly clock?: Pick<Clock, 'now'> | undefined;
   /** L2: 進みの見張りの指定（期限を渡さないときだけ使う）。 */
   readonly watch?: CollectorWatchOptions | undefined;
   /** AUD-6c: 測る前に BeakSight がページにした操作（記録に `operationsBeforeMeasurement` として残す。省略は記録しない）。 */
@@ -690,48 +693,44 @@ interface ProjectedNetworkEvidence {
   readonly textTruncated: boolean;
 }
 
-/**
- * LZ-3b: 期限 `deadlineAtMs` を受けていて、その期限を過ぎたか（`undefined` は期限なしで、比べない。前は番兵の `Infinity` を渡していた）。
- */
-const pastDeadline = (deadlineAtMs: number | undefined): boolean => deadlineAtMs !== undefined && Date.now() >= deadlineAtMs;
-
 /** LZ-2: ID・method・資源の種類・ヘッダの値・失敗の文は切り詰めない（前は 256・512・2,048 まで）。 */
 function projectHeaderEvidence(
   headers: HeaderEvidence,
   deadlineAtMs: number | undefined,
+  clock: Pick<Clock, 'now'>,
 ): HeaderEvidence | typeof DEADLINE {
-  if (pastDeadline(deadlineAtMs)) return DEADLINE;
+  if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   const status = headers.status;
-  if (pastDeadline(deadlineAtMs)) return DEADLINE;
+  if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   if (status === 'FAILED') {
     const errorText = headers.errorText;
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     return Object.freeze({
       status: 'FAILED',
       errorText,
     });
   }
   const sourceValues = headers.values;
-  if (pastDeadline(deadlineAtMs)) return DEADLINE;
+  if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   const values: Record<string, string> = {};
   const ownKeys = Reflect.ownKeys(sourceValues);
-  if (pastDeadline(deadlineAtMs)) return DEADLINE;
+  if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   // L2: 欄の数の上限を置かない（全部の欄を見る）。
   for (const key of ownKeys) {
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     if (typeof key !== 'string') continue;
     const descriptor = Object.getOwnPropertyDescriptor(sourceValues, key);
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     if (descriptor === undefined || !descriptor.enumerable) continue;
     const normalizedName = key.toLowerCase();
     if (!TELEMETRY_HEADER_NAMES.has(normalizedName)) continue;
     const value = sourceValues[key];
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     if (typeof value === 'string') {
       values[key] = value;
     }
   }
-  return pastDeadline(deadlineAtMs)
+  return pastDeadline(deadlineAtMs, clock)
     ? DEADLINE
     : Object.freeze({ status: 'OBSERVED', values: Object.freeze(values) });
 }
@@ -739,41 +738,42 @@ function projectHeaderEvidence(
 function projectNetworkEvidence(
   networkEvidence: NetworkEvidence,
   deadlineAtMs: number | undefined,
+  clock: Pick<Clock, 'now'>,
 ): ProjectedNetworkEvidence | typeof DEADLINE {
-  if (pastDeadline(deadlineAtMs)) return DEADLINE;
+  if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   const sourceRequests = networkEvidence.requests;
-  if (pastDeadline(deadlineAtMs)) return DEADLINE;
+  if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   const sourceResponses = networkEvidence.responses;
-  if (pastDeadline(deadlineAtMs)) return DEADLINE;
+  if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   const requestLength = sourceRequests.length;
-  if (pastDeadline(deadlineAtMs)) return DEADLINE;
+  if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   const responseLength = sourceResponses.length;
-  if (pastDeadline(deadlineAtMs)) return DEADLINE;
+  if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   // L2: 件数の上限を置かない（全部の要求と応答を写す）。
   const requestLimit = requestLength;
   const responseLimit = responseLength;
   const requests: ProjectedNetworkRequest[] = [];
   const responses: ProjectedNetworkResponse[] = [];
   for (let index = 0; index < requestLimit; index += 1) {
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     const source = sourceRequests[index];
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     if (source === undefined) continue;
     const requestId = source.requestId;
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     const rawUrl = source.url;
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     // 設計者の判断 2026-11-11: URL は切り詰めず、長い URL も Resource Timing と照らし合わせる。
     const url = rawUrl;
     const correlationUrl = rawUrl;
     const method = source.method;
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     const resourceType = source.resourceType;
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     const correlationResourceType: string | null = resourceType.toLowerCase();
     const rawHeaders = source.headers;
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
-    const headers = projectHeaderEvidence(rawHeaders, deadlineAtMs);
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
+    const headers = projectHeaderEvidence(rawHeaders, deadlineAtMs, clock);
     if (headers === DEADLINE) return DEADLINE;
     requests.push(Object.freeze({
       requestId,
@@ -784,29 +784,29 @@ function projectNetworkEvidence(
       correlationResourceType,
       headers,
     }));
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   }
   for (let index = 0; index < responseLimit; index += 1) {
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     const source = sourceResponses[index];
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     if (source === undefined) continue;
     const requestId = source.requestId;
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     const rawUrl = source.url;
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
     // 設計者の判断 2026-11-11: URL は切り詰めない。
     const url = rawUrl;
     const rawHeaders = source.headers;
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
-    const headers = projectHeaderEvidence(rawHeaders, deadlineAtMs);
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
+    const headers = projectHeaderEvidence(rawHeaders, deadlineAtMs, clock);
     if (headers === DEADLINE) return DEADLINE;
     responses.push(Object.freeze({
       requestId,
       url,
       headers,
     }));
-    if (pastDeadline(deadlineAtMs)) return DEADLINE;
+    if (pastDeadline(deadlineAtMs, clock)) return DEADLINE;
   }
   const repeatedReadTypes = new Map<string, Set<string>>();
   for (const repeated of networkEvidence.repeatedReads ?? []) {
@@ -1257,15 +1257,6 @@ function partial(
   return deepFreeze({ status: 'PARTIAL', reason, ...facts });
 }
 
-function completeBeforeDeadline(
-  deadlineAtMs: number | undefined,
-  facts: PerformanceEvidenceFacts,
-): PerformanceEvidence {
-  if (pastDeadline(deadlineAtMs)) return partial('DEADLINE_EXCEEDED', facts);
-  const complete = deepFreeze({ status: 'COMPLETE' as const, reason: 'COLLECTED' as const, ...facts });
-  return pastDeadline(deadlineAtMs) ? partial('DEADLINE_EXCEEDED', facts) : complete;
-}
-
 export class PerformanceCollector {
   /** 読み込みの前に init script を付ける（Context か、PERF-AUTH T7 の認証つきの P≥2 ではタブの page。同じ相手には 1 回だけ）。 */
   async installBeforeNavigation(context: BrowserContext | Page): Promise<void> {
@@ -1319,16 +1310,17 @@ export class PerformanceCollector {
     validateOptions(options);
     // L2・LZ-3b: 期限を渡さなければ、期限は比べない（`pastDeadline`。前は番兵の `Infinity`）。ブラウザの読み取りは進みの見張りで待つ。
     const { deadlineAtMs } = options;
+    const clock = options.clock ?? SYSTEM_CLOCK;
     const watched = deadlineAtMs === undefined;
     const unavailable = unobservedFacts(null, null);
-    if (pastDeadline(deadlineAtMs)) return partial('DEADLINE_EXCEEDED', unavailable);
-    const projectedNetwork = projectNetworkEvidence(networkEvidence, deadlineAtMs);
-    if (projectedNetwork === DEADLINE || pastDeadline(deadlineAtMs)) {
+    if (pastDeadline(deadlineAtMs, clock)) return partial('DEADLINE_EXCEEDED', unavailable);
+    const projectedNetwork = projectNetworkEvidence(networkEvidence, deadlineAtMs, clock);
+    if (projectedNetwork === DEADLINE || pastDeadline(deadlineAtMs, clock)) {
       return partial('DEADLINE_EXCEEDED', unavailable);
     }
     const telemetry = telemetryFacts(projectedNetwork);
     const empty = unobservedFacts(projectedNetwork, telemetry);
-    if (pastDeadline(deadlineAtMs)) return partial('DEADLINE_EXCEEDED', unavailable);
+    if (pastDeadline(deadlineAtMs, clock)) return partial('DEADLINE_EXCEEDED', unavailable);
 
     const snapshotInput: BrowserSnapshotInput = { limits: BROWSER_PERFORMANCE_LIMITS, stateProperty: PAGE_PERFORMANCE_STATE_PROPERTY };
     let evaluated: Readonly<{ status: 'FULFILLED'; value: unknown }>;
@@ -1343,9 +1335,9 @@ export class PerformanceCollector {
       if (outcome.status === 'REJECTED') return partial('EVALUATION_FAILED', empty);
       evaluated = outcome;
     } else {
-      const read = await awaitBeforeDeadline(page.evaluate(browserSnapshot, snapshotInput), deadlineAtMs);
+      const read = await awaitBeforeDeadline(page.evaluate(browserSnapshot, snapshotInput), deadlineAtMs, clock);
       if (read.status === 'REJECTED') {
-        return pastDeadline(deadlineAtMs)
+        return pastDeadline(deadlineAtMs, clock)
           ? partial('DEADLINE_EXCEEDED', empty)
           : partial('EVALUATION_FAILED', empty);
       }
@@ -1401,13 +1393,18 @@ export class PerformanceCollector {
       ...(options.operationsBeforeMeasurement === undefined ? {} : { operationsBeforeMeasurement: { ...options.operationsBeforeMeasurement } }),
       ...(options.lcpBeforeScroll === undefined ? {} : { lcpBeforeScroll: options.lcpBeforeScroll }),
     };
-    if (pastDeadline(deadlineAtMs)) return partial('DEADLINE_EXCEEDED', facts);
+    if (pastDeadline(deadlineAtMs, clock)) return partial('DEADLINE_EXCEEDED', facts);
     if (validation.invalid) return partial('INVALID_BROWSER_DATA', facts);
     // L2: observer が全部を受けたときは、ページのバッファが満杯でも欠けない。バッファから読んだとき（observer を付けられなかった）だけ、満杯を欠けとする。
     const bufferLoss = rawRecord.resourceSource !== RESOURCE_SOURCE_OBSERVER && resourceCoverage?.bufferFull === true;
     if (resourceCoverage !== null && (bufferLoss || resourceCoverage.omittedEntryCount > 0)) {
       return partial('RESOURCE_LIMIT_REACHED', facts);
     }
-    return completeBeforeDeadline(deadlineAtMs, facts);
+    return completeBeforeDeadline(
+      deadlineAtMs,
+      (): PerformanceEvidence => deepFreeze({ status: 'COMPLETE' as const, reason: 'COLLECTED' as const, ...facts }),
+      () => partial('DEADLINE_EXCEEDED', facts),
+      clock,
+    );
   }
 }

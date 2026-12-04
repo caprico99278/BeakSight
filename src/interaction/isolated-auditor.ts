@@ -94,6 +94,7 @@ import {
   type CoverBatchScroll, type CoverFacts, type CoverMark, type SubmitterHit,
 } from './submission-probe.js';
 import type { LoadWaitRequests } from './load-wait-requests.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 export type InteractionAuditSession = InteractionGuardedSession;
 
@@ -296,7 +297,7 @@ const candidateElementsUntil = (
  * M-2: 押す前の、結果を変えない読み取り 1 つの期限（候補の読み取りの期限と、残りの時間の半分の早い方）。読み取りが詰まっても、押す時間を残す。
  */
 const beforePressReadDeadlineAtMs = (deadlineAtMs: number): number => {
-  const now = Date.now();
+  const now = SYSTEM_CLOCK.now();
   return Math.min(now + INTERACTION_CANDIDATE_READ_TIMEOUT_MS, now + Math.max(0, deadlineAtMs - now) / 2);
 };
 
@@ -988,7 +989,7 @@ function immutableViewport(viewport: Viewport): Viewport {
 }
 
 async function awaitInitialRender(page: Page, deadlineAtMs: number): Promise<boolean> {
-  const remainingMs = deadlineAtMs - Date.now();
+  const remainingMs = deadlineAtMs - SYSTEM_CLOCK.now();
   if (remainingMs <= 0) {
     return false;
   }
@@ -1002,7 +1003,7 @@ async function awaitInitialRender(page: Page, deadlineAtMs: number): Promise<boo
         timer = setTimeout(() => resolveDeadline(false), remainingMs);
       }),
     ]);
-    return observed && Date.now() < deadlineAtMs;
+    return observed && SYSTEM_CLOCK.now() < deadlineAtMs;
   } finally {
     if (timer !== undefined) {
       clearTimeout(timer);
@@ -1072,7 +1073,7 @@ async function observeCloseUntil(
   settlement: Promise<CloseSettlement>,
   deadlineAtMs: number,
 ): Promise<BoundedCloseSettlement> {
-  const remainingMs = Math.max(0, deadlineAtMs - Date.now());
+  const remainingMs = Math.max(0, deadlineAtMs - SYSTEM_CLOCK.now());
   if (remainingMs === 0) return Object.freeze({ status: 'TIMED_OUT' });
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -1110,7 +1111,7 @@ async function awaitBrowserWork<T>(
   releaseLateValue: (value: T) => Promise<void> | void = () => undefined,
   releaseLateFailure: (reason: unknown) => Promise<void> | void = () => undefined,
 ): Promise<BoundedBrowserWork<T>> {
-  if (!Number.isFinite(deadlineAtMs) || Date.now() >= deadlineAtMs) {
+  if (!Number.isFinite(deadlineAtMs) || SYSTEM_CLOCK.now() >= deadlineAtMs) {
     return PENDING_AT_DEADLINE;
   }
   let settled: { readonly value: T } | undefined;
@@ -1203,7 +1204,7 @@ async function disposeRetainedHandleUntil(
 async function activateFreezeBeforeDeadline(session: InteractionAuditSession, timeoutMs: number): Promise<void> {
   const activation = await awaitBeforeDeadline(
     (async (): Promise<void> => session.activateInteractionFreeze())(),
-    Date.now() + timeoutMs,
+    SYSTEM_CLOCK.now() + timeoutMs,
   );
   if (activation.status === 'REJECTED') {
     throw activation.reason;
@@ -1555,7 +1556,7 @@ async function prepareTarget(
     }
     try {
       const scrollWork = await awaitBrowserWork(
-        () => reference.handle.scrollIntoViewIfNeeded({ timeout: Math.max(1, effectiveDeadlineAtMs - Date.now()) }),
+        () => reference.handle.scrollIntoViewIfNeeded({ timeout: Math.max(1, effectiveDeadlineAtMs - SYSTEM_CLOCK.now()) }),
         effectiveDeadlineAtMs,
       );
       if (scrollWork.status === 'PENDING_AT_DEADLINE') {
@@ -1577,7 +1578,7 @@ async function prepareTarget(
       // 変化を、押す前と後の差に出さないためである。
       const hoverWork = await awaitBrowserWork(
         () => reference.handle.hover({
-          timeout: Math.max(1, effectiveDeadlineAtMs - Date.now()), ...(hoverPosition === undefined ? {} : { position: hoverPosition }),
+          timeout: Math.max(1, effectiveDeadlineAtMs - SYSTEM_CLOCK.now()), ...(hoverPosition === undefined ? {} : { position: hoverPosition }),
         }),
         effectiveDeadlineAtMs,
       );
@@ -1619,7 +1620,7 @@ async function loadInteractionTarget(
   notePhase?: NoteAuditPressPhase,
   loadWait?: LoadWaitRequests,
 ): Promise<ClassifiedWorkOutcome | null> {
-  const navigationBudgetMs = Math.max(0, navigationDeadlineAtMs - Date.now());
+  const navigationBudgetMs = Math.max(0, navigationDeadlineAtMs - SYSTEM_CLOCK.now());
   if (navigationBudgetMs === 0) {
     return notVerifiable('INITIAL_LOAD_BEFORE_LOAD', emptyEvidence(candidate));
   }
@@ -1655,7 +1656,7 @@ async function loadInteractionTarget(
     }
     throw loaded.reason;
   }
-  if (Date.now() >= navigationDeadlineAtMs) {
+  if (SYSTEM_CLOCK.now() >= navigationDeadlineAtMs) {
     return notVerifiable('INITIAL_LOAD_AFTER_LOAD', emptyEvidence(candidate));
   }
   if (!await awaitInitialRender(session.page, navigationDeadlineAtMs)) {
@@ -1785,7 +1786,7 @@ async function replayPressTrail(
     const differs = (why: string): void => { difference ??= detailOf(why); };
     const expected = trailFacts?.[index];
     const earlierFacts = trailFacts?.[index - 1];
-    if (Date.now() >= deadlineAtMs || session.isClosed()) {
+    if (SYSTEM_CLOCK.now() >= deadlineAtMs || session.isClosed()) {
       return lost('NOT_STARTED');
     }
     notePhase?.('REPLAY_DISCOVER');
@@ -1831,7 +1832,7 @@ async function replayPressTrail(
       let before: InteractionHandleSnapshot | null = null;
       if (expected !== undefined) {
         const hoverPosition = hit?.kind === 'REACHABLE' ? hit.position : undefined;
-        await reference.handle.hover({ timeout: Math.max(1, deadlineAtMs - Date.now()), ...(hoverPosition === undefined ? {} : { position: hoverPosition }) });
+        await reference.handle.hover({ timeout: Math.max(1, deadlineAtMs - SYSTEM_CLOCK.now()), ...(hoverPosition === undefined ? {} : { position: hoverPosition }) });
         before = await inspectInteractionCandidateHandle(reference, found.ordinal, undefined, deadlineAtMs);
         if (before.status === 'CONNECTED' && classifyInteractionCandidate(before.candidate).action === 'REJECT') {
           return lost('CANDIDATE_REJECTED');
@@ -1847,7 +1848,7 @@ async function replayPressTrail(
       const network = DataActivityCollector.attach(session.page);
       try {
         notePhase?.('REPLAY_PRESS');
-        await reference.handle.click({ timeout: Math.max(1, deadlineAtMs - Date.now()), ...(position === undefined ? {} : { position }) });
+        await reference.handle.click({ timeout: Math.max(1, deadlineAtMs - SYSTEM_CLOCK.now()), ...(position === undefined ? {} : { position }) });
         notePhase?.('REPLAY_SETTLE');
         await waitForPageSettled(session.page, {
           deadlineAtMs,
@@ -1980,7 +1981,7 @@ async function executeInteraction(
   // Interaction の期限は、読み込みと初期描画が終わったここから数える（設計書 2026-09-23 4.4.1、R6 の I-2）。
   // 読み込みの遅いページで、読み込みの時間が、下準備・click・押した後の観測の時間を削らないようにするためである。
   const effectiveDeadlineAtMs = deadlineWithinTimeoutAtMs(input.deadlineAtMs, input.timeoutMs);
-  const remaining = (): number => Math.max(0, effectiveDeadlineAtMs - Date.now());
+  const remaining = (): number => Math.max(0, effectiveDeadlineAtMs - SYSTEM_CLOCK.now());
   // SPEC-5: 凍結の後、click を始める前の期限切れは、どの段（探し直し・handle の解決・押す前の観測）でも 1 つの理由にする。
   const deadlineBeforeClick = (evidence: InteractionChangeEvidence): ClassifiedWorkOutcome => notVerifiable(
     'DEADLINE_BEFORE_EXACT_NODE_CLICK',
@@ -2299,7 +2300,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
   const viewport = immutableViewport(input.viewport);
   // 読み込みの期限。Interaction の期限（`timeoutMs`）は、読み込みと初期描画の後に数え始める（R6 の I-2）。
   const navigationDeadlineAtMs = deadlineWithinTimeoutAtMs(input.deadlineAtMs, input.navigationTimeoutMs);
-  if (navigationDeadlineAtMs <= Date.now()) {
+  if (navigationDeadlineAtMs <= SYSTEM_CLOCK.now()) {
     throw new Error('Interaction deadline has already expired');
   }
 
@@ -2403,7 +2404,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
   let lastCloseError: unknown;
   let latestCleanupAnomaly: InteractionCleanupFailure['anomaly'] = 'FULFILLED_NON_TERMINAL';
   let attemptsStarted = 0;
-  const cleanupStartedAtMs = Date.now();
+  const cleanupStartedAtMs = SYSTEM_CLOCK.now();
   // L5: 後片付けの期限は、操作の期限から切り離せる（`cleanupTimeoutMs`。省略は操作の期限）。
   const cleanupTimeoutMs = input.cleanupTimeoutMs ?? input.timeoutMs;
   const cleanupDeadlineAtMs = cleanupStartedAtMs + cleanupTimeoutMs;
@@ -2456,7 +2457,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
   const throwCleanupFailure = (
     kind: InteractionCleanupFailure['kind'],
   ): never => {
-    const deadlineReached = Date.now() >= cleanupDeadlineAtMs;
+    const deadlineReached = SYSTEM_CLOCK.now() >= cleanupDeadlineAtMs;
     noteCleanupAnomaly(kind === 'DEADLINE_EXCEEDED' ? 'INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED' : 'INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED');
     // 閉じきれていない Context は、呼び出し側がこれ以上使わず、`abandoned` で後で閉じ直す（B-04）。
     settleCleanupAnomalies(false);
@@ -2532,13 +2533,13 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
       if (session.isClosed()) {
         return finishClosed();
       }
-      if (Date.now() >= cleanupDeadlineAtMs) {
+      if (SYSTEM_CLOCK.now() >= cleanupDeadlineAtMs) {
         throwCleanupFailure('DEADLINE_EXCEEDED');
       }
     }
   }
 
   return throwCleanupFailure(
-    Date.now() >= cleanupDeadlineAtMs ? 'DEADLINE_EXCEEDED' : 'ATTEMPT_BUDGET_EXHAUSTED',
+    SYSTEM_CLOCK.now() >= cleanupDeadlineAtMs ? 'DEADLINE_EXCEEDED' : 'ATTEMPT_BUDGET_EXHAUSTED',
   );
 }

@@ -104,6 +104,7 @@ import {
   type ResourceDeliveryRequestFacts,
   type ResourceDeliveryRole,
 } from './resource-delivery.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 export type SafetyLedgerFactory = () => SafetyLedger;
 
@@ -3071,7 +3072,7 @@ export class BrowserContextFactory {
         }
         return authenticatedStateCopy(authentication.filterState(raw));
       })(),
-      Date.now() + AUTHENTICATED_STATE_READ_TIMEOUT_MS,
+      SYSTEM_CLOCK.now() + AUTHENTICATED_STATE_READ_TIMEOUT_MS,
     );
     if (outcome.status !== 'FULFILLED') {
       return { status: 'FAILED' };
@@ -3079,7 +3080,7 @@ export class BrowserContextFactory {
     // fix round 3（N-2）: 読んだ状態で、凍結の前の更新の候補を確かめる（読み途中の応答の本文は、同じ期限まで待つ）。
     const record = this.#tokenRefreshResponses.get(context);
     if (record !== undefined && record.pending.size > 0) {
-      await awaitBeforeDeadline(Promise.allSettled([...record.pending]), Date.now() + AUTHENTICATED_STATE_READ_TIMEOUT_MS);
+      await awaitBeforeDeadline(Promise.allSettled([...record.pending]), SYSTEM_CLOCK.now() + AUTHENTICATED_STATE_READ_TIMEOUT_MS);
     }
     this.#verifyTokenRefreshCandidates(context, outcome.value);
     return { status: 'FULFILLED', value: outcome.value };
@@ -3242,7 +3243,7 @@ export class BrowserContextFactory {
     if (record === undefined) {
       return [];
     }
-    await awaitBeforeDeadline(Promise.allSettled([...record.pending]), Date.now() + AUTHENTICATED_STATE_READ_TIMEOUT_MS);
+    await awaitBeforeDeadline(Promise.allSettled([...record.pending]), SYSTEM_CLOCK.now() + AUTHENTICATED_STATE_READ_TIMEOUT_MS);
     return [...record.seen];
   }
 
@@ -3378,7 +3379,7 @@ export class BrowserContextFactory {
     if (record === undefined) {
       return issuedSessionValuesOf([]);
     }
-    await awaitBeforeDeadline(Promise.allSettled([...record.pending]), Date.now() + AUTHENTICATED_STATE_READ_TIMEOUT_MS);
+    await awaitBeforeDeadline(Promise.allSettled([...record.pending]), SYSTEM_CLOCK.now() + AUTHENTICATED_STATE_READ_TIMEOUT_MS);
     // fix round 4（3 回目の確かめ直しの I-1）: 最後の 1 つの応答だけ（全部の道を同じ応答にそろえる。2 回以上の更新の、どちらの応答の値を置くかで運ばせない）。
     return issuedSessionValuesOf(record.frozenTexts.slice(-1));
   }

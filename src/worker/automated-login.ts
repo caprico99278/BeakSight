@@ -110,6 +110,7 @@ import {
   waitOrAbort,
 } from './login-stage-checks.js';
 import { observeLoginPageStart, observeLoginStageEnd } from './login-stage-observation.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 結果を確かめる間隔（ms）。ページの中の読み取り（URL と要素の有無）だけで、サイトへの要求を増やさない。RB-2: 観察の窓の一式の `login`。 */
 export const AUTOMATED_LOGIN_POLL_INTERVAL_MS = PRODUCTION_OBSERVATION_WINDOWS.login.automatedPollIntervalMs;
@@ -554,7 +555,7 @@ async function runAutomatedLoginStageWith(
   // DEF-102 fix: ログインの画面の GET とログインの POST の前に、読み込みの間隔の待ちを通す。ログインの段の Guard は、送った時刻と応答を受けた
   // 時刻をこの部品に記録する（ワーカーの流れでは、ログインの後のジョブと同じ部品）。
   const pacer = request.navigationPacer
-    ?? createNavigationPacer({ minIntervalMs: config.crawl.minNavigationIntervalMs, now: () => Date.now(), sleep: wait });
+    ?? createNavigationPacer({ minIntervalMs: config.crawl.minNavigationIntervalMs, now: () => SYSTEM_CLOCK.now(), sleep: wait });
   const resources = createLoginStageResources();
   try {
     // 2. ログインの段の Context（回数の上限 1）で、ログインの画面を開く。

@@ -91,6 +91,7 @@ import { reportSummaryDocumentOf } from '../report/report-summary.js';
 import { buildPublishedReportViewModel, type RunSummaryView } from '../report/view-model.js';
 import { SafetyLedger } from '../safety/safety-ledger.js';
 import { RUN_UNAVAILABLE_EXIT_CODE, exitCodeForRunStatus } from './exit-codes.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // 依存と指定
@@ -219,7 +220,7 @@ export const DEFAULT_AUDIT_RUN_OPTIONS: AuditRunOptions = Object.freeze({ startN
 export const PRODUCTION_RUN_DEPENDENCIES: AuditRunDependencies = Object.freeze<AuditRunDependencies>({
   launchBrowser: (options) => launchChromium({ headless: options.headless }),
   clock: () => new Date(),
-  now: () => Date.now(),
+  now: () => SYSTEM_CLOCK.now(),
   // PERF-09 G5: 段の並列度は自動（天井 4。端末のメモリ・CPU と減速で上げ下げする）。
   runLanes: PRODUCTION_RUN_LANES,
 });

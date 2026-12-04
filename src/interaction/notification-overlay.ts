@@ -1015,7 +1015,7 @@ const HEADED_REGION_SELECTOR = `:is(${OPENED_REGION_SELECTOR}):has(h1, h2, h3, h
 export async function readCandidatePlaces(
   page: Page,
   candidates: readonly InteractionCandidate[],
-  deadlineAtMs: number = Date.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
+  deadlineAtMs: number = SYSTEM_CLOCK.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
 ): Promise<ReadonlyMap<string, string> | null> {
   const input = { candidates: INTERACTION_CANDIDATE_SELECTOR, controls: [] };
   const rows = await readInteractionCandidateRows(page, deadlineAtMs);
@@ -1404,7 +1404,7 @@ export async function dismissNotificationFramesWith(
   const { deadlineAtMs } = options;
   const limits = NOTIFICATION_DISMISSAL_LIMITS;
   const windows = observationWindowsOrProduction(options.observationWindows).notification;
-  const within = (timeoutMs: number): number => Math.min(deadlineAtMs, clock.now() + timeoutMs);
+  const within = (timeoutMs: number): number => deadlineWithinTimeoutAtMs(deadlineAtMs, timeoutMs, clock);
   const first = await port.readFrames(within(limits.readTimeoutMs));
   if (first.status !== 'READ') {
     return UNREADABLE_OVERLAY;
@@ -1533,7 +1533,7 @@ async function pressCloseButton(page: Page, reference: IsolatedElementReference,
     const outcome = await withSignaledElements(page, [reference.backendNodeId], deadlineAtMs, async ([signal]) => {
       if (signal === undefined) return false;
       await page.locator(elementPathSelectorOf(path, signal)).click({
-        timeout: Math.max(1, deadlineAtMs - Date.now()),
+        timeout: Math.max(1, deadlineAtMs - SYSTEM_CLOCK.now()),
         noWaitAfter: true,
       });
       return true;

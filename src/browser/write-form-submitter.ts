@@ -136,6 +136,7 @@ import {
   WRITE_STEP_TIMEOUT_MS,
   type WriteInputValueChange,
 } from './form-submission-common.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /**
  * フォームを読む・値を入れる・送る、それぞれを待つ長さ（ms）。L12b（T23）: 前の上限（ログインと同じ 10 秒）を撤廃し、書き込みの入力の部品の共通の値
@@ -975,7 +976,7 @@ export async function locateRowWriteForms(
   const failed: RowWriteFormsOutcome = { status: 'FAILED' };
   try {
     const read = { ...spec, enctype: 'application/x-www-form-urlencoded', submittedFieldNames: [], methodOverride: null } as WriteFormSpec;
-    const outcome = await readInIsolatedWorld(page, readWriteFormsInPage, readInputOf(read, { valueNames: [], hiddenValueNames: [] }, false), Date.now() + timeoutMs);
+    const outcome = await readInIsolatedWorld(page, readWriteFormsInPage, readInputOf(read, { valueNames: [], hiddenValueNames: [] }, false), SYSTEM_CLOCK.now() + timeoutMs);
     if (outcome.status !== 'READ' || !isReadDocument(outcome.value)) {
       return failed;
     }
@@ -1066,7 +1067,7 @@ async function readAndDecide(
   timeoutMs: number,
   names: ValueReadNames = defaultValueReadNamesOf(spec),
 ): Promise<Decision> {
-  const outcome = await readInIsolatedWorld(page, readWriteFormsInPage, readInputOf(spec, names, false), Date.now() + timeoutMs);
+  const outcome = await readInIsolatedWorld(page, readWriteFormsInPage, readInputOf(spec, names, false), SYSTEM_CLOCK.now() + timeoutMs);
   if (outcome.status !== 'READ' || !isReadDocument(outcome.value)) {
     return { ok: false, reason: 'FORM_UNREADABLE' };
   }
@@ -1114,7 +1115,7 @@ async function readDecideAndTrack(
     page,
     readWriteFormsInPage as (input: WriteFormReadInput) => InPageElementsResult,
     readInputOf(spec, names, true),
-    Date.now() + timeoutMs,
+    SYSTEM_CLOCK.now() + timeoutMs,
     {
       choose: (value) => {
         if (!isReadDocument(value) || !isRecord(value) || !Array.isArray(value['elementPathKeys'])) {
@@ -1253,7 +1254,7 @@ async function runOnTrackedElements<T>(
   timeoutMs: number,
   run: (locate: LocateTrackedElement) => Promise<T>,
 ): Promise<SignaledRun<T>> {
-  const outcome = await withSignaledElements(page, state.elements.backendNodeIds, Date.now() + timeoutMs, async (signals) => {
+  const outcome = await withSignaledElements(page, state.elements.backendNodeIds, SYSTEM_CLOCK.now() + timeoutMs, async (signals) => {
     const signalOf = new Map(state.elements.paths.map((path, index) => [path.join(PATH_KEY_SEPARATOR), signals[index]] as const));
     const locate: LocateTrackedElement = async (path) => {
       const signal = signalOf.get(path.join(PATH_KEY_SEPARATOR));
@@ -1520,7 +1521,7 @@ export async function submitWriteForm(
       // LU-SFIX3-A（LU-SREV3 の Critical-1）: 押す時点の確かめ（ただ 1 つの部品 `pressWithPressTimeGuard`）。受け手を先に付け、確かめ直し（`reinspect`）で同じ
       // form・同じ送信ボタンで、受け手を付けた時点の送信ボタンが文書につながり、上書きの属性の有無が確かめ直しの送信ボタンと同じときだけ押す。押した後、事象が
       // 届いた時点の事実が付けた時点と違えば、受け手が止める。
-      const pressed = await pressWithPressTimeGuard(page, submitterId, Date.now() + timeoutMs, async (armedFacts) => {
+      const pressed = await pressWithPressTimeGuard(page, submitterId, SYSTEM_CLOCK.now() + timeoutMs, async (armedFacts) => {
         // DEF-237: 同じ送信ボタンかは、確かめ直しの番号（backendNodeId）の比べで決める。送信ボタンの事実は、確かめ直しで今読んだ位置で引く。
         const again = await reinspect(page, state, timeoutMs).catch(() => null);
         const currentPath = again?.layout.submitterPath;

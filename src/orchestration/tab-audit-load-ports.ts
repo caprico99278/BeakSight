@@ -13,6 +13,7 @@ import {
   type ResolvedPassiveSessionDeadlines,
 } from './passive-session-open.js';
 import type { StressSessionOptions } from './stress-session.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** PERF-AUTH T7: タブの page の口に結ぶもの（タブの Ledger・証拠の Ledger の一覧・許可の結びと決着の印）。印はタブの page（Context ではない）。 */
 export interface TabAuditViewBinding {
@@ -55,7 +56,7 @@ async function openTabBeforeDeadline<C, P>(
   role: ResourceDeliveryRole,
   deadlineAtMs: number,
 ): Promise<TabOpening<P>> {
-  if (Date.now() >= deadlineAtMs) {
+  if (SYSTEM_CLOCK.now() >= deadlineAtMs) {
     return { status: 'DEADLINE_EXCEEDED' };
   }
   const opening = (async (): Promise<OwnedTab<P>> => input.owner.openTab(viewport, role, input.work()))();
@@ -73,7 +74,7 @@ async function openTabBeforeDeadline<C, P>(
 
 /** タブを閉じる（離れられないタブの隔離は持ち主が扱う。失敗ではない）。待つ上限は今の Context を閉じる上限。 */
 async function closeTabBeforeDeadline<P>(tab: OwnedTab<P>, deadlines: ResolvedPassiveSessionDeadlines): Promise<readonly PassiveSessionCloseFailure[]> {
-  const outcome = await awaitBeforeDeadline(tab.close(), Date.now() + deadlines.contextCloseTimeoutMs);
+  const outcome = await awaitBeforeDeadline(tab.close(), SYSTEM_CLOCK.now() + deadlines.contextCloseTimeoutMs);
   switch (outcome.status) {
     case 'FULFILLED':
       return NO_CLOSE_FAILURES;

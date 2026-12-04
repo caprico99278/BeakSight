@@ -84,6 +84,7 @@ import { attachPageProgressSignals } from './page-progress-signals.js';
 import { waitForPageSettled } from './page-settling.js';
 import { openEndedStageDeadline } from '../orchestration/stage-deadline.js';
 import { watchProgress } from '../core/progress-watch.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /**
  * 読む・入れる・押す、それぞれを待つ長さ（ms）。L12b（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6.2。T23）: 前の上限（10 秒）を撤廃し、書き込みの入力の
@@ -437,7 +438,7 @@ async function inspectWithin(page: Page, spec: ApiWriteInputSpec, timeoutMs: num
   }
   // 要素の位置の engine は、factory が page を作る前に登録する（DEF-134-fix）。ここでも登録を確かめる（重ねの守り。登録の済んだ後は同じ約束を返す）。
   await ensureElementPathEngine();
-  const deadlineAtMs = Date.now() + timeoutMs;
+  const deadlineAtMs = SYSTEM_CLOCK.now() + timeoutMs;
   const submitter = await submitterElementOf(page, spec.submitterIdentityDigest, deadlineAtMs);
   if ('reason' in submitter) {
     return { ok: false, reason: submitter.reason };
@@ -543,7 +544,7 @@ async function readFieldValuesOnce(page: Page, fields: readonly ApiWriteFieldIde
       selectors: selectors as readonly { readonly css: string; readonly fieldsOnly: boolean }[],
       fillTypes: SUBMISSION_PROBE_FILL_FIELD_TYPES,
       selectTypes: SELECT_FIELD_TYPES,
-    }, Date.now() + timeoutMs);
+    }, SYSTEM_CLOCK.now() + timeoutMs);
     if (read.status !== 'READ' || !Array.isArray(read.value) || read.value.length !== fields.length) {
       return { ok: false, reason: 'PAGE_UNREADABLE' };
     }
@@ -640,7 +641,7 @@ export async function settledFieldValuesWhenQuiet(
     return state.last;
   }
   const quietSince = source.quietSinceMs();
-  if (quietSince === null || Date.now() - quietSince < policy.networkQuietMs) {
+  if (quietSince === null || SYSTEM_CLOCK.now() - quietSince < policy.networkQuietMs) {
     onQuietTimedOut?.();
   }
   return settledFieldValues(read, waitFor, intervalMs, undefined, signal);
@@ -751,7 +752,7 @@ export async function inspectApiWriteInputWhenRendered(
   // 進みにしない）。見張りが終えたら、最後の確かめの結果を返す。RB-11: 確かめ直す間隔は、観察の窓の一式の `write.apiInputAppearPollMs`（見出し・ログインの欄の
   // 待ちと同じ間隔）。
   const pollMs = observationWindowsOrProduction(watch.observationWindows).write.apiInputAppearPollMs;
-  const deadlineAtMs = limitMs === undefined ? undefined : Date.now() + limitMs;
+  const deadlineAtMs = limitMs === undefined ? undefined : SYSTEM_CLOCK.now() + limitMs;
   let last: ApiWriteInputInspection | null = null;
   const loop = async (signal: AbortSignal | undefined, mark: () => void): Promise<ApiWriteInputInspection> => {
     let previousReason: string | null = null;
@@ -764,7 +765,7 @@ export async function inspectApiWriteInputWhenRendered(
         mark();
       }
       if (inspectAgainStepOf(inspection, {
-        pageGone: page.isClosed() || signal?.aborted === true, limitReached: deadlineAtMs !== undefined && Date.now() + pollMs >= deadlineAtMs,
+        pageGone: page.isClosed() || signal?.aborted === true, limitReached: deadlineAtMs !== undefined && SYSTEM_CLOCK.now() + pollMs >= deadlineAtMs,
       }) === 'DONE') {
         return inspection;
       }
@@ -798,7 +799,7 @@ async function runOnInspected(
   timeoutMs: number,
   run: (locate: (index: number) => Promise<ReturnType<Page['locator']>>) => Promise<void>,
 ): Promise<SignaledRun> {
-  const outcome = await withSignaledElements(page, state.backendNodeIds, Date.now() + timeoutMs, async (signals) => {
+  const outcome = await withSignaledElements(page, state.backendNodeIds, SYSTEM_CLOCK.now() + timeoutMs, async (signals) => {
     const locate = async (index: number): Promise<ReturnType<Page['locator']>> => {
       const path = state.paths[index];
       const signal = signals[index];
@@ -838,7 +839,7 @@ async function firstChangedValue(page: Page, state: InspectedState, timeoutMs: n
     if (backendNodeId === undefined) {
       return { index };
     }
-    const read = await readElementInIsolatedWorld(page, backendNodeId, readFieldValueInPage, undefined, Date.now() + timeoutMs);
+    const read = await readElementInIsolatedWorld(page, backendNodeId, readFieldValueInPage, undefined, SYSTEM_CLOCK.now() + timeoutMs);
     if (read.status !== 'READ' || !isRecord(read.value)) {
       return { index };
     }
@@ -971,7 +972,7 @@ async function settleAfterFill(page: Page, watch: ApiWriteWatchOptions): Promise
     const detach = attachPageProgressSignals(page, signals);
     try {
       await waitForPageSettled(page, {
-        deadlineAtMs: openEndedStageDeadline(Date.now()),
+        deadlineAtMs: openEndedStageDeadline(SYSTEM_CLOCK.now()),
         pollIntervalMs: windows.pollIntervalMs,
         stableWindowMs: windows.stableWindowMs,
         openDataRequestQuietMs: windows.openDataRequestQuietMs,
@@ -1058,8 +1059,8 @@ async function pressOnce(page: Page, input: InspectedApiWriteInput, state: Inspe
     if (submitterId === undefined) {
       throw new SubmitterFactsChanged();
     }
-    const pressed = await pressWithPressTimeGuard(page, submitterId, Date.now() + timeoutMs, async (armedFacts) => {
-      const again = await pressTargetOf(page, state.spec.submitterIdentityDigest, null, Date.now() + timeoutMs, () => true);
+    const pressed = await pressWithPressTimeGuard(page, submitterId, SYSTEM_CLOCK.now() + timeoutMs, async (armedFacts) => {
+      const again = await pressTargetOf(page, state.spec.submitterIdentityDigest, null, SYSTEM_CLOCK.now() + timeoutMs, () => true);
       const [candidate] = again?.matches ?? [];
       return again !== null && candidate !== undefined && again.matches.length === 1 && again.element !== null
         && again.element.backendNodeId === submitterId && pressTimeFactsMatchCandidate(armedFacts, candidate);
@@ -1267,7 +1268,7 @@ export async function pressListRowOpener(
   }
   try {
     await ensureElementPathEngine();
-    const deadlineAtMs = Date.now() + timeoutMs;
+    const deadlineAtMs = SYSTEM_CLOCK.now() + timeoutMs;
     const target = await pressTargetOf(page, openerIdentityDigest, row.path, deadlineAtMs, pressableOpeners);
     if (target === null) {
       return 'PAGE_UNREADABLE';

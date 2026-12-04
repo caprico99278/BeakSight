@@ -202,6 +202,7 @@ import {
 import { isClosingOrInvalidatingPhase, passiveRequestGuardStageOf, pointsToExternalScheme } from '../safety/passive-request-guard.js';
 import { observedEndpointShapeKeyOf, type SubmissionObservation, type SubmissionObservationResult } from '../safety/submission-observation.js';
 import { apiShapeEndpointKeyOf } from '../core/api-request-shape.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 // L6/L3-1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 押す前の読み直しと欄の読み取りの時間の上限（前は 10 秒）と、欄に入れる・
 // 選ぶ・押す操作の時間の上限（前は 5 秒）は撤廃した（読み取りは進んでいる間は待つ。固まった画面は 1 画面の見張り `src/discovery/screen-watch.ts` が
@@ -1659,7 +1660,7 @@ async function probeReadyOf(
   slot.attempts += 1;
   const attempt = slot.attempts;
   // SLIM（設計書 2.3）: 測りの記録が入のときだけ時計を読み、記録だけ足す口（`noteOnScreen`）に 1 行足す。
-  const startAt = notingOnScreen(page) ? Date.now() : null;
+  const startAt = notingOnScreen(page) ? SYSTEM_CLOCK.now() : null;
   const ready = await pressReadyOf({
     ...probeReachPortOf(page, elementId),
     role,
@@ -1671,7 +1672,7 @@ async function probeReadyOf(
   });
   if (startAt !== null) {
     noteOnScreen(page, {
-      point: 'DISCOVERY_READINESS', part: `${ready.note.result}:${role}:${route}:${ready.note.hit}`, counts: { ms: Math.max(0, Date.now() - startAt), attempt },
+      point: 'DISCOVERY_READINESS', part: `${ready.note.result}:${role}:${route}:${ready.note.hit}`, counts: { ms: Math.max(0, SYSTEM_CLOCK.now() - startAt), attempt },
     });
   }
   return ready;
@@ -3673,7 +3674,7 @@ export class FieldVanishedError extends Error {}
  * QUIET-1: 的の要素が文書にない（`absent`）状態が、落ち着きの静まりの窓（`PAGE_SETTLING_PACING.stableWindowMs`）続いたら真（`stepOnUsableDocument` の
  * `targetGone` に渡す）。一時だけ外れて戻る要素では真にしない（REV-DQF の Important-1 と同じ考え）。新しい長さは足さない。
  */
-export const absentThroughStableWindow = (absent: () => Promise<boolean>, now: () => number = Date.now): (() => Promise<boolean>) => {
+export const absentThroughStableWindow = (absent: () => Promise<boolean>, now: () => number = SYSTEM_CLOCK.now): (() => Promise<boolean>) => {
   let since: number | null = null;
   return async () => {
     if (!(await absent())) {
@@ -3842,7 +3843,7 @@ let pressReactionSerial = 0;
  * サイトへの要求を増やさない。測りの記録が入のときだけ呼ぶ。
  */
 async function watchPressReaction(page: Page): Promise<{ readonly stop: () => Promise<PressReactionFacts> }> {
-  const startedAt = Date.now();
+  const startedAt = SYSTEM_CLOCK.now();
   const key = `beaksight-press-reaction-${String(++pressReactionSerial)}`;
   let requestMs: number | null = null;
   let navigationMs: number | null = null;
@@ -3853,12 +3854,12 @@ async function watchPressReaction(page: Page): Promise<{ readonly stop: () => Pr
     } catch {
       navigation = false;
     }
-    const at = Date.now() - startedAt;
+    const at = SYSTEM_CLOCK.now() - startedAt;
     if (navigation) navigationMs ??= at;
     else requestMs ??= at;
   };
   const onNavigated = (frame: Frame): void => {
-    if (frame === page.mainFrame()) navigationMs ??= Date.now() - startedAt;
+    if (frame === page.mainFrame()) navigationMs ??= SYSTEM_CLOCK.now() - startedAt;
   };
   page.on('request', onRequest);
   page.on('framenavigated', onNavigated);
@@ -3867,7 +3868,7 @@ async function watchPressReaction(page: Page): Promise<{ readonly stop: () => Pr
     stop: async (): Promise<PressReactionFacts> => {
       page.off('request', onRequest);
       page.off('framenavigated', onNavigated);
-      const windowMs = Date.now() - startedAt;
+      const windowMs = SYSTEM_CLOCK.now() - startedAt;
       const read = await readInIsolatedWorld(page, pressReactionDomInPage, { key, stop: true }, openReadDeadline());
       const domMs = read.status === 'READ' && typeof read.value === 'number' && Number.isFinite(read.value) ? Math.round(read.value) : null;
       const kinds = ([['REQUEST', requestMs], ['DOM', domMs], ['NAVIGATION', navigationMs]] as const)

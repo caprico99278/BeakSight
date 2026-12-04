@@ -41,6 +41,7 @@ import {
 import { countReadingOf, countSelectorsInPage } from '../discovery/selector-count.js';
 import { readLoginFormFields } from './entry-check-page.js';
 import { loginStageLocator, waitForLoginFields } from './login-stage-checks.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 読む鍵の名前の数の上限（超えた名前は読まない。差分は読んだ名前の中で求める）。 */
 export const MAX_READ_STORAGE_KEY_NAMES = 200;
@@ -200,7 +201,7 @@ const readStorageKeyNames = async (page: Page, origin: string | null): Promise<r
   if (origin === null || page.isClosed() || pageOriginOf(page) !== origin) {
     return null;
   }
-  const outcome = await readInIsolatedWorld(page, readStorageKeyNamesInPage, { max: MAX_READ_STORAGE_KEY_NAMES }, Date.now() + DISCOVERY_READ_TIMEOUT_MS);
+  const outcome = await readInIsolatedWorld(page, readStorageKeyNamesInPage, { max: MAX_READ_STORAGE_KEY_NAMES }, SYSTEM_CLOCK.now() + DISCOVERY_READ_TIMEOUT_MS);
   const keys = outcome.status === 'READ' ? storageKeysOf(outcome.value) : null;
   return keys !== null && canonicalHttpOriginOf(keys.origin) === origin ? keys.names : null;
 };
@@ -210,7 +211,7 @@ const readLandmarks = async (page: Page, max: number, all: boolean): Promise<rea
   if (page.isClosed()) {
     return null;
   }
-  const outcome = await readInIsolatedWorld(page, readLandmarksInPage, { words: [...DISCOVERY_LOGOUT_WORDS], max, all }, Date.now() + DISCOVERY_READ_TIMEOUT_MS);
+  const outcome = await readInIsolatedWorld(page, readLandmarksInPage, { words: [...DISCOVERY_LOGOUT_WORDS], max, all }, SYSTEM_CLOCK.now() + DISCOVERY_READ_TIMEOUT_MS);
   return outcome.status === 'READ' ? landmarksOf(outcome.value, max) : null;
 };
 
@@ -295,7 +296,7 @@ const successSelectorOf = async (page: Page, baseline: LoginPageBaseline): Promi
   }
   const plans = landmarks.map((landmark) => ({ landmark, selectors: acceptedSelectorsOf(landmark).filter((selector) => !baseline.selectors.has(selector)) }));
   const outcome = await readInIsolatedWorld(page, countSelectorsInPage, { checks: plans.map(({ landmark, selectors }) => ({ path: landmark.path, selectors })) },
-    Date.now() + DISCOVERY_READ_TIMEOUT_MS);
+    SYSTEM_CLOCK.now() + DISCOVERY_READ_TIMEOUT_MS);
   const counts = outcome.status === 'READ' ? countReadingOf(outcome.value, plans.map(({ selectors }) => selectors.length)) : null;
   if (counts === null) {
     return undefined;

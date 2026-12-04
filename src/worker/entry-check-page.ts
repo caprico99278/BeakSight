@@ -45,6 +45,7 @@ import {
 import { readInIsolatedWorld } from '../discovery/isolated-read.js';
 import { countReadingOf, countSelectorsInPage } from '../discovery/selector-count.js';
 import type { DiscoverySettlePolicy, InFlightRequestCounter } from '../discovery/settle.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 1 つの欄の、読み取りで返す候補の最大の数（数そのものは全部数える。返す事実の大きさを抑える）。 */
 export const MAX_ENTRY_FIELD_CANDIDATES = 20;
@@ -239,7 +240,7 @@ export interface LoginFormFieldsReading {
  */
 export async function readLoginFormFields(page: Page): Promise<LoginFormFieldsReading | null> {
   const first = await readInIsolatedWorld(page, readEntryElementsInPage, { maxCandidates: MAX_ENTRY_FIELD_CANDIDATES },
-    Date.now() + DISCOVERY_READ_TIMEOUT_MS);
+    SYSTEM_CLOCK.now() + DISCOVERY_READ_TIMEOUT_MS);
   const reading = first.status === 'READ' ? entryReadingOf(first.value) : null;
   if (reading === null) {
     return null;
@@ -253,7 +254,7 @@ export async function readLoginFormFields(page: Page): Promise<LoginFormFieldsRe
       : { field, path: null, selectors: [] as string[] };
   });
   const second = await readInIsolatedWorld(page, countSelectorsInPage, { checks: plans.map(({ path, selectors }) => ({ path, selectors })) },
-    Date.now() + DISCOVERY_READ_TIMEOUT_MS);
+    SYSTEM_CLOCK.now() + DISCOVERY_READ_TIMEOUT_MS);
   const counts = second.status === 'READ' ? countReadingOf(second.value, plans.map(({ selectors }) => selectors.length)) : null;
   if (counts === null) {
     return null;

@@ -29,6 +29,7 @@ import {
   type InteractionHrefKind,
   type InteractionReadScope,
 } from '../safety/interaction-policy.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 export const INTERACTION_CANDIDATE_SELECTOR = [
   'button',
@@ -806,7 +807,7 @@ export async function resolveInteractionCandidateHandle(
   page: Page,
   ordinal: number,
   maxDomWork: number | undefined = undefined,
-  deadlineAtMs: number = Date.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
+  deadlineAtMs: number = SYSTEM_CLOCK.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
   scope: InteractionReadScope = 'PUBLIC',
 ): Promise<InteractionHandleResolution> {
   if (!isNonNegativeSafeInteger(ordinal)) {
@@ -1191,7 +1192,7 @@ function candidateFromRaw(candidate: unknown, label: string, controlledTexts: Co
 export async function discoverInteractionCandidates(
   page: Page,
   maxDomWork: number | undefined = undefined,
-  deadlineAtMs: number = Date.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
+  deadlineAtMs: number = SYSTEM_CLOCK.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
   scope: InteractionReadScope = 'PUBLIC',
 ): Promise<InteractionCandidateDiscoveryResult> {
   const boundedMaxDomWork = validatedDomWorkLimit(maxDomWork);
@@ -1312,7 +1313,7 @@ function pressComparisonOf(raw: unknown, count: number): Omit<Required<Interacti
 export async function readInteractionCandidateElements(
   page: Page,
   pressedElement: number | null,
-  deadlineAtMs: number = Date.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
+  deadlineAtMs: number = SYSTEM_CLOCK.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
 ): Promise<InteractionCandidateElements | null> {
   const outcome = await interactionCandidateReadsOf(page).discoverAroundPress?.(page, {
     mode: 'DISCOVER',
@@ -1609,7 +1610,7 @@ export async function inspectInteractionCandidateHandle(
   ordinalHint: number,
   // L10（INV-LIMITS の N3・N4）: 任意の入力（省略は数えるだけで止めない。テストが小さな値を注入するときだけ渡す）。順番の上限（前は 99）は撤廃した。
   maxDomWork: number | undefined = undefined,
-  deadlineAtMs: number = Date.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
+  deadlineAtMs: number = SYSTEM_CLOCK.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
   scope: InteractionReadScope = 'PUBLIC',
 ): Promise<InteractionHandleSnapshot> {
   if (!isNonNegativeSafeInteger(ordinalHint)) {

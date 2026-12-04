@@ -3,6 +3,7 @@ import type { BrowserContextFactory } from '../browser/context-factory.js';
 import { awaitBeforeDeadline, resolveTimeoutMs } from '../core/deadline.js';
 import { CONTEXT_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import { isPassiveRequestGuardClosed } from '../safety/passive-request-guard.js';
+import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
 /**
  * 閉じる処理のどの手順で失敗したか。`context` は Context を閉じる処理。
@@ -37,6 +38,8 @@ export interface PassiveSessionCloseFailure {
 export interface PassiveCloseDeadlineOptions {
   /** 待つ時間の上限（ms）。正の安全な整数。 */
   readonly timeoutMs?: number | undefined;
+  /** Q18: 期限を読む時計（テストだけが差し込む）。省略すると本物の時計。 */
+  readonly clock?: Pick<Clock, 'now'> | undefined;
 }
 
 /**
@@ -67,9 +70,11 @@ export async function closePassiveContextBeforeDeadline(
   if (isPassiveRequestGuardClosed(context)) {
     return null;
   }
+  const clock = options.clock ?? SYSTEM_CLOCK;
   const outcome = await awaitBeforeDeadline(
     (async (): Promise<void> => factory.closePassiveContext(context))(),
-    Date.now() + timeoutMs,
+    clock.now() + timeoutMs,
+    clock,
   );
   switch (outcome.status) {
     case 'FULFILLED':

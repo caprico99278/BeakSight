@@ -39,6 +39,7 @@ import { LoginStageMonitor, type GuardLoginStage } from '../safety/passive-reque
 import { isLoginEndpointPost, LOGIN_POST_METHOD } from '../safety/request-policy.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';
 import { isEmptySuccessCondition } from '../control/auth/auth-setup-policy.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** CSS のセレクタとして引く印（Playwright の独自のセレクタとして解釈させない）。 */
 const CSS_SELECTOR_ENGINE = 'css=';
@@ -197,7 +198,7 @@ const MIN_FIELD_ELEMENTS = 1;
  * 上限を過ぎた・数えられなければ偽（呼ぶ側は、今どおり確かめに進み、確かめが判定する）。自動ログインの段と、手でのログインの観察の始めの 2 つが使う（1 か所）。例外を投げない。
  */
 export async function waitForLoginFields(locators: readonly Locator[], timeoutMs = FORM_STEP_TIMEOUT_MS): Promise<boolean> {
-  const deadlineAtMs = Date.now() + timeoutMs;
+  const deadlineAtMs = SYSTEM_CLOCK.now() + timeoutMs;
   for (;;) {
     const outcome = await awaitBeforeDeadline(Promise.all(locators.map((locator) => locator.count())), deadlineAtMs);
     if (outcome.status !== 'FULFILLED') {
@@ -206,7 +207,7 @@ export async function waitForLoginFields(locators: readonly Locator[], timeoutMs
     if (outcome.value.every((count) => count >= MIN_FIELD_ELEMENTS)) {
       return true;
     }
-    if (Date.now() + LOGIN_FIELDS_WAIT_POLL_MS >= deadlineAtMs) {
+    if (SYSTEM_CLOCK.now() + LOGIN_FIELDS_WAIT_POLL_MS >= deadlineAtMs) {
       return false;
     }
     await wait(LOGIN_FIELDS_WAIT_POLL_MS);
