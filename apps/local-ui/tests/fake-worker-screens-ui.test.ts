@@ -24,7 +24,8 @@ import { listScenarios, readScenario, revokeScenarioApproval } from '../../../sr
 import { writeScreenRowKeyOf } from '../../../src/control/approval/autodraft-shared.js';
 import { approveForCheck } from '../../../src/control/approval/update-autodraft.js';
 import { readLatestRuleSet } from '../../../src/control/data-rules/rule-store.js';
-import { EXTERNAL_NOTIFICATION_AT_APPROVAL, planRuleSet, varyingFieldNamesOf } from '../../../src/control/data-rules-view.js';
+import { EXTERNAL_NOTIFICATION_AT_APPROVAL } from '../../../src/control/data-rules/field-evaluation.js';
+import { planRuleSet, varyingFieldNamesOf } from '../../../src/control/data-rules-view.js';
 import { createStartingJob, recordFinished, recordRunStarted } from '../../../src/control/job/job-store.js';
 import { listReadChecks } from '../../../src/control/job/read-check-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../../src/control/store/control-database.js';

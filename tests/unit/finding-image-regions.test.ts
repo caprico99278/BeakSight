@@ -8,7 +8,7 @@ import type { FixedElementEvidence, LayoutEvidence, ScrollPosition } from '../..
 import { CHATGPT_BUNDLE_GUIDE_TEXT, FINDING_HOLD_REASON_TEXT, findingImageRegionLinkText } from '../../src/presentation/messages.js';
 import { isPageArtifactReferencePath } from '../../src/report/artifact-references.js';
 import { createChatGptBundleParts, type ChatGptBundleManifest } from '../../src/report/chatgpt-bundle.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { FIXTURE_OBSERVED_AT, PAGE_1, auditRun, dom, finding, idOf, metadata, page, record } from '../helpers/audit-run-fixture.js';
 import { bundledFindingsOf, distinctBytesOf } from '../helpers/bundle-findings.js';

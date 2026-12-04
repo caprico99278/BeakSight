@@ -11,11 +11,8 @@ import { AUDIT_MODES, AUTH_STRATEGIES, type AuditMode, type AuthStrategy } from 
 import {
   AUTH_SETUP_FREE_OPERATIONS,
   AUTH_SETUP_REQUIRED_AUDIT_MODES,
-  EXECUTABLE_AUDIT_MODES,
   PROFILE_OPERATION_POLICY,
   PROFILE_OPERATIONS,
-  isExecutableAuditMode,
-  isExecutableAuthStrategy,
   isProfileOperationAllowed,
   operationRequiresAuthSetup,
   profileOperationRejectionOf,
@@ -26,11 +23,18 @@ import {
 import { WORKER_JOB_KINDS } from '../../src/control/worker-protocol.js';
 import { scanSource } from '../architecture/source-scan.js';
 
+// Q32b（F-05）: 今実行できる監査モードと方式は、表（`PROFILE_OPERATION_POLICY`）の `AUDIT` の行と、本番の判定（`profileOperationRejectionOf`・
+// `isProfileOperationAllowed` の `AUDIT`）で確かめる（テストだけが使っていた別名の一覧と判定は消した）。
+/** 監査（`AUDIT`）のモードとして実行できるか（モードの拒みでない）。 */
+const isExecutableAuditMode = (mode: unknown): boolean => profileOperationRejectionOf('AUDIT', mode, null) !== 'MODE_NOT_EXECUTABLE';
+const isExecutableAuthStrategy = (mode: unknown, auth: unknown): boolean => isProfileOperationAllowed('AUDIT', mode, auth);
+
 describe('executable audit modes', () => {
   it('lists every audit mode (MI-5: the write mode too), as a frozen subset of the audit modes', () => {
-    expect(EXECUTABLE_AUDIT_MODES).toEqual(['PUBLIC_PASSIVE', 'TEST_AUTH_PASSIVE', 'TEST_APPROVED_WRITE']);
-    expect(Object.isFrozen(EXECUTABLE_AUDIT_MODES)).toBe(true);
-    expect(EXECUTABLE_AUDIT_MODES.every((mode) => AUDIT_MODES.includes(mode))).toBe(true);
+    const executableAuditModes = Object.keys(PROFILE_OPERATION_POLICY.AUDIT);
+    expect(executableAuditModes).toEqual(['PUBLIC_PASSIVE', 'TEST_AUTH_PASSIVE', 'TEST_APPROVED_WRITE']);
+    expect(Object.isFrozen(PROFILE_OPERATION_POLICY.AUDIT)).toBe(true);
+    expect(executableAuditModes.every((mode) => (AUDIT_MODES as readonly string[]).includes(mode))).toBe(true);
   });
 
   it('accepts only the listed modes (MI-5: the write mode too), and rejects values that are not modes', () => {
@@ -169,13 +173,6 @@ describe('profile operations by mode (T28b)', () => {
           expect(isProfileOperationAllowed(write, mode, auth), `${write} ${mode}/${auth}`).toBe(false);
         }
       }
-    }
-  });
-
-  it('keeps the existing owner of the audit: the executable modes and strategies are the AUDIT row of the table', () => {
-    expect(EXECUTABLE_AUDIT_MODES).toEqual(Object.keys(PROFILE_OPERATION_POLICY.AUDIT));
-    for (const [mode, auth] of PROFILE_KINDS) {
-      expect(isExecutableAuthStrategy(mode, auth), `${mode}/${auth}`).toBe(isProfileOperationAllowed('AUDIT', mode, auth));
     }
   });
 

@@ -20,7 +20,7 @@ import {
   findingGroupConfidenceOf,
   structureOfHtmlSnippet,
 } from '../../src/report/finding-groups.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { HTML_REPORT_TEXT } from '../../src/presentation/messages.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { PAGE_1, PAGE_2, PAGE_3, auditRun, dom, edgeCaseAuditRun, finding, idOf, page, record } from '../helpers/audit-run-fixture.js';

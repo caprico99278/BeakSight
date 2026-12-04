@@ -1098,15 +1098,8 @@ function createContext(viewModel: ReportViewModel): RenderContext {
 }
 
 /**
- * 表示用モデルから、日本語の静的な HTML レポート（`report.html` の中身）を描く。改行は LF。ファイルは書かない。
- * 節は、設計書 6.1.4 の順（`REPORT_SECTION_CATALOG` の表示の順）に並べる。`renderHtmlReportChunks` の断片をつないだもの。
- */
-export function renderHtmlReport(viewModel: ReportViewModel): string {
-  return [...renderHtmlReportChunks(viewModel)].join('');
-}
-
-/**
- * MEM-4（DEF-266）: `renderHtmlReport` と同じ HTML レポートを、断片を順に返す形で描く（全部を 1 つの文字列にしない。書き手は、断片を受け取るたびに書く）。
+ * 表示用モデルから、日本語の静的な HTML レポート（`report.html` の中身）を描く。改行は LF。ファイルは書かない。節は、設計書 6.1.4 の順
+ * （`REPORT_SECTION_CATALOG` の表示の順）に並べる。MEM-4（DEF-266）: 断片を順に返す形で描く（全部を 1 つの文字列にしない。書き手は、断片を受け取るたびに書く）。
  * 1 つの断片は、文書・節の始まりか終わり、節の説明、小さな節（またはページ 1 つ分）より大きくならない。
  */
 export function renderHtmlReportChunks(viewModel: ReportViewModel): Iterable<string> {

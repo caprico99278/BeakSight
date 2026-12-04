@@ -1,7 +1,8 @@
 // MEM-3c（DEF-266。D7）: 再開のときは、保存のページの Safety Ledger の snapshot を全部持たずに、読んだ順に足し込む（`RunSafetyTotals`）。Run の Safety の要約は、
 // snapshot を全部並べて `summarizeRunSafety` に渡したときと同じになる。
 import { describe, expect, it } from 'vitest';
-import { RunSafetyTotals, summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
+import { RunSafetyTotals } from '../../src/orchestration/run-aggregation.js';
+import { summarizeRunSafety } from '../helpers/run-safety-summary.js';
 import { createAuditRunSafetyLedger, SafetyLedger, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';

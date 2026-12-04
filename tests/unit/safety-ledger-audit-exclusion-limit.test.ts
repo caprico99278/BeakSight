@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { BLOCKED_AUDIT_EXCLUSION_REASONS } from '../../src/core/evidence-types.js';
 import { deriveRunStatus } from '../../src/core/status.js';
-import { summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
+import { summarizeRunSafety } from '../helpers/run-safety-summary.js';
 import { SafetyLedger, summarizePageSafety } from '../../src/safety/safety-ledger.js';
 
 /** 撤廃した Ledger の 1 つの種類の記録の上限（前の `MAX_LEDGER_EVENTS`）の写し。 */

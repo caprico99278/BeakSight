@@ -5743,8 +5743,9 @@ interface FrozenMainFrameDocumentAdmission {
 
 /**
  * Guard の付いたページを個別に閉じると、ページを離れるときの送信が Guard を通らずに出る（DEF-038。Playwright は、閉じ始めたページの
- * 要求で Context の route を呼ばない）。production では使わない。テストの後片付けだけで使う（production の page は、
- * `closePassiveGuardedContext` で Context と一緒に閉じる）。
+ * 要求で Context の route を呼ばない）。production で使うのは、自分のタブの閉じ方（`BrowserContextFactory.closeOwnTab`。PERF-AUTH T5）だけで、
+ * about:blank へ離れて待った後の page を閉じる（`closePassivePage` 経由）。そのほかの production の page は、`closePassiveGuardedContext` で
+ * Context と一緒に閉じる。テストの後片付けでも使う。
  */
 export async function closePassiveGuardedPage(page: Page): Promise<void> {
   const context = page.context();

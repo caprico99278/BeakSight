@@ -131,22 +131,6 @@ export const profileOperationRejectionOf = (operation: ProfileOperation, mode: u
 export const isProfileOperationAllowed = (operation: ProfileOperation, mode: unknown, auth: unknown): boolean =>
   profileOperationRejectionOf(operation, mode, auth) === null;
 
-/** 今実行できる監査モード（公開の監査と、認証つきの読み取りの監査と、MI-5 から書き込みのモード。`PROFILE_OPERATION_POLICY` の `AUDIT` の行）。 */
-export const EXECUTABLE_AUDIT_MODES: readonly AuditMode[] = deepFreeze(Object.keys(PROFILE_OPERATION_POLICY.AUDIT) as AuditMode[]);
-
-/** 今実行できる監査モードか（一覧にない値、文字列でない値は偽）。 */
-export const isExecutableAuditMode = (mode: unknown): mode is AuditMode => strategiesOf('AUDIT', mode) !== undefined;
-
-/**
- * 今実行できるモードごとの、今実行できる認証の方式（T25d。`PROFILE_OPERATION_POLICY` の `AUDIT` の行）。公開の監査は認証なし、認証つきの読み取りの
- * 監査は手動のログインと自動ログイン（T26d-2。方式として実行できる。Windows だけであることは、ジョブの管理の開始の確かめで強制する）。MI-5: 書き込みの
- * モードも、認証つきの読み取りの監査と同じ方式。一覧にないモードは、どの方式でも実行できない。
- */
-export const EXECUTABLE_AUTH_STRATEGIES: Readonly<Partial<Record<AuditMode, readonly AuthStrategy[]>>> = PROFILE_OPERATION_POLICY.AUDIT;
-
-/** 今実行できるモードと認証の方式の組み合わせか（どちらかが一覧にない値なら偽）。プラットフォームを問わない。 */
-export const isExecutableAuthStrategy = (mode: unknown, auth: unknown): boolean => isProfileOperationAllowed('AUDIT', mode, auth);
-
 /**
  * 開始の前に、有効な認証の設定（`beaksight-auth-setup/3`）が要るモード（T25d。T28b で書き込みのモードを足した。`PROFILE_OPERATION_POLICY` の
  * `AUTH_SETUP` の行）。

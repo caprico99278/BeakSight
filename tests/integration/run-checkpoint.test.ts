@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
 import { artifactFilePath, checkpointArtifactRelativePath, runArtifactDirectory } from '../../src/core/artifact-layout.js';
 import type { AuditRunResult } from '../../src/core/contracts.js';
-import { summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
+import { summarizeRunSafety } from '../helpers/run-safety-summary.js';
 import {
   checkRunCheckpointConsistency,
   checkRunCheckpointPageConsistency,

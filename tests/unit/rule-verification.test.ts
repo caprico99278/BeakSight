@@ -138,7 +138,7 @@ describe('AUD-6a: the verification of each Finding in the view model', () => {
   });
 
   it('does not put the codes of the verification in the HTML body', async () => {
-    const { renderHtmlReport } = await import('../../src/report/html-report.js');
+    const { renderHtmlReport } = await import('../helpers/html-report-text.js');
     const html = renderHtmlReport(buildReportViewModel(edgeCaseAuditRun()));
     for (const code of ['STATIC_CANDIDATE', 'NAVIGATION_OBSERVED', 'INTERACTION_REPRODUCED', 'UNVERIFIED']) {
       expect(html, code).not.toContain(code);

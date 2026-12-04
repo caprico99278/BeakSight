@@ -7,7 +7,7 @@ import { FULL_PAGE_MAX_DEVICE_PX, fullPagePiecesOf } from '../../src/core/full-p
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { isPageArtifactReferencePath } from '../../src/report/artifact-references.js';
 import { createChatGptBundle } from '../../src/report/chatgpt-bundle.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { edgeCaseAuditRun, screenshot } from '../helpers/audit-run-fixture.js';
 

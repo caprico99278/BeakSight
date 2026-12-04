@@ -22,7 +22,7 @@ import {
   createChatGptBundle,
   type ReadArtifactFile,
 } from '../../src/report/chatgpt-bundle.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildPublishedReportViewModel, buildReportViewModel, type ReportViewModel } from '../../src/report/view-model.js';
 import { SITE_STRINGS_SHAPED_LIKE_REFERENCES, edgeCaseAuditRun, siteStringsShapedLikeReferencesAuditRun } from '../helpers/audit-run-fixture.js';
 import { distinctBytesOf, stringsShapedLikePageArtifactReferences } from '../helpers/bundle-findings.js';

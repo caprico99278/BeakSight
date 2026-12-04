@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { RUN_ARTIFACT_FILE_NAMES, pageArtifactRelativePath } from '../../src/core/artifact-layout.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { createChatGptBundle } from '../../src/report/chatgpt-bundle.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { COLLECTED_IN_PARTS_SAMPLE_COUNTS, collectedInPartsAuditRun } from '../helpers/audit-run-fixture.js';
 

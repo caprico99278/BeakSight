@@ -169,8 +169,8 @@ export function countInteractionOutcomes(pages: readonly Pick<CountedPage, 'evid
 }
 
 /**
- * run.json の Safety の要約（`RunSafetySummary`。設計書 5.6.5）を作る。
- * - `snapshots` は、Run の間に作ったすべての Safety Ledger の snapshot である（Run Coordinator の Ledger の登録から取る）。
+ * run.json の Safety の要約（`RunSafetySummary`。設計書 5.6.5）を、snapshot を足し込んで作る（`summary`）。
+ * - 足す snapshot は、Run の間に作ったすべての Safety Ledger の snapshot である（Run Coordinator の Ledger の登録から取る）。
  *   Run の Safety の集計は、ここだけで、この snapshot からだけ行う（R15 の I2）。ページの `safety` の Evidence は使わない。
  * - `blockedRequestsByMethod`、`blockedActions`、`excludedInteractionCandidateCount` は、snapshot の記録を合計する。
  *   - `requests`: 読み取り以外のメソッドの件数（`blockedRequestsByMethod`。記録の上限を超えた分も数えた値）と、Interaction の
@@ -185,19 +185,10 @@ export function countInteractionOutcomes(pages: readonly Pick<CountedPage, 'evid
  *   method ごとの数の合計（method はコード単位の順。値は持たない）。扱いが `READ_ONLY` でも、0 件として必ず入れる。AS-c: ほかの Origin へ通した数
  *   （`otherOrigins` の合計）と、通した WebSocket の接続の数（`passedAuditSendWebSockets.count` の合計）も入れる。AS-c fix round 1: そのうち Guard の route を
  *   通らずに開いた数（`outsideGuard` の合計）と、危険な語に当たる数（`dangerous` の合計）も入れる。
- */
-export function summarizeRunSafety(input: {
-  readonly guardEnabled: boolean;
-  readonly snapshots: readonly SafetyLedgerSnapshot[];
-  readonly auditSendPolicy: AuditSendPolicyName;
-}): RunSafetySummary {
-  return new RunSafetyTotals().summary(input, input.snapshots);
-}
-
-/**
- * MEM-3c（DEF-266。D7）: Run の Safety の要約（`summarizeRunSafety`）の、snapshot を受け取った順に足し込む形。再開のときに、保存のページの snapshot を全部持たずに
- * 足し込むために使う。足し込んだ snapshot の順に `summarizeRunSafety` へ渡したときと、同じ要約になる（数の和と飽和の和は順によらない。違反の一覧は足した順）。
- * 違反と記録の切り詰めは、snapshot ごとに `summarizePageSafety` で集計してから足す。
+ *
+ * MEM-3c（DEF-266。D7）: snapshot を受け取った順に足し込む。再開のときに、保存のページの snapshot を全部持たずに足し込むために使う（数の和と飽和の和は
+ * 順によらない。違反の一覧は足した順）。違反と記録の切り詰めは、snapshot ごとに `summarizePageSafety` で集計してから足す。Q32b（F-05）: 前の、snapshot の一覧を一度に受け取る形（`summarizeRunSafety`）はテストだけが使っていたので、
+ * テストの補助（`tests/helpers/run-safety-summary.ts`）へ移した。
  */
 export class RunSafetyTotals {
   readonly #byMethod = new Map<string, number>();
@@ -305,7 +296,7 @@ export class RunSafetyTotals {
 
   /**
    * 足したものの後に `extraSnapshots` を足したときの、Run の Safety の要約（この足し込みは変えない）。`guardEnabled` と `auditSendPolicy` は
-   * `summarizeRunSafety` と同じ。
+   * このクラスの説明のとおり。
    */
   summary(
     input: { readonly guardEnabled: boolean; readonly auditSendPolicy: AuditSendPolicyName },

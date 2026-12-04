@@ -6,7 +6,7 @@ import { BEAKSIGHT_BLOCK_RELATION_CATALOG, BLOCKED_EVENT_PHASE_CATALOG, sortByDi
 import { formatCount } from '../../src/presentation/format.js';
 import { HTML_REPORT_TEXT, blockedEventPhaseCountText, describeBeakSightBlockRelationReason } from '../../src/presentation/messages.js';
 import { escapeHtml, renderBadge, toAnchorId } from '../../src/report/html-components.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { auditRun, beaksightBlockAuditRun } from '../helpers/audit-run-fixture.js';
 

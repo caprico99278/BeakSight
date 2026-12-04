@@ -6,10 +6,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { AUDIT_MODES, AUTH_STRATEGIES } from '../../src/control/contracts.js';
-import { EXECUTABLE_AUTH_STRATEGIES, isExecutableAuthStrategy } from '../../src/control/execution-policy.js';
+import { PROFILE_OPERATION_POLICY, isProfileOperationAllowed } from '../../src/control/execution-policy.js';
 import { scanSource } from '../architecture/source-scan.js';
 
 const POLICY_PATH = resolve(process.cwd(), 'src', 'control', 'execution-policy.ts');
+/** Q32b（F-05）: 今実行できる方式は、表の `AUDIT` の行と、本番の判定（`isProfileOperationAllowed` の `AUDIT`）で確かめる。 */
+const isExecutableAuthStrategy = (mode: unknown, auth: unknown): boolean => isProfileOperationAllowed('AUDIT', mode, auth);
 
 describe('executable auth strategies of the automated login (T26d-2)', () => {
   // MI-5（設計書 `2026-10-26-beaksight-minimal-input-ux-design.md` 4.5）: 書き込みのモードの監査も、手動のログインと自動ログインで始められる。
@@ -27,12 +29,12 @@ describe('executable auth strategies of the automated login (T26d-2)', () => {
       'TEST_APPROVED_WRITE/MANUAL_SESSION',
       'TEST_APPROVED_WRITE/AUTOMATED_LOGIN',
     ]);
-    expect(EXECUTABLE_AUTH_STRATEGIES).toEqual({
+    expect(PROFILE_OPERATION_POLICY.AUDIT).toEqual({
       PUBLIC_PASSIVE: ['NONE'],
       TEST_AUTH_PASSIVE: ['MANUAL_SESSION', 'AUTOMATED_LOGIN', 'NONE'],
       TEST_APPROVED_WRITE: ['MANUAL_SESSION', 'AUTOMATED_LOGIN', 'NONE'],
     });
-    expect(Object.isFrozen(EXECUTABLE_AUTH_STRATEGIES)).toBe(true);
+    expect(Object.isFrozen(PROFILE_OPERATION_POLICY.AUDIT)).toBe(true);
   });
 
   it('never accepts the automated login of the public mode, or values that are not strategies', () => {

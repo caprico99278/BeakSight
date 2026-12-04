@@ -56,7 +56,7 @@ import {
   renderSeverityBadge,
   toAnchorId,
 } from '../../src/report/html-components.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { REPORT_CLASS_NAMES } from '../../src/report/html-tokens.js';
 import { buildReportViewModel, type ReportViewModel } from '../../src/report/view-model.js';
 import {

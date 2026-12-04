@@ -8,7 +8,7 @@ import { createPageId } from '../../src/core/ids.js';
 import { keyActionKindOf } from '../../src/core/key-actions.js';
 import { CHATGPT_BUNDLE_GUIDE_TEXT, KEY_ACTION_TEXT } from '../../src/presentation/messages.js';
 import { CHATGPT_BUNDLE_FILE_NAMES, createChatGptBundle } from '../../src/report/chatgpt-bundle.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { createKeyActionCollector, fixedOverlapKeyActionsOf } from '../../src/report/key-actions.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { auditRun, finding, idOf, page, record } from '../helpers/audit-run-fixture.js';

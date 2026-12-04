@@ -12,7 +12,7 @@ import { RUN_ARTIFACT_FILE_NAMES, pageArtifactRelativePath, screenshotRelativePa
 import type { EvidenceCapture, EvidenceRecord } from '../../src/core/contracts.js';
 import { CHATGPT_BUNDLE_GUIDE_TEXT } from '../../src/presentation/messages.js';
 import { createChatGptBundle } from '../../src/report/chatgpt-bundle.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { PAGE_1, auditRun, finding, idOf, metadata, page, record } from '../helpers/audit-run-fixture.js';
 import { bundledFindingsOf } from '../helpers/bundle-findings.js';

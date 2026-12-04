@@ -2789,6 +2789,8 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
     const READ_PATH = '/rest/v1/rpc/list_items';
     /** L11: 回数は数えないので、回数の欄は出さない。保存の値は、新しい行の初めの値（下限の 1）のまま。 */
     const READ_COUNT = 1;
+    /** Q32b（F-12）: L11 で外した、1 回の読み込みの回数の欄の名前（製品の文言からも消したので、出ないことの確かめのためにここに持つ）。 */
+    const REMOVED_READ_MAX_PER_PAGE_LOAD_LABEL = '1 回の読み込みの回数';
 
     // L11 で直した: 承認したサービスへの要求の上限は撤廃したので、上限の欄は出さず、保存もしない。1 回の読み込みの回数の欄も出さない（回数は数えない）。
     it('saves the audit read requests without the service request limit fields (L11), and shows the same values after reopening', async () => {
@@ -2801,7 +2803,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       await page.getByRole('button', { name: auditText.addRead }).click();
       await field(page, rowLabel(1, auditText.readOrigin)).selectOption(OTHER_SERVICE_ORIGIN);
       await field(page, rowLabel(1, auditText.readPath)).fill(READ_PATH);
-      expect(await field(page, rowLabel(1, auditText.readMaxPerPageLoad)).count()).toBe(0);
+      expect(await field(page, rowLabel(1, REMOVED_READ_MAX_PER_PAGE_LOAD_LABEL)).count()).toBe(0);
       expect(await page.getByTestId('auth-setup-audit-read-row').first().textContent()).toContain(scriptText.setup.methodFixedValue);
       expect(await field(page, auditText.perMinute).count()).toBe(0);
       expect(await field(page, auditText.perRun).count()).toBe(0);

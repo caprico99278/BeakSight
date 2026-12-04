@@ -1525,6 +1525,8 @@ describe('audit-send-settings-ui: AS-b', () => {
   /** 画面に出てはならない目印（`run.json` の method ごとの数の鍵に入れる）。 */
   const MARKER = 'asb-marker-not-on-screen';
   const NOTICE_PREFIX = AUDIT_SEND_TEXT.passedNotice('').split('（')[0]!;
+  /** Q32b（F-12）: 前に作業の画面に出していた、通した数を持たない知らせ（OP-U で外した。製品の文言からも消したので、出ないことの確かめのためにここに持つ）。 */
+  const REMOVED_JOB_NOTICE = 'この作業では、サイトの通信は止めませんでした。BeakSight は、消す・取り消すなどのボタンを押しません。';
   /** FM-3: 止めた要求で、Chromium が console に出す誤り（テストがわざと起こしたもの）。 */
   const LOAD_FAILURE_PATTERN = /^Failed to load resource: /u;
 
@@ -1737,7 +1739,7 @@ describe('audit-send-settings-ui: AS-b', () => {
         const content = await page.content();
         expect(content, jobId).not.toContain(NOTICE_PREFIX);
         expect(content, jobId).not.toContain(AUDIT_SEND_TEXT.passedNotice(formatCount(PASSED_REQUESTS)));
-        expect(content, jobId).not.toContain(AUDIT_SEND_TEXT.jobNotice);
+        expect(content, jobId).not.toContain(REMOVED_JOB_NOTICE);
         expect(content, jobId).not.toContain(MARKER);
         if (jobId === 'job-asb-passed') {
           await screenshot(page, 'asb-20-job-without-notice');

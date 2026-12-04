@@ -2833,9 +2833,9 @@ export class BrowserContextFactory {
   }
 
   /**
-   * Guard の付いたページを個別に閉じると、ページを離れるときの送信が Guard を通らずに出る（DEF-038）。production では使わない。
-   * テストの後片付けだけで使う（production の page は、`closePassiveContext` で Context と一緒に閉じる）。例外は PERF-AUTH T5 の自分のタブ（`closeOwnTab`）で、
-   * about:blank へ離れて待った後の page だけを閉じる。
+   * Guard の付いたページを個別に閉じると、ページを離れるときの送信が Guard を通らずに出る（DEF-038）。production で使うのは、PERF-AUTH T5 の
+   * 自分のタブ（`closeOwnTab`）だけで、about:blank へ離れて待った後の page を閉じる。そのほかの production の page は、`closePassiveContext` で
+   * Context と一緒に閉じる。テストの後片付けでも使う。
    */
   async closePassivePage(page: Page): Promise<void> {
     const context = this.#ownedPages.get(page);

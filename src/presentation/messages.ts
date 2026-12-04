@@ -1251,7 +1251,6 @@ export const siteUnavailableStopText = (detail: string | null): string =>
  * AS-b（設計書 `2026-10-19-beaksight-audit-send-policy-design.md` 2.3）: 監査の段の送信の扱いの文言（報告の HTML・CLI と、ジョブの画面が共用する）。扱いのラベルと
  * 説明は表示カタログ（`AUDIT_SEND_POLICY_CATALOG`）。目立つ形で出すかは表示用モデル（`summary.auditSend.prominent`）と画面が、カタログの `prominent` で決める。
  * - `passedNotice`: 通した数（`formatCount` の結果。例: `3件`）を添えた知らせ。
- * - `jobNotice`: 通した数を持たない記録（発見・READ の確かめの結果）の知らせ。
  */
 export const AUDIT_SEND_TEXT = deepFreeze({
   label: '送信の扱い',
@@ -1269,7 +1268,6 @@ export const AUDIT_SEND_TEXT = deepFreeze({
     `つないだままやりとりする接続のうち、BeakSight の見張りを通らずに開いたもの ${outsideGuardCountText}、危険な語を含むもの ${dangerousCountText}（止められない接続です。ブラウザが開いた接続から数えました）`,
   passedWebSocketsOutsideGuard: 'Guard の判定を通らずに開いた WebSocket の接続',
   passedDangerousWebSockets: '危険な語を含む WebSocket の接続',
-  jobNotice: 'この作業では、サイトの通信は止めませんでした。BeakSight は、消す・取り消すなどのボタンを押しません。',
   passedCount: '通した送信',
   methodsCaption: '通した送信の件数（method ごと）',
   methodColumns: ['method', '件数'],
@@ -2594,7 +2592,6 @@ export const LOCAL_UI_DISCOVERY_TEXT = deepFreeze({
     hidden: '見えない',
   },
   noFlags: 'なし',
-  noConstraints: 'なし',
   /** ジョブの画面の、発見と READ の確かめのジョブの欄（進み具合を送らない。T27d の申し送り 5）。 */
   job: {
     openDiscovery: '操作さがしの結果を見る',
@@ -5240,9 +5237,6 @@ export const LOGIN_STAGE_BLOCK_REASON_LABELS = deepFreeze({
 export const LOCAL_UI_SPA_AUDIT_TEXT = deepFreeze({
   setup: {
     auditReads: '点検のときに通す、見るだけの呼び出し',
-    /** 一覧の補足（`maxText`・`perLoadText` は `formatCount`・`formatTimes` の結果）。 */
-    auditReadsHint: (maxText: string, perLoadText: string): string =>
-      `点検のステップで、ページの中のプログラムが出す送る通信のうち、ここに登録した送信先へのものだけを、1 回の読み込みで決まった回数まで通します（${maxText} まで登録できます。1 回の読み込みで ${perLoadText} まで通します）。`,
     /** L11（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4）: 件数と回数の上限を撤廃した後の一覧の補足。 */
     auditReadsUnlimitedHint:
       '点検のステップで、ページの中のプログラムが出す送る通信のうち、ここに登録した送信先へのものを通します（何件でも登録でき、何回でも通します）。',
@@ -5250,7 +5244,6 @@ export const LOCAL_UI_SPA_AUDIT_TEXT = deepFreeze({
       '登録するのは、データを見るだけの呼び出しです。見るだけかどうかは、あなたが判断して登録します。まず空のまま試し、点検でできたファイルの安全の記録で止めた通信を見て、要るものだけを登録してください。',
     readOrigin: '呼び出し先のサイトのアドレス',
     readPath: '呼び出し先のアドレスの後ろ',
-    readMaxPerPageLoad: '1 回の読み込みの回数',
     addRead: '呼び出しを足す',
     removeRead: 'この呼び出しを消す',
     noReads: '点検のときに通す、見るだけの呼び出しはありません。',

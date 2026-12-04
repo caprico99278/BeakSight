@@ -35,7 +35,7 @@ import {
   type SafetyLedgerUncountedBlockedRequestCategory,
 } from '../../src/safety/safety-ledger.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
+import { summarizeRunSafety } from '../helpers/run-safety-summary.js';
 import { runStatusInput, runSummary } from '../helpers/audit-run-fixture.js';
 
 /** 実行はすべて完了し、安全の事実だけを Ledger から渡したときの Run Status。 */

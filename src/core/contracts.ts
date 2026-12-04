@@ -848,7 +848,7 @@ export interface RunSafetySummary {
   readonly ownerCleanupAnomaliesByCode?: Readonly<Partial<Record<InternalTroubleCode, number>>>;
 }
 
-/** AS-b: `run.json` の `safety.auditSend`（扱いと通した数。値は持たない）。集計は `summarizeRunSafety` の 1 か所。 */
+/** AS-b: `run.json` の `safety.auditSend`（扱いと通した数。値は持たない）。集計は `RunSafetyTotals`（`src/orchestration/run-aggregation.ts`）の 1 か所。 */
 export interface RunAuditSendSummary {
   readonly policy: AuditSendPolicyName;
   /** 通した読み取りでない要求の総数（Ledger の snapshot の `passedAuditSendRequests.count` の合計）。 */

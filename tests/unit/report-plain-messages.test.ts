@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { rulePlainMessageOf } from '../../src/audit/cross-page-rules.js';
 import { REPORT_SECTION_CATALOG } from '../../src/presentation/catalog.js';
 import { escapeHtml } from '../../src/report/html-components.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { beaksightBlockAuditRun, edgeCaseAuditRun } from '../helpers/audit-run-fixture.js';
 

@@ -13,7 +13,7 @@ import { createPageId } from '../../src/core/ids.js';
 import { createRunPageStore, runPagesArrayOf, ZLIB_RUN_PAGE_CODEC, type RunPages } from '../../src/core/run-page-store.js';
 import { isRecordedRequestUrlRedactionMaterial, recordedRequestUrlRedactionMaterialOf } from '../../src/safety/redact.js';
 import { ArtifactWriter, type CheckpointFileOperations } from '../../src/report/artifact-writer.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildPublishedReportViewModel, createPublishedReportViewModelAssembly, type PublishedReportViewModelAssembly } from '../../src/report/view-model.js';
 import {
   auditRun,

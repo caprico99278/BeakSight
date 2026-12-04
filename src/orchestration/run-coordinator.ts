@@ -3329,7 +3329,7 @@ export class RunCoordinator {
     // Safety の集計（設計書 5.6.5）。この Run で作ったすべての Ledger の、Browser を閉じた後の snapshot からだけ集計する。再開した Run では、
     // 保存した snapshot（前の回までの Ledger）と、この実行の Ledger の snapshot を、この順に渡す（Ledger を作った順と同じ。
     // 中断した Run の再開の設計書 4.1）。
-    // MEM-3c（D7）: 保存した snapshot は足し込んだもの（`savedSafety`）で持つ。要約は、snapshot を並べて `summarizeRunSafety` に渡したときと同じ。
+    // MEM-3c（D7）: 保存した snapshot は足し込んだもの（`savedSafety`）で持つ。要約は、snapshot を順に足し込んだもの（`RunSafetyTotals`）と同じ。
     const runSafety = progress.savedSafety.summary({
       guardEnabled: progress.guardEnabled,
       // AS-b: 実効の監査の段の送信の扱い（項目のない設定は `READ_ONLY` と読む）。

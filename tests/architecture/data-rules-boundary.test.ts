@@ -344,7 +344,7 @@ describe('data rules boundary and the external delivery word owner (Task 29 desi
   it('(f) the screen re-export publishes only names of src/control/data-rules/, without definitions (T29e)', () => {
     const view = fileOf(DATA_RULES_VIEW_FILE);
     // 読み方が実際のファイルで働いていることの確かめ（公開し直す名前が見えている）。
-    expect(countIdentifier(view.bare, 'saveRuleSetAndAttach')).toBeGreaterThan(0);
+    expect(countIdentifier(view.bare, 'readLatestRuleSet')).toBeGreaterThan(0);
     expect(dataRulesViewViolationsOf(view.path, view)).toEqual([]);
   });
 

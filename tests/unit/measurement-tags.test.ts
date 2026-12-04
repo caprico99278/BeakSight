@@ -7,7 +7,7 @@ import type { NetworkEvidence, NetworkRequestEvidence, NetworkResponseEvidence, 
 import { createPageId } from '../../src/core/ids.js';
 import { measurementTagOf } from '../../src/core/measurement-services.js';
 import { MEASUREMENT_TAG_TEXT } from '../../src/presentation/messages.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { MEASUREMENT_REQUEST_RESULTS, MEASUREMENT_TAG_SOURCES, createMeasurementTagCollector } from '../../src/report/measurement-tags.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { auditRun, idOf, networkFailure, page, record, safety } from '../helpers/audit-run-fixture.js';
