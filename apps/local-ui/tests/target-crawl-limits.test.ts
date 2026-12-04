@@ -15,6 +15,7 @@ import { DEFAULT_CONFIG } from '../../../src/config/defaults.js';
 import { loadConfig, targetConfigWithDefaultsOf } from '../../../src/config/load-config.js';
 import { targetConfigDocumentOf } from '../../../src/config/target-config-draft.js';
 import { validateConfig } from '../../../src/config/validate-config.js';
+import { MAX_TIMER_DELAY_MS } from '../../../src/core/deadline.js';
 import {
   isEditableTargetConfigPath,
   prepareTargetCrawlLimitsChange,
@@ -142,7 +143,8 @@ describe('T44d: preparing the change of the limits', () => {
   });
 
   it('accepts and rejects the same values as validateConfig', () => {
-    const values = [-1, 0, 1, 2.5, 999, 1_000, 1_001, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1];
+    // N13: setTimeout の上限とその次の値も、検証と同じに受ける・拒む。
+    const values = [-1, 0, 1, 2.5, 999, 1_000, 1_001, MAX_TIMER_DELAY_MS, MAX_TIMER_DELAY_MS + 1, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1];
     for (const origin of [PUBLIC_ORIGIN, LOOPBACK_ORIGIN]) {
       const content = contentOf(origin);
       for (const field of ['maxPages', 'maxRuntimeMs', 'minNavigationIntervalMs'] as const) {
