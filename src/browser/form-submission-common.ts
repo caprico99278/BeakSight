@@ -9,6 +9,7 @@ import { observationWindowsOrProduction, type ObservationWindows } from '../core
 import { openEndedStageDeadline } from '../orchestration/stage-deadline.js';
 import { attachPageProgressSignals } from './page-progress-signals.js';
 import { waitForPageSettled, type DataActivity } from './page-settling.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /**
  * ログインのフォームを読む・値を入れる・送る、それぞれの時間の上限（ms）。L12b（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6.2 の判断 7）: ログインの
@@ -67,7 +68,7 @@ export async function waitForPageQuietAfterPress(
     try {
       await waitForPageSettled(page, {
         // 期限の数を必ず受け取る部品なので、切らない値（L1 の共通の部品 `openEndedStageDeadline`）を渡す。
-        deadlineAtMs: openEndedStageDeadline(Date.now()),
+        deadlineAtMs: openEndedStageDeadline(SYSTEM_CLOCK.now()),
         pollIntervalMs,
         stableWindowMs: quietWindowMs,
         openDataRequestQuietMs: quietWindowMs,

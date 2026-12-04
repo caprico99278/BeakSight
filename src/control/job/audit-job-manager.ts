@@ -390,6 +390,7 @@ import {
   type ChainStopReason,
   type StageChainView,
 } from './stage-chain-policy.js';
+import { SYSTEM_CLOCK } from '../../core/clock.js';
 
 /** ターゲット JSON のパスから、検証の文脈を返す（読めなければ `undefined`）。画面のサーバは、`loadConfig` で読む。 */
 
@@ -1171,7 +1172,7 @@ export function createAuditJobManager(options: AuditJobManagerOptions): AuditJob
   }
   // 管理のロック（T24h-4）: 取れなければ、管理を作らずに止まる（何も書き換えない）。
   const acquisition = acquireControlInstanceLock(options.database, {
-    host: currentProcessRunLockHost(Date.now()),
+    host: currentProcessRunLockHost(SYSTEM_CLOCK.now()),
     port: options.instancePort ?? null,
     isProcessRunning,
   });
@@ -1274,7 +1275,7 @@ class JobManager implements AuditJobManager {
     if (this.#instanceLockLost || this.#closed) {
       return;
     }
-    if (!renewControlInstanceLock(this.#database, this.#instanceLock, Date.now())) {
+    if (!renewControlInstanceLock(this.#database, this.#instanceLock, SYSTEM_CLOCK.now())) {
       this.#markInstanceLockLost();
     }
   }

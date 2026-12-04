@@ -8,7 +8,7 @@ import {
 } from '../browser/main-frame-load.js';
 import { pageFailureReason } from '../browser/page-failure.js';
 import type { Viewport } from '../config/types.js';
-import { awaitBeforeDeadline } from '../core/deadline.js';
+import { awaitBeforeDeadline, pastDeadline } from '../core/deadline.js';
 import { safeErrorMessage } from '../core/errors.js';
 import {
   FIXED_ELEMENT_POSITIONS,
@@ -59,6 +59,7 @@ import { composeInPage, FRONT_WINDOW_MIN_VIEWPORT_RATIO, type StandardReaders } 
 import { paintsOwnSurfaceOf, type OwnSurfaceFacts } from '../core/own-surface.js';
 import { readInParts } from '../core/read-in-parts.js';
 import { readStateMark, stateMarkTargetSelectorsOf } from './state-mark.js';
+import type { Clock } from '../core/clock.js';
 
 export const LAYOUT_THRESHOLDS = Object.freeze({
   stressViewportHeight: 900,
@@ -190,6 +191,8 @@ export interface LayoutCollectionOptions {
    * 見放さない段階なので、ページが応答しないときに戻る守りは、この期限だけである（外すかは、呼び出し側の設計で決める）。
    */
   readonly deadlineAtMs?: number;
+  /** Q18: 期限を読む時計（テストだけが差し込む）。省略すると本物の時計。 */
+  readonly clock?: Pick<Clock, 'now'> | undefined;
 }
 
 type RawLayoutElementEvidence = Omit<LayoutElementEvidence, 'area'>;
@@ -278,8 +281,10 @@ export interface PassiveStressSession {
 export type PassiveStressSessionFactory = (viewport: Viewport) => Promise<PassiveStressSession>;
 
 export interface StressLayoutOptions {
-  /** すべての幅の収集の期限（`Date.now()` の絶対時刻）。 */
+  /** すべての幅の収集の期限（時計 `clock` の絶対時刻）。 */
   readonly deadlineAtMs: number;
+  /** Q18: 期限を読む時計（テストだけが差し込む）。省略すると本物の時計。 */
+  readonly clock?: Pick<Clock, 'now'> | undefined;
   /**
    * 各幅の読み込み（`page.goto`）の前、その幅のセッションを作る直前に呼ぶ（DEF-209: 待つ間に、空の page の窓を出さない）、ページの読み込みの間隔の待ち（サイトへの負荷の制御の設計書 4.1。Page Auditor は
    * `NavigationPacer` の `beforeNavigation` を渡す）。待った時間（ms）を返す。返った時間の分だけ、`deadlineAtMs` を延ばし、
@@ -2155,19 +2160,19 @@ export async function collectLayoutEvidence(
 ): Promise<LayoutCollectionResult> {
   positiveFiniteDimension(viewport.width, 'Layout viewport width');
   positiveFiniteDimension(viewport.height, 'Layout viewport height');
-  const { deadlineAtMs } = options;
+  const { deadlineAtMs, clock } = options;
   if (deadlineAtMs !== undefined && !Number.isFinite(deadlineAtMs)) {
     throw new Error('Layout collection deadline must be finite');
   }
   const viewportSnapshot = Object.freeze({ width: viewport.width, height: viewport.height });
-  if (deadlineAtMs !== undefined && Date.now() >= deadlineAtMs) {
+  if (pastDeadline(deadlineAtMs, clock)) {
     return DEADLINE_EXCEEDED_WITHOUT_LAYOUT;
   }
   // COV-6: 候補は件数の上限で打ち切らず、`LAYOUT_COLLECTION_PART_SIZE` 件ずつ、続きの位置から読み直す（`readInParts`）。進み続けている間は
   // 最後まで読む。呼び出し側の期限があり、ある回がそれを過ぎたら、それまでの回の事実で `PARTIAL` にする（最初の回なら、事実なし）。
   let incompleteReason: BrowserLayoutIncompleteReason | null = null;
   const parts = await readInParts<LayoutPartCursor, RawLayoutPart | null>(FIRST_LAYOUT_PART_CURSOR, async (cursor) => {
-    if (deadlineAtMs !== undefined && Date.now() >= deadlineAtMs) {
+    if (pastDeadline(deadlineAtMs, clock)) {
       incompleteReason = 'DEADLINE_EXCEEDED';
       return { part: null, next: null };
     }
@@ -2187,7 +2192,7 @@ export async function collectLayoutEvidence(
         (value) => ({ status: 'FULFILLED', value }) as const,
         (reason: unknown) => ({ status: 'REJECTED', reason }) as const,
       )
-      : await awaitBeforeDeadline(reading, deadlineAtMs);
+      : await awaitBeforeDeadline(reading, deadlineAtMs, clock);
     if (evaluated.status === 'DEADLINE_EXCEEDED') {
       incompleteReason = 'DEADLINE_EXCEEDED';
       return { part: null, next: null };
@@ -2217,7 +2222,7 @@ export async function collectLayoutEvidence(
   // 期限を優先する。比べる組の上限に達した場合も COMPLETE にしない（R4 の M2）。
   const reason: LayoutIncompleteReason | null = incompleteReason
     ?? (evidence.truncation.overlapComparisonLimitReached ? 'LAYOUT_COMPARISON_LIMIT_REACHED' : null);
-  const marked = await withStateMark(page, evidence, deadlineAtMs);
+  const marked = await withStateMark(page, evidence, deadlineAtMs, clock);
   return reason === null
     ? Object.freeze({ status: 'COMPLETE', layout: marked })
     : Object.freeze({ status: 'PARTIAL', reason, layout: marked });
@@ -2227,11 +2232,16 @@ export async function collectLayoutEvidence(
  * AUD-4（設計書 `2026-11-19-beaksight-audit-result-review-fixes-design.md` 7.2 の 1）: 読み終えた layout に、状態の印（`readStateMark`）を足す。layout の対象の
  * selector ごとの祖先のスクロールできる箱も読む。読めなかったとき・期限を過ぎたときは、印なしの layout のまま（layout の結果は変えない）。
  */
-async function withStateMark(page: Page, layout: LayoutEvidence, deadlineAtMs: number | undefined): Promise<LayoutEvidence> {
-  if (deadlineAtMs !== undefined && Date.now() >= deadlineAtMs) {
+async function withStateMark(
+  page: Page,
+  layout: LayoutEvidence,
+  deadlineAtMs: number | undefined,
+  clock: Pick<Clock, 'now'> | undefined,
+): Promise<LayoutEvidence> {
+  if (pastDeadline(deadlineAtMs, clock)) {
     return layout;
   }
-  const read = await awaitBeforeDeadline(readStateMark(page, { selectors: stateMarkTargetSelectorsOf(layout), read: 'SCROLL_BOXES' }), deadlineAtMs);
+  const read = await awaitBeforeDeadline(readStateMark(page, { selectors: stateMarkTargetSelectorsOf(layout), read: 'SCROLL_BOXES' }), deadlineAtMs, clock);
   return read.status === 'FULFILLED' ? Object.freeze({ ...layout, stateMark: read.value }) : layout;
 }
 
@@ -2274,7 +2284,7 @@ export async function collectStressLayout(
   let { deadlineAtMs } = options;
   const results: StressLayoutEvidence[] = [];
   for (const width of widths) {
-    if (Date.now() >= deadlineAtMs) {
+    if (pastDeadline(deadlineAtMs, options.clock)) {
       results.push(failedWidth(width, 'NOT_STARTED', 'DEADLINE_EXCEEDED', undefined));
       continue;
     }
@@ -2416,7 +2426,7 @@ async function loadStressWidth(
   try {
     // DEF-129: BeakSight 自身の読み込みであることを Guard に知らせる（ページが始めた読み込みの数を数え直す）。
     announceOwnMainFrameNavigation(page);
-    navigated = await awaitBeforeDeadline(page.goto(url, { waitUntil: 'load' }), deadlineAtMs);
+    navigated = await awaitBeforeDeadline(page.goto(url, { waitUntil: 'load' }), deadlineAtMs, options.clock);
     if (tracker !== null && afterNavigation !== undefined) {
       afterNavigation(observeMainFrameLoad(tracker, navigated));
     }
@@ -2438,7 +2448,7 @@ async function measureStressWidth(page: Page, viewport: Viewport, deadlineAtMs: 
   const { width } = viewport;
   // T44 P1-5: 最初の読み込みと同じ落ち着きの待ちの後に測る（後から描く画面のデータを見る）。
   await options.settleBeforeLayout(page, deadlineAtMs);
-  const collected = await collectLayoutEvidence(page, viewport, { deadlineAtMs });
+  const collected = await collectLayoutEvidence(page, viewport, { deadlineAtMs, clock: options.clock });
   // AUD-3d: layout を読んだ直後に、その幅の画像を撮る口を呼ぶ（読めなかった幅では呼ばない）。
   if (collected.layout !== null && options.afterLayout !== undefined) {
     await options.afterLayout(page, width, collected.layout);

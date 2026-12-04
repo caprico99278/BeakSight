@@ -42,6 +42,7 @@ import { isRecord } from '../core/guards.js';
 import { FORM_POST_METHOD, FORM_SELF_TARGETS, FORM_STEP_TIMEOUT_MS } from './form-submission-common.js';
 import { readInIsolatedWorld } from '../discovery/isolated-read.js';
 import { composeInPage, type StandardReaders } from './in-page-readers.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** フォームを読む・値を入れる・送る、それぞれの時間の上限（ms。T30c: 書き込みの入力の部品と共通の値 `FORM_STEP_TIMEOUT_MS`）。 */
 export const LOGIN_FORM_STEP_TIMEOUT_MS = FORM_STEP_TIMEOUT_MS;
@@ -361,7 +362,7 @@ async function inspectWithin(target: LoginFormTarget, timeoutMs: number): Promis
   if (counts.some((count) => count !== ONE_ELEMENT)) {
     return { ok: false, reason: 'SELECTOR_NOT_UNIQUE' };
   }
-  const outcome = await readInIsolatedWorld(target.username.page(), readLoginFormFactsInPage, target.selectors, Date.now() + timeoutMs);
+  const outcome = await readInIsolatedWorld(target.username.page(), readLoginFormFactsInPage, target.selectors, SYSTEM_CLOCK.now() + timeoutMs);
   if (outcome.status !== 'READ' || !isLoginFormReading(outcome.value)) {
     return { ok: false, reason: 'FORM_UNREADABLE' };
   }
@@ -380,7 +381,7 @@ async function inspectWithin(target: LoginFormTarget, timeoutMs: number): Promis
  * フォームを読むだけで確かめる（値を受け取る前に呼ぶ。値を受けない）。読めなければ `FORM_UNREADABLE`。例外を投げない。
  */
 export async function inspectLoginForm(target: LoginFormTarget, timeoutMs = LOGIN_FORM_STEP_TIMEOUT_MS): Promise<LoginFormInspection> {
-  const outcome = await awaitBeforeDeadline(inspectWithin(target, timeoutMs), Date.now() + timeoutMs);
+  const outcome = await awaitBeforeDeadline(inspectWithin(target, timeoutMs), SYSTEM_CLOCK.now() + timeoutMs);
   return outcome.status === 'FULFILLED' ? outcome.value : { ok: false, reason: 'FORM_UNREADABLE' };
 }
 

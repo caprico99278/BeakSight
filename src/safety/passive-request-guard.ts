@@ -165,6 +165,7 @@ import {
   type WriteSubmissionOptions,
   type WriteSubmissionOutcome,
 } from './write-submission-sender.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 type BlockDecision = Extract<PassiveRequestDecision, { readonly action: 'BLOCK' }>;
 /** Guard の段階（CC-050 の `decideGuardRequest` の入力）。 */
@@ -3463,7 +3464,7 @@ async function settlePausedDocumentCommand(
     if (!isInvalidInterceptionIdFailure(message)) {
       throw error;
     }
-    const failedAt = Date.now();
+    const failedAt = SYSTEM_CLOCK.now();
     if (networkId === null) {
       throw new Error(canceledEvidenceDiagnosticMessage(message, {
         reason: CANCELED_DOCUMENT_EVIDENCE_MISSING_REASON.NETWORK_ID_MISSING,
@@ -3476,7 +3477,7 @@ async function settlePausedDocumentCommand(
     if (await canceledDocuments.awaitCancellation(networkId, waitMs)) {
       return;
     }
-    const decidedAt = Date.now();
+    const decidedAt = SYSTEM_CLOCK.now();
     throw new Error(canceledEvidenceDiagnosticMessage(message, {
       reason: canceledDocuments.missingEvidenceReason(networkId, waitMs, decidedAt),
       waitedMs: waitMs,
@@ -5297,7 +5298,7 @@ async function failPausedDocumentForLifecycle(
   page: Page,
   request: CorrelationRequest,
 ): Promise<boolean> {
-  const expectedFailure = expectedCdpFailures.register(page, request, Date.now());
+  const expectedFailure = expectedCdpFailures.register(page, request, SYSTEM_CLOCK.now());
   try {
     await commands.failRequest();
     // BN-a: 止める命令が成功した（呼び出し側が、閉じる途中に止めた要求として記録する）。
@@ -6387,7 +6388,7 @@ export async function installPassiveRequestGuard(
   };
   /** route が通して `connectToServer()` を呼んだ接続の、照らし合わせの締め切りを置く。 */
   const admitRouteWebSocket = (url: string): void => {
-    const now = Date.now();
+    const now = SYSTEM_CLOCK.now();
     pruneRouteAdmittedWebSockets(now);
     const key = webSocketKeyOf(url);
     routeAdmittedWebSockets.set(key, [...(routeAdmittedWebSockets.get(key) ?? []), now + AUDIT_SEND_WEBSOCKET_MATCH_WINDOW_MS]);
@@ -6452,7 +6453,7 @@ export async function installPassiveRequestGuard(
       return;
     }
     // AS-c fix round 2（I-C）: 締め切りの内の route の通過（同じ URL）があれば、いちばん古いものと照らす。
-    pruneRouteAdmittedWebSockets(Date.now());
+    pruneRouteAdmittedWebSockets(SYSTEM_CLOCK.now());
     const key = webSocketKeyOf(url);
     const [, ...rest] = routeAdmittedWebSockets.get(key) ?? [];
     const matched = routeAdmittedWebSockets.has(key);
@@ -6548,7 +6549,7 @@ export async function installPassiveRequestGuard(
       const scheme = externalNavigationScheme(url);
       // EL-F（EL-R の M5）: 同じ移動の同一視は URL だけで行う。別の移動が同じ URL で同一視されても、最初の 1 件の記録は必ず残るので、
       // 安全の確かめは弱まらない。
-      if (scheme === null || !externalNavigationDetections.admit(source, url, Date.now())) {
+      if (scheme === null || !externalNavigationDetections.admit(source, url, SYSTEM_CLOCK.now())) {
         return;
       }
       // SAFE-2 の 4（違反の区分の (3)。設計者の判断）: ブラウザが外部スキームへの移動を止めていて、外へは何も渡っていないので、違反
@@ -6928,7 +6929,7 @@ export async function installPassiveRequestGuard(
             if (redirect === null) {
               if (
                 redirectLocations(event).length > 0
-                && !redirectedPredecessors.remember(event.requestId, event.request, Date.now())
+                && !redirectedPredecessors.remember(event.requestId, event.request, SYSTEM_CLOCK.now())
               ) {
                 try {
                   await commands.failRequest();
@@ -6950,7 +6951,7 @@ export async function installPassiveRequestGuard(
             // `failRequest` の完了より先に届きうるので、送る前に登録し、送れなかった場合は取り消す（違反のまま）。subframe の失敗は
             // 違反の判定に使わないので、登録しない。登録できない場合（上限など）は、登録の側が違反を記録し、失敗は違反のまま残る。
             const expectedFailure = isMainFrame
-              ? expectedCdpFailures.register(page, event.request, Date.now())
+              ? expectedCdpFailures.register(page, event.request, SYSTEM_CLOCK.now())
               : null;
             try {
               await commands.failRequest();
@@ -7116,7 +7117,7 @@ export async function installPassiveRequestGuard(
             let byInitiator = preflightByInitiatorOfEvent.get(event);
             if (byInitiator === undefined) {
               const networkId = typeof event.networkId === 'string' && event.networkId.length > 0 ? event.networkId : null;
-              byInitiator = networkId !== null && preflightInitiators.take(networkId, Date.now());
+              byInitiator = networkId !== null && preflightInitiators.take(networkId, SYSTEM_CLOCK.now());
               preflightByInitiatorOfEvent.set(event, byInitiator);
             }
             return byInitiator || headerValueOf(event.request.headers, ACCESS_CONTROL_REQUEST_METHOD_HEADER) !== undefined;
@@ -7636,7 +7637,7 @@ export async function installPassiveRequestGuard(
             // 受けたと記録する）。Guard の作業（下の非同期の処理）の順は、事象の順と入れ替わることがある（DEF-026-fix の報告）ため、ここで
             // 同期に記録する。
             if (mainFrameId !== null && event.frameId === mainFrameId) {
-              canceledDocuments.recordMainFramePaused(event, Date.now());
+              canceledDocuments.recordMainFramePaused(event, SYSTEM_CLOCK.now());
               // DEF-100 fix: 応答を受けた（要求はサイトに届いた後である）時刻を、読み込みの間隔の起点として記録する。
               if (isPausedResponse(event)) {
                 recordMainFrameDocumentSent();
@@ -7660,7 +7661,7 @@ export async function installPassiveRequestGuard(
               }
               const interceptedRequest = boundedCorrelationRequest(event.request.method, event.request.url);
               if (interceptedRequest === null) {
-                expectedCdpFailures.register(page, event.request, Date.now());
+                expectedCdpFailures.register(page, event.request, SYSTEM_CLOCK.now());
                 try {
                   await commands.failRequest();
                 } catch (error) {
@@ -7674,7 +7675,7 @@ export async function installPassiveRequestGuard(
               }
               const redirectedLookup = event.redirectedRequestId === undefined
                 ? undefined
-                : redirectedPredecessors.take(event.redirectedRequestId, Date.now());
+                : redirectedPredecessors.take(event.redirectedRequestId, SYSTEM_CLOCK.now());
               if (redirectedLookup !== undefined && redirectedLookup.kind !== 'FOUND') {
                 if (redirectedLookup.kind === 'MISSING') {
                   ledger.recordInvariantViolation({
@@ -7738,7 +7739,7 @@ export async function installPassiveRequestGuard(
                   resourceType: requestResourceTypeOf(event.resourceType),
                 }, cdpRequestPolicy),
                 evaluate: (): GuardPolicyOutcome => {
-                  if (!redirectedPredecessors.remember(event.requestId, interceptedRequest, Date.now())) {
+                  if (!redirectedPredecessors.remember(event.requestId, interceptedRequest, SYSTEM_CLOCK.now())) {
                     return { kind: 'UNAVAILABLE' };
                   }
                   documentPolicy = cdpRequestPolicy();
@@ -7815,7 +7816,7 @@ export async function installPassiveRequestGuard(
                 }) === 'NO_CONTENT';
                 // SREV-SAFE の I-1: 204 で応えた移動も、その後の `net::ERR_ABORTED` を予期した失敗として登録する（読み取りの失敗の記録にしない。止めた記録は下で残す）。
                 const expectedFailure = expectedCdpFailures.register(
-                  page, playwrightVisibleRequest, Date.now(), blockedMainFrameNavigationFailureTextOf(noContent ? 'NO_CONTENT' : 'BLOCKED_BY_CLIENT'),
+                  page, playwrightVisibleRequest, SYSTEM_CLOCK.now(), blockedMainFrameNavigationFailureTextOf(noContent ? 'NO_CONTENT' : 'BLOCKED_BY_CLIENT'),
                 );
                 recordGuardVerdictBeforeBlock(ledger, verdict);
                 // T37b: 観察の口が有効なら、止める文書の要求の型も口に渡す（止め方と記録は今どおり）。
@@ -7917,7 +7918,7 @@ export async function installPassiveRequestGuard(
                   countPress(guardState, page, (counts) => { counts.scrollKeyPressBlocks = saturatingIncrement(counts.scrollKeyPressBlocks); });
                 }
                 if (redirectedFrom !== undefined) {
-                  expectedFailure = expectedCdpFailures.register(page, redirectedFrom, Date.now()) ?? undefined;
+                  expectedFailure = expectedCdpFailures.register(page, redirectedFrom, SYSTEM_CLOCK.now()) ?? undefined;
                 } else if (
                   (decision.category === 'LOGIN_STAGE' || decision.category === 'WRITE_STAGE' || (decision.category === 'REQUEST' && decision.loginCredential === true)
                     // DEF-129: 上限で止めたページが始めた main frame の読み込みも、Guard が止めたことを登録する（許した移動の失敗と取り違えない）。
@@ -7948,7 +7949,7 @@ export async function installPassiveRequestGuard(
                   // T26g-1: 送信の段だけの理由で止めた main frame の移動（送信の窓の中の GET など。T30b: 書き込みの段も）。`requestfailed` の判定は
                   // 段の口を持たないので、Guard が止めたことを登録し、許した移動の失敗（`HTTP_MAIN_FRAME_DELIVERY_FAILED`）と取り違えない。
                   expectedFailure = expectedCdpFailures.register(
-                    page, playwrightVisibleRequest, Date.now(), blockedMainFrameNavigationFailureTextOf(keyPressNoContent ? 'NO_CONTENT' : 'BLOCKED_BY_CLIENT'),
+                    page, playwrightVisibleRequest, SYSTEM_CLOCK.now(), blockedMainFrameNavigationFailureTextOf(keyPressNoContent ? 'NO_CONTENT' : 'BLOCKED_BY_CLIENT'),
                   ) ?? undefined;
                 }
                 try {
@@ -8051,7 +8052,7 @@ export async function installPassiveRequestGuard(
           };
           // DEF-026: 同じ session の `Network.loadingFailed`（取り消しの証拠）を受ける。
           const onLoadingFailed = (event: unknown): void => {
-            canceledDocuments.recordLoadingFailed(event, Date.now());
+            canceledDocuments.recordLoadingFailed(event, SYSTEM_CLOCK.now());
             // T36b: 通した token の送信が、応答なしで終わった（ほかの要求は何もしない）。
             tokenResponseTracker?.loadingFailed(event);
             // T30R-fix-1（M-1）: 送り手が送っている承認の POST の要求の取り消し（Document）は、送り終わるまで覚える（取り消しの証拠の保ち時間を
@@ -8077,9 +8078,9 @@ export async function installPassiveRequestGuard(
             // DEF-042 の設計書 2.4: CORS の事前確認の要求（`initiator.type` が `preflight`）も、ここで覚える。
             onRequestWillBeSent: (event: unknown): void => {
               canceledDocuments.recordRequestWillBeSent(event);
-              preflightInitiators.record(event, Date.now());
+              preflightInitiators.record(event, SYSTEM_CLOCK.now());
               // T39b: API の書き込みの段の、page の main frame のページのスクリプトの要求かの記録（page の session だけ）。
-              if (mainFrameId !== null && apiWriteStage !== undefined) scriptInitiators.record(event, Date.now());
+              if (mainFrameId !== null && apiWriteStage !== undefined) scriptInitiators.record(event, SYSTEM_CLOCK.now());
             },
             onLoadingFinished: (event: unknown): void => canceledDocuments.recordLoadingFinished(event),
             awaitMainFrameCancellation: (request: CorrelationRequest, waitMs: number): Promise<boolean> =>
@@ -8413,7 +8414,7 @@ export async function installPassiveRequestGuard(
       })();
       // L12b（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6.2。T34 の送り手の側）: 前の 2 秒の上限は
       // 撤廃し、1 回のブラウザの呼び出しを見放す長さ（L0 の反応なしの長さ `PROGRESS_WATCH_QUIET_LIMIT_MS`。書き込みの入力の部品の 1 手と同じ）だけ待つ。
-      const outcome = await awaitBeforeDeadline(read, Date.now() + PROGRESS_WATCH_QUIET_LIMIT_MS);
+      const outcome = await awaitBeforeDeadline(read, SYSTEM_CLOCK.now() + PROGRESS_WATCH_QUIET_LIMIT_MS);
       if (outcome.status !== 'FULFILLED' || documentChanged || outcome.value.exceptionDetails !== undefined) {
         return;
       }
@@ -8683,7 +8684,7 @@ export async function installPassiveRequestGuard(
       }
       const frozen = isFrozenPhase(downloadPhase);
       // DEF-225: 凍結の前のダウンロードだけを、main frame の読み取りの移動の失敗と対応付けるために覚える（凍結の段の扱いは変えない）。
-      if (!frozen) passiveDownloads.record(page, download.url(), Date.now());
+      if (!frozen) passiveDownloads.record(page, download.url(), SYSTEM_CLOCK.now());
       pageLedger.recordBlockedDownload({
         url: download.url(),
         suggestedFilename: download.suggestedFilename(),
@@ -8857,7 +8858,7 @@ export async function installPassiveRequestGuard(
             method: request.method(),
             url: request.url(),
             errorText: message,
-          }, Date.now())) return;
+          }, SYSTEM_CLOCK.now())) return;
         }
         // DEF-213: ページが main frame を `blob:`・`data:` へ移そうとして失敗した（不正な blob の `net::ERR_FILE_NOT_FOUND` など）。要求はネットワークへ
         // 出ていない（配送の失敗ではない）ので、`HTTP_MAIN_FRAME_DELIVERY_FAILED` の違反にしない（凍結の前後とも。Context は閉じない）。移動は失敗のまま
@@ -9080,7 +9081,7 @@ export async function installPassiveRequestGuard(
       let opened: RelayedWebSocket | undefined;
       try {
         // ヘッダを作る間（Cookie と User-Agent の読み）も、握手の上限で区切る。
-        const headers = await awaitBeforeDeadline(relayHeadersOf(url), Date.now() + WEBSOCKET_RELAY_HANDSHAKE_TIMEOUT_MS);
+        const headers = await awaitBeforeDeadline(relayHeadersOf(url), SYSTEM_CLOCK.now() + WEBSOCKET_RELAY_HANDSHAKE_TIMEOUT_MS);
         if (headers.status !== 'FULFILLED') throw new Error('WebSocket relay headers are unavailable');
         opened = await openRelayedWebSocket({
           url,

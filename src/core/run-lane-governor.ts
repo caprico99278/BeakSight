@@ -7,6 +7,7 @@
 import { createCpuUsageReader, readMachineMemory, RESERVED_FREE_MEMORY_RATIO, type MachineMemory } from './machine-resources.js';
 import { isPositiveSafeInteger } from './guards.js';
 import { MINUTE_MS, SECOND_MS } from './time-units.js';
+import { SYSTEM_CLOCK } from './clock.js';
 
 /** 製品の天井（設計書 7 章のユーザーの判断。認証付きは系列の数で 2 のまま）。 */
 export const RUN_LANE_CEILING = 4;
@@ -174,7 +175,7 @@ export const createRunLaneGovernor = ({ maxParallelism, readings, onChange }: Ru
 /** PERF-09 G5: 本番の governor（端末の今のメモリと CPU の使用率、本物の時計。CPU は段ごとに読み取りの起点を作る）。 */
 export const PRODUCTION_RUN_LANE_GOVERNOR: RunLaneGovernorFactory = ({ maxParallelism, decelerated, onChange }) => createRunLaneGovernor({
   maxParallelism,
-  readings: { memory: readMachineMemory, cpuUsage: createCpuUsageReader(), decelerated, now: () => Date.now() },
+  readings: { memory: readMachineMemory, cpuUsage: createCpuUsageReader(), decelerated, now: () => SYSTEM_CLOCK.now() },
   onChange,
 });
 

@@ -12,6 +12,7 @@ import { wait } from '../core/deadline.js';
 import { PRODUCTION_OBSERVATION_WINDOWS } from '../core/observation-windows.js';
 import { PROGRESS_WATCH_QUIET_LIMIT_MS, type ProgressSignals } from '../core/progress-watch.js';
 import { readInIsolatedWorld } from '../discovery/isolated-read.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 画面の変化の数を読む間隔（ms。RB-2: 観察の窓の一式の `watch.domPollIntervalMs`）。 */
 export const PAGE_PROGRESS_DOM_POLL_INTERVAL_MS = PRODUCTION_OBSERVATION_WINDOWS.watch.domPollIntervalMs;
@@ -81,7 +82,7 @@ export function attachPageProgressSignals(
   const poll = async (): Promise<void> => {
     let previous: number | null = null;
     while (!detached && !page.isClosed()) {
-      const read = await readInIsolatedWorld(page, readMutationCountInPage, key, Date.now() + readTimeoutMs);
+      const read = await readInIsolatedWorld(page, readMutationCountInPage, key, SYSTEM_CLOCK.now() + readTimeoutMs);
       if (detached) {
         return;
       }

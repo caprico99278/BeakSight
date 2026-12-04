@@ -36,6 +36,7 @@ import { DISCOVERY_SESSION_DETACH_TIMEOUT_MS, DiscoveryCdpReadFailure, readWithD
 import { elementPathSelectorOf, ensureElementPathEngine, isElementPathSignal, newElementPathSignal } from '../browser/element-path-engine.js';
 import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
 import type { ElementRef } from '../browser/port/browser-port.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** この部品が送る CDP の命令の閉じた一覧（送る順）。 */
 export const ISOLATED_READ_CDP_COMMANDS = Object.freeze([
@@ -633,7 +634,7 @@ export async function withPressTimeGuard<T>(
           arguments: [{ value: signal }],
           returnByValue: true,
           silent: true,
-        }, Math.max(deadlineAtMs, Date.now() + DISCOVERY_SESSION_DETACH_TIMEOUT_MS));
+        }, Math.max(deadlineAtMs, SYSTEM_CLOCK.now() + DISCOVERY_SESSION_DETACH_TIMEOUT_MS));
         const value = isRecord(read['result']) ? read['result']['value'] : undefined;
         return read['exceptionDetails'] === undefined && typeof value === 'boolean' ? value : null;
       } catch {

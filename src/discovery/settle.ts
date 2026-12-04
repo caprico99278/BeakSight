@@ -355,7 +355,7 @@ export async function waitForDiscoverySettled(
 ): Promise<DiscoverySettleOutcome> {
   const deadlineAtMs = clock.now() + policy.timeoutMs;
   /** 読み取りの期限（壁の時計の時刻。本物の時計では `deadlineAtMs` のまま）。 */
-  const readDeadlineAtMs = (): number => (clock === SYSTEM_CLOCK ? deadlineAtMs : Date.now() + Math.max(0, deadlineAtMs - clock.now()));
+  const readDeadlineAtMs = (): number => (clock === SYSTEM_CLOCK ? deadlineAtMs : SYSTEM_CLOCK.now() + Math.max(0, deadlineAtMs - clock.now()));
   let previous: PairableRead | null = null;
   /** 最後に読み始めた時刻（失敗した読み取りを含む。読み取りの間隔を空けるため）。 */
   let lastReadStartedAtMs: number | null = null;

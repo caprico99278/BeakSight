@@ -1,6 +1,6 @@
 import type { ElementHandle, JSHandle, Page } from 'playwright';
 import type { PartialFailureReason } from '../core/contracts.js';
-import { awaitBeforeDeadline, wait } from '../core/deadline.js';
+import { awaitBeforeDeadline, completeBeforeDeadline, pastDeadline, wait } from '../core/deadline.js';
 import {
   SCROLL_TARGETS,
   type InnerScrollContainerEvidence,
@@ -20,6 +20,7 @@ import { VISIBILITY_CHECK_OPTIONS } from '../core/visibility.js';
 import { watchCollection, type CollectorWatchEnd } from './collector-watch.js';
 import { composeInPage, type StandardReaders } from './in-page-readers.js';
 import { pageFailureReason } from './page-failure.js';
+import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
 /**
  * controlled scroll の指定。
@@ -38,6 +39,8 @@ export interface ControlledScrollOptions {
   readonly progress?: ProgressSignals | undefined;
   /** L9: 口も期限もないときの、自分の見張りの反応なしの長さ（ms。省略は `PROGRESS_WATCH_QUIET_LIMIT_MS`。テストが短くする）。 */
   readonly quietLimitMs?: number | undefined;
+  /** Q18: 期限を読む時計（テストだけが差し込む）。省略すると本物の時計。 */
+  readonly clock?: Pick<Clock, 'now'> | undefined;
 }
 
 // 結果の型の定義は `src/core/evidence-types.ts` に1か所だけ置き、ここでは型の別名として公開する（R'2 の I-2）。
@@ -538,27 +541,29 @@ interface ScrollContext {
   readonly deadlineAtMs: number | undefined;
   readonly signal: AbortSignal | null;
   readonly markProgress: () => void;
+  /** Q18: 期限を読む時計。 */
+  readonly clock: Pick<Clock, 'now'>;
 }
 
 const hasDeadline = (context: ScrollContext): context is ScrollContext & { readonly deadlineAtMs: number } => context.deadlineAtMs !== undefined;
 
 /** 期限を受けていて、その期限を過ぎたか（期限を受けないときは比べない）。 */
-const pastDeadline = (context: ScrollContext, atMs: number = Date.now()): boolean => hasDeadline(context) && atMs >= context.deadlineAtMs;
+const pastContextDeadline = (context: ScrollContext): boolean => pastDeadline(context.deadlineAtMs, context.clock);
 
 /** 段を続けられないか（期限を過ぎた、見張りが段を終えた）。 */
-const stopped = (context: ScrollContext): boolean => context.signal?.aborted === true || pastDeadline(context);
+const stopped = (context: ScrollContext): boolean => context.signal?.aborted === true || pastContextDeadline(context);
 
 /** ページの中の期限の引数（期限を受けないときは `null`。ページの中で比べない）。 */
 const inPageDeadlineOf = (context: ScrollContext): number | null => (hasDeadline(context) ? context.deadlineAtMs : null);
 
 async function call<T>(context: ScrollContext, operation: Promise<T>): Promise<CallOutcome<T>> {
-  const outcome = await awaitBeforeDeadline(operation, context.deadlineAtMs);
+  const outcome = await awaitBeforeDeadline(operation, context.deadlineAtMs, context.clock);
   return outcome.status === 'REJECTED' ? Object.freeze({ status: 'REJECTED' }) : outcome;
 }
 
 /** 待つ（期限を受けたときは、残りの時間より長く待たない）。 */
 async function pause(context: ScrollContext, ms: number): Promise<void> {
-  await wait(hasDeadline(context) ? Math.max(0, Math.min(ms, context.deadlineAtMs - Date.now())) : ms);
+  await wait(hasDeadline(context) ? Math.max(0, Math.min(ms, context.deadlineAtMs - context.clock.now())) : ms);
 }
 
 /**
@@ -706,31 +711,30 @@ function innerContainersOf(
     : {};
 }
 
-function completeBeforeDeadline(
+function completeScroll(
   context: ScrollContext,
   reason: ScrollCompleteReason,
   state: ScrollProgressState,
   finalSnapshot: ScrollObservation,
   restoration: ScrollOriginRestoration,
 ): ScrollResult {
-  if (pastDeadline(context)) {
-    return partial('DEADLINE_EXCEEDED', state, restoration, 'DEADLINE_EXCEEDED');
-  }
-  const complete = immutableResult({
-    status: 'COMPLETE',
-    reason,
-    observations: state.observations,
-    omittedObservationCount: 0,
-    heightGrowthCount: state.heightGrowthCount,
-    targetSwitchCount: state.targetSwitchCount,
-    restoration,
-    innerScrollScan: state.innerScrollScan,
-    ...innerContainersOf(state, 'EVALUATION_FAILED'),
-    finalSnapshot,
-  });
-  return pastDeadline(context)
-    ? partial('DEADLINE_EXCEEDED', state, restoration, 'DEADLINE_EXCEEDED')
-    : complete;
+  return completeBeforeDeadline(
+    context.deadlineAtMs,
+    () => immutableResult({
+      status: 'COMPLETE',
+      reason,
+      observations: state.observations,
+      omittedObservationCount: 0,
+      heightGrowthCount: state.heightGrowthCount,
+      targetSwitchCount: state.targetSwitchCount,
+      restoration,
+      innerScrollScan: state.innerScrollScan,
+      ...innerContainersOf(state, 'EVALUATION_FAILED'),
+      finalSnapshot,
+    }),
+    () => partial('DEADLINE_EXCEEDED', state, restoration, 'DEADLINE_EXCEEDED'),
+    context.clock,
+  );
 }
 
 /** 文書のスクロール位置を先頭へ戻す。期限を過ぎていれば、ブラウザ内の処理を始めずに記録だけ返す。 */
@@ -738,7 +742,7 @@ async function restoreOrigin(page: Page, context: ScrollContext): Promise<Scroll
   if (page.isClosed()) {
     return notRestored('PAGE_CLOSED');
   }
-  if (pastDeadline(context)) {
+  if (pastContextDeadline(context)) {
     return notRestored('DEADLINE_EXCEEDED');
   }
   const restored = await call(context, page.evaluate(scrollDocumentToOriginInPage, {
@@ -827,8 +831,8 @@ async function measure(
   if (evaluated.status === 'DEADLINE_EXCEEDED') {
     return { status: 'DEADLINE_EXCEEDED' };
   }
-  const observedAtMs = Date.now();
-  if (pastDeadline(context, observedAtMs)) {
+  const observedAtMs = context.clock.now();
+  if (hasDeadline(context) && observedAtMs >= context.deadlineAtMs) {
     return { status: 'DEADLINE_EXCEEDED' };
   }
   const state: unknown = evaluated.value;
@@ -914,7 +918,7 @@ async function restoreInnerOrigin(
 
 /** 止めた理由（ページが閉じた・期限・見張り・読み取りの失敗）を、内側の領域の止めた理由にする。 */
 const innerStopOf = (page: Page, context: ScrollContext, failed: 'REJECTED' | 'DEADLINE_EXCEEDED'): InnerScrollStopReason => {
-  if (failed === 'DEADLINE_EXCEEDED' || pastDeadline(context)) {
+  if (failed === 'DEADLINE_EXCEEDED' || pastContextDeadline(context)) {
     return 'DEADLINE_EXCEEDED';
   }
   return page.isClosed() ? 'PAGE_CLOSED' : 'EVALUATION_FAILED';
@@ -959,7 +963,7 @@ async function traverseInnerScrollContainer(
       await finish(innerStopOf(page, context, evaluated.status));
       return;
     }
-    const observedAtMs = Date.now();
+    const observedAtMs = context.clock.now();
     const state: unknown = evaluated.value;
     if (!isRawInnerScrollMeasurement(state)) {
       await finish('EVALUATION_FAILED');
@@ -1145,8 +1149,9 @@ export async function controlledScroll(page: Page, options: ControlledScrollOpti
     innerContainers: [],
     innerContainersLocated: false,
   };
+  const clock = options.clock ?? SYSTEM_CLOCK;
   if (options.deadlineAtMs !== undefined && options.progress === undefined) {
-    return scrollDocument(page, options, { deadlineAtMs: options.deadlineAtMs, signal: null, markProgress: () => undefined }, state);
+    return scrollDocument(page, options, { deadlineAtMs: options.deadlineAtMs, signal: null, markProgress: () => undefined, clock }, state);
   }
   // L9: 期限を置かずに、進みの見張りで待つ。ブラウザの呼び出しは返るたびに印を付けず（`track` を使わない）、新しい値を読んだときだけ印を付ける。
   const caller = options.progress;
@@ -1156,6 +1161,7 @@ export async function controlledScroll(page: Page, options: ControlledScrollOpti
       deadlineAtMs: options.deadlineAtMs,
       signal: signals.signal,
       markProgress: () => signals.mark('BROWSER_RESPONSE'),
+      clock,
     }, state),
     caller === undefined
       ? { quietLimitMs: options.quietLimitMs }
@@ -1317,7 +1323,7 @@ async function scrollDocument(
         return finish('DEADLINE_EXCEEDED');
       }
       const restoration = combineRestorations(await restoreOrigin(page, context), state);
-      return completeBeforeDeadline(context, endReason, state, observation, restoration);
+      return completeScroll(context, endReason, state, observation, restoration);
     }
     step = judged.state;
     const moved = await call(context, page.evaluate(stepScrollInPage, {

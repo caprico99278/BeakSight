@@ -19,6 +19,7 @@ import { errorCodeOf, safeErrorMessage } from '../core/errors.js';
 import { DAY_MS } from '../core/time-units.js';
 import { BEAKSIGHT_INTERNAL_WINDOW_TEXT } from '../presentation/messages.js';
 import { readHeadedWorkArea, rememberHeadedWorkArea } from './headed-window-placement.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /**
  * CLI の Chromium の起動で `chromium.launch` に渡す `channel`（中断した Run の再開の設計書 4.10。RR の Critical-1）。headless と headed の
@@ -419,7 +420,7 @@ export const PRODUCTION_CHROMIUM_LAUNCH_DEPENDENCIES: ChromiumLaunchDependencies
     maxRetries: CHROMIUM_PROFILE_REMOVE_RETRIES,
     retryDelay: CHROMIUM_PROFILE_REMOVE_RETRY_DELAY_MS,
   }),
-  removeStaleProfileDirectories: () => removeStaleProfileDirectoriesIn(tmpdir(), Date.now()),
+  removeStaleProfileDirectories: () => removeStaleProfileDirectoriesIn(tmpdir(), SYSTEM_CLOCK.now()),
 });
 
 /**

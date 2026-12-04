@@ -1,4 +1,5 @@
 import { isNonNegativeFiniteNumber } from '../core/guards.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /**
  * L1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6 の L1）: 期限を撤廃した段で、期限の数を必ず受け取る部品（Playwright の `timeout`、collector の
@@ -23,7 +24,7 @@ export function openEndedStageDeadline(nowMs: number, runDeadlineAtMs?: number):
  * L6/L3-1: 期限を置かない読み取りの、期限の数（今から。Run の時間の上限は見ない）。期限の数を必ず受け取る読み取りの部品に渡す（操作さがしの読み取り・
  * 押す部品）。固まった画面は、進みの見張り（操作さがしでは 1 画面の見張り `src/discovery/screen-watch.ts`）が終える。唯一の置き場所。
  */
-export const openReadDeadline = (): number => openEndedStageDeadline(Date.now());
+export const openReadDeadline = (): number => openEndedStageDeadline(SYSTEM_CLOCK.now());
 
 /**
  * ページの監査の、ある段階の期限（`Date.now()` と同じ基準の絶対時刻）を返す（Task 14〜17 の設計書 4.5.7）。

@@ -273,7 +273,7 @@ export const pageSettlingPortOf = (page: Page): PageSettlingPort => Object.freez
   isClosed: () => page.isClosed(),
   failureReason: () => pageFailureReason(page),
   waitForDomContentLoaded: (deadlineAtMs: number) => awaitBeforeDeadline(
-    page.waitForLoadState('domcontentloaded', { timeout: Math.max(1, deadlineAtMs - Date.now()) }),
+    page.waitForLoadState('domcontentloaded', { timeout: Math.max(1, deadlineAtMs - SYSTEM_CLOCK.now()) }),
     deadlineAtMs,
   ),
   readDocumentState: (deadlineAtMs: number) => awaitBeforeDeadline(page.evaluate(readDocumentSettlingStateInPage, VISIBILITY_CHECK_OPTIONS), deadlineAtMs),

@@ -41,6 +41,7 @@ import type { SafetyLedger, SafetyLedgerSnapshot } from '../safety/safety-ledger
 import { classifyUrl } from './admission-policy.js';
 import { normalizeUrl } from './normalize-url.js';
 import { sitemapEvidenceFromMetadata } from './sitemap-evidence.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 // LZ-2: 本文の長さの上限は置かない。LZ-3a: sitemap の URL の件数の上限（前は `SiteMetadataLimits.maxSitemapUrls`）も置かない。切り詰めない。
 
@@ -547,7 +548,7 @@ async function loadMetadata(
   timeoutMs: number,
   hooks: Pick<ValidatedOptions, 'afterNavigation'>,
 ): Promise<FetchOutcome> {
-  const deadlineAtMs = Date.now() + timeoutMs;
+  const deadlineAtMs = SYSTEM_CLOCK.now() + timeoutMs;
   const tracker = trackMainFrameDocument(page);
   let navigated: GotoSettlement;
   let observation: MainFrameLoadObservation;

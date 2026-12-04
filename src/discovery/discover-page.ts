@@ -53,6 +53,7 @@ import {
 } from './settle.js';
 import { openReadDeadline } from '../orchestration/stage-deadline.js';
 import { screenWatchOf, screenWatchQuietLimitOf, timedOnScreen, trackOnScreen } from './screen-watch.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /**
  * 凍結の後の読み取り（probe と、JS の結び付き）の、それぞれの時間の上限（ms）。L6/L3-1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）:
@@ -120,13 +121,13 @@ const readScreenName = async (page: Page, deadlineAtMs: number = openReadDeadlin
  * ページを操作しない。読めない・閉じたときは待たない）。例外を投げない。
  */
 const waitForScreenHeading = async (page: Page): Promise<void> => {
-  const deadlineAtMs = Date.now() + DISCOVERY_SCREEN_HEADING_WAIT_MS;
+  const deadlineAtMs = SYSTEM_CLOCK.now() + DISCOVERY_SCREEN_HEADING_WAIT_MS;
   for (;;) {
     if (page.isClosed()) {
       return;
     }
     const name = await readScreenName(page, deadlineAtMs);
-    if (name === null || name.heading !== null || Date.now() + DISCOVERY_SCREEN_HEADING_POLL_MS >= deadlineAtMs) {
+    if (name === null || name.heading !== null || SYSTEM_CLOCK.now() + DISCOVERY_SCREEN_HEADING_POLL_MS >= deadlineAtMs) {
       return;
     }
     await wait(DISCOVERY_SCREEN_HEADING_POLL_MS);
@@ -202,7 +203,7 @@ export const documentGoneOf = (page: Page): boolean => page.isClosed() || pageLo
 export const freezeConditionsHold = async (
   page: Page,
   /** L6/L3-1: Guard の準備を待つ期限（省略は今から `DISCOVERY_GUARD_READY_TIMEOUT_MS`。操作さがしの入口は期限を置かない値を渡す）。 */
-  guardReadyDeadlineAtMs: number = Date.now() + DISCOVERY_GUARD_READY_TIMEOUT_MS,
+  guardReadyDeadlineAtMs: number = SYSTEM_CLOCK.now() + DISCOVERY_GUARD_READY_TIMEOUT_MS,
 ): Promise<boolean> => {
   if (page.isClosed()) {
     return false;

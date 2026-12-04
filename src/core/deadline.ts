@@ -1,3 +1,5 @@
+// Q18: 期限の判定は時計（`clock.ts`）で時刻を読む（向きは、ここから時計への一方向だけ）。
+import { SYSTEM_CLOCK, type Clock } from './clock.js';
 import { isPositiveSafeInteger } from './guards.js';
 
 /**
@@ -18,7 +20,7 @@ const DEADLINE_EXCEEDED: DeadlineOutcome<never> = Object.freeze({ status: 'DEADL
 type SettledOutcome<T> = Exclude<DeadlineOutcome<T>, { readonly status: 'DEADLINE_EXCEEDED' }>;
 
 /**
- * `operation` を、絶対時刻 `deadlineAtMs`（`Date.now()` の値）まで待つ。
+ * `operation` を、絶対時刻 `deadlineAtMs`（時計 `clock` の `now()` の値。省略すると本物の時計）まで待つ。
  *
  * - 期限の前に完了すれば `FULFILLED`、拒否されれば `REJECTED` を返す。例外は投げない。
  * - 呼び出し時点で期限を過ぎている場合と、完了を確かめた時点で期限を過ぎている場合は `DEADLINE_EXCEEDED` を返す。
@@ -30,6 +32,7 @@ type SettledOutcome<T> = Exclude<DeadlineOutcome<T>, { readonly status: 'DEADLIN
 export async function awaitBeforeDeadline<T>(
   operation: PromiseLike<T>,
   deadlineAtMs: number | undefined,
+  clock: Pick<Clock, 'now'> = SYSTEM_CLOCK,
 ): Promise<DeadlineOutcome<T>> {
   const settled = Promise.resolve(operation).then<SettledOutcome<T>, SettledOutcome<T>>(
     (value) => Object.freeze({ status: 'FULFILLED', value }),
@@ -38,17 +41,17 @@ export async function awaitBeforeDeadline<T>(
   if (deadlineAtMs === undefined) {
     return settled;
   }
-  if (!Number.isFinite(deadlineAtMs) || deadlineAtMs - Date.now() <= 0) {
+  if (!Number.isFinite(deadlineAtMs) || deadlineAtMs - clock.now() <= 0) {
     return DEADLINE_EXCEEDED;
   }
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadlineReached = new Promise<typeof DEADLINE_EXCEEDED>((resolve) => {
     const arm = (): void => {
-      const remainingMs = deadlineAtMs - Date.now();
+      const remainingMs = deadlineAtMs - clock.now();
       const clamped = remainingMs > MAX_TIMER_DELAY_MS;
       timer = setTimeout(() => {
-        if (clamped && Date.now() < deadlineAtMs) {
+        if (clamped && clock.now() < deadlineAtMs) {
           arm();
           return;
         }
@@ -60,7 +63,7 @@ export async function awaitBeforeDeadline<T>(
 
   try {
     const result = await Promise.race([settled, deadlineReached]);
-    if (result === DEADLINE_EXCEEDED || Date.now() >= deadlineAtMs) {
+    if (result === DEADLINE_EXCEEDED || clock.now() >= deadlineAtMs) {
       return DEADLINE_EXCEEDED;
     }
     return result;
@@ -87,14 +90,43 @@ export function resolveTimeoutMs(value: number | undefined, defaultMs: number): 
 }
 
 /**
- * 期限 `deadlineAtMs`（`Date.now()` の絶対時刻。`undefined` なら期限なし）と、今から `timeoutMs` 後の、早い方の時刻を返す（CCX-7b。CC-047）。
+ * 期限 `deadlineAtMs`（時計 `clock` の絶対時刻。`undefined` なら期限なし）と、今から `timeoutMs` 後の、早い方の時刻を返す（CCX-7b。CC-047）。
  * 呼び出し元のより長い期限の中で、ある処理（session の作成、観察の開始など）を長く待たないための期限に使う。この計算は、ここだけで行う。
- * - 今の時刻は `Date.now()` を 1 回だけ読む。
+ * - 今の時刻は `clock.now()` を 1 回だけ読む。
  * - 値は検証しない（呼び出し元が、期限と `timeoutMs` を検証する）。期限が有限でなければ、`Math.min` のとおりになる。
  */
-export function deadlineWithinTimeoutAtMs(deadlineAtMs: number | undefined, timeoutMs: number): number {
-  const timeoutAtMs = Date.now() + timeoutMs;
+export function deadlineWithinTimeoutAtMs(
+  deadlineAtMs: number | undefined,
+  timeoutMs: number,
+  clock: Pick<Clock, 'now'> = SYSTEM_CLOCK,
+): number {
+  const timeoutAtMs = clock.now() + timeoutMs;
   return deadlineAtMs === undefined ? timeoutAtMs : Math.min(deadlineAtMs, timeoutAtMs);
+}
+
+/**
+ * Q18: 期限 `deadlineAtMs`（時計 `clock` の絶対時刻）を受けていて、その期限を過ぎたか（`undefined`・`null` は期限なしで、比べない）。
+ * 期限を受け取る部品（collector・スクロール）の、期限を過ぎたかの唯一の判定。
+ */
+export function pastDeadline(deadlineAtMs: number | null | undefined, clock: Pick<Clock, 'now'> = SYSTEM_CLOCK): boolean {
+  return deadlineAtMs !== undefined && deadlineAtMs !== null && clock.now() >= deadlineAtMs;
+}
+
+/**
+ * Q18: 期限の内に組み立てた結果を返す（collector・スクロールの `completeBeforeDeadline` の唯一の形）。組み立ての前と後に期限を確かめ、
+ * どちらかで期限を過ぎていれば `exceeded()` を返す（組み立ての間に期限を過ぎた結果を、完了として返さない）。
+ */
+export function completeBeforeDeadline<T>(
+  deadlineAtMs: number | null | undefined,
+  complete: () => T,
+  exceeded: () => T,
+  clock: Pick<Clock, 'now'> = SYSTEM_CLOCK,
+): T {
+  if (pastDeadline(deadlineAtMs, clock)) {
+    return exceeded();
+  }
+  const completed = complete();
+  return pastDeadline(deadlineAtMs, clock) ? exceeded() : completed;
 }
 
 /**

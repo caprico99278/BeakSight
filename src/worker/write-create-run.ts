@@ -358,6 +358,7 @@ import {
   type GuardedPageVisitOptions,
 } from './worker-run-session.js';
 import type { WorkerWriteRecheckOutcome, WorkerWriteSubmissionReport } from './write-ipc.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 日時の名前（誤りの文に使う）。 */
 const WRITE_CREATE_TIME_SUBJECT = 'write create run time';
@@ -976,7 +977,7 @@ interface ApiUpdateQuietMemory {
 /** RB-11: 画面の、要求が止んだかの確かめ（最後の終わりから、落ち着きの待ちの静かな時間が過ぎたか）。止んでいなければ、残りの読み取りで待ちを省く。 */
 const rememberQuietTimedOut = (counter: QuietSource, quiet: ApiUpdateQuietMemory): void => {
   const quietSince = counter.quietSinceMs();
-  if (quietSince === null || Date.now() - quietSince < quiet.windows.discoverySettle.networkQuietMs) {
+  if (quietSince === null || SYSTEM_CLOCK.now() - quietSince < quiet.windows.discoverySettle.networkQuietMs) {
     quiet.quietTimedOut = true;
   }
 };
@@ -1654,7 +1655,7 @@ const NO_BINDING: CandidateJsBinding = Object.freeze({ form: [], submitter: [], 
  * の候補。同じなら、その候補の送信ボタンの語（承認の候補の語と同じ）を返す。違う・読めないときは理由。
  */
 async function rowFormIdentityOf(page: Page, formPath: readonly number[], approvedDigest: string): Promise<RowFormLocation> {
-  const probe = await probePageCandidates(page, Date.now() + DISCOVERY_READ_TIMEOUT_MS);
+  const probe = await probePageCandidates(page, SYSTEM_CLOCK.now() + DISCOVERY_READ_TIMEOUT_MS);
   // L13（N28〜N30）: probe は数と長さで切らなくなった（前は上限で読み切れなければ `FORM_UNREADABLE`）。識別の digest は全部の欄で比べる。
   if (probe.status !== 'READ') {
     return { ok: false, reason: 'FORM_UNREADABLE' };
