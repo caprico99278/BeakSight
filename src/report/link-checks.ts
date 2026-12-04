@@ -83,6 +83,11 @@ export interface LinkCheckView {
   readonly href: string;
   /** 正規化した URL（正規化できない href は `null`）。 */
   readonly resolvedUrl: string | null;
+  /**
+   * Q49: 行き先の URL が、この Run のページの `pageUrl` に当たるとき、そのページの ID（点検していないページを含む。照らし方は `status` と同じ）。当たらない
+   * リンク（外部・読む範囲の外・まだ見つけていない行き先・受け入れない href）は `null`。画面の間のつながりを、ページの ID で引けるようにする。
+   */
+  readonly targetPageId: PageId | null;
   readonly admission: LinkAdmissionEvidence['kind'];
   readonly status: LinkCheckStatus;
   readonly unverified: LinkUnverifiedView | null;
@@ -171,6 +176,7 @@ const isBroken = (navigation: readonly LinkNavigationView[]): boolean =>
 
 /** 行き先のページの、リンクの確かめに使う事実（MEM-4。ページそのものは持たない）。 */
 interface LinkTargetFacts {
+  readonly pageId: PageId;
   readonly navigation: readonly LinkNavigationView[];
   readonly incompleteReasonCodes: readonly string[];
 }
@@ -200,7 +206,7 @@ export function createLinkChecksCollector(run: Pick<RunSummary, 'retries' | 'cra
   return {
     addPage: (page) => {
       if (!targets.has(page.pageUrl)) {
-        targets.set(page.pageUrl, { navigation: navigationOf(run, page), incompleteReasonCodes: page.incompleteReasons.map(({ code }) => code) });
+        targets.set(page.pageUrl, { pageId: page.pageId, navigation: navigationOf(run, page), incompleteReasonCodes: page.incompleteReasons.map(({ code }) => code) });
       }
       const earlier = earlierAttemptEvidenceIds(run, page);
       for (const record of page.evidence) {
@@ -243,14 +249,15 @@ function linkChecksOf(
   let navigatedBroken = 0;
   for (const { base, targetUrl } of drafts) {
     if (targetUrl === null) {
-      links.push({ ...base, status: 'STATIC_CANDIDATE', unverified: null, navigation: [], access: null });
+      links.push({ ...base, targetPageId: null, status: 'STATIC_CANDIDATE', unverified: null, navigation: [], access: null });
       continue;
     }
     const target = targets.get(targetUrl);
     const navigation = target === undefined ? [] : target.navigation;
+    const targetPageId = target === undefined ? null : target.pageId;
     if (target !== undefined && navigation.length > 0) {
       navigatedBroken += isBroken(navigation) ? 1 : 0;
-      links.push({ ...base, status: 'NAVIGATED', unverified: null, navigation, access: accessOf(navigation) });
+      links.push({ ...base, targetPageId, status: 'NAVIGATED', unverified: null, navigation, access: accessOf(navigation) });
       continue;
     }
     const reason: LinkUnverifiedReason = target !== undefined
@@ -258,6 +265,7 @@ function linkChecksOf(
       : isOutsideReadScope(targetUrl) ? 'OUTSIDE_READ_SCOPE' : 'TARGET_NOT_AUDITED';
     links.push({
       ...base,
+      targetPageId,
       status: 'UNVERIFIED',
       unverified: {
         reason,

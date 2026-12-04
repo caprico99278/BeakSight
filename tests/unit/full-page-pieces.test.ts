@@ -103,7 +103,8 @@ describe('DEF-376: the pieces in the record, the report and the bundle', () => {
     // page.json は書いた記録（バンドルは、その参照の欄を確かめる）。run.json は中身を見ない。
     const pageJsonOf = new Map(result.pages.map((value) => [pageArtifactRelativePath(value.pageId, 'page'), JSON.stringify(value)]));
     const entries = unzipSync(await createChatGptBundle(model, result, async (path) => (
-      new TextEncoder().encode(pageJsonOf.get(path) ?? (path.endsWith('.json') ? '{}' : 'x')))));
+      // Q49: 画像はパスごとに違う中身（同じ中身の画像は 1 回だけ入るため）。
+      new TextEncoder().encode(pageJsonOf.get(path) ?? (path.endsWith('.json') ? '{}' : `x ${path}`)))));
     expect(Object.keys(entries)).toContain(fullPagePartRelativePath(base, 2));
     expect(Object.entries(entries).filter(([name]) => name.endsWith('.json')).map(([, bytes]) => strFromU8(bytes)).join('')).toMatch(/"piece":\s*\{\s*"index":\s*1,/u);
   });

@@ -144,7 +144,7 @@ import {
   type ArtifactReferenceDraft,
   type ArtifactReferenceView,
 } from './artifact-references.js';
-import { earlierAttemptEvidenceIds, retryRecordsOf, visibleTextOf } from './artifact-writer.js';
+import { earlierAttemptEvidenceIds, retryRecordsOf, visibleTextSourceOf } from './artifact-writer.js';
 import {
   buildFindingGroups,
   structureInAccessibilityRecord,
@@ -736,6 +736,8 @@ export interface RetryAttemptView {
 export interface PageView {
   readonly pageId: PageId;
   readonly pageUrl: string;
+  /** Q49: 文書の題（`visible-text.txt` と同じ DOM の Evidence の `title`。最終の試行の Desktop、なければ Mobile）。記録がないか、題がなければ `null`。 */
+  readonly title: string | null;
   readonly status: PageAuditStatus;
   readonly incompleteReasons: readonly ReasonView[];
   readonly viewports: readonly ViewportView[];
@@ -2030,10 +2032,12 @@ function createReportViewModelAssembly(run: RunSummary, runFindings: readonly Fi
         screenshotById.set(screenshot.evidenceId, screenshot);
       }
     }
+    const visibleTextSource = visibleTextSourceOf(run, page);
     pageDrafts.push({
       view: {
         pageId: page.pageId,
         pageUrl: page.pageUrl,
+        title: visibleTextSource?.payload.title ?? null,
         status: page.status,
         incompleteReasons: page.incompleteReasons.map(reasonView),
         viewports: viewportOrder.map((viewport) => {
@@ -2049,7 +2053,7 @@ function createReportViewModelAssembly(run: RunSummary, runFindings: readonly Fi
           };
         }),
         pageJsonPath: pageArtifactRelativePath(page.pageId, 'page'),
-        visibleTextPath: visibleTextOf(run, page) === null ? null : pageArtifactRelativePath(page.pageId, 'visibleText'),
+        visibleTextPath: visibleTextSource === null ? null : pageArtifactRelativePath(page.pageId, 'visibleText'),
       },
       sameness: page.sameness ?? null,
       index,

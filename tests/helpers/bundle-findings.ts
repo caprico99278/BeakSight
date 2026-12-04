@@ -2,6 +2,7 @@
  * REC-4: ChatGPT 用バンドル（2.0）の中の指摘を読む補助（テストのファイルではない）。指摘は、場所の一覧（`finding-files.json`）の順に、ページごとの指摘のファイル
  * （`pages/<pageId>/findings.json`）と、ページに属さない指摘のファイル（`run-findings.json`）にある。
  */
+import { createHash } from 'node:crypto';
 import { isPageArtifactReferencePath } from '../../src/report/artifact-references.js';
 import { CHATGPT_BUNDLE_FILE_NAMES } from '../../src/report/chatgpt-bundle.js';
 
@@ -44,4 +45,13 @@ export function stringsShapedLikePageArtifactReferences(value: unknown): readonl
   };
   visit(value);
   return [...found];
+}
+
+/**
+ * Q49: パスごとに違う中身の、指定の大きさのバイト列（パスの sha256 を繰り返す）。バンドルは同じ中身の画像を 1 回だけ入れるので、重なりを見ない見本の画像は、
+ * これで中身を分ける。
+ */
+export function distinctBytesOf(path: string, size: number): Uint8Array {
+  const digest = createHash('sha256').update(path).digest();
+  return Uint8Array.from({ length: size }, (_, index) => digest[index % digest.length] ?? 0);
 }
