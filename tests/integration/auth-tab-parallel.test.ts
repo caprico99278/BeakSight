@@ -40,6 +40,7 @@ import {
 } from '../helpers/lane-login-site.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { settleLateDeliveries } from '../helpers/loopback-server.js';
+import { oncePerKey } from '../helpers/once-per-key.js';
 import { createRunLauncher, TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { runMeaningDifferences, runMeaningOf, type RunMeaning } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
@@ -121,14 +122,7 @@ describe('PERF-AUTH T9: the authenticated audit stage in tabs of one Context (P=
    * Q27: P=1 のジョブは型ごとに 1 回だけ流し、2 つの場面で使い回す（下の場面の P=1 の確かめと、上の場面の比べの相手。同じサイト・同じ設定なので、
    * 流し直しても同じ Run になる）。どちらの場面を単独で流しても、要る型を流す。
    */
-  const serialRuns = new Map<LaneLoginVariant, ReturnType<typeof auditJob>>();
-  const serialOf = (variant: LaneLoginVariant): ReturnType<typeof auditJob> => {
-    const known = serialRuns.get(variant);
-    if (known !== undefined) return known;
-    const started = auditJob({ policy: 'multi', variant, refreshDelayMs: REFRESH_DELAY_MS }, 1);
-    serialRuns.set(variant, started);
-    return started;
-  };
+  const serialOf = oncePerKey((variant: LaneLoginVariant) => auditJob({ policy: 'multi', variant, refreshDelayMs: REFRESH_DELAY_MS }, 1));
 
   it('finishes the three rotation types at P=2 with the meaning of P=1, the gate and reads only', async () => {
     const serial = await serialOf('ls-locks');

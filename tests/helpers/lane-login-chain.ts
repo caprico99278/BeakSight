@@ -83,6 +83,8 @@ export interface LaneLoginChainOptions {
   readonly debugTimingSwitches?: { readonly audit: DebugTimingSwitch; readonly discovery: DebugTimingSwitch };
   /** PERF-08 の 8-M: 親とワーカーのメッセージを送った時刻を知らせる口（省略は知らせない）。 */
   readonly onMessage?: (from: 'parent' | 'worker', type: string, atMs: number) => void;
+  /** DEF-428: 場面の後始末で止める口（止めると終わりを待たずに誤りにし、ジョブの管理を閉じる。次の場面が管理を作れるように）。 */
+  readonly signal?: AbortSignal;
 }
 
 /** PERF-AUTH T9: 点検の段の 1 回の実行（Run Coordinator 1 つ）で、段の持ち主のタブを開いた数。 */
@@ -284,6 +286,7 @@ export async function runLaneLoginChain(options: LaneLoginChainOptions): Promise
     };
     while (!ended()) {
       if (Date.now() > deadline) throw new Error(`the chain did not end: ${JSON.stringify(manager.listAuditJobs())}`);
+      if (options.signal?.aborted === true) throw new Error('the chain was stopped before its end');
       await wait(CHAIN_WAIT_POLL_MS);
     }
     const chain = manager.getStageChainOfJob(started.job.jobId);
