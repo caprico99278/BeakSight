@@ -29,6 +29,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { readPngPixels } from '../helpers/png-pixels.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const STRESS_WIDTH = 800;
 /** 覆いの色（画像の上で見分ける）。 */
@@ -202,8 +203,7 @@ describe('AUD-3d: the rectangle of an axe finding', () => {
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: root,
       navigationPacer: createTestNavigationPacer(config),
       safetyViolationRecorded: () => false,
@@ -233,8 +233,7 @@ describe('AUD-3d: the image and the region of a finding at a width of the stress
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: root,
       navigationPacer: createTestNavigationPacer(config),
       safetyViolationRecorded: () => false,
@@ -298,8 +297,7 @@ describe('EV-2: the image taken after moving to the target', () => {
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: root,
       navigationPacer: createTestNavigationPacer(config),
       safetyViolationRecorded: () => false,

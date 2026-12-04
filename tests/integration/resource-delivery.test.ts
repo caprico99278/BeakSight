@@ -35,6 +35,7 @@ import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { createRunLauncher, expectOnlyReadRequests, runWithCoordinator } from '../helpers/run-harness.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 許可 Origin の画像とスクリプト、2つ目の Origin の画像とスクリプトを読み、Interaction の候補を1つ持つページ。 */
 const RESOURCE_PAGE = '/resource-delivery.html';
@@ -149,8 +150,7 @@ async function auditPage(
     contextFactory: cached.factory,
     config: cached.config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     navigationPacer: pacer,
     safetyViolationRecorded: () => false,

@@ -13,6 +13,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 真なら、押した後の事実を渡さない（今までの照合だけ）。 */
 const earlier = vi.hoisted(() => ({ only: false }));
@@ -133,7 +134,7 @@ async function runOf(path: string, { parallelism = 1, name = 'now' }: { readonly
     output: { directory: join(workDirectory, `${name}-${path.slice(1)}-${String(parallelism)}`) },
   });
   const result = await new RunCoordinator({
-    config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: () => new Date(), now: () => Date.now(),
+    config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: SYSTEM_CLOCK, 
     outputDirectory: config.output.directory, pageWorkParallelism: parallelism,
   }).run();
   const pages: PageAuditResult[] = [];

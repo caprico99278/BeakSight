@@ -54,6 +54,7 @@ import {
   readRunAudit,
   RUN_IDENTITY_AUDIT_OVERRIDES,
 } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -208,8 +209,7 @@ async function runCoordinator(input: {
     config: input.config,
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: input.createSafetyLedger ?? (() => new SafetyLedger()),
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     outputDirectory: input.outputDirectory,
     checkpointSession: input.session,
     ...(input.resumeFrom === undefined ? {} : { resumeFrom: input.resumeFrom }),
@@ -549,8 +549,7 @@ describe('R7b: a resumed execution whose PREFLIGHT fails writes the pages finish
       config,
       launchBrowser: failingLauncher,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: join(workDirectory, 'preflight-failed-resumed-output-root'),
       checkpointSession: resumedSession,
       resumeFrom: { runDirectory, checkpoint: saved.state, pages: saved.pages },

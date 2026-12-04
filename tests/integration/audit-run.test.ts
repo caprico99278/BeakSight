@@ -32,6 +32,7 @@ import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher, fastRunConfig, readJson, TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -65,7 +66,7 @@ const AUDIT_RUN_TARGET_ID = 'audit-run';
 
 /** 本物の headless Chromium で Run を行う依存。`stopAfterPages` を渡すと、そのページ数を終えたときに止める印を付ける。 */
 function realDependencies(stopAfterPages?: number): AuditRunDependencies {
-  const base: AuditRunDependencies = { launchBrowser: runLauncher.launcher, clock: () => new Date(), now: () => Date.now() };
+  const base: AuditRunDependencies = { launchBrowser: runLauncher.launcher, clock: SYSTEM_CLOCK };
   if (stopAfterPages === undefined) {
     return base;
   }
@@ -244,8 +245,7 @@ describe('SU3c: the site stops responding after the k-th page (design 3.1, 3.2, 
       // 確かめ直しの前の待ち（60 秒〜8 分）は差し替える（実際には待たずに、待った長さを記録する）。k ページの後に中継を `HANG` にする。
       const dependencies = (switchAfterPages: number | null): AuditRunDependencies => ({
         launchBrowser: runLauncher.launcher,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (coordinatorDependencies) => new RunCoordinator({
           ...coordinatorDependencies,
           progressWatchQuietLimitMs: TEST_RUN_PROGRESS_QUIET_LIMIT_MS,

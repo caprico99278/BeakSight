@@ -42,6 +42,7 @@ import type {
 } from '../core/contracts.js';
 import { CHECKED_WRITE_SCREENS_SCOPE, type RunPageScopeRecord } from '../core/audit-page-scope.js';
 import { resolveTimeoutMs, wait } from '../core/deadline.js';
+import type { Clock } from '../core/clock.js';
 import type { NormalizedHttpUrlEvidence, SessionLossEvidence, SitemapEvidence } from '../core/evidence-types.js';
 import { safeErrorMessage } from '../core/errors.js';
 import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
@@ -432,10 +433,8 @@ export interface RunCoordinatorDependencies {
   readonly browserLease?: BrowserLease | undefined;
   /** Context ごとに新しい `SafetyLedger` を作る関数。 */
   readonly createSafetyLedger: SafetyLedgerFactory;
-  /** 時刻（`startedAt`、`finishedAt`、`runId`、Evidence の `observedAt`）に使う時計。 */
-  readonly clock: () => Date;
-  /** 期限と実行時間に使う、現在の時刻（ミリ秒）。`Date.now()` と同じ基準でなければならない（`PageAuditorDependencies.now`）。 */
-  readonly now: () => number;
+  /** 時計（Q18b）。時刻（`startedAt`、`finishedAt`、`runId`、Evidence の `observedAt`）は `date()`、期限と実行時間は `now()`。 */
+  readonly clock: Clock;
   /**
    * 出力先の根のディレクトリ。Run の artifact は、この下の `<runId>` のディレクトリ（`runArtifactDirectory`）に置く。
    * そのディレクトリは、Run の開始の時点で、Run Coordinator が排他的に作る（`createRunArtifactDirectoryForStart`。DEF-009。DEF-281: 同じ秒の名前が
@@ -1108,8 +1107,7 @@ export class RunCoordinator {
   readonly #launchBrowser: BrowserLauncher;
   readonly #browserLease: BrowserLease | undefined;
   readonly #createSafetyLedger: SafetyLedgerFactory;
-  readonly #clock: () => Date;
-  readonly #now: () => number;
+  readonly #clock: Clock;
   readonly #outputDirectory: string;
   readonly #createPageAuditor: (dependencies: PageAuditorDependencies) => RunPageAuditor;
   readonly #openTabContextOwner: OpenStageTabOwner<BrowserContext, Page> | undefined;
@@ -1180,19 +1178,20 @@ export class RunCoordinator {
     if (!isRecord(dependencies)) {
       throw new TypeError('RunCoordinator dependencies are required');
     }
-    const { config, launchBrowser, createSafetyLedger, clock, now, outputDirectory } = dependencies;
+    const { config, launchBrowser, createSafetyLedger, clock, outputDirectory } = dependencies;
     if (!isRecord(config) || !isRecord(config.site) || !isRecord(config.crawl) || !isRecord(config.target)) {
       throw new TypeError('RunCoordinator requires a validated audit configuration');
     }
     for (const [name, value] of [
       ['launchBrowser', launchBrowser],
       ['createSafetyLedger', createSafetyLedger],
-      ['clock', clock],
-      ['now', now],
     ] as const) {
       if (typeof value !== 'function') {
         throw new TypeError(`RunCoordinator requires a ${name} function`);
       }
+    }
+    if (!isRecord(clock) || typeof clock.now !== 'function' || typeof clock.date !== 'function') {
+      throw new TypeError('RunCoordinator requires a clock');
     }
     if (typeof outputDirectory !== 'string' || outputDirectory.length === 0) {
       throw new TypeError('RunCoordinator requires a non-empty output directory');
@@ -1287,7 +1286,6 @@ export class RunCoordinator {
     this.#browserLease = dependencies.browserLease;
     this.#createSafetyLedger = createSafetyLedger;
     this.#clock = clock;
-    this.#now = now;
     this.#outputDirectory = outputDirectory;
     this.#createPageAuditor = dependencies.createPageAuditor ?? ((pageAuditorDependencies) => new PageAuditor(pageAuditorDependencies));
     this.#openTabContextOwner = dependencies.openTabContextOwner;
@@ -1351,12 +1349,12 @@ export class RunCoordinator {
    * `package.json` が読めない、設定のページの読み込みの最小の間隔が 0 以上の安全な整数でない（`RangeError`。何も始める前）、など）だけである。
    *
    * ページの読み込みの間隔を守る部品（`NavigationPacer`。サイトへの負荷の制御の設計書 4.1）は、Run の初めに1つだけ作る。間隔は設定の
-   * `crawl.minNavigationIntervalMs`、時刻は注入した `now`、待ちは注入した `sleep`（省略すると本番の待ち）である。robots.txt と
+   * `crawl.minNavigationIntervalMs`、時刻は注入した時計の `now()`、待ちは注入した `sleep`（省略すると本番の待ち）である。robots.txt と
    * sitemap.xml の取得と、Page Auditor に、同じものを渡す。PREFLIGHT にも `contextFactoryOptions: { navigationPacer }` で渡し、factory が、
    * すべての Context の Guard に、main frame の文書の要求を送った時刻を記録させる（間隔は、開始と送った時刻の遅い方から数える。DEF-100 fix）。
    *
    * 要求の実績を数える部品（`LoadMeter`。設計書 4.5）も、Run の初めに1つだけ作る。許可 Origin は設定の `site.allowedOrigins`、時刻は
-   * 注入した `now` である。PREFLIGHT に `contextFactoryOptions: { loadMeter }` で渡し、PREFLIGHT が、Run のすべての Context を作る
+   * 注入した時計の `now()` である。PREFLIGHT に `contextFactoryOptions: { loadMeter }` で渡し、PREFLIGHT が、Run のすべての Context を作る
    * factory に渡す。Run の結果の `load` は、Browser を閉じた後に、設定、pacer、meter の値から組み立てる（Run が早く終わった場合も入れる）。
    *
    * Run 全体のリソースのキャッシュ（`ResourceCache`。設計書 4.6）も、Run の初めに1つだけ、空で作る。meter と同じく、PREFLIGHT に
@@ -1468,9 +1466,9 @@ export class RunCoordinator {
       ? []
       : closeInterruptedRunExecutions(saved.executions, saved.savedAt);
     const previousRunExecutions = previousExecutions.map(runExecutionRecord);
-    // この実行の開始の時刻（`now()` で1回だけ読む）。実行時間の上限は、新しい Run でも再開のときでも、ここから数える（設計書 4.6）。再開のときは、
+    // この実行の開始の時刻（時計の `now()` で1回だけ読む）。実行時間の上限は、新しい Run でも再開のときでも、ここから数える（設計書 4.6）。再開のときは、
     // pacer の最後の読み込みの開始の時刻にも使う（下の `resumedNavigationPacerRecord`。設計書 4.9）。
-    const startedAtMs = this.#now();
+    const startedAtMs = this.#clock.now();
     // 設定の間隔が不正なら、ここで `RangeError` を投げる（Run のディレクトリを作る前、Browser を起動する前）。再開のときは、pacer と meter を
     // 保存の負荷の記録から続ける（中断した Run の再開の設計書 4.9）。pacer の最後の読み込みの開始の時刻は、保存の値と、この実行の開始の時刻の
     // 遅い方にする（再開の直後の最初の読み込みも、前の回の実際の最後の読み込みから、最小の間隔以上空ける。RR の Minor-1。R7b）。
@@ -1478,7 +1476,7 @@ export class RunCoordinator {
     // 確かめ（`RangeError`）を、外から渡したときも同じ時点で行うため。再開のときは、外の pacer を使わない（`navigationPacer` の依存の説明）。
     const ownNavigationPacer = createNavigationPacer({
       minIntervalMs: config.crawl.minNavigationIntervalMs,
-      now: this.#now,
+      now: () => this.#clock.now(),
       sleep: this.#sleep,
       ...(saved === undefined ? {} : { initial: resumedNavigationPacerRecord(saved.load.pacer, startedAtMs) }),
       // DEF-338 の M-6: 前の実行がサイトの不調で止まった再開は、始めから Run 全体の間隔。
@@ -1504,14 +1502,14 @@ export class RunCoordinator {
     const auditStage = auditStageRequests === undefined
       ? null
       // FM2d: まとめて実行の段なら、前の段の 1 分の窓から始める（持ち越しがなければ空。今のまま）。
-      : createAuditStageRunState(this.#now, resumedCounts ?? undefined, this.#stageCarry?.serviceRequestWindowMs ?? []);
+      : createAuditStageRunState(() => this.#clock.now(), resumedCounts ?? undefined, this.#stageCarry?.serviceRequestWindowMs ?? []);
     // DEF-141（設計書 `2026-10-20-beaksight-service-request-pacing-design.md` 2.2、2.4）: 監査の段の口がある Run だけ、承認したサービスの Origin への要求の
     // 1 分あたりの上限で、次の読み込み（ページ・ビューポート・幅）の前に待つ（発見・READ の確かめと共用する部品。待ちは注入した `sleep`。待つたびに
     // 知らせる）。口がなければ、今の pacer のまま。
     const navigationPacer = serviceRequestPacedNavigationPacer(intervalPacer, auditStage, this.#sleep, (notice) => this.#notify(notice));
     const loadMeter = createLoadMeter({
       allowedOrigins: config.site.allowedOrigins,
-      now: this.#now,
+      now: () => this.#clock.now(),
       ...(saved === undefined ? {} : { initial: saved.load.meter }),
       ...(auditStageRequests === undefined
         ? {}
@@ -1523,7 +1521,7 @@ export class RunCoordinator {
     // Run 全体のリソースのキャッシュ（設計書 4.6）。Run（再開のときは、この実行）ごとに空から始め、終わりに捨てる（ファイルには書かない）。
     const resourceCache = new ResourceCache();
     // この実行の開始の時刻（時計）。再開のときは、Run の ID、BeakSight の版、Run の開始の時刻（最初の実行の開始）は、保存のものを使う。
-    const executionStartedAt = this.#clock();
+    const executionStartedAt = this.#clock.date();
     // DEF-281: 新しい Run の ID は、下の 1. で Run のディレクトリを作るときに決め直す（同じ秒の名前がすでにあれば 2 桁の連番を足す）。
     let runId = saved === undefined ? createRunIdFromTime(executionStartedAt) : saved.runId;
     const executionStartedAtIso = executionStartedAt.toISOString();
@@ -1583,7 +1581,7 @@ export class RunCoordinator {
     const directoryFailure = created !== null && !created.ok ? created : null;
     // DBG-1: 測りの記録（入切は Run の始めに 1 回読む。入のときだけ。Run のディレクトリを作れたときだけ書く。Run の終わりにまとめて書く）。
     const debugTimingOn = directoryFailure === null && this.#debugTimingSwitch !== undefined && await this.#debugTimingSwitch().catch(() => false);
-    this.#debugTimingLog = createDebugTimingLog({ enabled: debugTimingOn, directory: runDirectory, now: this.#now });
+    this.#debugTimingLog = createDebugTimingLog({ enabled: debugTimingOn, directory: runDirectory, now: () => this.#clock.now() });
     // Q45（DEF-427）: 止める印が付いた時刻（終わりの処理の始まり。入のときだけ）。
     const debugTimingLog = this.#debugTimingLog;
     if (debugTimingLog.enabled && this.#stopSignal !== undefined && !this.#stopSignal.aborted) {
@@ -1730,7 +1728,7 @@ export class RunCoordinator {
       // FM2d: まとめて実行の段の持ち越し（Browser を閉じた後、成果物を書く前に 1 回。メモリの中だけ。受け手の例外で Run を止めない）。
       // FM2R の C-1: 読み込みの間隔も持ち越す（再開の Run は外の pacer を使わないので、次の段は、この値から待つ）。
       recordRunStageCarry(this.#stageCarry, factory, auditStage, {
-        pacer: navigationPacer, minIntervalMs: intervalTracking.minIntervalMs(), now: this.#now,
+        pacer: navigationPacer, minIntervalMs: intervalTracking.minIntervalMs(), now: () => this.#clock.now(),
       });
       // DBG-1: 測りの記録を、段（Run）の終わりにまとめて書く（切なら何もしない）。
       await this.#debugTimingLog.flush();
@@ -1807,7 +1805,7 @@ export class RunCoordinator {
     const config = this.#config;
     // L14 の後の段（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6.1）: Run の時間とページの数の上限は、利用者が指定したときだけ確かめる。
     const { maxRuntimeMs, maxPages } = config.crawl;
-    const runtimeLimitReached = (): boolean => maxRuntimeMs !== undefined && this.#now() - startedAtMs >= maxRuntimeMs;
+    const runtimeLimitReached = (): boolean => maxRuntimeMs !== undefined && this.#clock.now() - startedAtMs >= maxRuntimeMs;
     // 巡回の候補から外す URL の判定（T25c）。Link の候補と、robots.txt と sitemap.xml の取得の両方に、同じ判定を使う（T25c round 3）。
     // SD-1（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.3）: 公開監査にも、巡回の移る先の URL の語（`crawlUrlHasDestructiveWord`）を
     // 当てる（認証つきの Run は `isExcludedCrawlCandidate` の中で当てる）。
@@ -1922,7 +1920,7 @@ export class RunCoordinator {
           config,
           pageId: startEntry.pageId,
           allocator,
-          clock: this.#clock,
+          clock: () => this.#clock.date(),
           deadlines: this.#deadlines,
           // 各ファイルの読み込みの前に、Run で1つの pacer で間隔を守る（サイトへの負荷の制御の設計書 4.1）。不調を残した後は、待たない。
           beforeNavigation: hooks.beforeNavigation,
@@ -1964,7 +1962,7 @@ export class RunCoordinator {
             config,
             checkpoint: context,
             // 保存の時刻は、その値を作る時点の時計の値（R4b1。設計書 4.1）。
-            savedAt: this.#clock().toISOString(),
+            savedAt: this.#clock.date().toISOString(),
             progress,
             crawl: { frontier, allocator: allocatorToSave(allocator), pagesStarted: savedPagesStarted(frontier), outsidePageSnapshots: outsidePageSnapshots(), completedPageIds, revisitedPageIds },
           });
@@ -2113,7 +2111,6 @@ export class RunCoordinator {
         config,
         allocator,
         clock: this.#clock,
-        now: this.#now,
         screenshotRootDirectory: runDirectory,
         deadlines: this.#deadlines,
         // metadata の取得と同じ、Run で1つの pacer（サイトへの負荷の制御の設計書 4.1）。PERF-03 の S11: 断られたレーンを覚える包み。
@@ -2169,7 +2166,7 @@ export class RunCoordinator {
       // 監査を終えたページの数（進み具合の事実。サイトへの負荷の制御の設計書 4.8）。再開のときは、再開の前に終わったページを含める。
       let pagesFinished = saved?.completedPageIds.length ?? 0;
       // DEF-332: この実行の、画面の作業の時間（進み具合の事実）。
-      const pageWorkTimes = new PageWorkTimes<PageWorkItem>(this.#now);
+      const pageWorkTimes = new PageWorkTimes<PageWorkItem>(() => this.#clock.now());
       const progressFacts = () => ({ pagesFinished, pagesDiscovered: frontier.discoveredCount, startedAtMs, pageWorkTimes });
       // 段階的に確かめ直す（サイトが応答しないときに Run を止める設計書 3.5.2、3.6.2）。不調で捨てたページを、待った後にもう 1 回監査する
       // ときは、待ち行列を通さずに、その記録（`recheckEntry`）を次に監査する。URL ごとの確かめ直しの回数（`recheckedUrls`）は、1 つの実行の
@@ -2431,7 +2428,7 @@ export class RunCoordinator {
               ledgers,
               unauthorizedResponses: workFactory.serviceUnauthorizedResponseCount(),
               lane,
-              finishedAtMs: this.#now(),
+              finishedAtMs: this.#clock.now(),
               eventLoopDelay: loopDelay.end(),
             },
           };
@@ -2541,7 +2538,7 @@ export class RunCoordinator {
             pageId: id.pageId,
             lane: run.lane,
             counts: {
-              pass: id.pass, commitWaitMs: Math.max(0, this.#now() - run.finishedAtMs),
+              pass: id.pass, commitWaitMs: Math.max(0, this.#clock.now() - run.finishedAtMs),
               ...(failed.includes('INTERACTION_REUSE') ? { reuseBroken: auditMemory.brokenInteractionReuses(id) } : {}),
               ...run.eventLoopDelay,
             },
@@ -2949,9 +2946,9 @@ export class RunCoordinator {
 
   /**
    * 進み具合の事実を組み立て、注入された受け手に渡す（サイトへの負荷の制御の設計書 4.8）。受け手がなければ、何もしない（組み立てもしない）。
-   * 値は、その時点の事実だけである: ページの数は呼び出し側から、経過時間は注入した `now` から、読み込みの回数と待ちの合計は pacer から、
+   * 値は、その時点の事実だけである: ページの数は呼び出し側から、経過時間は注入した時計の `now()` から、読み込みの回数と待ちの合計は pacer から、
    * 要求の実績と直近の1分の件数は meter から取る。事実は、深く凍結する。
-   * 事実の組み立ての例外（注入した `now` が不正な時刻を返した場合など）、受け手の例外、受け手が返した Promise の reject は、握りつぶす
+   * 事実の組み立ての例外（注入した時計の `now()` が不正な時刻を返した場合など）、受け手の例外、受け手が返した Promise の reject は、握りつぶす
    * （Run を止めず、Run の理由にもしない。表示の失敗で監査を止めないため。受け手の有無で Run を変えないため）。
    * L0: `currentPageUrl` を渡すと、ページを始めた知らせ（`onPageStarted`）として、URL を足して渡す（認証つきの Run では `#notify` と同じ伏せ字の後）。
    */
@@ -2980,7 +2977,7 @@ export class RunCoordinator {
         // L14 の後の段: ページの上限は、指定したときだけ持つ。
         ...(this.#config.crawl.maxPages === undefined ? {} : { maxPages: this.#config.crawl.maxPages }),
         // 時計が戻っても、経過時間を負にしない。
-        elapsedMs: Math.max(0, this.#now() - facts.startedAtMs),
+        elapsedMs: Math.max(0, this.#clock.now() - facts.startedAtMs),
         navigationCount: pacer.navigationCount,
         pacingWaitMs: pacer.totalWaitMs,
         requests: progress.loadMeter.snapshot(),
@@ -3363,7 +3360,7 @@ export class RunCoordinator {
     // この実行の記録（中断した Run の再開の設計書 4.8）。終わりの時刻は `run.json` の `finishedAt` と同じ値（時計を1回だけ読む）。終わり方は、
     // Run Status と SKIPPED のページの理由のコードから、`decideRunExecutionEndReason` が決める。
     const runStatus = deriveRunStatus(statusInput);
-    const finishedAt = this.#clock().toISOString();
+    const finishedAt = this.#clock.date().toISOString();
     const execution: RunExecution = Object.freeze({
       startedAt: input.executionStartedAt,
       finishedAt,
@@ -3751,7 +3748,7 @@ function restoredCrawlProgress(
 
 /**
  * 再開した実行の pacer の `initial`（中断した Run の再開の設計書 4.9 の最後の項目。RR の Minor-1。R7b）。読み込みの回数と待ちの合計は、保存の
- * 値のまま。最後の読み込みの開始の時刻は、保存の値と、この実行の開始の時刻（`run()` の初めに `now()` で1回読んだ値）の遅い方にする（保存の
+ * 値のまま。最後の読み込みの開始の時刻は、保存の値と、この実行の開始の時刻（`run()` の初めに 時計の `now()` で1回読んだ値）の遅い方にする（保存の
  * 値が `null` なら、この実行の開始の時刻）。
  * 理由: 監査の途中のページの読み込みは、保存に入らない（ページの保存は、そのページの監査を終えた後に書く）。そのため、保存の値は、前の回の
  * 実際の最後の読み込みより前の時刻になりうる（2回目の Ctrl+C や停電で、そのページの保存の前に終わった場合）。前の回の実際の最後の読み込みは、

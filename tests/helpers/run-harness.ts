@@ -26,6 +26,7 @@ import { auditRunArrayOf } from './audit-run-fixture.js';
 import { launchHeadlessChromium } from './chromium.js';
 import { READ_METHODS } from './leak-places.js';
 import { createTestConfig, type TestConfigOverrides } from './test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // Run の設定
@@ -135,8 +136,7 @@ export async function runWithCoordinator(options: CoordinatorRunOptions): Promis
     config: options.config,
     launchBrowser: options.launchBrowser,
     createSafetyLedger: options.createSafetyLedger ?? (() => new SafetyLedger()),
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     outputDirectory: options.outputDirectory,
     ...(options.deadlines === undefined ? {} : { deadlines: options.deadlines }),
   }).run());
@@ -216,7 +216,7 @@ export async function runCliInProcess(options: CliRunOptions): Promise<CliRunOut
   const code = await runCli(
     ['run', '--config', configPath, '--output', outputDirectory, '--headless'],
     { stdout: stdout.output, stderr: stderr.output },
-    { run: { launchBrowser: options.launchBrowser, clock: () => new Date(), now: () => Date.now() } },
+    { run: { launchBrowser: options.launchBrowser, clock: SYSTEM_CLOCK } },
   );
   const entries = (await readdir(outputDirectory, { withFileTypes: true })).filter((entry) => entry.isDirectory());
   expect(entries).toHaveLength(1);

@@ -23,6 +23,7 @@ import { hasSuccessStorageKey } from '../../src/worker/login-stage-checks.js';
 import { chromiumRunsOf, launchCliChromium, launchHeadlessChromium, testContextsOf } from '../helpers/chromium.js';
 import { PACING_WAIT_PATHS, PACING_WAIT_STORAGE_KEY, startPacingWaitSite, type PacingWaitSite } from '../helpers/pacing-wait-site.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const LAUNCHERS: readonly (readonly [string, () => Promise<Browser>])[] = chromiumRunsOf([
   ['the default test Chromium', () => launchHeadlessChromium()],
@@ -142,8 +143,7 @@ describe.each(LAUNCHERS)('DEF-236: the audit waits for the next load with the pr
         browser = await launch();
         return browser;
       },
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       authentication,
       navigationPacer: pacer,
     }, { startNew: true });

@@ -49,6 +49,7 @@ import { cliTargetConfig } from './run-harness.js';
 import { createTestConfig } from './test-config.js';
 import { createTestCredentialStore } from './test-credential-store.js';
 import { TEST_OBSERVATION_WINDOWS } from './test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const PROFILE_ID = 'example-lane-login';
 const TARGET_PATH = 'local/targets/example-lane-login.json';
@@ -219,7 +220,7 @@ export async function runLaneLoginChain(options: LaneLoginChainOptions): Promise
         readTargetConfig: async (path) => new Uint8Array(await readFile(join(workDirectory, path))),
         executeAuditRun,
         runDependencies: {
-          launchBrowser: launch, clock: () => new Date(), now: () => Date.now(), observationWindows: TEST_OBSERVATION_WINDOWS,
+          launchBrowser: launch, clock: SYSTEM_CLOCK, observationWindows: TEST_OBSERVATION_WINDOWS,
           ...(options.debugTimingSwitches === undefined ? {} : { debugTimingSwitch: options.debugTimingSwitches.audit }),
           // PERF-AUTH T9: 点検の段の並列度（依存の注入）と、実行ごとの段の持ち主のタブの数（本物の持ち主を包んで数えるだけ）。
           createRunCoordinator: (dependencies) => {

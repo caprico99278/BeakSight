@@ -5,7 +5,7 @@
  * - `advance(ms)` は、期限の来た `sleep` を期限の順に解決し、そのたびに後続の処理を走らせてから、時刻を `ms` 先にする。
  * - RB-8: 形は製品の時計の型（`src/core/clock.ts` の `Clock`）に、`advance` などを足したもの。
  */
-import type { Clock } from '../../src/core/clock.js';
+import { SYSTEM_CLOCK, type Clock } from '../../src/core/clock.js';
 
 export interface FakeClock extends Clock {
   advance(ms: number): Promise<void>;
@@ -50,3 +50,9 @@ export const createFakeClock = (startAtMs = 0): FakeClock => {
     pendingSleepCount: () => pending.length,
   };
 };
+
+/**
+ * Q18b: 記録の時刻（`date`）と期限の時刻（`now`）を別々に決めるテストの時計。待ちは本物の時計（`SYSTEM_CLOCK.sleep`）。
+ * Page Auditor・Run Coordinator は、この時計の `sleep` を使わない（待ちは別の依存）。
+ */
+export const clockOf = (date: () => Date, now: () => number): Clock => ({ now, date, sleep: SYSTEM_CLOCK.sleep });

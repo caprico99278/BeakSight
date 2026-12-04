@@ -31,6 +31,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { countRgbPixels } from '../helpers/png-pixels.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 閉じた後に遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
@@ -316,8 +317,7 @@ async function openAuditSession(options: { readonly sessionLostPathPrefix?: stri
     }),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     navigationPacer,
     safetyViolationRecorded: () => false,
@@ -382,7 +382,7 @@ describe('NO-2: the new Rules show in the report without changing the report cod
         output: { directory: outputDirectory },
       });
       const outcome = await executeAuditRun(config, {
-        launchBrowser: () => launchTestDefaultChromium(), clock: () => new Date(), now: () => Date.now(),
+        launchBrowser: () => launchTestDefaultChromium(), clock: SYSTEM_CLOCK, 
       }, { startNew: true }, {});
       expect(outcome.kind).toBe('RAN');
       if (outcome.kind !== 'RAN') return;

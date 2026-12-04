@@ -33,6 +33,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { TEST_FACTORY_OPTIONS, createTestConfig } from '../helpers/test-config.js';
 import { LOOPBACK_TEST_CERTIFICATE, LOOPBACK_TEST_KEY, TEST_BROWSER_IGNORE_CERTIFICATE_ERRORS_ARGS } from '../helpers/tls-test-certificate.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 
 const VIEWPORT: Viewport = Object.freeze({ width: 1280, height: 800 });
@@ -288,8 +289,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-125: the egress proxy admits CONNECT
         contextFactory,
         config,
         allocator,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         screenshotRootDirectory,
         navigationPacer,
         safetyViolationRecorded: () => false,

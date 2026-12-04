@@ -46,6 +46,7 @@ import { createFindingId, createSha256Fingerprint } from '../core/ids.js';
 import { stateReadyOf } from '../core/page-readiness.js';
 import { recheckStatesOf } from '../core/recheck.js';
 import { awaitBeforeDeadline, resolveTimeoutMs } from '../core/deadline.js';
+import type { Clock } from '../core/clock.js';
 import type { ResizedStressLayoutOptions, StressLayoutOptions } from '../evidence/layout-collector.js';
 import { NAVIGATED_SAME_SITE_CHANGED_FIELD } from '../evidence/interaction-collector.js';
 import type { InteractionAuditInput } from '../interaction/isolated-auditor.js';
@@ -448,16 +449,8 @@ export interface PageAuditorDependencies {
   readonly config: AuditConfig;
   /** Run で1つの採番器（Run Coordinator が作る）。 */
   readonly allocator: IdAllocator;
-  /** Evidence の `observedAt` に使う時計。 */
-  readonly clock: () => Date;
-  /**
-   * 期限の計算に使う、現在の時刻（ミリ秒）。
-   * 前提: `Date.now()` と同じ基準（UNIX エポックからのミリ秒）で、同じ速さで進む時刻でなければならない（設計書 4.5.7、R14r の Minor-3）。
-   * Page Auditor は、この時刻で求めた期限を、`Date.now()` で期限を判定する部品（`awaitBeforeDeadline`、期限を受け取る collector、
-   * `auditInteraction`）に渡すためである。基準がずれた時計（例: 固定の時刻や、`performance.now()`）を渡すと、期限が早すぎたり
-   * 遅すぎたりして、段階を見放す時刻と collector の期限が食い違う。
-   */
-  readonly now: () => number;
+  /** 時計（Q18b）。Evidence の `observedAt`（`date()`）と、期限の計算（`now()`）に使う。 */
+  readonly clock: Clock;
   /** スクリーンショットの保存先の根のディレクトリ。Evidence の `relativePath` は、ここからの相対パス。 */
   readonly screenshotRootDirectory: string;
   /**
@@ -817,8 +810,6 @@ type StageAttempt<T> = { readonly ok: true; readonly value: T; readonly watchEnd
 /**
  * 1つのページを、Desktop と Mobile の両方のビューポートで監査する（Task 14〜17 の設計書 4.5）。
  * Interaction の段階は、Desktop で、設定の `audit.interactions` が有効な場合だけ行う（4.5.2 の手順5）。
- * 注入する `now` は、`Date.now()` と同じ基準の時刻でなければならない（`PageAuditorDependencies.now`。期限の判定に
- * `awaitBeforeDeadline` などが `Date.now()` を使うため）。
  */
 /** DUP: しっかり点検する深さ（ページを始めるたびに戻す値）。 */
 const FULL_DEPTH: PageAuditDepthDecision = Object.freeze({ depth: 'FULL', sameAs: null });
@@ -830,8 +821,7 @@ export class PageAuditor {
   /** DEF-408: ページ・ビューポートごとの、固定の物に覆われて押さなかった候補と、覆った物の印（確かめた順）。 */
   readonly #coverSightings = new WeakMap<CollectionState, CoverSighting[]>();
   readonly #allocator: IdAllocator;
-  readonly #clock: () => Date;
-  readonly #now: () => number;
+  readonly #clock: Clock;
   /** B-04: 後片付けで閉じきれずに手放した Interaction の session（ページの終わりに閉じ直す）。 */
   readonly #abandonedInteractions = new Set<AbandonedInteractionSession>();
   readonly #screenshotRootDirectory: string;
@@ -885,9 +875,9 @@ export class PageAuditor {
 
   /** 注入した期限（`dependencies.deadlines`）が不正なら、`RangeError` か `TypeError` を投げる。 */
   constructor(dependencies: PageAuditorDependencies) {
-    const { contextFactory, config, allocator, clock, now, screenshotRootDirectory } = dependencies;
-    if (typeof clock !== 'function' || typeof now !== 'function') {
-      throw new TypeError('PageAuditor requires a clock and a current time function');
+    const { contextFactory, config, allocator, clock, screenshotRootDirectory } = dependencies;
+    if (!isRecord(clock) || typeof clock.now !== 'function' || typeof clock.date !== 'function') {
+      throw new TypeError('PageAuditor requires a clock');
     }
     if (typeof screenshotRootDirectory !== 'string' || screenshotRootDirectory.length === 0) {
       throw new TypeError('PageAuditor requires a screenshot root directory');
@@ -996,7 +986,6 @@ export class PageAuditor {
     this.#config = config;
     this.#allocator = allocator;
     this.#clock = clock;
-    this.#now = now;
     this.#screenshotRootDirectory = screenshotRootDirectory;
     this.#createRuleEngine = dependencies.createRuleEngine
       ?? ((firstFindingSequence) => new RuleEngine({ targetId: config.target.id, firstFindingSequence }));
@@ -1053,7 +1042,7 @@ export class PageAuditor {
    * DEF-417 の比べをその時点の数でやり直す。待つのは、どれも `INTERACTION_CLEANUP_ALLOWANCE_MS` まで（並べて待つ）。閉じ終えたものは一覧から外す。
    */
   async #retryAbandonedInteractions(): Promise<void> {
-    const deadlineAtMs = this.#now() + INTERACTION_CLEANUP_ALLOWANCE_MS;
+    const deadlineAtMs = this.#clock.now() + INTERACTION_CLEANUP_ALLOWANCE_MS;
     await Promise.all([...this.#abandonedInteractions].map((abandoned) => abandoned.retryClose(deadlineAtMs)));
     for (const abandoned of this.#abandonedInteractions) {
       if (abandoned.isClosed()) {
@@ -1199,7 +1188,7 @@ export class PageAuditor {
       }
     };
     // AUD-2a: ビューポートを始めた時刻（間隔の待ちの後。読み込みから集めた Evidence の時刻の範囲の始まり）。
-    const viewportStartedAt = this.#clock().toISOString();
+    const viewportStartedAt = this.#clock.date().toISOString();
     // L1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6 の L1）: ページの期限（`overallPageTimeoutMs`）と、collector に渡す期限・その余裕は撤廃した。
     // 各段は進みの見張りで包み（`StageRunner.attempt`）、応答しない・静まらない・Run の時間の上限のときだけ終える。
     const allowedQueryParameters: ReadonlySet<string> = new Set(config.crawl.allowedQueryParameters);
@@ -1244,7 +1233,7 @@ export class PageAuditor {
       stateId,
       phase,
       startedAt: viewportStartedAt,
-      finishedAt: this.#clock().toISOString(),
+      finishedAt: this.#clock.date().toISOString(),
       url,
       scrollPosition: null,
     });
@@ -1255,7 +1244,7 @@ export class PageAuditor {
     ): EvidenceRecord => {
       const created = createEvidenceRecord(
         { type, pageId, viewport: profile, payload, capture: capture ?? undefined },
-        { allocator: this.#allocator, clock: this.#clock },
+        { allocator: this.#allocator, clock: () => this.#clock.date() },
       ) as EvidenceRecord;
       evidence.push(created);
       return created;
@@ -1317,7 +1306,7 @@ export class PageAuditor {
           failureReason?: StageFailureReason,
           keepOnWatchEnd = false,
         ): Promise<StageAttempt<T>> => {
-          const startedAt = this.#clock().toISOString();
+          const startedAt = this.#clock.date().toISOString();
           let location: CaptureLocation | null = null;
           // DBG-1: 段ごと（落ち着き・axe・撮影・開いた状態の確かめなど）の時間を測る（切なら何もしない）。
           const result = await this.#debugTiming.measure('AUDIT_STAGE', () => ({ pageId, stateId, part: stage }), () => runner.attempt(stage, async (signals) => {
@@ -1333,7 +1322,7 @@ export class PageAuditor {
             stateId,
             phase: stage,
             startedAt,
-            finishedAt: this.#clock().toISOString(),
+            finishedAt: this.#clock.date().toISOString(),
             url: finished?.url ?? null,
             scrollPosition: finished?.scrollPosition ?? null,
           });
@@ -1416,14 +1405,14 @@ export class PageAuditor {
           // REV-SD の I-1: 点検の範囲の外へ移ったことも、残りの段を始めない原因にする（理由は、ビューポートの終わりに読み込みの失敗として残す）。
           runner.watchDocument(() => activePage.documentLeftCause(true) ?? (scope.outsideUrl() === null ? null : OUTSIDE_AUDIT_SCOPE_CAUSE));
           // 4. DOM の準備を待ち、controlled scroll を行う。
-          const settlingStartedAtMs = this.#now();
+          const settlingStartedAtMs = this.#clock.now();
           const dataActivity = (): DataRequestActivity => (network === undefined ? NO_DATA_ACTIVITY : network.dataRequestActivity());
           const settling = await attempt('settling', (signals) => this.#waitForSettled(activePage, signalsOf(signals), dataActivity));
           if (settling.ok && settling.value.status === 'PARTIAL') {
             reasons.push(Object.freeze({ code: 'DOM_READINESS_FAILED', detail: settling.value.reason }));
           }
           // AUD-2a: 安定の判定の結果を、ビューポートの記録に残す（見張りが段を終えたら、その理由）。
-          settlingRecord = settlingRecordOf(settling, Math.max(0, this.#now() - settlingStartedAtMs), runner.lastWatchEnd);
+          settlingRecord = settlingRecordOf(settling, Math.max(0, this.#clock.now() - settlingStartedAtMs), runner.lastWatchEnd);
           // DF-3（DEF-167）: 落ち着きを待った後にも確かめる（読み込みの後にスクリプトがログインの画面へ移すサイト）。当たれば、読み込みの直後と同じく
           // FAILED にし、収集をしない。
           if (this.#detectSessionLoss(SESSION_LOSS_CHECK_POINTS.settled, [passiveLoad], authSessionLoss, reasons) !== null) {
@@ -1979,14 +1968,14 @@ export class PageAuditor {
     firstLayoutCollected: boolean,
   ): Promise<PendingRecheck> {
     const { view, pageId, attempt } = state;
-    const startedAt = this.#clock().toISOString();
+    const startedAt = this.#clock.date().toISOString();
     const firstAxeRuleIds = firstAccessibility === null ? [] : firstAccessibility.violations.map(({ ruleId }) => ruleId);
     const evidenceIds: EvidenceId[] = [];
     const notRechecked = (reason: NonNullable<ViewportRecheckRecord['reason']>, settling: ViewportSettlingRecord | null): PendingRecheck => Object.freeze({
       status: 'NOT_RECHECKED',
       reason,
       startedAt,
-      finishedAt: this.#clock().toISOString(),
+      finishedAt: this.#clock.date().toISOString(),
       settling,
       axeRuleIds: Object.freeze([...new Set(firstAxeRuleIds)]),
       accessibility: null,
@@ -2000,10 +1989,10 @@ export class PageAuditor {
       return notRechecked('FIRST_PASS_NOT_COMPLETED', null);
     }
     const network = state.network;
-    const settlingStartedAtMs = this.#now();
+    const settlingStartedAtMs = this.#clock.now();
     const settled = await attempt('recheck', (signals) =>
       this.#waitForSettled(view, signalsOf(signals), () => network.dataRequestActivity()));
-    const settling = settlingRecordOf(settled, Math.max(0, this.#now() - settlingStartedAtMs), state.stages.lastWatchEnd);
+    const settling = settlingRecordOf(settled, Math.max(0, this.#clock.now() - settlingStartedAtMs), state.stages.lastWatchEnd);
     if (!settled.ok) {
       return notRechecked('STAGE_NOT_COMPLETED', settling);
     }
@@ -2048,7 +2037,7 @@ export class PageAuditor {
       status: 'RECHECKED',
       reason: null,
       startedAt,
-      finishedAt: this.#clock().toISOString(),
+      finishedAt: this.#clock.date().toISOString(),
       settling,
       axeRuleIds: Object.freeze(axeRuleIds),
       accessibility,
@@ -2207,7 +2196,7 @@ export class PageAuditor {
     return async (stressView, width, layout) => {
       notePhase?.('IMAGE');
       if (sink.screenshots) {
-        const startedAt = this.#clock().toISOString();
+        const startedAt = this.#clock.date().toISOString();
         const relativeArtifactPath = screenshotRelativePath(
           sink.pageId, 'desktop', 'VIEWPORT', sink.retryAttempt, width, false, null, null, null, this.#screenshotRevisit,
         );
@@ -2229,7 +2218,7 @@ export class PageAuditor {
       });
       // AUD-4d: その幅の layout と画像の後（次の幅の読み込みの前）に、その幅のフォーカスの確かめを読む（その幅の最後の読み取り）。
       notePhase?.('FOCUS');
-      const startedAt = this.#clock().toISOString();
+      const startedAt = this.#clock.date().toISOString();
       // AUD-3（REV-AUD3 の後の判断）: 幅の走査の幅では、通常の Tab の確かめはしない（主の読み込みだけ）。
       const checks = await stressView.collectFocusChecks({
         stressWidth: width,
@@ -2300,7 +2289,7 @@ export class PageAuditor {
   /** EV-2・FRET: `reveal-<番号>` の viewport の画像を撮って、Evidence に残す（撮れなかったら、書きかけのファイルを消して `null`）。 */
   async #numberedCapture(target: NumberedCaptureTarget, count: { value: number }, reveal: RevealCaptureEvidence | undefined): Promise<EvidenceId | null> {
     count.value += 1;
-    const startedAt = this.#clock().toISOString();
+    const startedAt = this.#clock.date().toISOString();
     const relativeArtifactPath = screenshotRelativePath(
       target.pageId, target.viewport, 'VIEWPORT', target.retryAttempt, target.stressWidth, false, null, target.openedStateIndex ?? null, count.value, this.#screenshotRevisit,
     );
@@ -2320,7 +2309,7 @@ export class PageAuditor {
 
   /** AUD-3d・4d: 段の集めた状態と時刻（ビューポートの読み込みの状態 ID、段、始めた時刻から今まで。URL と位置は読まない）。 */
   #stageCapture(stateId: EvidenceStateId, phase: PageAuditStage, startedAt: string): EvidenceCapture {
-    return Object.freeze({ stateId, phase, startedAt, finishedAt: this.#clock().toISOString(), url: null, scrollPosition: null });
+    return Object.freeze({ stateId, phase, startedAt, finishedAt: this.#clock.date().toISOString(), url: null, scrollPosition: null });
   }
 
   /**
@@ -2344,7 +2333,7 @@ export class PageAuditor {
       if (!target.screenshots || !isHiddenFocusCheckOutcome(focusCheckOutcomeOf(item, viewport))) {
         return null;
       }
-      const startedAt = this.#clock().toISOString();
+      const startedAt = this.#clock.date().toISOString();
       const relativeArtifactPath = screenshotRelativePath(
         target.pageId, target.viewport, 'VIEWPORT', target.retryAttempt, target.stressWidth, false, index, target.openedStateIndex ?? null, null,
         this.#screenshotRevisit,
@@ -2587,7 +2576,7 @@ export class PageAuditor {
       // `dialogFocus`）。フォーカスの確かめは 1 件目に任せた印（`tabCheck`・`delegatedTo`）を付け、項目は空にする。押す物があったときだけ記録する。
       const delegatedTo = this.#pageDecision.sameAs;
       if (depthStages.dialogFocus && delegatedTo !== null) {
-        const focusStartedAt = this.#clock().toISOString();
+        const focusStartedAt = this.#clock.date().toISOString();
         const dialog = await checkDialogFocusOfView();
         const delegated = dialog.ok ? delegatedFocusEvidenceOf({
           viewportSize, scrollPosition: dom.ok ? dom.value.scrollPosition : null, delegatedTo, dialogFocus: dialog.value,
@@ -2601,7 +2590,7 @@ export class PageAuditor {
 
     // AUD-4d（整理の文書 `2026-11-09-beaksight-audit-precision-triage.md` の AUD-4d）: そのビューポートの最後に、画面の外の、フォーカスできる要素のフォーカスの
     // 確かめを読む（ほかの証拠を集め終えた後。フォーカスでページの JS が状態を変えても、後の証拠を汚さないため。設計者の判断 2026-11-10）。段は `focus-check`。
-    const focusStartedAt = this.#clock().toISOString();
+    const focusStartedAt = this.#clock.date().toISOString();
     const checks = await attempt('focus-check', (signals) => view.collectFocusChecks({
       stressWidth: null,
       settleIntervalMs: this.#windows.scroll.stepWaitMs,
@@ -2802,7 +2791,7 @@ export class PageAuditor {
         stateId: pending.stateId,
         phase: 'stress-layout',
         startedAt,
-        finishedAt: this.#clock().toISOString(),
+        finishedAt: this.#clock.date().toISOString(),
         url: null,
         scrollPosition: null,
       });
@@ -2823,7 +2812,7 @@ export class PageAuditor {
       resized: boolean,
       run: () => Promise<StressSweepResults>,
     ): Promise<{ readonly results: StressSweepResults; readonly hardStop: boolean }> => {
-      const phases = this.#debugTiming.enabled ? new PhaseClock<StressWidthPhase>(this.#now) : null;
+      const phases = this.#debugTiming.enabled ? new PhaseClock<StressWidthPhase>(() => this.#clock.now()) : null;
       return this.#debugTiming.measure('AUDIT_STRESS_WIDTH', () => ({
         pageId: state.stressScreenshots.pageId, counts: { width }, ...(phases === null ? {} : { phases: phases.totals() }),
       }), async () => {
@@ -2843,7 +2832,7 @@ export class PageAuditor {
       let running: Promise<StressSweepResults> | undefined;
       widthNavigated = resized;
       loadingStressWidth = width;
-      const widthStartedAt = this.#clock().toISOString();
+      const widthStartedAt = this.#clock.date().toISOString();
       if (!resized) {
         loadingStressClose = null;
       }
@@ -2936,7 +2925,7 @@ export class PageAuditor {
           }
           // AUD-2（5.2）: その幅で隠す前の画面の画像（隠したときだけ残す）。
           const sink = state.stressScreenshots;
-          const shotStartedAt = this.#clock().toISOString();
+          const shotStartedAt = this.#clock.date().toISOString();
           const beforeHide = width === null
             ? null
             : this.#beforeHideScreenshot({ view: stressView, pageId: sink.pageId, profile: 'desktop', retryAttempt: sink.retryAttempt, stressWidth: width });
@@ -3642,8 +3631,8 @@ export class PageAuditor {
         return await this.#auditPacedInteraction(state, target, remaining, null, group);
       }
       const ended: PressEnd = {
-        result: 'NOT_RECORDED', opened: 'NONE', changes: [], phases: new AuditPressPhaseClock(this.#now), cover: null,
-        loadWait: loadWaitRequestsOf(this.#now, state.url, this.#config.site.allowedOrigins),
+        result: 'NOT_RECORDED', opened: 'NONE', changes: [], phases: new AuditPressPhaseClock(() => this.#clock.now()), cover: null,
+        loadWait: loadWaitRequestsOf(this.#clock, state.url, this.#config.site.allowedOrigins),
       };
       try {
         return await this.#debugTiming.measure('AUDIT_PRESS', () => pressScopeOf(state, group?.checked() ?? target, ended),
@@ -3703,7 +3692,7 @@ export class PageAuditor {
     const { trail, trailStructureKey } = given;
     const checked = (): InteractionTarget => group?.checked() ?? given;
     const { url, viewportSize, reasons, safety, record, attempt } = state;
-    const deadlineAtMs = this.#interactionCandidateDeadline(this.#now());
+    const deadlineAtMs = this.#interactionCandidateDeadline(this.#clock.now());
     if (deadlineAtMs === null) {
       reasons.push(interactionStoppedReason(INTERACTION_STOP_REASONS.budget, remaining));
       return 'STOP';
@@ -3830,7 +3819,7 @@ export class PageAuditor {
   ): Promise<Omit<PendingOpenedState, 'interactionEvidenceId'> | null> {
     const { pageId, profile, url, viewportSize, record } = state;
     const config = this.#config;
-    const startedAt = this.#clock().toISOString();
+    const startedAt = this.#clock.date().toISOString();
     const openedStateIndex = state.openedStates.length + 1;
     const stateId = openedEvidenceStateIdOf(state.stateId, openedStateIndex);
     const capture = (): EvidenceCapture => this.#stageCapture(stateId, 'opened-state', startedAt);
@@ -3957,7 +3946,7 @@ export class PageAuditor {
       noting?.('OPENED_RECHECK');
       // 主の画面と同じく、落ち着いた後の確かめ直し（AUD-2d・2e。読み込み直さない）を当てる（段は `recheck`、状態 ID は開いた状態のもの。画像は
       // `state-<番号>/recheck/viewport.png`）。確かめ直しの記録は、1 回目の評価の入力に入れない（`PendingRecheck.evidenceIds`）。
-      const recheckStartedAt = this.#clock().toISOString();
+      const recheckStartedAt = this.#clock.date().toISOString();
       const recheckCapture = (): EvidenceCapture => this.#stageCapture(stateId, 'recheck', recheckStartedAt);
       const recheckIds: EvidenceId[] = [];
       recheck = await this.#recheckAfterSettled({
@@ -3991,7 +3980,7 @@ export class PageAuditor {
       recheck = Object.freeze({ ...recheck, layout: null, evidenceIds: Object.freeze([...new Set([...recheck.evidenceIds, ...recheckIds])]) });
       noting?.('OPENED_FOCUS');
       // 主の画面と同じく、フォーカスしても隠れたままの部品は、フォーカスを当てたままの画像を撮る（その状態の `state-<番号>/focus-<番号>`）。
-      const focusStartedAt = this.#clock().toISOString();
+      const focusStartedAt = this.#clock.date().toISOString();
       // AUD-3（REV-AUD3 の後の判断）: 開いた状態では、通常の Tab の確かめはしない（主の読み込みだけ）。M-4: 位置の落ち着きの待ちは、この段の期限で終える。
       const checks = await view.collectFocusChecks({
         stressWidth: null,
@@ -4179,7 +4168,7 @@ export class PageAuditor {
       ...(nested === undefined ? {} : nested),
       // REV-SD の I-1: 隔離した page が範囲の外へ移っていたら押さない。
       ...(this.#isOutsideAuditScope === undefined ? {} : { isOutsideAuditScope: this.#isOutsideAuditScope }),
-    }, deadlines, () => this.#now() + INTERACTION_CLEANUP_ALLOWANCE_MS);
+    }, deadlines, () => this.#clock.now() + INTERACTION_CLEANUP_ALLOWANCE_MS);
     const watch: { end: ProgressWatchEnd | null } = { end: null };
     const outcome = await this.#watchedInteraction(openEnded, audit, (end) => { watch.end = end; });
     // REV-375 2 回目の M-1: 押した後の読み取りの間に見張りが終え、開いた状態を受け取れなかった（同一サイトの別の画面へ移った押下は、開いた状態がない）。
@@ -4320,7 +4309,7 @@ export class PageAuditor {
 
   /** L1: 期限を撤廃した段で、期限の数を必ず受け取る部品に渡す値（Run の時間の上限より後にしない）。 */
   #openEndedAtMs(): number {
-    return openEndedStageDeadline(this.#now(), this.#runDeadlineAtMs);
+    return openEndedStageDeadline(this.#clock.now(), this.#runDeadlineAtMs);
   }
 
   /** L1: Run の時間の上限（期限の上限 `notAfterMs` に渡す形。上限なしは `undefined`）。 */
@@ -4330,7 +4319,7 @@ export class PageAuditor {
 
   /** L0: Run の時間の上限を過ぎたか（上限なしなら偽）。 */
   #runTimeLimitPassed(): boolean {
-    return this.#runDeadlineAtMs !== undefined && this.#now() >= this.#runDeadlineAtMs;
+    return this.#runDeadlineAtMs !== undefined && this.#clock.now() >= this.#runDeadlineAtMs;
   }
 }
 
@@ -5173,14 +5162,14 @@ interface PressEnd {
 }
 
 /** DEF-409: 要求の数えの先（Origin の別は、読み込む画面と同じか許可した Origin なら `SAME`、ほかは許可の外）。 */
-const loadWaitRequestsOf = (now: () => number, pageUrl: string, allowedOrigins: readonly string[]): LoadWaitRequests => {
+const loadWaitRequestsOf = (clock: Clock, pageUrl: string, allowedOrigins: readonly string[]): LoadWaitRequests => {
   const same = new Set(allowedOrigins);
   try {
     same.add(new URL(pageUrl).origin);
   } catch {
     // 読めない URL は、許可した Origin だけで分ける。
   }
-  return new LoadWaitRequests(now, (url) => hasAllowedOrigin(url, same));
+  return new LoadWaitRequests(() => clock.now(), (url) => hasAllowedOrigin(url, same));
 };
 
 /** DEF-389: 候補の ID の digest の先頭 12 文字。 */

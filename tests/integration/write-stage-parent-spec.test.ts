@@ -49,6 +49,7 @@ import {
 import { WRITE_SITE_PATHS, startWriteSite, type WriteSite } from '../helpers/write-site-fixture.js';
 import { TEST_TARGET_PATH, testWriteProfile } from './control-profile-fixtures.js';
 import { DISCOVERY_JOB_ID, discoveryDocumentOf } from './execution-grant-fixtures.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const PROFILE_ID = 'example-parent-spec';
 const SCENARIO_ID = 'scenario-parent-spec';
@@ -205,7 +206,7 @@ describe('WSO: the inspection of the checked screens only reads the checked scre
     // 本物の点検の段（親が渡した画面だけ）。
     const before = site.requests.length;
     const outcome = await executeAuditRun(configFor(), {
-      launchBrowser: async () => browserSharedForRun(browser), clock: () => new Date(), now: () => Date.now(), authentication: authentication(),
+      launchBrowser: async () => browserSharedForRun(browser), clock: SYSTEM_CLOCK, authentication: authentication(),
       observationWindows: TEST_SHORT_SETTLE_OBSERVATION_WINDOWS,
     }, { startNew: true, pageScope: pages.map(({ origin, path }) => `${origin}${path}`) });
     expect(outcome.kind).toBe('RAN');

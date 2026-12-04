@@ -23,6 +23,7 @@ import { withGuardedPassivePage } from '../helpers/gate-harness.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const VIEWPORT: Viewport = Object.freeze({ width: 1280, height: 800 });
 
@@ -142,8 +143,7 @@ const audit = async (scene: CssOnlyScene): Promise<PageAuditOutcome> => {
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory: root,
     navigationPacer: createTestNavigationPacer(config),
     safetyViolationRecorded: () => false,

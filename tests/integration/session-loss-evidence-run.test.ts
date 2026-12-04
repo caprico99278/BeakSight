@@ -29,6 +29,7 @@ import {
   type SpaAuthSite,
   type SpaSessionLossPage,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const MAX_PAGES = 4;
 /** 移る先の path の表記（query は名前だけ。名前はログインの段の観察の記録と同じく並べる）。 */
@@ -79,7 +80,7 @@ describe('DEF-138: the session loss evidence in run.json of an audit Run', () =>
     });
     const config: AuditConfig = { ...base, site: { startUrl: `${spa.appOrigin}${SPA_APP_PATHS.admin}`, allowedOrigins: [spa.appOrigin] } };
     const outcome = await executeAuditRun(config, {
-      launchBrowser: () => launchHeadlessChromium(), clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: () => launchHeadlessChromium(), clock: SYSTEM_CLOCK, authentication,
     }, { startNew: true });
     if (outcome.kind !== 'RAN') {
       throw new Error(`the audit did not run: ${outcome.kind}`);

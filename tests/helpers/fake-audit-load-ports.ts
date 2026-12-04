@@ -33,6 +33,7 @@ import type { ResourceDeliveryRole } from '../../src/browser/resource-delivery.j
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import type { LayoutEvidence, StressLayoutEvidence } from '../../src/core/evidence-types.js';
 import { createTestConfig, type TestConfigOverrides } from './test-config.js';
+import { clockOf } from './fake-clock.js';
 
 /** 偽の page の名前（Passive は `desktop`・`mobile`、幅の走査は `stress-<幅>`、開いた状態は `opened`）。 */
 export type FakeViewName = ViewportProfile | `stress-${number}` | 'opened';
@@ -370,8 +371,7 @@ export function fakeAuditorDependencies(
     auditLoadPorts: fake.ports,
     config,
     allocator: new IdAllocator(),
-    clock: () => new Date(0),
-    now: () => 0,
+    clock: clockOf(() => new Date(0), () => 0),
     screenshotRootDirectory: 'unused-screenshots',
     createRuleEngine: NO_RULES,
     safetyViolationRecorded: () => false,

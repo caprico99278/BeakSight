@@ -14,6 +14,7 @@ import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { dom } from '../helpers/audit-run-fixture.js';
 import { EMPTY_STRESS_LAYOUT, FAKE_PAGE, createFakeAuditLoadPorts, fakeAuditorDependencies, fakeTabPageOf, verifiedInteraction } from '../helpers/fake-audit-load-ports.js';
 import { fakePlaywrightRequest } from '../helpers/fake-playwright-request.js';
+import { clockOf } from '../helpers/fake-clock.js';
 
 /** 偽の時計と、偽の部品の答え（部品ごとに、時計を決めた ms だけ進める）。 */
 const fake = vi.hoisted(() => ({
@@ -254,7 +255,7 @@ describe('DEF-393: the row of a press in the audit', () => {
         return { kind: 'AUDITED', result: verifiedInteraction('a') };
       },
     });
-    await new PageAuditor(fakeAuditorDependencies(ports, { now: () => fake.nowMs, ...(on ? { debugTiming } : {}) }, {
+    await new PageAuditor(fakeAuditorDependencies(ports, { clock: clockOf(() => new Date(0), () => fake.nowMs), ...(on ? { debugTiming } : {}) }, {
       audit: { screenshots: true, accessibility: true, performance: false, interactions: true }, viewports: { stressWidths: [] },
     })).audit(FAKE_PAGE.url as NormalizedHttpUrlEvidence, 'PAGE-000001' as PageId);
     return { presses, given, rows: rows.filter(({ point }) => point === 'AUDIT_PRESS') };
@@ -321,7 +322,7 @@ describe('DEF-398: the phases of one stress width', () => {
         captureViewportScreenshot: passing(8, { captureType: 'VIEWPORT' } as never),
       }),
     });
-    await new PageAuditor(fakeAuditorDependencies(ports, { now: () => fake.nowMs, ...(on ? { debugTiming } : {}) }, {
+    await new PageAuditor(fakeAuditorDependencies(ports, { clock: clockOf(() => new Date(0), () => fake.nowMs), ...(on ? { debugTiming } : {}) }, {
       audit: { screenshots: true, accessibility: true, performance: false, interactions: false }, viewports: { stressWidths: [1024] },
     })).audit(FAKE_PAGE.url as NormalizedHttpUrlEvidence, 'PAGE-000001' as PageId);
     return { calls: ports.calls, rows: rows.filter(({ point }) => point === 'AUDIT_STRESS_WIDTH') };
@@ -361,7 +362,7 @@ describe('DEF-398: the cover of a covered press', () => {
         return { kind: 'AUDITED', result: { ...verifiedInteraction('a'), status: 'NOT_VERIFIABLE', reason: 'TARGET_COVERED_BY_OTHER', notVerifiableKind: 'OBSERVED_NO_CHANGE' } as never };
       },
     });
-    await new PageAuditor(fakeAuditorDependencies(ports, { now: () => fake.nowMs, ...(on ? { debugTiming } : {}) }, {
+    await new PageAuditor(fakeAuditorDependencies(ports, { clock: clockOf(() => new Date(0), () => fake.nowMs), ...(on ? { debugTiming } : {}) }, {
       audit: { screenshots: false, accessibility: false, performance: false, interactions: true }, viewports: { stressWidths: [] },
     })).audit(FAKE_PAGE.url as NormalizedHttpUrlEvidence, 'PAGE-000001' as PageId);
     return { given, labels: rows.filter(({ point }) => point === 'AUDIT_PRESS').map(({ labels }) => [labels?.['cover'], labels?.['coverFull']]) };

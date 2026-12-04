@@ -24,6 +24,7 @@ import { BOTH_CHROMIUM_LAUNCHERS, testContextsOf, useSharedRunBrowser, withoutBr
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 全部の後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
@@ -111,8 +112,7 @@ async function auditPage(browser: Browser, path: string): Promise<{ readonly out
       }, { ...TEST_FACTORY_OPTIONS, navigationPacer, ...auditSendOptionsOf(config, []) }),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: root,
       navigationPacer,
       safetyViolationRecorded: () => false,

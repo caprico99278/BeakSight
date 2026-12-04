@@ -27,6 +27,7 @@ import { startAuditWorker, type AuditWorker, type WorkerChannel } from '../../sr
 import type { LoginStageResult } from '../../src/worker/authenticated-login.js';
 import type { ReadCheckRunObserver, ReadCheckRunOutcome, ReadCheckRunRequest } from '../../src/worker/read-check-run.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const TARGET_CONFIG_PATH = 'local/targets/example-read-check.json';
@@ -141,7 +142,7 @@ async function runWorker(options: {
       calls.audit += 1;
       return Promise.reject(new Error('the audit must not run for a READ check job'));
     },
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK },
     runLoginStage: () => {
       calls.login += 1;
       return Promise.resolve(options.login ?? AUTHENTICATED);

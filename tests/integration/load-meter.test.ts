@@ -22,6 +22,7 @@ import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
 import { createRunLauncher, expectOnlyReadRequests, runWithCoordinator } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** Interaction の候補が1つ（aria-expanded を切り替えるボタン）のページ。クリックの後に要求を送らない。 */
 const INTERACTION_TOGGLE_PAGE = '/page-auditor-interaction-toggle.html';
@@ -87,8 +88,7 @@ async function auditWithMeter(
     contextFactory,
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     navigationPacer: pacer,
     safetyViolationRecorded: () => false,

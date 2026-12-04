@@ -31,6 +31,7 @@ import { LOADED_DEADLINE_FACTOR, LOADED_RESOURCE_SETTLING_TIMEOUT_MS } from '../
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer, forwardingNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createQuietLimitedRunCoordinator, fastRunConfig, readRunAudit } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /**
  * TS-c: 落ち着きの待ちの上限（ms）。この画面たちの多くは落ち着かない（読み込み直し・移動・要求を出し続ける）ので、どの段も上限まで待つ。入口の確かめ・
@@ -212,7 +213,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-129: the main frame loads started
     let own = 0;
     const start = documents.length;
     const outcome = await executeAuditRun(config, {
-      launchBrowser: launch, clock: () => new Date(), now: () => Date.now(),
+      launchBrowser: launch, clock: SYSTEM_CLOCK, 
       // SLIM-GROUP（DEF-244・DEF-245 の A）: 止まる画面の見張りの反応なしの長さを短くする（本番の 180 秒を待たない）。
       createRunCoordinator: createQuietLimitedRunCoordinator,
       navigationPacer: forwardingNavigationPacer(pacer, async () => {
@@ -300,7 +301,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-129: the main frame loads started
     let own = 0;
     const start = documents.length;
     const outcome = await executeAuditRun(config, {
-      launchBrowser: launch, clock: () => new Date(), now: () => Date.now(),
+      launchBrowser: launch, clock: SYSTEM_CLOCK, 
       createRunCoordinator: createQuietLimitedRunCoordinator,
       navigationPacer: forwardingNavigationPacer(pacer, async () => {
         own += 1;

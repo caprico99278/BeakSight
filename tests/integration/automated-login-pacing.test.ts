@@ -34,6 +34,7 @@ import { BROWSER_DEFAULT_FAVICON_PATH, DEFAULT_CHROMIUM_LAUNCHERS } from '../hel
 import { recordingLoadsWithInterval } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 import { createTestCredentialStore, type TestCredentialStore } from '../helpers/test-credential-store.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const PROFILE_ID = 'pacing-auth';
 /**
@@ -171,8 +172,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stag
       }),
       launchBrowser: launched,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory,
       navigationPacer: pacer,
     }).run();

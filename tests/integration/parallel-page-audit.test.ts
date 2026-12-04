@@ -23,6 +23,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { runMeaningDifferences, runMeaningOf, type RunMeaning } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const START_PATH = '/perf-parallel/index.html';
 /**
@@ -88,8 +89,7 @@ async function runWith(parallelism: number): Promise<ObservedRun> {
     config,
     launchBrowser: launcher.launcher,
     createSafetyLedger: () => new SafetyLedger(),
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     outputDirectory: config.output.directory,
     pageWorkParallelism: parallelism,
     createPageAuditor: (dependencies) => {

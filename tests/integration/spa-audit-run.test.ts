@@ -34,6 +34,7 @@ import {
   type SpaAuthSite,
   type SpaAuthSiteOptions,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 各 Run の後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
@@ -117,8 +118,7 @@ function useSpaAuditRun(launch: BothChromiumLauncher) {
     const config: AuditConfig = { ...base, site: { startUrl: `${site.appOrigin}${SPA_APP_PATHS.admin}`, allowedOrigins: [site.appOrigin] } };
     const outcome = await executeAuditRun(config, {
       launchBrowser: () => launch(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       ...(options.stopSignal === undefined ? {} : { stopSignal: options.stopSignal }),
       authentication,
       // DEF-245 の A: 見張りの反応なしの長さを短くする（本番は 180 秒）。

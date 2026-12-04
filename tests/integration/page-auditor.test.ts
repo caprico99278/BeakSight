@@ -48,6 +48,7 @@ import { createDeferred } from '../helpers/deferred.js';
 import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const AUDIT_TEST_TIMEOUT_MS = 180_000;
 const SLOW_RESPONSE_DELAY_MS = 30_000;
@@ -162,8 +163,7 @@ async function auditFixture(server: FixtureServer, pathname: string, options: Au
     contextFactory,
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     navigationPacer: createTestNavigationPacer(config),
     ...(options.createRuleEngine === undefined ? {} : { createRuleEngine: options.createRuleEngine }),
@@ -645,8 +645,7 @@ describe('PageAuditor attempt argument (DEF-007)', () => {
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: tmpdir(),
       navigationPacer: createTestNavigationPacer(config),
       safetyViolationRecorded: NEVER_STOP_FOR_SAFETY,
@@ -1216,8 +1215,7 @@ describe('PageAuditor requires the safety violation check (C18f)', () => {
       contextFactory,
       config,
       allocator: new IdAllocator(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: tmpdir(),
       navigationPacer: createTestNavigationPacer(config),
     };
@@ -1237,8 +1235,7 @@ describe('PageAuditor requires the navigation pacer (load control design 4.1)', 
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator: new IdAllocator(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: tmpdir(),
       safetyViolationRecorded: NEVER_STOP_FOR_SAFETY,
     };

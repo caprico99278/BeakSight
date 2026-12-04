@@ -12,6 +12,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 選んで操作する小窓の、選択肢と操作。 */
 const CHOICES = '甲乙丙';
@@ -102,7 +103,7 @@ async function runOf(path: string, parallelism = 1) {
   });
   const startedAt = performance.now();
   const result = await new RunCoordinator({
-    config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: () => new Date(), now: () => Date.now(),
+    config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: SYSTEM_CLOCK, 
     outputDirectory: config.output.directory, pageWorkParallelism: parallelism,
   }).run();
   const pages: PageAuditResult[] = [];

@@ -12,6 +12,7 @@ import { loadConfig } from '../../src/config/load-config.js';
 import { WORKER_PROTOCOL_VERSION, targetConfigDigestOf, type WorkerToParentMessage } from '../../src/control/worker-protocol.js';
 import { startAuditWorker, type AuditWorker } from '../../src/worker/audit-worker-session.js';
 import { cliTargetConfig } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const TEST_TIMEOUT_MS = 30_000;
 const WAIT_STEP_MS = 20;
@@ -54,8 +55,7 @@ const launchOptionsFor = async (item: Record<string, unknown>): Promise<readonly
         launches.push({ headless: options.headless });
         return Promise.reject(new Error('the test does not launch a browser'));
       },
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
     },
   });
   workers.push(worker);

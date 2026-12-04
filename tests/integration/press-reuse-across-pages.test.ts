@@ -12,6 +12,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 真なら、ほかのページの結果を使い回さない。 */
 const earlier = vi.hoisted(() => ({ only: false }));
@@ -92,7 +93,7 @@ async function runOf(name: 'now' | 'earlier', [first, next]: readonly [string, s
     output: { directory: join(workDirectory, `${name}${first.replace('/', '-')}`) },
   });
   const result = await new RunCoordinator({
-    config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: () => new Date(), now: () => Date.now(),
+    config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: SYSTEM_CLOCK, 
     outputDirectory: config.output.directory, pageWorkParallelism: 1,
   }).run();
   const pages: PageAuditResult[] = [];

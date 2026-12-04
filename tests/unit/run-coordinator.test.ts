@@ -123,6 +123,7 @@ import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { pageAuditDepthOf, type PageAuditDepth } from '../../src/orchestration/page-audit-plan.js';
 import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
+import { clockOf } from '../helpers/fake-clock.js';
 
 // Cross-page rule の失敗と例外を再現するため、評価の関数だけを差し替えられるようにする（既定は本物の関数）。
 vi.mock(import('../../src/audit/cross-page-rules.js'), async (importOriginal) => {
@@ -441,7 +442,7 @@ function fakePageAuditorFactory(
           throw new Error(`fake audit failure for ${url}`);
         }
         const navigation: AttemptSpec = spec.attempts?.[attempt] ?? { outcome: 'OK' };
-        const context = { allocator: deps.allocator, clock: deps.clock };
+        const context = { allocator: deps.allocator, clock: () => deps.clock.date() };
         const evidence: EvidenceRecord[] = [];
         const record = <T extends EvidenceRecord>(created: T): T => {
           evidence.push(created);
@@ -861,8 +862,7 @@ function createHarness(options: HarnessOptions): Harness {
     config,
     launchBrowser,
     createSafetyLedger: () => new SafetyLedger(),
-    clock: options.clock ?? (() => STARTED_AT),
-    now: () => world.nowMs,
+    clock: clockOf(options.clock ?? (() => STARTED_AT), () => world.nowMs),
     outputDirectory,
     createPageAuditor: options.createPageAuditor ?? fakePageAuditorFactory(options.site, world, options.paceNavigations === true),
     collectSiteMetadata: metadata as unknown as typeof collectSiteMetadata,

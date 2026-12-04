@@ -29,6 +29,7 @@ import { ArtifactWriter } from '../../src/report/artifact-writer.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { createRunLauncher, expectOnlyReadRequests, fastRunConfig, readJson } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const RUN_TEST_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -93,8 +94,7 @@ beforeAll(async () => {
       ledgerCount += 1;
       return new SafetyLedger();
     },
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     outputDirectory: workDirectory,
     checkpointSession: session,
   }).run());

@@ -37,6 +37,7 @@ import {
 import { BOTH_CHROMIUM_LAUNCHERS, useSharedRunBrowser } from '../helpers/chromium.js';
 import { nonReadRequestsOf } from '../helpers/leak-places.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 巡回するページの数の上限（管理画面、report、item、jump、second、frames）。 */
 const MAX_PAGES = 6;
@@ -93,8 +94,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25f: the URL secrets of an authenticate
 
   const dependenciesWith = (authentication?: RunAuthentication): AuditRunDependencies => ({
     launchBrowser: runBrowser,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     ...(authentication === undefined ? {} : { authentication }),
   });
 

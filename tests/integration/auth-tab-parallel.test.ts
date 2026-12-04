@@ -45,6 +45,7 @@ import { createRunLauncher, TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/
 import { runMeaningDifferences, runMeaningOf, type RunMeaning } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { TEST_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 幅の走査の 1 幅（D → S → M のタブの順を通す）。 */
 const STRESS_WIDTH = 600;
@@ -215,7 +216,7 @@ describe('PERF-AUTH T9: attribution, presses and a violation in tabs of one Cont
     });
     const tabs = { owners: 0, tabs: 0, closedAtArrivals: [] as number[] };
     const result = await new RunCoordinator({
-      config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: () => new Date(), now: () => Date.now(),
+      config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: SYSTEM_CLOCK, 
       outputDirectory: config.output.directory, authentication, pageWorkParallelism: 2,
       progressWatchQuietLimitMs: TEST_RUN_PROGRESS_QUIET_LIMIT_MS, observationWindows: TEST_OBSERVATION_WINDOWS,
       openTabContextOwner: async (ownerOptions) => {

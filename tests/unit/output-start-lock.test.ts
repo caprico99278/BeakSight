@@ -32,6 +32,7 @@ import { auditRun, FIXTURE_ORIGIN } from '../helpers/audit-run-fixture.js';
 import { captureCliOutput } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { TYPESCRIPT_SOURCE_RESOLVE_HOOK } from '../helpers/typescript-source-hook.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /**
  * 印を持てたかを決められない場面（`UNAVAILABLE`。止まる側）を作る差し替え。`cause` が `undefined` なら本物の `acquireRunExclusion` のまま
@@ -172,8 +173,7 @@ function fakeDependencies(run: FakeRun = async () => auditRun()): {
     created,
     dependencies: {
       launchBrowser: failingLaunch,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       createRunCoordinator: (dependencies) => {
         created.push(dependencies);
         const session = dependencies.checkpointSession as RunCheckpointSession;

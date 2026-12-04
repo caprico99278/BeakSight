@@ -12,6 +12,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 終わらないときにテストを止める数（終わるなら届かない。届けば理由 `interaction:limit` が残る）。 */
 const GUARD_PRESSES = 40;
@@ -87,8 +88,7 @@ describe('DEF-335 REV-338 and DEF-341: the nested presses end by the facts of th
       config,
       launchBrowser: launcher.launcher,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: config.output.directory,
       pageWorkParallelism: parallelism,
     }).run();

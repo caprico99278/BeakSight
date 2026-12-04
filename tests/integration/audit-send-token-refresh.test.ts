@@ -35,6 +35,7 @@ import {
   startSpaAuthSite,
   type SpaAuthSite,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const LATE_REQUEST_WAIT_MS = 1_000;
 /** 監査する画面の数（管理画面と、会員の登録と更新の画面。どれも開くたびに token を更新する）。 */
@@ -88,7 +89,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('AS-c: the token refresh and the state
     });
     const config: AuditConfig = { ...base, site: { startUrl: `${site.appOrigin}${SPA_APP_PATHS.admin}`, allowedOrigins: [site.appOrigin] } };
     const outcome = await executeAuditRun(config, {
-      launchBrowser: () => launch(), clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: () => launch(), clock: SYSTEM_CLOCK, authentication,
     }, { startNew: true });
     if (outcome.kind !== 'RAN') {
       throw new Error(`the audit did not run: ${outcome.kind}`);

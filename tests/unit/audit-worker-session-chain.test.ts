@@ -26,6 +26,7 @@ import type { ReadCheckRunObserver, ReadCheckRunOutcome, ReadCheckRunRequest } f
 import type { WriteCreateRunObserver, WriteCreateRunOutcome, WriteCreateRunRequest } from '../../src/worker/write-create-run.js';
 import { sampleStartApiWrite, sampleStartUpdateWrite, sampleStartWrite } from './worker-write-samples.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const TARGET_CONFIG_PATH = 'local/targets/example-chain.json';
@@ -247,7 +248,7 @@ async function runWorker(options: {
       return auditOutcome;
     },
     runDependencies: {
-      launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now(),
+      launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK, 
       ...(options.runLanes === undefined ? {} : { runLanes: options.runLanes }),
     },
     runLoginStage: () => {

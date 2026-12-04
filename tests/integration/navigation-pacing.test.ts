@@ -36,6 +36,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { forwardingNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** Interaction の候補が1つ（aria-expanded を切り替えるボタン）だけのページ。リンクはない。 */
 const TOGGLE_PAGE = '/page-auditor-interaction-toggle.html';
@@ -211,8 +212,7 @@ async function auditWith(
     contextFactory: new BrowserContextFactory(targetBrowser, config, () => new SafetyLedger(), { navigationPacer }),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory: await temporaryDirectory('beaksight-navigation-pacing-'),
     navigationPacer,
     safetyViolationRecorded: () => false,
@@ -379,8 +379,7 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
       config,
       launchBrowser: launcher.launcher,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: await temporaryDirectory('beaksight-navigation-pacing-run-'),
       collectSiteMetadata: async (options) => {
         const { beforeNavigation } = options;
@@ -441,8 +440,7 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
       config,
       launchBrowser: launcher.launcher,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: await temporaryDirectory('beaksight-navigation-arrival-run-'),
     }).run();
 

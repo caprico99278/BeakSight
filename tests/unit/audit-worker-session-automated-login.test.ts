@@ -43,6 +43,7 @@ import { LOGIN_BROWSER_LAUNCH_REFUSED } from '../../src/worker/login-stage-check
 import type { DiscoveryRunOutcome, DiscoveryRunRequest } from '../../src/worker/discovery-run.js';
 import type { ReadCheckRunOutcome, ReadCheckRunRequest } from '../../src/worker/read-check-run.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const TARGET_CONFIG_PATH = 'local/targets/example-auto.json';
@@ -212,7 +213,7 @@ async function runWorker(
         return options.executeReadCheck?.(request) ?? Promise.reject(new Error('not used'));
       },
     }),
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK },
     runLoginStage: () => {
       manualCalls += 1;
       return Promise.resolve({ kind: 'AUTH_SETUP_REQUIRED' });

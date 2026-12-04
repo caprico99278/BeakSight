@@ -91,7 +91,7 @@ import { reportSummaryDocumentOf } from '../report/report-summary.js';
 import { buildPublishedReportViewModel, type RunSummaryView } from '../report/view-model.js';
 import { SafetyLedger } from '../safety/safety-ledger.js';
 import { RUN_UNAVAILABLE_EXIT_CODE, exitCodeForRunStatus } from './exit-codes.js';
-import { SYSTEM_CLOCK } from '../core/clock.js';
+import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // 依存と指定
@@ -113,10 +113,8 @@ export interface AuditRunDependencies {
   readonly launchBrowser: BrowserLauncher;
   /** RB-5: ワーカーの Browser の lease（ワーカーだけが渡す。Run Coordinator の `browserLease`）。CLI の本番の値は持たない。 */
   readonly browserLease?: BrowserLease | undefined;
-  /** 時刻に使う時計。 */
-  readonly clock: () => Date;
-  /** 期限と実行時間に使う、現在の時刻（ミリ秒。`Date.now()` と同じ基準）。出力先のロックを取った時刻にも使う。 */
-  readonly now: () => number;
+  /** 時計（Q18b。本番は `SYSTEM_CLOCK`）。時刻は `date()`、期限と実行時間は `now()`。 */
+  readonly clock: Clock;
   /**
    * Run Coordinator を作る関数（テスト用の差し替え口。R17r の Minor-2）。省略すると `new RunCoordinator(dependencies)`。
    * 本番の `run` が、確定した Run を書き出すことと、Run の後に保存の終わり方（`checkpointConclusion()`）に従うことを、テストで確かめるために使う。
@@ -219,8 +217,7 @@ export const DEFAULT_AUDIT_RUN_OPTIONS: AuditRunOptions = Object.freeze({ startN
  */
 export const PRODUCTION_RUN_DEPENDENCIES: AuditRunDependencies = Object.freeze<AuditRunDependencies>({
   launchBrowser: (options) => launchChromium({ headless: options.headless }),
-  clock: () => new Date(),
-  now: () => SYSTEM_CLOCK.now(),
+  clock: SYSTEM_CLOCK,
   // PERF-09 G5: 段の並列度は自動（天井 4。端末のメモリ・CPU と減速で上げ下げする）。
   runLanes: PRODUCTION_RUN_LANES,
 });
@@ -554,7 +551,6 @@ async function startAndRunAudit(input: {
     ...(dependencies.browserLease === undefined ? {} : { browserLease: dependencies.browserLease }),
     createSafetyLedger: () => new SafetyLedger(),
     clock: dependencies.clock,
-    now: dependencies.now,
     outputDirectory,
     // 進み具合と知らせは、観測の口に渡す（Run Coordinator も、受け手の例外を握りつぶす）。
     onProgress: (report) => notifyObserver(observer.onProgress, report),

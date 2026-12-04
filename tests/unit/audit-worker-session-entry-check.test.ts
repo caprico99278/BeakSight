@@ -18,6 +18,7 @@ import { ArtifactWriteError } from '../../src/report/artifact-writer.js';
 import { startAuditWorker, type AuditWorker, type WorkerChannel } from '../../src/worker/audit-worker-session.js';
 import type { EntryCheckRunObserver, EntryCheckRunOutcome, EntryCheckRunRequest } from '../../src/worker/entry-check-run.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const TARGET_CONFIG_PATH = 'local/targets/example-entry.json';
@@ -90,7 +91,7 @@ async function runWorker(executeEntryCheck: (request: EntryCheckRunRequest, obse
       calls.audit += 1;
       return Promise.reject(new Error('the audit must not run for an entry check job'));
     },
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK },
     runLoginStage: () => {
       calls.login += 1;
       return Promise.reject(new Error('the login stage must not run for an entry check job'));

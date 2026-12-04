@@ -33,6 +33,7 @@ import { browserOpeningPageAfterNewContext } from '../helpers/browser-opening-pa
 import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** L1: テストの進みの見張りの反応なしの長さ（ms）。 */
 const TEST_PROGRESS_QUIET_LIMIT_MS = 5_000;
@@ -132,8 +133,7 @@ async function auditFixture(pathname: string, options: AuditOptions = {}): Promi
     contextFactory: factory,
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     // 省略した場合は、本番と同じ部品で、設定の間隔（`createTestConfig` では 0）の pacer を渡す（L2。本番では Run Coordinator が
     // Run で1つ作る）。

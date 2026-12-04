@@ -40,6 +40,7 @@ import { startAuditWorker, type AuditWorker, type WorkerChannel } from '../../sr
 import { runCli } from '../../src/cli/main.js';
 import { captureCliOutput } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 /** 秘密の目印（誤りの文の URL の query に入れる仮の値）。 */
@@ -106,8 +107,7 @@ describe('T25f round 1 (1): an authenticated Run does not keep a secret query pa
         throw new Error('not launched');
       },
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: 'unused-output',
     };
     expect(() => new RunCoordinator({ ...base, config: configWith(['token']), authentication })).toThrow(ConfigError);
@@ -133,8 +133,7 @@ describe('T25f round 1 (1): an authenticated Run does not keep a secret query pa
           launched += 1;
           throw new Error('not launched');
         },
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
       },
     });
     expect(code).toBe(CONFIG_ERROR_EXIT_CODE);
@@ -232,8 +231,7 @@ async function runWorker(input: {
       launched += 1;
       throw new Error('not launched');
     },
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
   };
   const worker = startAuditWorker({
     channel,

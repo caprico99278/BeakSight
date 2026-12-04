@@ -17,6 +17,7 @@ import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
 import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const OUTPUT = process.env.BEAKSIGHT_PERF_OUTPUT;
 const STOP_AFTER = Number(process.env.BEAKSIGHT_PERF_STOP_AFTER);
@@ -73,8 +74,7 @@ describe.skipIf(OUTPUT === undefined || !Number.isSafeInteger(STOP_AFTER))('Q45:
       });
       const outcome = await executeAuditRun(config, {
         launchBrowser: launcher.launcher,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         stopSignal: controller.signal,
         debugTimingSwitch: async () => true,
         createRunCoordinator: (dependencies) => new RunCoordinator({

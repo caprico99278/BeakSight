@@ -21,6 +21,7 @@ import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { captureCliOutput, createRunLauncher, readJson, readRunAudit } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const OUTPUT = process.env.BEAKSIGHT_PERF_OUTPUT;
 const SITE = process.env.BEAKSIGHT_PERF_PACING_SITE;
@@ -149,8 +150,7 @@ describe.skipIf(OUTPUT === undefined || SITE === undefined)('DEF-326/327/328: la
       const controller = new AbortController();
       const dependencies: RunCommandDependencies = {
         launchBrowser: launcher.launcher,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         ...(lanes === undefined ? {} : { runLanes: lanes }),
         debugTimingSwitch: async () => true,
         ...(stop === undefined ? {} : {

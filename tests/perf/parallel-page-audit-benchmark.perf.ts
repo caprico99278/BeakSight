@@ -35,6 +35,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf, type RunMeaning } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** ページの読み込みの最小の間隔（ms。設計書 2 章のテストの短い値）。 */
 const INTERVAL_MS = 400;
@@ -284,8 +285,7 @@ describe.skipIf(OUTPUT === undefined || MODE === undefined)('PERF-04: the 200-pa
         config,
         launchBrowser: launcher.launcher,
         createSafetyLedger: () => new SafetyLedger(),
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         outputDirectory: config.output.directory,
         pageWorkParallelism: parallelism,
         ...(lanes === null ? {} : { runLaneGovernor: lanes.governor }),

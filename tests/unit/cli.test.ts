@@ -109,6 +109,8 @@ import { createDeferred } from '../helpers/deferred.js';
 import { sampleRunCheckpoint, sampleRunCheckpointPage } from '../helpers/run-checkpoint-samples.js';
 import { captureCliOutput } from '../helpers/run-harness.js';
 import { buildIntoTemporaryDirectory, snapshotDirectory, type TemporaryBuild } from '../helpers/temporary-build.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
+import { clockOf } from '../helpers/fake-clock.js';
 
 const rootDirectory = process.cwd();
 const repositoryDistDirectory = resolve(rootDirectory, 'dist');
@@ -363,8 +365,7 @@ describe('CLI: arguments', () => {
             launched += 1;
             throw new Error('the browser must not be launched for a duplicated option');
           },
-          clock: () => new Date(),
-          now: () => Date.now(),
+          clock: SYSTEM_CLOCK,
         },
       },
     );
@@ -480,8 +481,7 @@ describe('CLI: --help', () => {
               launched += 1;
               throw new Error('the browser must not be launched for --help');
             },
-            clock: () => new Date(),
-            now: () => Date.now(),
+            clock: SYSTEM_CLOCK,
           },
         },
       );
@@ -798,7 +798,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(EXIT_CODES.FAILED);
@@ -823,7 +823,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(EXIT_CODES.FAILED);
@@ -841,7 +841,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(EXIT_CODES.FAILED);
@@ -866,7 +866,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: blockingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: blockingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(FAILURE_EXIT_CODE);
@@ -888,7 +888,7 @@ describe('CLI run: failures, in process without a browser', () => {
       throw new Error('browser launch is not allowed in this test');
     };
     // 同じ時計なので、2つの Run は同じ runId になる。
-    const dependencies = { run: { launchBrowser: countingLaunch, clock: () => startedAt, now: () => Date.now() } };
+    const dependencies = { run: { launchBrowser: countingLaunch, clock: clockOf(() => startedAt, () => Date.now()) } };
     const argv = ['run', '--config', path, '--output', output];
 
     const firstStdout = captureCliOutput();
@@ -937,7 +937,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', join(blockingFile, 'output')], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: countingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: countingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(EXIT_CODES.FAILED);
@@ -958,7 +958,7 @@ describe('CLI run: failures, in process without a browser', () => {
 
     // 不正な時刻を返す時計は、Run Coordinator が reject する（呼び出し側の誤り）。
     const code = await runCli(['run', '--config', path, '--output', join(workDirectory, 'unexpected-output')], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: failingLaunch, clock: () => new Date(Number.NaN), now: () => Date.now() },
+      run: { launchBrowser: failingLaunch, clock: clockOf(() => new Date(Number.NaN), () => Date.now()), },
     });
 
     expect(code).toBe(FAILURE_EXIT_CODE);
@@ -1018,8 +1018,7 @@ describe('CLI run: the checkpoint conclusion when the output cannot be written (
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
       run: {
         launchBrowser: failingLaunch,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (dependencies) => {
           const session = dependencies.checkpointSession as RunCheckpointSession;
           expect(session).toBeInstanceOf(RunCheckpointSession);
@@ -1457,8 +1456,7 @@ describe('CLI run: the progress line during the Run', () => {
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
       run: {
         launchBrowser: failingLaunch,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (dependencies) => ({
           run: async () => {
             dependencies.onProgress?.(progressSample);
@@ -1539,8 +1537,7 @@ describe('CLI run: the stop signal', () => {
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
       run: {
         launchBrowser: failingLaunch,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (dependencies) => ({
           run: async () => {
             received.push(dependencies.stopSignal);
@@ -1566,7 +1563,6 @@ describe('CLI run: the stop signal', () => {
     expect(resolved).toEqual({ ...PRODUCTION_RUN_DEPENDENCIES, stopSignal: controller.signal });
     expect(resolved.launchBrowser).toBe(PRODUCTION_RUN_DEPENDENCIES.launchBrowser);
     expect(resolved.clock).toBe(PRODUCTION_RUN_DEPENDENCIES.clock);
-    expect(resolved.now).toBe(PRODUCTION_RUN_DEPENDENCIES.now);
     expect(resolved.stopSignal).toBe(controller.signal);
     // 本番の依存そのものは変えない。
     expect(PRODUCTION_RUN_DEPENDENCIES.stopSignal).toBeUndefined();
@@ -1574,7 +1570,7 @@ describe('CLI run: the stop signal', () => {
 
   it('adds the stop signal to the given dependencies of run, without changing them', () => {
     const controller = new AbortController();
-    const given: RunCommandDependencies = { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() };
+    const given: RunCommandDependencies = { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK };
 
     const resolved = resolveRunCommandDependencies({ run: given, stopSignal: controller.signal }, PRODUCTION_RUN_DEPENDENCIES);
 
@@ -1584,7 +1580,7 @@ describe('CLI run: the stop signal', () => {
   });
 
   it('uses the dependencies of run as they are without a stop signal (the production ones when omitted)', () => {
-    const given: RunCommandDependencies = { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() };
+    const given: RunCommandDependencies = { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK };
 
     expect(resolveRunCommandDependencies({}, PRODUCTION_RUN_DEPENDENCIES)).toBe(PRODUCTION_RUN_DEPENDENCIES);
     expect(resolveRunCommandDependencies({ run: given }, PRODUCTION_RUN_DEPENDENCIES)).toBe(given);

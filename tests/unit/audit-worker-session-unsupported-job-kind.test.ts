@@ -30,6 +30,7 @@ import type { RunSummaryView } from '../../src/report/view-model.js';
 import { WORKER_IMPLEMENTED_JOB_KINDS, startAuditWorker, type AuditWorker, type WorkerChannel } from '../../src/worker/audit-worker-session.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { sampleStartUpdateWrite, sampleStartWrite } from './worker-write-samples.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const TARGET_CONFIG_PATH = 'local/targets/example-kind.json';
@@ -168,7 +169,7 @@ async function runWorker(start: Record<string, unknown>): Promise<Run> {
       calls.audit += 1;
       return Promise.resolve(ranOutcome);
     },
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK },
     runLoginStage: () => {
       calls.manualLogin += 1;
       return Promise.resolve({ kind: 'AUTH_SETUP_REQUIRED' });

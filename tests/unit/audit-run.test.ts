@@ -45,6 +45,7 @@ import { ArtifactWriteError, ArtifactWriter } from '../../src/report/artifact-wr
 import { auditRun, FIXTURE_ORIGIN, FIXTURE_RUN_ID } from '../helpers/audit-run-fixture.js';
 import { sampleRunCheckpoint, sampleRunCheckpointPage } from '../helpers/run-checkpoint-samples.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 let workDirectory: string;
 
@@ -97,8 +98,7 @@ function fakeDependencies(options: FakeCoordinatorOptions = {}): {
     created,
     dependencies: {
       launchBrowser: failingLaunch,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       createRunCoordinator: (dependencies) => {
         created.push(dependencies);
         const session = dependencies.checkpointSession as RunCheckpointSession;

@@ -24,6 +24,7 @@ import { startAuditWorker, type AuditWorker } from '../../src/worker/audit-worke
 import type { DiscoveryRunOutcome } from '../../src/worker/discovery-run.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const TARGET_CONFIG_PATH = 'local/targets/example-handover.json';
@@ -188,7 +189,7 @@ async function runWorker(
       return discovered;
     },
     executeReadCheck: () => Promise.reject(new Error('not used')),
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK },
     runLoginStage: () => Promise.resolve({ kind: 'AUTHENTICATED', state: STATE }),
     runAutomatedLoginStage: () => Promise.resolve({ kind: 'AUTHENTICATED', state: STATE }),
     startTimeoutMs: 2_000,

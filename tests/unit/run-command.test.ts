@@ -58,6 +58,8 @@ import { fakePersistentChromium } from '../helpers/fake-persistent-chromium.js';
 import { sampleRunCheckpoint, sampleRunCheckpointPage } from '../helpers/run-checkpoint-samples.js';
 import { captureCliOutput } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
+import { clockOf } from '../helpers/fake-clock.js';
 
 let workDirectory: string;
 
@@ -238,13 +240,11 @@ describe('runAuditCommand: the production run hands the confirmed Run to finishA
     const stdout = captureCliOutput();
     const stderr = captureCliOutput();
     const coordinatorDependencies: RunCoordinatorDependencies[] = [];
-    const clock = (): Date => new Date('2026-09-25T00:00:00.000Z');
-    const now = (): number => 0;
+    const clock = clockOf(() => new Date('2026-09-25T00:00:00.000Z'), () => 0);
 
     const code = await runAuditCommand(config, { stdout: stdout.output, stderr: stderr.output }, {
       launchBrowser: failingLaunch,
       clock,
-      now,
       createRunCoordinator: (dependencies) => {
         coordinatorDependencies.push(dependencies);
         // 保存のセッションを始めない偽の Run Coordinator なので、保存の終わり方は `NONE`（R5a。CLI は何もしない）。
@@ -254,7 +254,7 @@ describe('runAuditCommand: the production run hands the confirmed Run to finishA
 
     // Run Coordinator には、注入したものと、解決した出力先を渡す。
     expect(coordinatorDependencies).toHaveLength(1);
-    expect(coordinatorDependencies[0]).toMatchObject({ config, launchBrowser: failingLaunch, clock, now, outputDirectory });
+    expect(coordinatorDependencies[0]).toMatchObject({ config, launchBrowser: failingLaunch, clock, outputDirectory });
     // R5a（中断した Run の再開の設計書 4.7.1）: 保存のセッションも作って渡す。途中の Run がないので、再開の入力は渡さない。止める印も、
     // 注入していないので渡さない。
     expect(coordinatorDependencies[0]?.checkpointSession).toBeInstanceOf(RunCheckpointSession);
@@ -282,8 +282,7 @@ describe('runAuditCommand: the production run hands the confirmed Run to finishA
 
     const code = await runAuditCommand(config, { stdout: captureCliOutput().output, stderr: captureCliOutput().output }, {
       launchBrowser: failingLaunch,
-      clock: () => new Date('2026-09-25T00:00:01.000Z'),
-      now: () => 0,
+      clock: clockOf(() => new Date('2026-09-25T00:00:01.000Z'), () => 0),
       stopSignal: controller.signal,
       createRunCoordinator: (dependencies) => {
         coordinatorDependencies.push(dependencies);
@@ -313,8 +312,7 @@ describe('runAuditCommand: the production run hands the confirmed Run to finishA
 
     const code = await runAuditCommand(config, { stdout: stdout.output, stderr: stderr.output }, {
       launchBrowser: failingLaunch,
-      clock: () => new Date('2026-09-25T00:00:02.000Z'),
-      now: () => 0,
+      clock: clockOf(() => new Date('2026-09-25T00:00:02.000Z'), () => 0),
       createRunCoordinator: (dependencies) => ({
         run: async () => {
           dependencies.onNotice?.(notice);
@@ -396,8 +394,7 @@ describe('R5a: after the Run, the CLI follows the checkpoint conclusion of the R
     try {
       const code = await runAuditCommand(config, { stdout: stdout.output, stderr: stderr.output }, {
         launchBrowser: failingLaunch,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (coordinatorDependencies: RunCoordinatorDependencies) => {
           const session = coordinatorDependencies.checkpointSession as RunCheckpointSession;
           expect(session).toBeInstanceOf(RunCheckpointSession);

@@ -44,6 +44,7 @@ import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** ブラウザが文書の要求を取り消したときの、失敗の理由（Playwright の `requestfailed` と CDP の `Network.loadingFailed` の `errorText`）。 */
 const ABORTED = 'net::ERR_ABORTED';
@@ -510,8 +511,7 @@ describe('DEF-027: Page Auditor, when the tab is closed from outside while a vie
       contextFactory: factory,
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory,
       navigationPacer: createTestNavigationPacer(config),
       // 本番と同じく、違反が記録されたら、次の監査を始めない（Run Coordinator が渡す関数と同じ答え方）。

@@ -24,6 +24,7 @@ import { ArtifactWriter } from '../../src/report/artifact-writer.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { createRunLauncher, expectSchemaValid, fastRunConfig } from '../helpers/run-harness.js';
+import { clockOf } from '../helpers/fake-clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -62,8 +63,7 @@ async function runCoordinator(
     config,
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: () => new SafetyLedger(),
-    clock: () => new Date(),
-    now,
+    clock: clockOf(() => new Date(), now),
     outputDirectory,
     checkpointSession: session,
     ...(resumeFrom === undefined ? {} : { resumeFrom }),

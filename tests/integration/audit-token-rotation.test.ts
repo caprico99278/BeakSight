@@ -30,6 +30,7 @@ import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { TEST_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /**
  * 監査するページの数。TEST-TIME-B: 設計書 5 章の「14 ページ以上」は、本番に近い間隔で token の期限を越えるための数だった。期限を 8 秒に縮めたので、6 ページに
@@ -97,7 +98,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-191: a long audit keeps the sign-
     });
     const startedAt = Date.now();
     const outcome = await executeAuditRun(config, {
-      launchBrowser: () => launch(), clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: () => launch(), clock: SYSTEM_CLOCK, authentication,
       // DEF-245 の A: 見張りの反応なしの長さを短くする（本番は 180 秒）。SLIM-2（X5b）: 閉じる前の待ちはテストの短い値（本番の値は
       // `production-wait-values` と、口を渡さない結合が確かめる）。
       createRunCoordinator: (dependencies) => new RunCoordinator({

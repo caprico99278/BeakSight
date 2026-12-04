@@ -39,6 +39,7 @@ import {
   type SpaAuthSite,
   type SpaSessionLossPage,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const MAX_PAGES = 4;
 /** 移る先の path の表記（query は名前だけ）。 */
@@ -130,7 +131,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DF-3 (DEF-167): the session loss afte
   const audit = async (spa: SpaAuthSite): Promise<RunSummary> => {
     const { config, authentication } = setup(spa);
     const outcome = await executeAuditRun(config, {
-      launchBrowser: () => launch(), clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: () => launch(), clock: SYSTEM_CLOCK, authentication,
     }, { startNew: true });
     if (outcome.kind !== 'RAN') {
       throw new Error(`the audit did not run: ${outcome.kind}`);

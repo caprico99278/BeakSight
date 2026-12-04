@@ -14,6 +14,7 @@ import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { auditRun } from '../helpers/audit-run-fixture.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const START_PATH = '/def403-family/index.html';
 const FAMILY_PATHS = ['/def403-family/pages/alpha.html', '/def403-family/pages/beta.html', '/def403-family/pages/gamma.html'] as const;
@@ -46,8 +47,7 @@ async function pagesOfRun(parallelism: number): Promise<readonly PageAuditResult
     config,
     launchBrowser: launcher.launcher,
     createSafetyLedger: () => new SafetyLedger(),
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     outputDirectory: config.output.directory,
     pageWorkParallelism: parallelism,
   }).run();

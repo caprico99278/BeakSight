@@ -43,6 +43,7 @@ import {
   type FakeAuditLoad,
   type FakeAuditScript,
 } from '../helpers/fake-audit-load-ports.js';
+import { clockOf } from '../helpers/fake-clock.js';
 
 /** 画像・axe・性能を集めず、Interaction もしない設定（段の順だけを見る）。 */
 const PLAIN: TestConfigOverrides = { audit: { screenshots: false, accessibility: false, performance: false, interactions: false } };
@@ -468,7 +469,7 @@ describe('the conditions not to start the next viewport', () => {
   });
 
   it('skips Mobile with MAX_RUNTIME_REACHED after the run time limit', async () => {
-    const { outcome } = await run({}, NO_STRESS, (fake) => ({ runDeadlineAtMs: 10, now: () => (fake.events.includes('close:desktop') ? 20 : 0) }));
+    const { outcome } = await run({}, NO_STRESS, (fake) => ({ runDeadlineAtMs: 10, clock: clockOf(() => new Date(0), () => (fake.events.includes('close:desktop') ? 20 : 0)) }));
     expect(outcome.result.viewports.mobile).toMatchObject({ status: 'SKIPPED', incompleteReasons: [{ code: 'MAX_RUNTIME_REACHED' }] });
   });
 });

@@ -30,6 +30,7 @@ import {
 } from '../../src/worker/audit-worker-session.js';
 import { HEADED_CONFIG_OVERRIDES, withAuditSendPolicyOverride } from '../../src/config/config-overrides.js';
 import { createDeferred, type Deferred } from '../helpers/deferred.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const OUTPUT_DIRECTORY = resolve('worker-session-output');
 const RUN_ID = 'RUN-20261009000001' as RunId;
@@ -193,8 +194,7 @@ function startHarness(options: {
     },
     runDependencies: {
       launchBrowser: () => Promise.reject(new Error('not used')),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       ...(options.createRunCoordinator === undefined ? {} : { createRunCoordinator: options.createRunCoordinator }),
     },
     startTimeoutMs: START_TIMEOUT_MS,

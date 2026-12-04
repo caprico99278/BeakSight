@@ -25,6 +25,7 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SECRET_VALUE = 'abcdef0123456789';
 /** 遅いデータの画面: データの要求を始めるまでの待ちと、サーバが応答を返すまでの時間（LCP・FCP が poor の境界を超える長さ）。 */
@@ -152,8 +153,7 @@ const auditPages = async (origin: string, paths: readonly string[], approvedServ
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     // 画像を撮らない設定なので、ディレクトリには書かない。
     screenshotRootDirectory: join(tmpdir(), 'beaksight-http-error-context-unused'),
     navigationPacer: createTestNavigationPacer(config),

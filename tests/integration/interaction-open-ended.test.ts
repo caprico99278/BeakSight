@@ -16,6 +16,7 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 押してからデータが届くまでの長さ（前の操作の期限 3 秒より長い）。 */
 const SLOW_DATA_MS = 4_000;
@@ -74,8 +75,7 @@ describe('L5: the interaction waits for the page to settle instead of a fixed ti
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: root,
       navigationPacer: createTestNavigationPacer(config),
       safetyViolationRecorded: () => false,

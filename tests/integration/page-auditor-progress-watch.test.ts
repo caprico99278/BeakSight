@@ -23,6 +23,7 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const PAGES: Readonly<Record<string, string>> = Object.freeze({
   '/plain': '<!doctype html><html lang="en"><head><title>plain</title></head><body><main><h1>plain</h1><p>text</p></main></body></html>',
@@ -82,8 +83,7 @@ const createAuditor = async (
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     navigationPacer: createTestNavigationPacer(config),
     safetyViolationRecorded: () => false,

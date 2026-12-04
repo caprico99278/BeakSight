@@ -1392,8 +1392,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       authentication,
       launchBrowser: dependencies.runDependencies.launchBrowser,
       browserLease,
-      clock: dependencies.runDependencies.clock,
-      now: dependencies.runDependencies.now,
+      clock: () => dependencies.runDependencies.clock.date(),
+      now: () => dependencies.runDependencies.clock.now(),
       stopSignal: controller.signal,
       ...(navigationPacer === undefined ? {} : { navigationPacer }),
       // FM2d: まとめて実行の段の持ち越し（連鎖のときだけ）。
@@ -1469,8 +1469,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       ...(bouncedSearchCheckKey === undefined ? {} : { bouncedSearchCheckKey }),
       launchBrowser: dependencies.runDependencies.launchBrowser,
       browserLease,
-      clock: dependencies.runDependencies.clock,
-      now: dependencies.runDependencies.now,
+      clock: () => dependencies.runDependencies.clock.date(),
+      now: () => dependencies.runDependencies.clock.now(),
       stopSignal: controller.signal,
       ...(navigationPacer === undefined ? {} : { navigationPacer }),
       // FM2d: まとめて実行の段の持ち越し（連鎖のときだけ）。
@@ -1708,7 +1708,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         // 持ち越しから待つ。ログインに失敗したら、部品が知らせと `FAILED` を送って終わる。
         const reloginNavigation = carried.value?.navigation;
         if (reloginNavigation !== undefined) {
-          stagePacer = nextStageNavigationPacerOf(reloginNavigation, config.crawl.minNavigationIntervalMs, dependencies.runDependencies.now, wait);
+          stagePacer = nextStageNavigationPacerOf(reloginNavigation, config.crawl.minNavigationIntervalMs, () => dependencies.runDependencies.clock.now(), wait);
         }
         const startAuthentication = start.authentication;
         const startAutomatedLogin = startAuthentication?.automatedLogin;
@@ -1751,7 +1751,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       // 使わないので、共有の pacer では足りない）。
       const carriedNavigation = carried.value?.navigation;
       if (carriedNavigation !== undefined) {
-        stagePacer = nextStageNavigationPacerOf(carriedNavigation, config.crawl.minNavigationIntervalMs, dependencies.runDependencies.now, wait);
+        stagePacer = nextStageNavigationPacerOf(carriedNavigation, config.crawl.minNavigationIntervalMs, () => dependencies.runDependencies.clock.now(), wait);
       }
       if (next.laneLogin === true) {
         // PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 操作のさがしを始める前に（前の段の Context はすべて閉じた後）、段の
@@ -1835,8 +1835,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       write,
       launchBrowser: dependencies.runDependencies.launchBrowser,
       browserLease,
-      clock: dependencies.runDependencies.clock,
-      now: dependencies.runDependencies.now,
+      clock: () => dependencies.runDependencies.clock.date(),
+      now: () => dependencies.runDependencies.clock.now(),
       stopSignal: controller.signal,
       navigationPacer,
       stageCarry,
@@ -1883,8 +1883,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       jobId: start.jobId,
       launchBrowser: dependencies.runDependencies.launchBrowser,
       browserLease,
-      clock: dependencies.runDependencies.clock,
-      now: dependencies.runDependencies.now,
+      clock: () => dependencies.runDependencies.clock.date(),
+      now: () => dependencies.runDependencies.clock.now(),
       stopSignal: controller.signal,
     }, {
       onRunStarted: ({ runId, runDirectory }) => {
@@ -1969,7 +1969,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       if (start.previousNavigationAtMs !== undefined) {
         await createNavigationPacer({
           minIntervalMs: config.crawl.minNavigationIntervalMs,
-          now: dependencies.runDependencies.now,
+          now: () => dependencies.runDependencies.clock.now(),
           sleep: wait,
           initial: { navigationCount: 0, totalWaitMs: 0, lastNavigationStartedAtMs: start.previousNavigationAtMs },
         }).beforeNavigation();
@@ -2000,7 +2000,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         }
         navigationPacer = createNavigationPacer({
           minIntervalMs: config.crawl.minNavigationIntervalMs,
-          now: dependencies.runDependencies.now,
+          now: () => dependencies.runDependencies.clock.now(),
           sleep: wait,
         });
         const prepared = await login(start.jobKind, start.authentication, config, navigationPacer);

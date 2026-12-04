@@ -39,6 +39,7 @@ import {
   type SpaAuthSiteOptions,
   type SpaAuthSiteRequest,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 全部の回の後に、遅れて届く要求を待つ時間の上限（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
@@ -161,7 +162,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T33c・T35c: the audit stage of the scri
       ? configOf(site, SPA_APP_PATHS.admin, base)
       : { ...base, site: { startUrl: `${site.appOrigin}${SPA_APP_PATHS.admin}`, allowedOrigins: [site.appOrigin] } };
     const outcome = await executeAuditRun(config, {
-      launchBrowser: runBrowser, clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: runBrowser, clock: SYSTEM_CLOCK, authentication,
     }, { startNew: true });
     expect(outcome.kind).toBe('RAN');
     if (outcome.kind !== 'RAN') {

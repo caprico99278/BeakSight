@@ -28,6 +28,7 @@ import { executeEntryCheckRun } from '../../src/worker/entry-check-run.js';
 import { executeReadCheckRun } from '../../src/worker/read-check-run.js';
 import { createRunLauncher, fastRunConfig } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 180_000;
 const START_PATH = '/crawl/index.html';
@@ -87,8 +88,7 @@ async function auditEvents(name: string, options: { readonly stopAfterPages?: nu
   };
   const outcome = await executeAuditRun(config, {
     launchBrowser: options.launchFails === true ? () => Promise.reject(new Error('no browser in this test')) : runLauncher.launcher,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     stopSignal: controller.signal,
   }, { startNew: true }, observer);
   expect(outcome.kind).toBe('RAN');

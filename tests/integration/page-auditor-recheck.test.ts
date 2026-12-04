@@ -31,6 +31,7 @@ import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 import { PRODUCTION_OBSERVATION_WINDOWS } from '../../src/core/observation-windows.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 遅れて返すデータの待ち（ms。開いた要求を「届いた」とみなす長さより短い）。 */
 const DATA_DELAY_MS = 1_500;
@@ -217,8 +218,7 @@ const audit = async (
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory: root,
     navigationPacer: createTestNavigationPacer(config),
     safetyViolationRecorded: () => false,

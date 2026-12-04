@@ -13,6 +13,7 @@ import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const INDEX_PATH = '/shared-menu/index.html';
 const LATER_PATHS = ['/shared-menu/alpha.html', '/shared-menu/beta.html'] as const;
@@ -51,8 +52,7 @@ describe('DEF-317: the shared menu button is checked once in the Run', () => {
       config,
       launchBrowser: launcher.launcher,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: config.output.directory,
     }).run();
     const pages: PageAuditResult[] = [];

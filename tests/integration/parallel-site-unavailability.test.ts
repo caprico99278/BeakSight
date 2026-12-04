@@ -12,6 +12,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** ページの読み込みの最小の間隔（ms。画面の中の読み込みの間にかかる時間より長くし、待ちが効くようにする）。 */
 const INTERVAL_MS = 2_000;
@@ -68,8 +69,7 @@ describe('DEF-338: a 503 and then a 429 in one of the lanes', () => {
         }),
         launchBrowser: launcher.launcher,
         createSafetyLedger: () => new SafetyLedger(),
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         outputDirectory: join(workDirectory, 'run'),
         pageWorkParallelism: PARALLELISM,
         onNotice: (notice) => {

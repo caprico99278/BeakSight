@@ -31,6 +31,7 @@ import {
   RESUME_REQUEUE_SKIP_REASON_CODES,
 } from '../../src/orchestration/run-checkpoint.js';
 import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { isReadUrlAllowed } from '../../src/worker/read-check-run.js';
 import { createTestConfig } from '../helpers/test-config.js';
@@ -92,8 +93,7 @@ describe('T25c: the authenticated Run specification', () => {
         throw new Error('not launched');
       },
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: 'unused-output',
     };
     expect(() => new RunCoordinator({ ...base, authentication: authentication({ approvedTestOrigins: [OTHER_ORIGIN] }) }))

@@ -52,6 +52,7 @@ import { BOTH_CHROMIUM_LAUNCHERS, launchHeadlessChromium } from '../helpers/chro
 import { filesUnder, placesWithMarkers } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 許可 Origin の host（`*.localhost` はループバックに解決される）と、そのサブドメイン。 */
 const APP_HOST = 'app.localhost';
@@ -184,8 +185,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
         return browser;
       },
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: join(workDirectory, `run-${Date.now()}`),
       authentication,
     });
@@ -231,8 +231,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
         return browser;
       },
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: config.output.directory,
       authentication: {
         initialState: raw,
@@ -398,8 +397,7 @@ describe('DEF-139: the IndexedDB of the login is carried to the audit', () => {
       config,
       launchBrowser: launch,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: config.output.directory,
       authentication,
     }).run();
@@ -419,8 +417,7 @@ describe('DEF-139: the IndexedDB of the login is carried to the audit', () => {
       config: controlConfig,
       launchBrowser: launch,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: controlConfig.output.directory,
       authentication: { ...authentication, initialState: withoutIndexedDB },
     }).run();

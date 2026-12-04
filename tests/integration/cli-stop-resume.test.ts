@@ -29,6 +29,7 @@ import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { formatCount } from '../../src/presentation/format.js';
 import { CLI_TEXT, cliCountText, resumingRunText } from '../../src/presentation/messages.js';
 import { captureCliOutput, createRunLauncher, fastRunConfig, readJson } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -68,7 +69,7 @@ async function runCommand(config: AuditConfig, dependencies: RunCommandDependenc
 
 /** 本物の headless Chromium で Run を行う、`run` の依存。`stopAfterPages` を渡すと、そのページ数を終えたときに止める印を付ける。 */
 function realDependencies(stopAfterPages?: number): RunCommandDependencies {
-  const base: RunCommandDependencies = { launchBrowser: runLauncher.launcher, clock: () => new Date(), now: () => Date.now() };
+  const base: RunCommandDependencies = { launchBrowser: runLauncher.launcher, clock: SYSTEM_CLOCK };
   if (stopAfterPages === undefined) {
     return base;
   }

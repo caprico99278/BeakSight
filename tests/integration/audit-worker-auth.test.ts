@@ -41,6 +41,7 @@ import {
 import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
 import { nonReadRequestsOf, READ_METHODS } from '../helpers/leak-places.js';
 import { cliTargetConfig } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** テストのログインを待つ時間（ms。人の操作を待たない場面）。 */
 const SHORT_LOGIN_TIMEOUT_MS = 2_000;
@@ -187,7 +188,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25d: the authenticated worker flow i
     const targetBytes = new Map<string, Uint8Array>();
     const targetConfigSha256Of = (path: string): string => targetConfigDigestOf(targetBytes.get(path) ?? new Uint8Array());
     targetBytes.set(input.targetConfigPath, new Uint8Array(await readFile(join(workDirectory, input.targetConfigPath))));
-    const runDependencies: AuditRunDependencies = { launchBrowser: launcher, clock: () => new Date(), now: () => Date.now() };
+    const runDependencies: AuditRunDependencies = { launchBrowser: launcher, clock: SYSTEM_CLOCK };
     const worker = startAuditWorker({
       channel,
       stderr: { write: (text) => { stderr += text; return Promise.resolve(); } },

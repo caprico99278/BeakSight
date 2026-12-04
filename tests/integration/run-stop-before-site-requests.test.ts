@@ -16,6 +16,7 @@ import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher, fastRunConfig, TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const START_PATH = '/crawl/index.html';
 
@@ -40,8 +41,7 @@ async function runWithStopSignal(config: AuditConfig, stopSignal: AbortSignal): 
     config,
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: () => new SafetyLedger(),
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     outputDirectory: config.output.directory,
     stopSignal,
     progressWatchQuietLimitMs: TEST_RUN_PROGRESS_QUIET_LIMIT_MS,
