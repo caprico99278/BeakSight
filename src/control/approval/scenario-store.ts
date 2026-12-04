@@ -613,19 +613,21 @@ export const createScenario = (database: ControlDatabase, input: NewScenario): S
 export type ScenarioCreateOnceResult = ScenarioStoreResult | { readonly existingScenarioId: string };
 
 /**
- * D-10: 確かめた下書きと同じ候補の行（種類・候補の識別・API の型。form は型なし）の、プロファイルのシナリオ（状態によらない。なければ undefined）。行の決まりは
- * 自動の下書きの計画の「既にある」（`existingScenarioIdOf`）と同じ。
+ * D-10: 確かめた下書きと同じ候補の行（種類・候補の識別・API の型。form は型なし）で、同じ台帳に結ぶ（更新だけ。登録は台帳なし）、プロファイルのシナリオ（状態に
+ * よらない。なければ undefined）。登録の行の決まりは、自動の下書きの計画の「既にある」（`existingScenarioIdOf`）と同じ。更新は、登録に結ぶ更新の「既にある」
+ * （`update-autodraft.ts` の `updateRowsForCreate`。DEF-352: 登録ごとに別の更新を結ぶ）と同じ。
  */
 const sameCandidateScenarioIdIn = (connection: SqliteConnection, profileId: string, content: ScenarioContent): string | undefined =>
   (connection.prepare(SELECT_PROFILE_SCENARIOS_SQL).all(profileId) as unknown as ScenarioRow[]).find((row) => {
     const { scenario } = revisionViewOf(revisionRowOf(connection, row.scenario_id, row.revision));
     return scenario.kind === content.kind && scenario.candidate.identityDigest === content.candidate.identityDigest
-      && (scenario.api?.shapeDigest ?? null) === (content.api?.shapeDigest ?? null);
+      && (scenario.api?.shapeDigest ?? null) === (content.api?.shapeDigest ?? null)
+      && updateLedgerScenarioIdOf(scenario) === updateLedgerScenarioIdOf(content);
   })?.scenario_id;
 
 /**
- * 自動の下書きのシナリオを作る（版 1、`DRAFT`）。D-10: 同じ候補の行のシナリオが既にあれば、同じトランザクションの中で見つけて作らずにその ID を返す
- * （2 つのタブが、どちらも保存の前に計画を読んで押しても 1 つ）。ほかは `createScenario` と同じ。
+ * 自動の下書きのシナリオ（登録・更新）を作る（版 1、`DRAFT`）。D-10: 同じ候補の行のシナリオが既にあれば、同じトランザクションの中で見つけて作らずにその ID を
+ * 返す（2 つのタブが、どちらも保存の前に計画を読んで押しても 1 つ）。ほかは `createScenario` と同じ。
  */
 export const createScenarioUnlessSameCandidate = (database: ControlDatabase, input: NewScenario): ScenarioCreateOnceResult => {
   const checked = checkedDraftInputOf(database, input);

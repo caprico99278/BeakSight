@@ -39,7 +39,14 @@ import {
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import {type AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import { MIN_PROFILE_REVISION, type SiteProfile } from '../../src/control/contracts.js';
-import { approveForCheck, attachInferredRules, draftUpdateForCreate, updatesToRedraftOf } from '../../src/control/approval/update-autodraft.js';
+import {
+  apiUpdateAutoDraftOf,
+  approveForCheck,
+  attachInferredRules,
+  autoDraftScenarioFactsOf,
+  draftUpdateForCreate,
+  updatesToRedraftOf,
+} from '../../src/control/approval/update-autodraft.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
 import { createReadCheck } from '../../src/control/job/read-check-store.js';
 import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
@@ -652,6 +659,27 @@ describe('LU-7: the automatic draft of a list row update saved and approved thro
       expect(draftUpdateForCreate(draftFacts(discovery), LIST_CREATE_ID)).toBe(updateId);
       expect(readOf(updateId)).toMatchObject({ readCheckId: 'rc-list-page', verificationOnly: true });
       expect(updatesToRedraftOf(database, LIST_PROFILE).size).toBe(0);
+    });
+
+    // D-10: 2 つのタブが、どちらも保存の前に計画を読んで押しても、同じ台帳に結ぶ同じ行の更新の下書きは 1 つだけ（後の方は既にあるものを返す）。
+    it('makes one update draft when two tabs plan the same row before either saves', async () => {
+      const { discovery } = await setUpListSite(UPDATE_CANDIDATE, LIST_PATH);
+      const context = readScenarioDraftContext(database, LIST_PROFILE, LIST_JOB, null);
+      if (context === null) {
+        throw new Error('the draft context is not available');
+      }
+      const updatePlanOf = () => apiAutoDraftPlanOf({
+        profileId: LIST_PROFILE, candidates: mergeDiscoveryCandidates(discoveryCandidatesOf(discovery)), context,
+        scenarios: autoDraftScenarioFactsOf(database, LIST_PROFILE),
+      }).updates[0];
+      const [first, second] = [updatePlanOf(), updatePlanOf()];
+      if (first?.status !== 'NEW' || second?.status !== 'NEW') {
+        throw new Error(`the updates are ${first?.status} and ${second?.status}`);
+      }
+      const made = apiUpdateAutoDraftOf(draftFacts(discovery), first, context, true);
+      expect(made.status).toBe('CREATED');
+      expect(apiUpdateAutoDraftOf(draftFacts(discovery), second, context, true)).toMatchObject({ status: 'EXISTING', scenarioId: made.scenarioId });
+      expect(listScenarios(database, LIST_PROFILE).map(({ scenarioId }) => scenarioId).sort()).toEqual([LIST_CREATE_ID, made.scenarioId].sort());
     });
 
     it('drafts no update that cannot be verified', async () => {

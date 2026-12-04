@@ -66,7 +66,7 @@ import { validateScenarioDraft, type ScenarioDraftContext } from './scenario-pol
 import { updateVerificationCopyOf } from './update-verification-copy.js';
 import {
   approveScenario,
-  createScenario,
+  createScenarioUnlessSameCandidate,
   listScenarios,
   readScenario,
   readScenarioApprovalStatus,
@@ -262,13 +262,14 @@ const verifiedUpdateDraftOf = (
 
 /**
  * 照合の指定つきの更新の下書きを保存し、推した入れる値の決まりを付ける。DEF-351: `replace`（確かめられない、既にある更新）があれば、その新しい版にする（承認して
- * いれば、今の撤回の口で取り消してから。承認は引き継がない）。保存したシナリオ（拒まれたら null）。
+ * いれば、今の撤回の口で取り消してから。承認は引き継がない）。保存したシナリオ（拒まれたら null）。D-10: 新しく作るとき、同じ台帳に結ぶ同じ行の更新が既に
+ * あれば（計画を読んだ後に別のタブが作った）、作らずにその ID（`existingScenarioId`）。
  */
 const saveUpdateDraftOf = (
   facts: UpdateAutoDraftFacts,
   draft: Readonly<Record<string, unknown>>,
   replace: ScenarioView | null,
-): { readonly scenario: ScenarioView | null; readonly reason: ScenarioDraftRejectionReason | null } => {
+): { readonly scenario: ScenarioView | null; readonly reason: ScenarioDraftRejectionReason | null } | { readonly existingScenarioId: string } => {
   const { database, clock } = facts;
   let current = replace;
   if (current !== null && current.state === 'APPROVED') {
@@ -281,10 +282,15 @@ const saveUpdateDraftOf = (
     }
   }
   const saved = current === null
-    ? createScenario(database, { scenarioId: autoDraftScenarioIdOf(randomUUID()), draft, discovery: facts.discovery, at: clock('automatic update scenario creation time') })
+    ? createScenarioUnlessSameCandidate(database, {
+      scenarioId: autoDraftScenarioIdOf(randomUUID()), draft, discovery: facts.discovery, at: clock('automatic update scenario creation time'),
+    })
     : updateScenario(database, {
       scenarioId: current.scenarioId, expectedRevision: current.revision, draft, discovery: facts.discovery, at: clock('automatic update scenario creation time'),
     });
+  if ('existingScenarioId' in saved) {
+    return saved;
+  }
   if (!saved.ok) {
     return { scenario: null, reason: saved.draftErrors[0]?.code ?? null };
   }
@@ -354,6 +360,22 @@ const draftPasses = (
     snapshot.readCheckFacts.find((fact) => fact.readCheckId === readCheckId)?.pagePath ?? null,
     snapshot.context.scenarios.find((fact) => fact.scenarioId === ledgerId)?.uniqueEachRunFieldNames ?? null,
   ) === null;
+};
+
+/**
+ * 保存した更新の行の結果（拒まれたら `NOT_SAVED`）。D-10: 計画を読んだ後に別のタブが同じ更新を作っていたら、計画の「既にある」と同じ `EXISTING`。
+ */
+const savedOutcomeOf = (
+  view: UpdateAutoDraftOutcome,
+  saved: ReturnType<typeof saveUpdateDraftOf>,
+  changedFieldNames: readonly string[],
+): UpdateAutoDraftOutcome => {
+  if ('existingScenarioId' in saved) {
+    return { ...view, status: 'EXISTING', scenarioId: saved.existingScenarioId, changedFieldNames: [] };
+  }
+  return saved.scenario === null
+    ? { ...view, status: 'NOT_SAVED', reason: saved.reason, verifiable: true }
+    : { ...view, status: 'CREATED', scenarioId: saved.scenario.scenarioId, changedFieldNames: [...changedFieldNames], verifiable: true };
 };
 
 /** 計画の状態から作る、行の結果の土台。 */
@@ -447,10 +469,7 @@ export const apiUpdateAutoDraftOf = (
     return { ...notSaved, verifiable: chosen !== null };
   }
   const { verified, changedFieldNames } = chosen;
-  const saved = saveUpdateDraftOf(facts, verified, target.replace ?? null);
-  return saved.scenario === null
-    ? { ...view, status: 'NOT_SAVED', reason: saved.reason, verifiable: true }
-    : { ...view, status: 'CREATED', scenarioId: saved.scenario.scenarioId, changedFieldNames: [...changedFieldNames], verifiable: true };
+  return savedOutcomeOf(view, saveUpdateDraftOf(facts, verified, target.replace ?? null), changedFieldNames);
 };
 
 /**
@@ -520,10 +539,7 @@ export const formUpdateAutoDraftOf = (
   if (!save || verified === null) {
     return { ...notSaved, verifiable: verified !== null };
   }
-  const saved = saveUpdateDraftOf(facts, verified, target.replace ?? null);
-  return saved.scenario === null
-    ? { ...view, status: 'NOT_SAVED', reason: saved.reason, verifiable: true }
-    : { ...view, status: 'CREATED', scenarioId: saved.scenario.scenarioId, changedFieldNames: [...changedFieldNames], verifiable: true };
+  return savedOutcomeOf(view, saveUpdateDraftOf(facts, verified, target.replace ?? null), changedFieldNames);
 };
 
 /** 更新の台帳（登録のシナリオ。なければ null）。 */
@@ -552,7 +568,8 @@ export const draftUpdateForCreate = (facts: UpdateAutoDraftFacts, createScenario
   }
   for (const { draft } of rows) {
     const saved = draft(true);
-    if (saved.status === 'CREATED' && ledgerOf(database, profileId, saved.scenarioId) === createScenarioId) {
+    // D-10: 読んだ後に別の口が同じ更新を作っていれば（`EXISTING`）、その更新。
+    if ((saved.status === 'CREATED' || saved.status === 'EXISTING') && ledgerOf(database, profileId, saved.scenarioId) === createScenarioId) {
       return saved.scenarioId;
     }
   }
