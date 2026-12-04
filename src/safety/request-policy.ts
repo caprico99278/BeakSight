@@ -743,9 +743,17 @@ export function canonicalPassiveAllowedOrigins(allowedOrigins: ReadonlySet<strin
 }
 
 export function hasAllowedOrigin(url: string, allowedOrigins: ReadonlySet<string>): boolean {
+  return hasCanonicalAllowedOrigin(url, canonicalPassiveAllowedOrigins(allowedOrigins));
+}
+
+/**
+ * Q01（総合監査 C-01）: `hasAllowedOrigin` の照合の本体。`canonicalOrigins` は、呼び出し側が正規化済みの集合（`canonicalPassiveAllowedOrigins`・
+ * `canonicalizeAllowedOrigins` の結果。多くの URL を同じ一覧で照らす呼び出し側が、一覧を 1 回だけ正規化するため）。解析できない URL は false。
+ */
+export function hasCanonicalAllowedOrigin(url: string, canonicalOrigins: ReadonlySet<string>): boolean {
   try {
     const candidate = new URL(url);
-    return canonicalPassiveAllowedOrigins(allowedOrigins).has(candidate.origin);
+    return canonicalOrigins.has(candidate.origin);
   } catch {
     return false;
   }

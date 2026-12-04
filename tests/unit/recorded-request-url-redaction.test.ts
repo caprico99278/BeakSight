@@ -505,6 +505,38 @@ describe('DEF-298: the nested URLs of the stopped navigation records', () => {
   });
 });
 
+// Q01（総合監査 C-03）: 値で照らす段は、表の値がすべて `/` を含むときだけ、`/` を含まない文字列を照らさずに返す（速さのため）。相対の画像の `src` や
+// console の `location.url` のように、`/` を含まない値が表に 1 つでもあれば、今どおり `/` を含まない文字列も照らす。どちらも結果は省かない場合と同じ。
+describe('the value matching with and without a table value lacking "/"', () => {
+  const H = 'http://127.0.0.1:4000';
+  /** 値の木の、`/` を含まない値（画像の相対の `src`、console の `location.url`）を持つ欄と、`/` を含む要求の URL。 */
+  const treeOf = (relative: string, field: 'image' | 'console', texts: readonly string[]) => ({
+    pageUrl: `${H}/`,
+    requests: [{ url: `${H}/api/item?id=1` }],
+    ...(field === 'image' ? { images: [{ src: relative, alt: 'x' }] } : { consoleMessages: [{ type: 'error', text: 'x', location: { url: relative } }] }),
+    texts,
+  });
+  const onePass = <T>(value: T): T => redactRecordedRequestUrlsInValue(value);
+  const twoPasses = <T>(value: T): T => redactRecordedRequestUrlsByTable(value, recordedRequestUrlRedactionTableOf([value]));
+
+  it.each([
+    ['the image src', 'image', 'a.png?x=1', 'a.png'],
+    ['the console location url', 'console', 'app.js?x=1', 'app.js'],
+  ] as const)('redacts a text without "/" equal to %s, in one pass and with the table', (_name, field, relative, file) => {
+    for (const redact of [onePass, twoPasses]) {
+      const output = redact(treeOf(relative, field, [`画像 ${relative} を見る`, relative, `GET ${H}/api/item?id=1`]));
+      expect(output.texts).toEqual([`画像 ${file}?x=${REDACTED} を見る`, `${file}?x=${REDACTED}`, `GET ${H}/api/item?id=${REDACTED}`]);
+    }
+  });
+
+  it('keeps the texts without "/" and redacts the recorded URL when every table value has "/", in one pass and with the table', () => {
+    const value = { pageUrl: `${H}/`, requests: [{ url: `${H}/api/item?id=1` }], texts: ['テキストの例 id=1 です。', `GET ${H}/api/item?id=1 を見る`, '/api/item?id=1'] };
+    for (const redact of [onePass, twoPasses]) {
+      expect(redact(value).texts).toEqual(['テキストの例 id=1 です。', `GET ${H}/api/item?id=${REDACTED} を見る`, `/api/item?id=${REDACTED}`]);
+    }
+  });
+});
+
 // BS-1（設計書 `2026-11-19-beaksight-measurement-tag-inventory-design.md` 6 章）: 計測サービスの閉じた一覧の行に全部合う識別子だけを残す狭い例外。
 // 識別子は作り物の値。
 describe('BS-1: the measurement tag identifier is the only query value kept', () => {

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { classifyPassiveRequest, hasAllowedOrigin, isOutsideAuditScope, isReadMethod } from '../../src/safety/request-policy.js';
+import {
+  canonicalPassiveAllowedOrigins,
+  classifyPassiveRequest,
+  hasAllowedOrigin,
+  hasCanonicalAllowedOrigin,
+  isOutsideAuditScope,
+  isReadMethod,
+} from '../../src/safety/request-policy.js';
 
 const allowedOrigins = new Set(['HTTPS://EXAMPLE.TEST:443/path']);
 
@@ -13,6 +20,22 @@ describe('hasAllowedOrigin', () => {
   it('returns false for an unparsable URL or invalid allowed-origin entries instead of throwing', () => {
     expect(hasAllowedOrigin('not a URL', allowedOrigins)).toBe(false);
     expect(hasAllowedOrigin('https://example.test/catalog', new Set(['not a URL', 'mailto:help@example.test']))).toBe(false);
+  });
+});
+
+// Q01（総合監査 C-01）: 正規化済みの許可 Origin の集合で照らす口（多くの URL を同じ一覧で照らす呼び出し側が、一覧を 1 回だけ正規化する）。
+describe('hasCanonicalAllowedOrigin', () => {
+  const canonicalOrigins = canonicalPassiveAllowedOrigins(allowedOrigins);
+
+  it('gives the same result as hasAllowedOrigin with the canonicalized allowed origins', () => {
+    for (const url of ['https://example.test/catalog', 'HTTPS://EXAMPLE.TEST:443/x', 'http://example.test/catalog', 'https://external.test/catalog', 'not a URL']) {
+      expect(hasCanonicalAllowedOrigin(url, canonicalOrigins)).toBe(hasAllowedOrigin(url, allowedOrigins));
+    }
+    expect(hasCanonicalAllowedOrigin('https://example.test/catalog', canonicalOrigins)).toBe(true);
+  });
+
+  it('returns false for an unparsable URL instead of throwing', () => {
+    expect(hasCanonicalAllowedOrigin('example.test/catalog', canonicalOrigins)).toBe(false);
   });
 });
 

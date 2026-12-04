@@ -21,6 +21,7 @@ export const COMPONENT_TEST_LEDGER: readonly ComponentTests[] = Object.freeze([
     tests: [
       'tests/unit/redact.test.ts',
       'tests/unit/redact-url-secrets.test.ts',
+      'tests/unit/redact-url-secrets-equivalence.test.ts',
       'tests/unit/recorded-request-url-redaction.test.ts',
       'tests/unit/service-origin-url-redaction.test.ts',
       'tests/unit/secret-query-names.test.ts',

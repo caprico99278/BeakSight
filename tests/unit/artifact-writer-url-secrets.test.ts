@@ -230,4 +230,32 @@ describe('ArtifactWriter: the URL secrets of an authenticated Run (Task 25 desig
     expect(texts[0]).toContain(`userId=${REDACTED}&t=${REDACTED}`);
     expect(outputs.summary.measurementTags.tags.map(({ tagId }) => tagId)).toEqual(['GTM-TEST001']);
   });
+
+  // T44R3 の M-2 と Q01（総合監査 C-03）: 同じ書き手で保存のページを続けて書くとき、巡回が知っている URL（`keptUrls`）は毎回その回の値で照らさない。前の回の
+  // 値が残らない（減った回に、外れた URL の値を照らす）。毎回、新しい書き手で書いた結果と同じ。
+  it('uses the kept crawl URLs of each save when the same writer saves checkpoint pages with growing and shrinking kept URLs', async () => {
+    const kept = `${FIXTURE_ORIGIN}/news?id=11`;
+    const other = `${FIXTURE_ORIGIN}/news?id=12`;
+    const checkpointPage = () => createRunCheckpointPage({
+      result: page(PAGE_1, '/', 'AUDITED', [
+        network(1, PAGE_1, 'desktop', [networkFailure(kept, 'fetch', 'net::ERR_FAILED', { requestId: 'R1' })]),
+        dom(2, PAGE_1, 'desktop', `次へ ${kept} を開く`),
+      ]),
+      retryEvidence: [],
+      safetyLedgerSnapshots: [],
+    });
+    const writtenText = async (writer: ArtifactWriter, keptUrls: readonly string[]): Promise<string> => {
+      const runDirectory = runArtifactDirectory(await outputDirectory(), RUN_ID);
+      await writer.writeCheckpointPage(runDirectory, checkpointPage(), { keptUrls });
+      return readFile(artifactFilePath(runDirectory, checkpointPageArtifactRelativePath(PAGE_1)), 'utf8');
+    };
+    const writer = new ArtifactWriter({ urlSecretRedaction: true });
+
+    for (const keptUrls of [[kept], [kept, other], [other], [], [kept]]) {
+      const text = await writtenText(writer, keptUrls);
+      expect(text).toBe(await writtenText(new ArtifactWriter({ urlSecretRedaction: true }), keptUrls));
+      expect(text.includes(`次へ ${kept} を開く`)).toBe(keptUrls.includes(kept));
+      expect(text).toContain(`${FIXTURE_ORIGIN}/news?id=${REDACTED}`);
+    }
+  });
 });
