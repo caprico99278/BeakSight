@@ -10,7 +10,8 @@ export type DeadlineOutcome<T> =
   | Readonly<{ status: 'DEADLINE_EXCEEDED' }>;
 
 // Node.js の setTimeout が受け付ける最大の遅延。これを超えると 1ms に丸められる。
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
+// N13: 設定の検証（`validate-config.ts`）も、タイマーの待ちや期限になる ms の値の上限に使う。
+export const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 const DEADLINE_EXCEEDED: DeadlineOutcome<never> = Object.freeze({ status: 'DEADLINE_EXCEEDED' });
 
@@ -96,9 +97,22 @@ export function deadlineWithinTimeoutAtMs(deadlineAtMs: number | undefined, time
   return deadlineAtMs === undefined ? timeoutAtMs : Math.min(deadlineAtMs, timeoutAtMs);
 }
 
-/** `delayMs` ミリ秒の後に解決する。 */
+/**
+ * `delayMs` ミリ秒の後に解決する。
+ * N13: `MAX_TIMER_DELAY_MS` を超える有限の遅延は、Node.js が 1ms に丸めるので、上限ずつに分けて待ち直す（減速で上げた
+ * 読み込みの間隔が、上限を超えても早く終わらないように）。それ以外の値は、`setTimeout` を 1 回だけ置く（今までどおり）。
+ */
 export function wait(delayMs: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, delayMs));
+  return new Promise((resolve) => {
+    const arm = (remainingMs: number): void => {
+      if (Number.isFinite(remainingMs) && remainingMs > MAX_TIMER_DELAY_MS) {
+        setTimeout(() => arm(remainingMs - MAX_TIMER_DELAY_MS), MAX_TIMER_DELAY_MS);
+        return;
+      }
+      setTimeout(resolve, remainingMs);
+    };
+    arm(delayMs);
+  });
 }
 
 /** `delayMs` ミリ秒の後か、打ち切りの印（`cancel`）が付いた時に解決する（打ち切ったらタイマーを残さない）。 */

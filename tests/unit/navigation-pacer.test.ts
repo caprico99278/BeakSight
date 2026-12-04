@@ -1,7 +1,9 @@
 // L2（サイトへの負荷の制御の設計書 4.1、第7章）: ページの読み込みの間隔を守る部品 `NavigationPacer`。
 // 時刻と待ちを注入し、実際には待たずに確かめる。待ちは、偽の時計の予約として扱い、テストが時刻の順に終わらせる。
 // L2-fix-round-1: 1回の呼び出しの待ちの上限（時計が戻った場合）と、`sleep` を呼ぶ回数の上限（時計が進まない場合）。
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MAX_TIMER_DELAY_MS, wait } from '../../src/core/deadline.js';
+import { slowedNavigationIntervalMs } from '../../src/orchestration/site-availability.js';
 import {
   createNavigationPacer,
   MAX_SLEEPS_PER_NAVIGATION,
@@ -488,6 +490,34 @@ describe('NavigationPacer.raiseMinimumInterval (site unavailability design 3.6.2
       expect(time.sleeps).toEqual([INTERVAL_MS]);
     },
   );
+
+  // N13: 設定の上限（setTimeout の上限）の間隔を、減速が倍にすると、本番の `wait` に渡る待ちが setTimeout の上限を超える。
+  // そのときも、上げた間隔がたつまで次の読み込みを始めない。本番と同じ `wait` と時計を、偽のタイマーで進める。
+  describe('with the production wait and a raised interval beyond the longest Node.js timer delay (N13)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('does not start the next navigation before the raised interval has passed', async () => {
+      vi.useFakeTimers();
+      const pacer = createNavigationPacer({ minIntervalMs: MAX_TIMER_DELAY_MS, now: () => Date.now(), sleep: wait });
+      await pacer.beforeNavigation();
+      const raisedIntervalMs = slowedNavigationIntervalMs(MAX_TIMER_DELAY_MS, MAX_TIMER_DELAY_MS);
+      expect(raisedIntervalMs).toBeGreaterThan(MAX_TIMER_DELAY_MS);
+      pacer.raiseMinimumInterval(raisedIntervalMs);
+
+      let waitedMs: number | undefined;
+      const next = pacer.beforeNavigation().then((value) => {
+        waitedMs = value;
+      });
+      await vi.advanceTimersByTimeAsync(raisedIntervalMs - 1);
+      expect(waitedMs).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await next;
+
+      expect(waitedMs).toBe(raisedIntervalMs);
+    });
+  });
 
   it('does not change the shape of the snapshot (the raised interval is not recorded)', async () => {
     const time = new FakeTime();

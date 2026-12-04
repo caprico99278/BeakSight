@@ -1,4 +1,5 @@
 import { AUDIT_SEND_POLICIES, isAuditSendPolicyName } from '../core/audit-send-policy.js';
+import { MAX_TIMER_DELAY_MS } from '../core/deadline.js';
 import { isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import {
   LOOPBACK_HOSTNAMES,
@@ -37,6 +38,8 @@ const validateHttpUrl = (value: string): URL | undefined => {
  * （Task 14〜17 の設計書 4.5.7）。`schemas/run.schema.json` の `effectiveConfig.crawl` も、正の整数の規則は同じにする（LZ-3a: ページの上限の上限はない）。
  * 0 を許す `minNavigationIntervalMs` は、この一覧に入れず、`validateNavigationInterval` で確かめる。
  * L14（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6.1）: どれも利用者が指定したときだけ持つ（ないときは上限・期限なし）。
+ * N13: タイマーの期限になる項目（`timerDelayCrawlKeys`）だけは、Node.js の setTimeout の上限（`MAX_TIMER_DELAY_MS`）以下に限る。
+ * この上限は、ここ（検証）にだけあり、`schemas/run.schema.json` にはない（検証を通った設定だけが run に書かれる）。
  */
 const optionalCrawlIntegerKeys = [
   'maxPages',
@@ -48,6 +51,15 @@ const optionalCrawlIntegerKeys = [
   'interactionTimeoutMs',
   'maxInteractionsPerPage',
 ] as const;
+
+/**
+ * N13: そのままタイマーの期限（Playwright の `timeout` など）になる crawl の時間の項目。上限を超えると、すぐ時間切れになる。
+ * `maxRuntimeMs` などはタイマーへ直接渡らない（`Math.min` で丸めるか、`awaitBeforeDeadline` が分けて待つ）ので、ここに入れない。
+ */
+const timerDelayCrawlKeys: readonly string[] = ['navigationTimeoutMs', 'interactionTimeoutMs'];
+
+const timerDelayLimitError = (key: string): string =>
+  `crawl.${key} must be at most ${MAX_TIMER_DELAY_MS} ms (the longest delay a Node.js timer accepts)`;
 
 /**
  * 許可 Origin にループバックでないものがある場合の、`crawl.minNavigationIntervalMs` の下限（ms）。
@@ -162,11 +174,16 @@ export const navigationIntervalFloorMsOf = (site: unknown): number => {
 /**
  * ページの読み込みの最小の間隔（`crawl.minNavigationIntervalMs`）を確かめる（サイトへの負荷の制御の設計書 3.2、4.2）。
  * 0 以上の整数でなければならない。下限（`navigationIntervalFloorMsOf`）より短くてはならない。
+ * N13: setTimeout の上限（`MAX_TIMER_DELAY_MS`）を超えてはならない（超えると待ちが 1ms に縮み、間隔が守られない）。
  */
 const validateNavigationInterval = (crawl: UnknownRecord, site: unknown, errors: string[]): void => {
   const { minNavigationIntervalMs } = crawl;
   if (!isNonNegativeSafeInteger(minNavigationIntervalMs)) {
     errors.push('crawl.minNavigationIntervalMs must be a non-negative integer');
+    return;
+  }
+  if (minNavigationIntervalMs > MAX_TIMER_DELAY_MS) {
+    errors.push(timerDelayLimitError('minNavigationIntervalMs'));
     return;
   }
   if (minNavigationIntervalMs < navigationIntervalFloorMsOf(site)) {
@@ -225,8 +242,14 @@ export const validateConfig = (input: unknown): ConfigValidationResult => {
     errors.push('crawl must be an object with only supported settings');
   } else {
     for (const key of optionalCrawlIntegerKeys) {
-      if (Object.hasOwn(crawl, key) && !isPositiveSafeInteger(crawl[key])) {
+      if (!Object.hasOwn(crawl, key)) {
+        continue;
+      }
+      const value = crawl[key];
+      if (!isPositiveSafeInteger(value)) {
         errors.push(`crawl.${key} must be a positive integer`);
+      } else if (timerDelayCrawlKeys.includes(key) && value > MAX_TIMER_DELAY_MS) {
+        errors.push(timerDelayLimitError(key));
       }
     }
     // LZ-3a: ページの上限の上限（前は `MAX_CRAWL_MAX_PAGES` 100,000）は撤廃した。利用者が指定した正の整数をそのまま受ける。

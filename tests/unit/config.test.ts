@@ -6,6 +6,8 @@ import { DEFAULT_CONFIG } from '../../src/config/defaults.js';
 import { ConfigError } from '../../src/config/config-error.js';
 import { OLD_HIDDEN_CRAWL_DEFAULTS, loadConfig } from '../../src/config/load-config.js';
 import { validateConfig } from '../../src/config/validate-config.js';
+import { MAX_TIMER_DELAY_MS } from '../../src/core/deadline.js';
+import type { ConfigValidationResult } from '../../src/config/types.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
 const temporaryDirectories: string[] = [];
@@ -16,6 +18,18 @@ const validConfig = () => createTestConfig('https://example.test', '/', {
   crawl: { minNavigationIntervalMs: DEFAULT_CONFIG.crawl.minNavigationIntervalMs },
 });
 const validBaseConfig = validConfig;
+
+/**
+ * N13: タイマーの待ちや期限になる ms の値が、Node.js の setTimeout の上限を超えたときの拒否。誤りは、その項目の 1 件だけで、
+ * 項目の名前と上限の値を含む（利用者が、どの項目をどこまで下げればよいかが分かる）。
+ */
+const expectOnlyTimerLimitError = (result: ConfigValidationResult, key: string): void => {
+  expect(result.ok).toBe(false);
+  const errors = result.ok ? [] : result.errors;
+  expect(errors).toHaveLength(1);
+  expect(errors[0]).toContain(`crawl.${key} `);
+  expect(errors[0]).toContain(String(MAX_TIMER_DELAY_MS));
+};
 
 const writeTargetConfig = async (path: string, id: string, extra: Record<string, unknown> = {}): Promise<void> => {
   await writeFile(path, JSON.stringify({
@@ -189,6 +203,27 @@ describe('configuration', () => {
     },
   );
 
+  // N13: 読み込みと Interaction の期限は、そのままタイマーの期限になる。setTimeout の上限を超えた値は、すぐ時間切れになるので拒む。
+  it.each(['navigationTimeoutMs', 'interactionTimeoutMs'])(
+    'rejects crawl.%s above the longest Node.js timer delay with one error, and accepts the longest delay itself',
+    (key) => {
+      const config = validConfig();
+
+      expectOnlyTimerLimitError(validateConfig({ ...config, crawl: { ...config.crawl, [key]: MAX_TIMER_DELAY_MS + 1 } }), key);
+      expect(validateConfig({ ...config, crawl: { ...config.crawl, [key]: MAX_TIMER_DELAY_MS } })).toMatchObject({ ok: true });
+    },
+  );
+
+  // N13: タイマーへ直接渡らない時間の項目は、setTimeout の上限を超えても今までどおり受ける。
+  it.each(['maxRuntimeMs', 'overallPageTimeoutMs', 'resourceSettlingTimeoutMs'])(
+    'still accepts crawl.%s above the longest Node.js timer delay',
+    (key) => {
+      const config = validConfig();
+
+      expect(validateConfig({ ...config, crawl: { ...config.crawl, [key]: MAX_TIMER_DELAY_MS + 1 } })).toMatchObject({ ok: true });
+    },
+  );
+
   // L1（サイトへの負荷の制御の設計書 3.2、4.2）: ページの読み込みの最小の間隔と、1ページの Interaction の候補の上限。
   // 間隔は、許可 Origin にループバックでないものが1つでもあれば 1000 ms 以上、ループバックのアドレスだけなら 0 以上。
   describe('crawl.minNavigationIntervalMs and crawl.maxInteractionsPerPage (L1)', () => {
@@ -278,6 +313,15 @@ describe('configuration', () => {
         errors: [INTERVAL_INTEGER_ERROR],
       });
     });
+
+    // N13: 間隔は、setTimeout の上限を超えると待ちが 1ms に縮み、間隔が守られなくなる。許可 Origin によらず、上限を超えた値を拒む。
+    it.each([NON_LOOPBACK_ORIGIN, LOOPBACK_ORIGINS[0]])(
+      'rejects crawl.minNavigationIntervalMs above the longest Node.js timer delay with one error, and accepts the longest delay itself (origin %s)',
+      (origin) => {
+        expectOnlyTimerLimitError(validateConfig(configWith([origin], { minNavigationIntervalMs: MAX_TIMER_DELAY_MS + 1 })), 'minNavigationIntervalMs');
+        expect(validateConfig(configWith([origin], { minNavigationIntervalMs: MAX_TIMER_DELAY_MS }))).toMatchObject({ ok: true });
+      },
+    );
 
     it.each([0, 1.5, -1, '20'])('rejects crawl.maxInteractionsPerPage = %j because it must be a positive integer', (maxInteractionsPerPage) => {
       expect(validateConfig(configWith([NON_LOOPBACK_ORIGIN], { minNavigationIntervalMs: 1_000, maxInteractionsPerPage }))).toMatchObject({
