@@ -7,8 +7,10 @@ import { unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { RUN_ARTIFACT_FILE_NAMES, pageArtifactRelativePath } from '../../src/core/artifact-layout.js';
 import type { LinkEvidence, NetworkRequestEvidence, NetworkResponseEvidence } from '../../src/core/evidence-types.js';
+import { createPageId } from '../../src/core/ids.js';
 import { CHATGPT_BUNDLE_GUIDE_TEXT, LINK_CHECK_NEXT_STEP_TEXT } from '../../src/presentation/messages.js';
 import { createChatGptBundle } from '../../src/report/chatgpt-bundle.js';
+import { LINK_ACCESS_STATES, LINK_CHECK_STATUSES, LINK_UNVERIFIED_REASONS, createLinkChecksCollector } from '../../src/report/link-checks.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import {
   PAGE_1,
@@ -128,6 +130,36 @@ describe('AUD-6b: the check state of each link', () => {
       unverified: { reason: 'OUTSIDE_READ_SCOPE', nextStep: LINK_CHECK_NEXT_STEP_TEXT.OUTSIDE_READ_SCOPE },
     });
     expect(linkChecks.counts).toMatchObject({ total: 5, unverified: 0, outsideReadScope: 1 });
+  });
+
+  // E-09: 集める部品を直に使う。行き先のページは、リンクの後に足しても照らす。止めた移動は権限の応答より先に、401 と 403 は権限がない、とする。
+  it('reaches every listed state, reason and access from the facts, also for a target page added after the link', () => {
+    const paths = ['/blocked.html', '/denied.html', '/open.html', '/skipped.html', '/outside.html', '/missing.html'];
+    const telLink = link('tel:0120000000', { kind: 'SPECIAL_SCHEME_RECORD_ONLY', rawUrl: 'tel:0120000000', scheme: 'tel' }, { ok: false, rawUrl: 'tel:0120000000', reason: 'UNSUPPORTED_SCHEME' });
+    const collector = createLinkChecksCollector(runSummary());
+    collector.addPage(page(PAGE_1, '/', 'AUDITED', [record('link', 20, PAGE_1, 'desktop', { links: [...paths.map(internal), telLink], omittedLinkCount: 0 })]));
+    const target = (number: number, path: string, desktop: Parameters<typeof viewportResult>[2], mobile: Parameters<typeof viewportResult>[2]) => page(
+      createPageId(number), path, 'AUDITED', [], [],
+      { viewports: { desktop: viewportResult(fixtureUrl(path), 'AUDITED', desktop), mobile: viewportResult(fixtureUrl(path), 'AUDITED', mobile) } },
+    );
+    collector.addPage(target(2, '/blocked.html', { navigationOutcome: 'BLOCKED_EXTERNAL_REDIRECT' }, { httpStatus: 403 }));
+    collector.addPage(target(3, '/denied.html', {}, { httpStatus: 401 }));
+    collector.addPage(target(4, '/open.html', {}, {}));
+    collector.addPage(page(createPageId(5), '/skipped.html', 'SKIPPED'));
+    const { counts, links } = collector.result((url) => url === fixtureUrl('/outside.html'));
+    expect(links.map(({ href, status, access, unverified }) => [href, status, access, unverified?.reason ?? null])).toEqual([
+      ['/blocked.html', 'NAVIGATED', 'BLOCKED', null],
+      ['/denied.html', 'NAVIGATED', 'NO_PERMISSION', null],
+      ['/open.html', 'NAVIGATED', 'OPEN', null],
+      ['/skipped.html', 'UNVERIFIED', null, 'TARGET_NOT_NAVIGATED'],
+      ['/outside.html', 'UNVERIFIED', null, 'OUTSIDE_READ_SCOPE'],
+      ['/missing.html', 'UNVERIFIED', null, 'TARGET_NOT_AUDITED'],
+      ['tel:0120000000', 'STATIC_CANDIDATE', null, null],
+    ]);
+    expect(new Set(links.map(({ status }) => status))).toEqual(new Set(LINK_CHECK_STATUSES));
+    expect(new Set(links.flatMap(({ access }) => (access === null ? [] : [access])))).toEqual(new Set(LINK_ACCESS_STATES));
+    expect(new Set(links.flatMap(({ unverified }) => (unverified === null ? [] : [unverified.reason])))).toEqual(new Set(LINK_UNVERIFIED_REASONS));
+    expect(counts).toEqual({ total: 7, navigated: 3, navigatedBroken: 2, staticCandidate: 1, unverified: 2, outsideReadScope: 1 });
   });
 
   it('writes links.json to the bundle as the copy of the report model, with the reading note', async () => {

@@ -185,11 +185,11 @@
     { "file": "tests/integration/write-stage-context.test.ts", "count": 2, "limitMs": 15000, "reason": "Q04 の測り（2026-12-03。1 ファイル・1 ワーカー。流し方: 既定・full・both）: 場面 3、5 秒を超えた場面 0、1.7 秒を超えた場面 2、最大 4.3 秒（上限は最大の 3 倍を 5 秒単位で切り上げ、最小 15 秒）" },
     { "file": "tests/integration/write-stage-parent-spec.test.ts", "count": 1, "limitMs": 45000, "reason": "WSO: 本物の点検の段（チェックした画面と一覧）と本物の書き込みの段の通しの 1 場面。測り 18 秒（混雑の揺れの分を足した）" },
     { "file": "tests/integration/write-update-run.test.ts", "count": 12, "limitMs": 35000, "reason": "Q04 の測り（2026-12-03。1 ファイル・1 ワーカー。流し方: 既定）: 場面 13、5 秒を超えた場面 3、1.7 秒を超えた場面 12、最大 10 秒（上限は最大の 3 倍を 5 秒単位で切り上げ、最小 15 秒）" },
+    { "file": "tests/integration/resume-page-memory.test.ts", "count": 1, "limitMs": 480000, "reason": "SLIM-6 で 3 秒を超えた場面が 1 件（最大 40 秒）。E-11 で単体の組から遅い組へ移した" },
     { "file": "tests/unit/control-contracts.test.ts", "count": 1, "limitMs": 30000, "reason": "SLIM-6 で 3 秒を超えた場面が 1 件（最大 6 秒）" },
     { "file": "tests/unit/data-rules-scenario-data.test.ts", "count": 1, "limitMs": 30000, "reason": "SLIM-6 で 3 秒を超えた場面が 1 件（最大 4 秒）" },
     { "file": "tests/unit/discovery-screen-watch.test.ts", "count": 1, "limitMs": 30000, "reason": "SLIM-6 で 3 秒を超えた場面が 1 件（最大 8 秒）" },
     { "file": "tests/unit/recorded-request-url-redaction.test.ts", "count": 1, "limitMs": 120000, "reason": "SLIM-6 で 3 秒を超えた場面が 1 件（最大 5 秒）" },
-    { "file": "tests/unit/resume-page-memory.test.ts", "count": 1, "limitMs": 480000, "reason": "SLIM-6 で 3 秒を超えた場面が 1 件（最大 40 秒）" },
     { "file": "tests/unit/schema-validator.test.ts", "count": 3, "limitMs": 120000, "reason": "SLIM-6 で 3 秒を超えた場面が 3 件（最大 10 秒）" }
   ],
   "migratingTimeoutOptions": {
@@ -199,7 +199,6 @@
       "tests/unit/output-start-lock.test.ts": 3,
       "tests/unit/passive-session-open.test.ts": 11,
       "tests/unit/recorded-request-url-redaction.test.ts": 2,
-      "tests/unit/resume-page-memory.test.ts": 2,
       "tests/unit/run-coordinator.test.ts": 1,
       "tests/unit/schema-validator.test.ts": 2,
       "tests/unit/worker-fork-test-helpers.test.ts": 2,
@@ -248,6 +247,7 @@
       "tests/integration/preflight.test.ts": 5,
       "tests/integration/progress-watch.test.ts": 3,
       "tests/integration/resource-cache-truncated.test.ts": 1,
+      "tests/integration/resume-page-memory.test.ts": 2,
       "tests/integration/safety-gates.test.ts": 6,
       "tests/integration/site-metadata-cli-chromium.test.ts": 1,
       "tests/integration/site-metadata.test.ts": 4,

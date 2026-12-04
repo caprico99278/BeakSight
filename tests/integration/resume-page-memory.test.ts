@@ -3,6 +3,7 @@
 // 最大の増え方が、ページの本体の大きさに比例しないことを確かめる。
 // MEM-3d: 同じ作りで、置き場所の Run を Run の終わりの書き出し（writeRun・表示用モデル・HTML・バンドル）まで通す場面も確かめる（測りの作りを共有するため、同じ
 // ファイルに置く）。
+// E-11: 子の process で大きなヒープを測るので、単体の組でなく遅い組（`tests/suites.ts` の `SLOW_LONG_TEST_FILES`）に置く。
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

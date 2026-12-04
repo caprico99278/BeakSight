@@ -8,8 +8,9 @@ import { createPageId } from '../../src/core/ids.js';
 import { measurementTagOf } from '../../src/core/measurement-services.js';
 import { MEASUREMENT_TAG_TEXT } from '../../src/presentation/messages.js';
 import { renderHtmlReport } from '../../src/report/html-report.js';
+import { MEASUREMENT_REQUEST_RESULTS, MEASUREMENT_TAG_SOURCES, createMeasurementTagCollector } from '../../src/report/measurement-tags.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
-import { auditRun, networkFailure, page, record, safety } from '../helpers/audit-run-fixture.js';
+import { auditRun, idOf, networkFailure, page, record, safety } from '../helpers/audit-run-fixture.js';
 
 const TIMING: NetworkTimingEvidence = {
   startTime: -1, domainLookupStart: -1, domainLookupEnd: -1, connectStart: -1, secureConnectionStart: -1, connectEnd: -1, requestStart: -1, responseStart: -1, responseEnd: -1,
@@ -109,6 +110,31 @@ describe('BS-1: the measurement tags of a Run', () => {
     const model = buildReportViewModel(siteRun({ pages: [failed], run: { run: { runStatus: 'PARTIAL' } } }));
     expect(model.summary.measurementTags.limits).toMatchObject({ incomplete: true, failedPageCount: 1 });
     expect(renderHtmlReport(model)).toContain(MEASUREMENT_TAG_TEXT.incompleteNote('1', '0', '0'));
+  });
+
+  // E-09: 集める部品を直に使う。状態の番号の範囲の端と範囲の外、失敗、止めた印、応答も失敗もない要求を、結果の閉じた一覧の 1 つずつに数える。前の試行の
+  // Evidence は数えない。
+  it('puts each request in one result of the list by the edges of the status ranges, and skips the earlier attempt', () => {
+    const pageId = createPageId(1);
+    const url = CONTAINERS[0] ?? '';
+    const ids = MEASUREMENT_REQUEST_RESULTS.map((_, at) => `q${at}`);
+    const current = network(10, pageId, 'desktop', {
+      requests: ids.map((id) => request(id, url)),
+      responses: [299, 300, 499, 500, 600].map((status, at) => response(ids[at] ?? '', url, status)),
+      failures: [
+        networkFailure(url, 'script', 'net::ERR_FAILED', { requestId: ids[5] ?? '', blockedByBeakSight: false }),
+        networkFailure(url, 'script', 'net::ERR_FAILED', { requestId: ids[6] ?? '', blockedByBeakSight: true }),
+      ],
+    });
+    const earlier = network(11, pageId, 'mobile', { requests: [request('old', url)], responses: [response('old', url)] });
+    const collector = createMeasurementTagCollector();
+    collector.addPage(page(pageId, '/p1.html', 'AUDITED', [current, earlier]), new Set([idOf(earlier)]));
+    const { tags } = collector.result(() => null, {
+      runStatus: 'COMPLETE', incomplete: false, failedPageCount: 0, uncollectedPageCount: 0, runReasonCount: 0, auditSendPolicy: 'PASS_EXCEPT_DELETE',
+    });
+    expect(tags).toHaveLength(1);
+    expect(tags[0]?.results).toEqual(Object.fromEntries(MEASUREMENT_REQUEST_RESULTS.map((result) => [result, 1])));
+    expect([tags[0]?.requestCount, tags[0]?.viewports, tags[0]?.source]).toEqual([MEASUREMENT_REQUEST_RESULTS.length, { desktop: true, mobile: false }, MEASUREMENT_TAG_SOURCES[0]]);
   });
 
   it('puts one line in the CLI result and a section in the HTML only when a tag was observed', () => {

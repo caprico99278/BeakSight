@@ -22,11 +22,13 @@ import type { Finding, PageAuditResult, RunSummary } from '../../src/core/contra
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { RUN_STATUS_CATALOG, SEVERITY_CATALOG } from '../../src/presentation/catalog.js';
 import { formatCount, formatTimes } from '../../src/presentation/format.js';
-import { CLI_TEXT, HTML_REPORT_TEXT, RUN_SUMMARY_TEXT } from '../../src/presentation/messages.js';
+import type { RunCheckpoint } from '../../src/orchestration/run-checkpoint.js';
+import { CLI_TEXT, HTML_REPORT_TEXT, RUN_SUMMARY_TEXT, cliCountText, resumingRunText } from '../../src/presentation/messages.js';
 import {
   expectFinishedInTime,
   onlyRunDirectory,
   runCliProcess,
+  startCliProcess,
   STACK_TRACE_LINE,
   type CliProcessResult,
 } from '../helpers/cli-process.js';
@@ -80,6 +82,9 @@ async function writeTargetConfig(name: string, startPath: string, extra: Record<
 }
 
 const readJson = async (path: string): Promise<unknown> => JSON.parse(await readFile(path, 'utf8')) as unknown;
+
+/** 標準出力の、進み具合の行（ページの監査が 1 つ終わるたびに 1 行）。 */
+const progressLinesOf = (stdout: string): readonly string[] => stdout.split('\n').filter((line) => line.startsWith(`${CLI_TEXT.progress.heading}: `));
 
 /** Run のディレクトリの `checkpoint/` に、`state.json`（保存の状態は FINISHED）だけがある。 */
 async function expectOnlyFinishedState(runDirectory: string): Promise<void> {
@@ -179,6 +184,57 @@ describe('CLI run: a COMPLETE Run with site ERROR Findings (Task 17 Step 1)', ()
     expect(lines.indexOf(CLI_TEXT.run.started)).toBeGreaterThanOrEqual(0);
     expect(lines.indexOf(CLI_TEXT.run.started)).toBeLessThan(lines.indexOf(first));
     expect(lines.indexOf(last)).toBeLessThan(lines.indexOf(CLI_TEXT.run.resultHeading));
+  });
+});
+
+// E-13（中断した Run の再開の設計書 4.7、4.7.1）: ビルドした CLI で、1 ページ目の進み具合の行を見てから止めの合図（1 回目の Ctrl+C と同じ）を送り、
+// 同じ設定と出力先でもう一度動かす。合図を受けた CLI は今のページを終えて止まり、再開できる保存を残す。次の起動は、同じ Run のディレクトリで続きから
+// 監査し、止める前に終えたページを読み直さない。
+describe('CLI run: interrupted, then resumed in the same output directory', () => {
+  let interrupted: CliProcessResult;
+  let resumed: CliProcessResult;
+  let outputDirectory: string;
+  let runDirectory: string;
+  let interruptedRun: RunSummary;
+  let interruptedState: RunCheckpoint;
+  let finishedPaths: readonly string[];
+  let pathsRequestedOnResume: readonly string[];
+
+  beforeAll(async () => {
+    const config = await writeTargetConfig('resume.json', '/crawl/index.html', {});
+    outputDirectory = join(workDirectory, 'resume-output');
+    const arguments_ = ['run', '--config', config, '--output', outputDirectory, '--headless'];
+    const running = startCliProcess(build, workDirectory, arguments_);
+    await running.stdoutMatching((stdout) => progressLinesOf(stdout).length >= 1);
+    running.interrupt();
+    interrupted = await running.result;
+    runDirectory = await onlyRunDirectory(outputDirectory);
+    interruptedRun = (await readJson(join(runDirectory, RUN_ARTIFACT_FILE_NAMES.run))) as RunSummary;
+    interruptedState = (await readJson(artifactFilePath(runDirectory, checkpointArtifactRelativePath('state')))) as RunCheckpoint;
+    finishedPaths = (await readRunAudit(runDirectory)).pages.filter(({ status }) => status !== 'SKIPPED').map(({ pageUrl }) => new URL(pageUrl).pathname);
+    server.resetRequestObservations();
+    resumed = await runCli(...arguments_);
+    pathsRequestedOnResume = server.getRequestObservations().map(({ pathname }) => pathname);
+  }, SUITE_TIMEOUT_MS);
+
+  it('stops after the page in progress with a PARTIAL Run and a resumable checkpoint', () => {
+    expectFinishedInTime(interrupted);
+    expect(interrupted.stderr).toContain(CLI_TEXT.interrupt.stopRequested);
+    expect([interrupted.status, interruptedRun.runStatus, interruptedState.state]).toEqual([EXIT_CODES.PARTIAL, 'PARTIAL', 'STOPPED']);
+    expect(finishedPaths.length).toBeGreaterThan(0);
+    expect(interruptedState.completedPageIds).toHaveLength(finishedPaths.length);
+  });
+
+  it('resumes the same Run in the same directory, without requesting the finished pages again', async () => {
+    expectFinishedInTime(resumed);
+    expect(resumed.stdout).toContain(resumingRunText(interruptedRun.runId, cliCountText(CLI_TEXT.progress.pagesFinished, formatCount(finishedPaths.length))));
+    expect(await onlyRunDirectory(outputDirectory)).toBe(runDirectory);
+    const run = (await readJson(join(runDirectory, RUN_ARTIFACT_FILE_NAMES.run))) as RunSummary;
+    expect(run.runId).toBe(interruptedRun.runId);
+    expect(run.executions).toHaveLength(2);
+    expect((await readRunAudit(runDirectory)).pages.filter(({ status }) => status === 'SKIPPED')).toEqual([]);
+    expect(pathsRequestedOnResume.filter((path) => finishedPaths.includes(path))).toEqual([]);
+    await expectOnlyFinishedState(runDirectory);
   });
 });
 

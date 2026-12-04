@@ -298,7 +298,7 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
 
 /**
  * 遅い組: 同じ process の中だけで済むが、1 ファイルが 2 分を超えたテスト（構造の条件に当たらないもの）。数は、2026-11-15 の各組の報告のファイルの秒
- * （単独の流し）。細くして 2 分以内になったら、ここから外して速い組にする。
+ * （単独の流し）。細くして 2 分以内になったら、ここから外して速い組にする。E-11: 2 分以内でも、子の process で大きなヒープを測るテストはここに置く。
  */
 export const SLOW_LONG_TEST_FILES: readonly string[] = Object.freeze([
   'tests/integration/arr-3-array-rows-write.test.ts', // 152 秒
@@ -309,6 +309,7 @@ export const SLOW_LONG_TEST_FILES: readonly string[] = Object.freeze([
   'tests/integration/notification-dismissal.test.ts', // 354 秒
   'tests/integration/page-auditor.test.ts', // 178 秒
   'tests/integration/parallel-page-audit.test.ts', // 303 秒（PERF-03・PERF-05: 17 画面の Run を P=1 と P=2 で 1 回ずつ）
+  'tests/integration/resume-page-memory.test.ts', // 22〜40 秒（E-11: 2 分以内だが、子の process で 40 ページと 120 ページのヒープを測り、メモリを使うので区切りに流す）
   'tests/integration/write-create-run.test.ts', // 192 秒
 ]);
 
