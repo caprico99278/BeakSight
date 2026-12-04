@@ -304,7 +304,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     } finally {
       await site.close();
     }
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('stops a job: STOPPING, then FINISHED with PARTIAL (STOPPED_BY_SIGNAL) and the exit code of PARTIAL', async () => {
     const outputDirectory = await prepareProfile('job-stop', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -320,7 +320,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     const run = await readRun(outputDirectory, finished);
     expect(run.executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL']);
     await expectNoProcessLeft(tree);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('stops a job with force: INTERRUPTED WORKER_EXITED with the exit code 5', async () => {
     await prepareProfile('job-force', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -333,7 +333,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     expect(await waitForJob(databaseJobs, job.jobId, isJobEnded, WAIT_OPTIONS))
       .toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED', exitCode: INTERRUPTED_EXIT_CODE });
     await expectNoProcessLeft(tree);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('records INTERRUPTED WORKER_EXITED when the worker is killed, and Chromium does not stay', async () => {
     await prepareProfile('job-killed', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -345,7 +345,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     workers.at(-1)?.kill();
     expect(await waitForJob(databaseJobs, job.jobId, isJobEnded, WAIT_OPTIONS)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED' });
     await expectNoProcessLeft(tree);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   // T24h-1 の M3: 開始の直前の検証の後、ワーカーが読む前に設定が変わったら、監査を始めない（サーバに要求を送らない）。
   it('records FAILED CONFIG_CHANGED when the target configuration changes between the check and the worker reading it', async () => {
@@ -364,7 +364,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
       .toMatchObject({ state: 'FAILED', failureReason: 'CONFIG_CHANGED', exitCode: EXIT_CODES.CONFIG_ERROR, runId: null });
     expect(existsSync(outputDirectory)).toBe(false);
     expect(server.getCounters().get).toBe(0);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('sends STOP on shutdown and waits for the end of the job', async () => {
     await prepareProfile('job-shutdown', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -376,7 +376,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     expect(await jobManager.shutdownAuditJobs({ waitMs: SHUTDOWN_WAIT_MS })).toEqual({ stopRequested: 1, killed: 0 });
     expect(readJob(database, job.jobId)).toMatchObject({ state: 'FINISHED', resultRunStatus: 'PARTIAL', exitCode: EXIT_CODES.PARTIAL });
     await expectNoProcessLeft(tree);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('leaves no worker and no Chromium when the UI server process dies, and the next server marks the job INTERRUPTED', async () => {
     await prepareProfile('job-crash', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -404,5 +404,5 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     expect(jobManager.recoverInterruptedJobs()).toBe(1);
     expect(jobManager.getAuditJob(jobId)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'SERVER_RESTARTED' });
     expectOnlyReadRequests(server.getCounters(), server.getRequestObservations());
-  }, SUITE_TIMEOUT_MS);
+  });
 });

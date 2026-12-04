@@ -20,7 +20,6 @@ import { BOTH_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { cliTargetConfig, readRunArtifactFiles, runCliInProcess } from '../helpers/run-harness.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 
 /** ページ自身の例外の文言（守りの例外と、名前は同じで文言が違う）。 */
 const PAGE_OWN_SECURITY_ERROR = 'page own security failure';
@@ -127,7 +126,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44R2 I-4: the exceptions raised by the 
     // Evidence（記録した事実）は変えない: 守りの例外も page.json に残る。
     expect(pageJson).toContain('Failed to register a ServiceWorker');
     // FIN-1: RB-4b から、WebRTC の入口を塞ぐのは凍結しうる Context だけ（公開の監査の Context では塞がないので、構築子の例外は起きない）。
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe.each(BOTH_CHROMIUM_LAUNCHERS)('BN-b: the SharedWorker exception caused by the launch arguments is not a PAGE_ERROR finding, with %s', (_label, launch) => {
@@ -156,5 +155,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('BN-b: the SharedWorker exception caused 
     // Evidence（記録した事実）は変えない: SharedWorker の例外も page.json に残る。
     expect(pageJson).toContain('SharedWorker is not defined');
     expect(pageJson).toContain(`${PAGE_OWN_UNDEFINED_FUNCTION} is not defined`);
-  }, TEST_TIMEOUT_MS);
+  });
 });

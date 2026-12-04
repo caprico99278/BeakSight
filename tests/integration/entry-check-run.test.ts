@@ -274,5 +274,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T43c: the entry check job flow (%s)', (n
     // SD-2: 外の Origin へは、移動の GET だけが届く（移った画面は読まない）。
     expect(entrySite.requests.filter(({ site, method }) => site === 'B' && method !== 'GET')).toEqual([]);
     expect(entrySite.requests.filter(({ path }) => pathnameOf(path) === startPath), 'document requests').toHaveLength(1);
-  }, TEST_TIMEOUT_MS);
+  });
 });

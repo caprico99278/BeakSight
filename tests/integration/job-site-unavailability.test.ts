@@ -44,7 +44,6 @@ import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import { recordingLoadsWithInterval, type RecordedLoad } from '../helpers/navigation-pacer.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 /** 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。 */
 const NAVIGATION_INTERVAL_MS = 300;
 /** 読み込みの時間切れ（ms。応答しない画面を短く確かめる）。 */
@@ -188,7 +187,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS.map(([label, launch], index) => [label, la
     expect(stateOf(document, P.search)).toBe('NOT_READ/SITE_UNAVAILABLE');
     expectLoadsAndArrivals([P.admin, P.create, P.create], fault.kind === 'REFUSE' ? P.create : undefined);
     expect(notices).toEqual([{ kind: 'SITE_UNAVAILABLE_RECHECK', url: `${site.origin}${P.create}`, delayMs: RECHECK_DELAY_MS, attempt: 1, maxAttempts: 1 }]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   if (!everyCase) {
     return;
@@ -208,7 +207,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS.map(([label, launch], index) => [label, la
       { kind: 'SITE_UNAVAILABLE_RECHECK', url: `${site.origin}${P.list}`, delayMs: RECHECK_DELAY_MS, attempt: 1, maxAttempts: 1 },
       { kind: 'SITE_UNAVAILABLE_SLOWDOWN', minIntervalMs: NAVIGATION_INTERVAL_MS * 2 },
     ]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 受け入れ条件 3: 500・404 の画面から、候補とリンクを拾わず、次の画面へ進む。
   it('picks neither candidates nor links from a 500 or 404 page (HTTP_ERROR_STATUS) and goes on', async () => {
@@ -225,7 +224,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS.map(([label, launch], index) => [label, la
     expect(adminDocuments().filter((path) => path === P.list || path === P.search)).toEqual([P.list, P.search]);
     expect(notices).toEqual([]);
     expect(document.runStatus).toBe('PARTIAL');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 受け入れ条件 4: READ の確かめのジョブでも同じ（画面の path の定義。2 つ目の定義の画面が不調）。
   const pageCheck = (readCheckId: string, path: string): WorkerStartReadCheck => ({
@@ -261,7 +260,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS.map(([label, launch], index) => [label, la
     expect(outcomesOf(document)).toEqual(['read-list:EXECUTED', 'read-search:SITE_UNAVAILABLE', 'read-create:SITE_UNAVAILABLE']);
     expectLoadsAndArrivals([P.list, P.search, P.search], fault.kind === 'REFUSE' ? P.search : undefined);
     expect(notices).toEqual([{ kind: 'SITE_UNAVAILABLE_RECHECK', url: `${site.origin}${P.search}`, delayMs: RECHECK_DELAY_MS, attempt: 1, maxAttempts: 1 }]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('continues the READ checks when the recheck passes', async () => {
     site.setPageFault(P.search, STATUS_503_ONCE);
@@ -275,5 +274,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS.map(([label, launch], index) => [label, la
     expect(adminDocuments()).toEqual([P.list, P.search, P.search, P.search, P.create]);
     expectRunWideAfter(recorded.loads, P.search);
     expect(notices.map(({ kind }) => kind)).toEqual(['SITE_UNAVAILABLE_RECHECK', 'SITE_UNAVAILABLE_SLOWDOWN']);
-  }, TEST_TIMEOUT_MS);
+  });
 });

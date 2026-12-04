@@ -57,7 +57,6 @@ import {
 import { createTestConfig } from '../helpers/test-config.js';
 import { probeQuietWindowsOf } from '../helpers/test-waits.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 const SEND_POLICY = 'PASS_EXCEPT_DELETE';
 
 const probeSceneOf = (browser: Browser, site: ProbeSceneSite, path: string, onOpenerPageChanged?: (url: string) => void): ReturnType<typeof probeSceneWithPolicyOf> =>
@@ -132,7 +131,7 @@ describe.each(PROBE_SCENE_LAUNCHERS)('DEF-208-1: after a probe press only the pl
     expect(reached).toContain('GET /api/network-broken');
     expect(outcome.ledger.invariantViolations).toEqual([]);
     expect(egressFrozenRejectionsOf(outcome.ledger).filter((line) => line.includes('ok-read') || line.includes('app-read'))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // ---------- DEF-208-2 の画面 ----------
@@ -292,7 +291,7 @@ describe(`the probe scenes of one press (${ONCE_NAME})`, () => {
     // 通した読み取りの数と、目印（欄に入れた値）を運んだ数（値と URL は持たない）。
     expect(outcome.pageLoad?.frozenReadRequests).toBe(1);
     expect(outcome.pageLoad?.frozenMarkerReadRequests).toBe(1);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('DEF-208-2 scene C: the disabled "save" and the aria-disabled "register" are not pressed', async () => {
     const opened = await openSite(PRESS_ORDER_PAGES);
@@ -306,7 +305,7 @@ describe(`the probe scenes of one press (${ONCE_NAME})`, () => {
     const menus = probed.candidates.filter((candidate) => candidate.submitterWords.length === 0 && candidate.submissionProbe !== undefined);
     expect(menus.map(({ submissionProbe }) => `${String(submissionProbe?.result)} ${String(submissionProbe?.reason)}`).sort())
       .toEqual(['NOT_OBSERVED SAME_SHAPE_NO_CHANGE', 'NOT_OBSERVED SAME_SHAPE_NO_CHANGE', 'NO_REQUEST null']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('DEF-214: the save button that becomes enabled by the required input is filled and pressed', async () => {
     const opened = await openSite(PRESS_ORDER_PAGES);
@@ -314,7 +313,7 @@ describe(`the probe scenes of one press (${ONCE_NAME})`, () => {
     await settleProbeSceneSite(opened);
     expect(nonReadHitsOf(opened.hits)).toEqual([]);
     expect(probeResultOfWord(probed, '保存')).toBe('API_CREATE null');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('Important-1 and DEF-214: every button disabled before any input is filled and read; the enabled button is filled and pressed', async () => {
     const opened = await openSite(PRESS_ORDER_PAGES);
@@ -332,7 +331,7 @@ describe(`the probe scenes of one press (${ONCE_NAME})`, () => {
     const confirm = probed.candidates.find((candidate) => candidate.submissionProbe !== undefined && candidate.submitterWords.length === 0);
     expect(confirm?.submissionProbe?.result).not.toBe('NOT_OBSERVED');
     expect(confirm?.submissionProbe?.filledFieldCount).toBe(1);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('Important-1 and Minor-A: the buttons that become disabled after the input are not pressed; the always enabled button is pressed', async () => {
     const opened = await openSite(PRESS_ORDER_PAGES);
@@ -346,7 +345,7 @@ describe(`the probe scenes of one press (${ONCE_NAME})`, () => {
     expect(confirm?.result).not.toBe('NOT_OBSERVED');
     expect(confirm?.filledFieldCount).toBe(1);
     expect(opened.hits.filter((hit) => hit.method === 'GET' && hit.path.startsWith('/api/check'))).toHaveLength(disabled.length * 2 + 1);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each(Object.keys(BLOCKED_MOVES) as BlockedMoveKind[])('DEF-208-3 G: hands over the destination of the blocked move by %s', async (kind) => {
     const opened = await openSite({ [LIST_PATH]: BLOCKED_MOVES[kind] });
@@ -359,7 +358,7 @@ describe(`the probe scenes of one press (${ONCE_NAME})`, () => {
     expect(ledger.invariantViolations).toEqual([]);
     expect(probeResultOfWord(probed, '編集')).not.toBe('undefined undefined');
     expect(moved.map((url) => new URL(url).pathname)).toEqual([EDIT_PATH]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each(Object.keys(LOCAL_SCHEME_MOVES) as LocalSchemeMoveKind[])('DEF-213: records the press of %s without a safety violation', async (kind) => {
     const opened = await openSite({ [LIST_PATH]: LOCAL_SCHEME_MOVES[kind].page });
@@ -371,7 +370,7 @@ describe(`the probe scenes of one press (${ONCE_NAME})`, () => {
     expect(opened.hits).toEqual(expectedHits);
     await settleProbeSceneSite(opened);
     expect(opened.hits).toEqual(expectedHits);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('DEF-213 Passive: a script move to an invalid blob after the load does not close the Context', async () => {
     const opened = await openSite({ [LIST_PATH]: '<main><h1>一覧</h1></main>' });
@@ -391,7 +390,7 @@ describe(`the probe scenes of one press (${ONCE_NAME})`, () => {
     expect(opened.hits).toEqual(expectedHits);
     await settleProbeSceneSite(opened);
     expect(opened.hits).toEqual(expectedHits);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('DEF-226 (ARR-1): records the elements and the marker of an array key, maps the label field to the array key, and sends nothing', async () => {
     const opened = await openSite({ [NEW_RECORD_PATH]: ARRAY_KEY_PAGE });
@@ -413,7 +412,7 @@ describe(`the probe scenes of one press (${ONCE_NAME})`, () => {
     expect(nonReadHitsOf(hitsAfterFreeze)).toEqual([]);
     await settleProbeSceneSite(opened);
     expect(nonReadHitsOf(opened.hits)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // WBF（DEF-291）: 名前のない欄（A）、form の外の保存（B）、入れた後に遅れて値を持つ欄（C）は、登録を試せる下書きになる。保存の前の確かめの POST の形（B1）は、
   // 理由つきで試せない。どの形も、サーバに書き込みは届かない。
@@ -581,7 +580,7 @@ describe(`DEF-144 and DEF-145: the probe presses of the real discovery and READ 
       expect(text.includes(MARKER_PREFIX)).toBe(false);
     }
     expect(JSON.stringify(document.safetyViolation).includes(QUERY_MARKER)).toBe(false);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('DEF-144: keeps the kind, the stage and the page of the READ check violation in read-evidence.json and the FINISHED summary', async () => {
     const seen: SeenRequest[] = [];
@@ -620,7 +619,7 @@ describe(`DEF-144 and DEF-145: the probe presses of the real discovery and READ 
       await server.close();
       await rm(output, { recursive: true, force: true });
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('DEF-144: does not press a button inside an external scheme link, records EXTERNAL_SCHEME and reads the next page', async () => {
     const run = await runJob(() => launchJobOnce(), 'mailtoLinkButton');
@@ -630,7 +629,7 @@ describe(`DEF-144 and DEF-145: the probe presses of the real discovery and READ 
       .toMatchObject({ result: 'NOT_EXECUTABLE', reason: 'EXTERNAL_SCHEME', nonReadRequestCount: 0 });
     expect(run.document.externalSchemeProbes).toEqual({ notPressed: 1, reloadedPages: 0 });
     expect(run.readAfter).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('DEF-145: records the read navigation that the page cancels and presses the rest without stopping the discovery', async () => {
     const run = await runJob(() => launchJobOnce(), 'editMovesAway');
@@ -639,5 +638,5 @@ describe(`DEF-144 and DEF-145: the probe presses of the real discovery and READ 
     expect(run.probeOf('編集')).toBe('NOT_OBSERVED PAGE_CHANGED');
     expect(run.probeOf('追加')).toBe('NO_REQUEST null');
     expect(run.readAfter).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 });

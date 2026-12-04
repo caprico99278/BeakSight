@@ -276,7 +276,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T41d: the API update write flow with 
       ['name', 'CHANGED', true], ['email', 'KEPT', true], ['note', 'KEPT', true],
     ]);
     expect(run.outcome).toMatchObject({ runStatus: 'COMPLETE', result: 'VERIFIED' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-11: 応答の本文の形（変えた欄だけ・204 の本文なし）からの判定は、単体 `write-create-run-api-update`（`apiUpdateResultOf`・本文の読み方）が、値を遅れて
   // 入れる画面で落ち着いた値を読む輪は、単体 `api-write-field-values`（`settledFieldValues`）が確かめる。
@@ -312,7 +312,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T41d: the API update write flow with 
       submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', precheckDetail: 'KNOWN_KEPT_VALUE_MISMATCH', result: 'BLOCKED', reservationState: 'RELEASED',
     });
     expect(site.memberOf(target.id)).toEqual(target.before);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-14a: 保つ欄の仮の値（T41R3-fix の C-3）と、BeakSight の外で変わった保つ値で送らない判定は、単体 write-create-run-api-update（台帳の値と違う保つ鍵）が
   // 確かめる。本物の画面からその判定へ渡る代表は、上の遅れて入る保つ欄の場面。
@@ -330,7 +330,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T41d: the API update write flow with 
     const run = await runWrite((write) => ({ ...write, formPage: { ...write.formPage, path: spaMemberEditPathOf(emptyId) }, update }));
     expect(run.document).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', precheckDetail: 'PRIOR_VALUES_EMPTY', result: 'BLOCKED' });
     expect(site.memberOf(emptyId)).toEqual(before);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it(`does not press when the page changes a kept value after the input: PRECHECK_FAILED before the window (${label})`, async () => {
     site.setMemberKeptRewriteOnInput(true);
@@ -341,7 +341,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T41d: the API update write flow with 
     expect(run.document).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', precheckDetail: 'PRIOR_VALUE_CHANGED', result: 'BLOCKED' });
     expect(run.rechecks).toBe(0);
     expect(site.memberOf(target.id)).toEqual(target.before);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-14a: 読み直しの後、押す時にページが保つ値を変えた本文を、送る瞬間に Guard が前の値と照らして止めること（T41R-fix-2）は、guard-api-write-stage（保つ鍵の
   // 値の書き換え・送る直前の書き換え）が確かめる。

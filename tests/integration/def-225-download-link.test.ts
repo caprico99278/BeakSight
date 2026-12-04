@@ -34,8 +34,6 @@ import { createGuardHarness, createHarnessPage } from '../helpers/passive-guard-
 import { runDiscoveryOnPlainSite } from '../helpers/plain-discovery-site-run.js';
 import { fastRunConfig, runWithCoordinator } from '../helpers/run-harness.js';
 
-const TEST_TIMEOUT_MS = 120_000;
-const RUN_TEST_TIMEOUT_MS = 180_000;
 /** 遅れて届く要求と事象を待つ時間（ms。ダウンロードの記録の待ちより長く）。 */
 const SETTLE_MS = PASSIVE_DOWNLOAD_EVIDENCE_WAIT_MS * 3;
 const ABORTED = 'net::ERR_ABORTED';
@@ -132,14 +130,14 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-225: the Guard, when a read of th
     await readAndExpectNoViolation(async (page) => {
       await expect(page.goto(`${site.server.origin}${PATHS.download}`)).rejects.toThrow();
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('a link on the list page that becomes a download is not a violation', async () => {
     await readAndExpectNoViolation(async (page) => {
       await page.goto(`${site.server.origin}${PATHS.list}`);
       await page.click('#export');
     });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // 守りが緩んでいないこと（偽の page の Guard。順と対応付けを、事象を直接送って確かめる）。
@@ -364,7 +362,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-225: the audit, with a link that 
     } finally {
       await server.close();
     }
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-225: the discovery read stage, with a link that becomes a download (%s)', (_label, launch) => {
@@ -380,5 +378,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-225: the discovery read stage, wi
     expect(stateOf(PATHS.download)).not.toBe('READ');
     expect(run.seen.filter((hit) => hit.path === PATHS.download).map((hit) => hit.method)).toEqual(['GET']);
     expect(run.seen.filter((hit) => !READ_METHODS.has(hit.method))).toEqual([]);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });

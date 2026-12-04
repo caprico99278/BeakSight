@@ -28,7 +28,6 @@ import { LOADED_RESOURCE_SETTLING_TIMEOUT_MS } from '../helpers/loaded-deadline.
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 /** 各 Run の後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_500;
 /** 幅の走査の幅（空にしない。3 つの読み込み直し）。 */
@@ -182,11 +181,11 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35R-fix: the service origin requests on
     expect(arrived.filter(({ server }) => server === 'service')).toHaveLength(PRIMARY_LOADS_PER_PAGE * SERVICE_REQUESTS_PER_LOAD);
     expect(run.runStatus).toBe('COMPLETE');
     expect(placesWithMarkers(filesUnder(runDirectory), ['SERVICE_ORIGIN_REVISIT']).length).toBeGreaterThan(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('leaks no service origin URL value after a prefix, of a WebSocket, or in a fragment to the artifacts', async () => {
     const { runDirectory } = await audit('leak');
     const markers = Object.values(MARKERS).flatMap((marker) => [marker, encodeURIComponent(marker)]);
     expect(placesWithMarkers(filesUnder(runDirectory), markers)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

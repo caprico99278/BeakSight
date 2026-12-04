@@ -37,7 +37,6 @@ import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { probeQuietWindowsOf } from '../helpers/test-waits.js';
 
-const TEST_TIMEOUT_MS = 300_000;
 /** 押した後に静まるまで待つ時間（ms。テストの値）。 */
 const QUIET_WAIT_MS = 300;
 /** 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。 */
@@ -256,7 +255,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('COV-2c fix rounds 2 to 4: no marker valu
     await runMarkerScene(shared, '/r3/kd/items', 'job-cov2c-r3kd', (document) => {
       expect(readOf(document, '/r3/kd/items/1')).toHaveLength(1);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // ---------- 1 回だけの場面（組の先頭の回） ----------
@@ -291,7 +290,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       expect(save !== undefined && pressed(save)).toBe(true);
       expect(nonReads(arrivals)).toEqual([]);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // TEST-TIME-A: 押す流れの制御（止める合図・時間の上限・押す時点の確かめの数え方）は、ブラウザの違いに左右されない BeakSight の側の判定。
   it('I-1: stops pressing soon after the stop signal', async () => {
@@ -306,7 +305,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       expect(arrivals.filter(({ path, at }) => path.startsWith('/many/ping') && at > stopAt).length).toBeLessThanOrEqual(1);
       expect(nonReads(arrivals)).toEqual([]);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('I-1: stops pressing at the run time limit', async () => {
     await withSite('beaksight-cov2c-runtime-', async (origin, directory, arrivals) => {
@@ -317,7 +316,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       expect(pingsOf(arrivals, '/many/ping')).toBeLessThan(COVERAGE_SAFETY_MANY_BUTTONS);
       expect(nonReads(arrivals)).toEqual([]);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('I-2: a press stopped at the press-time check is not a pressed pair, and the same button on the second page is pressed', async () => {
     await withSite('beaksight-cov2c-presstime-', async (origin, directory, arrivals) => {
@@ -338,7 +337,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       expect(saveOf('/stop/items/2')?.submissionProbe?.reason).toBe('PRESS_FAILED');
       expect(nonReads(arrivals)).toEqual([]);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('I-3: keeps no marker value of the SPA edge in the artifact and the checkpoint', async () => {
     await withSite('beaksight-cov2c-spaq-', async (origin, directory, arrivals) => {
@@ -353,7 +352,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       expect(run.checkpointText ?? '').not.toMatch(MARKER_PATTERN);
       expect(nonReads(arrivals)).toEqual([]);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('I-4: resumes from a checkpoint with a redacted moved page, and reads the moved page again by replaying the press', async () => {
     await withSite('beaksight-cov2c-resume-', async (origin, directory, arrivals) => {
@@ -380,7 +379,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       expect(second.checkpointText ?? '').not.toMatch(MARKER_PATTERN);
       expect(nonReads(arrivals)).toEqual([]);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each(['/moved/', '/pop/'])('C-1: reads the moved pages of %s frozen from the start and their automatic writes never reach the server', async (startPath) => {
     await withSite('beaksight-cov2c-frozenmove-', async (origin, directory, arrivals) => {
@@ -404,7 +403,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       expect(JSON.stringify(document)).not.toMatch(MARKER_PATTERN);
       expect(nonReads(arrivals)).toEqual([]);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // COV-2c fix round 5（SREV-COV 4 回目の I-1・I-2・M-1・M-3）: 凍結の中の子孫の目印を値で伏せる。2 段目の途中から再開できる。凍結の中で順に読み込む途中の
   // 文書が移る・開くを試みても、その文書を読み、先へ進む。
@@ -422,7 +421,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       // M-1: 祖先（入口の画面）を凍結の外で読み込むのは最初の 1 回だけ。入口の画面の自動の POST は、通す扱いでも 1 回だけ届く。
       expect(rootHellos(arrivals, 'anc')).toBe(1);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // M-3: r1 の候補を読み r2 へ進むことは、設計の判断を待つ。今は安全だけを確かめる。
   it('round 5 hop: keeps the move to another origin and the popup of r1 stopped', async () => {
@@ -436,7 +435,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       expect(arrivals.filter(({ path }) => path === '/r4/hop/x' || path === '/r4/hop/pop')).toEqual([]);
       expect(nonReadsBut(arrivals, 'hop')).toEqual([]);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('round 5 anc resume: reads the second stage after a stop in the middle of it', async () => {
     await withSite('beaksight-cov2c-r4resume-', async (origin, directory, arrivals) => {
@@ -460,5 +459,5 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       expect(second.checkpointText ?? '').not.toMatch(MARKER_PATTERN);
       expect(nonReadsBut(arrivals, 'anc')).toEqual([]);
     });
-  }, TEST_TIMEOUT_MS);
+  });
 });

@@ -306,7 +306,7 @@ describe('stage-chain-ui: FM2d: the chained run on the start screen', () => {
     // まだ点検していないので、始め方（続きから・新しく）の選択を出さない（4 章の 4）。
     expect(await publicPage.locator('input[name="start-mode"]').count()).toBe(0);
     expect(await axeViolationsOf(publicPage)).toEqual([]);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('returns the chain of the start summary, and rejects the start without making a job', async () => {
     expect(await valueOf('auditStartSummaryFn', 'GET', { profileId: AUTH_PROFILE })).toMatchObject({
@@ -325,7 +325,7 @@ describe('stage-chain-ui: FM2d: the chained run on the start screen', () => {
     expect((await call('startStageChainFn', 'POST', { profileId: AUTH_PROFILE, expectedRevision: 1 })).response.status).toBe(STATUS.BAD_REQUEST);
     // 束: この describe は、ジョブを作るどの describe よりも前に流す（ジョブの一覧が空であることを確かめるため）。
     expect(await valueOf('listAuditJobsFn', 'GET')).toEqual([]);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // FM2R の I-1: READ の段の定義の件数は、まとめて実行の開始の確かめに入れない（0 件は「行わなかった」で、止める理由にしない）。開始のボタンは押さない
   // （押すと、本物のログインの段が始まる）。
@@ -350,7 +350,7 @@ describe('stage-chain-ui: FM2d: the chained run on the start screen', () => {
       await expectAtMostOnePrimaryButton(page);
       expect(await axeViolationsOf(page)).toEqual([]);
     }
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });
 
 describe('ui-flows: local UI: profiles', () => {
@@ -1678,7 +1678,7 @@ describe('audit-send-settings-ui: AS-b', () => {
       expect(await storedPolicy()).toBe('READ_ONLY');
       expect(await profileRevision()).toBe(before);
       expect(await again.getByTestId('profile-audit-send-relaxed').count()).toBe(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('puts the switch back to READ_ONLY and shows the error when the save after the confirm fails', async () => {
       expect(await storedPolicy()).toBe('READ_ONLY');
@@ -1706,7 +1706,7 @@ describe('audit-send-settings-ui: AS-b', () => {
       await screenshot(page, 'fm3-20-audit-send-request-failed');
       // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す。
       expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // 束（UI-3）: 表の案は「Server Function の表（`server-guards.test.ts`）に任せて消す」だったが、そこに `saveProfileDisplaySettingsFn` の 400 の項目がなかったので残した。
     it('keeps the input check of the save (the listed values only), and the display only save keeps the policy', async () => {
@@ -1743,7 +1743,7 @@ describe('audit-send-settings-ui: AS-b', () => {
           await screenshot(page, 'asb-20-job-without-notice');
         }
       }
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 });
 
@@ -1867,7 +1867,7 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
     expect(await panel.getByTestId('crawl-limits-rejection').textContent())
       .toContain(TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS.CRAWL_LIMITS_UNCHANGED.description);
     expect(readFileSync(`${rootOf().root}/${TARGET_PATH}`, 'utf8')).toBe(before);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows the values before and after and the resume notice in the dialog, writes nothing on cancel, and writes the three values on confirm', async () => {
     const revision = (await valueOf<{ profile: { revision: number } }>('getProfileFn', 'GET', { profileId: PROFILE_ID })).profile.revision;
@@ -1919,7 +1919,7 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
     expect(await start.getByTestId('start-interval').textContent()).toBe(formatDuration(2_000));
     expect(await target.textContent()).toContain(formatElapsedTime(BEFORE.maxRuntimeMs));
     expect(await start.getByText(LOCAL_UI_AUDIT_TEXT.start.configNote).count()).toBe(1);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('does not change a target configuration outside local/targets from the screen', async () => {
     const page = await openPage(`/profiles/${FIXED_PROFILE_ID}`);
@@ -1931,7 +1931,7 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
     expect(view).toMatchObject({ state: 'NOT_EDITABLE', targetConfigDigest: null });
     const request = { profileId: FIXED_PROFILE_ID, expectedTargetConfigDigest: '0'.repeat(64), limits: { ...BEFORE, maxPages: 9 } };
     expect(await valueOf('saveCrawlLimitsFn', 'POST', request)).toEqual({ ok: false, reason: 'TARGET_CONFIG_NOT_EDITABLE', problems: [] });
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // 「変更を確かめる」の要求が画面のサーバに届かなかったとき: この欄の失敗の文（今のまま）を出し、ダイアログを開かず、もう一度押せる。何も書かない。
   it('shows the request failure of the panel when the review does not reach the server, and writes nothing', async () => {
@@ -1951,7 +1951,7 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
     await page.close();
     // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す。
     expect(takeConsoleErrors(page, REQUEST_LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // 束（UI-3）: 表の案は「target-crawl-limits.test.ts（速い組）に同じ確かめがあれば消す」だったが、そこは部品の関数の確かめで、HTTP の 400 と
   // PROFILE_NOT_FOUND、Server Function の口の digest の確かめがなかったので残した（ブラウザを使わない場面）。
@@ -1976,7 +1976,7 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
     });
     expect(await valueOf('saveCrawlLimitsFn', 'POST', { ...valid, profileId: 'not-there' })).toEqual({ ok: false, reason: 'PROFILE_NOT_FOUND', problems: [] });
     expect(readFileSync(`${rootOf().root}/${TARGET_PATH}`, 'utf8')).toBe(before);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });
 
 describe('credential-screens-ui: PL-4', () => {
@@ -2508,7 +2508,7 @@ describe('display-settings-ui: FM-1: the display setting of the job browser and 
     // PL-2（設計書 `2026-10-26-beaksight-plain-ui-design.md` 3 章の 1）: 要点は結果の 1 行（前の表は、たたんだ詳しい内容の中）。
     await ended.getByTestId('job-result').waitFor({ timeout: UI_TIMEOUT_MS });
     expect(await ended.getByTestId('job-browser-watch-only').count()).toBe(0);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('saves the setting on the switch itself (no save button, the switches are disabled while saving) without changing the profile revision, and the running job shows no notice when the browser is hidden', async () => {
     const before = await profileRevision();
@@ -2555,7 +2555,7 @@ describe('display-settings-ui: FM-1: the display setting of the job browser and 
     const running = await openPage(`/jobs/${RUNNING_JOB_ID}`);
     await running.getByTestId('job-result').waitFor({ timeout: UI_TIMEOUT_MS });
     expect(await running.getByTestId('job-browser-watch-only').count()).toBe(0);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('puts the switch back and shows the reason when the save is rejected, and keeps the stored setting', async () => {
     const stored = await storedSettings();
@@ -2576,7 +2576,7 @@ describe('display-settings-ui: FM-1: the display setting of the job browser and 
     expect(await panel.getByTestId('profile-display-settings-saved').count()).toBe(0);
     expect(await storedSettings()).toEqual(stored);
     await screenshot(page, 'fm3-11-rejected');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('puts the switch back and shows the error when the save throws (an input check error and a communication error)', async () => {
     const failures: readonly { readonly name: string; readonly fail: (route: Route) => Promise<void> }[] = [
@@ -2603,7 +2603,7 @@ describe('display-settings-ui: FM-1: the display setting of the job browser and 
       // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。
       expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length, name).toBeGreaterThan(0);
     }
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('keeps the input check of the save', async () => {
     for (const data of [{ profileId: PROFILE_ID, showJobBrowser: 'yes' }, { profileId: PROFILE_ID }, { profileId: PROFILE_ID, showJobBrowser: true, extra: 1 }]) {

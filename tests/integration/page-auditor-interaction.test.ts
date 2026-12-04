@@ -34,7 +34,6 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
 
-const AUDIT_TEST_TIMEOUT_MS = 180_000;
 /** L1: テストの進みの見張りの反応なしの長さ（ms）。 */
 const TEST_PROGRESS_QUIET_LIMIT_MS = 5_000;
 /** 幅の走査・performance・accessibility・スクリーンショットをしない設定（Interaction の段階を確かめるテストを速くする）。 */
@@ -214,7 +213,7 @@ describe('PageAuditor Interaction stage on a page with an aria-expanded toggle',
     });
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor Interaction stage on a page whose candidates are all excluded (4.3.1)', () => {
@@ -258,7 +257,7 @@ describe('PageAuditor Interaction stage on a page whose candidates are all exclu
     expect(result.viewports.desktop).toMatchObject({ status: 'AUDITED', incompleteReasons: [] });
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor Interaction stage budget (4.5.7)', () => {
@@ -284,7 +283,7 @@ describe('PageAuditor Interaction stage budget (4.5.7)', () => {
       incompleteReasons: [{ code: 'COLLECTOR_INCOMPLETE', detail: 'interaction-discovery:CANDIDATE_LIMIT_REACHED' }],
     });
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // C14x（R14r2 の Minor-2、設計書 4.5.7）: 候補の発見は Passive の page で行うので、ページの期限で見放す。発見が終わらない場合も、
@@ -292,8 +291,6 @@ describe('PageAuditor Interaction stage budget (4.5.7)', () => {
 // 戻らないので、このテストはテストの時間の上限で失敗する。
 describe('PageAuditor Interaction candidate discovery that never finishes (R14r2 Minor-2)', () => {
   const OVERALL_PAGE_TIMEOUT_MS = 6_000;
-  /** 見放す時刻を渡さない誤りを、全体の時間の上限より十分に早く、失敗として検出するためのテストの時間の上限。 */
-  const NEVER_FINISHING_DISCOVERY_TEST_TIMEOUT_MS = OVERALL_PAGE_TIMEOUT_MS * 8;
   /** SLIM-GROUP: この場面の反応なしの長さ（ms。終わらない発見が 2 回とも、この長さで戻る。ほかの場面は `TEST_PROGRESS_QUIET_LIMIT_MS`）。 */
   const NEVER_FINISHING_QUIET_LIMIT_MS = 1_000;
 
@@ -329,7 +326,7 @@ describe('PageAuditor Interaction candidate discovery that never finishes (R14r2
     // ビューポートごとに、反応なしの長さで戻る（Desktop と Mobile の 2 回）。
     expect(elapsedMs).toBeLessThan(NEVER_FINISHING_QUIET_LIMIT_MS * 3 + 5_000);
     await expectPageSchema(outcome);
-  }, NEVER_FINISHING_DISCOVERY_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
@@ -371,7 +368,7 @@ describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
       .toContain('INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED');
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor Interaction stage failures', () => {
@@ -393,7 +390,7 @@ describe('PageAuditor Interaction stage failures', () => {
     });
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor Interaction safety summary', () => {
@@ -413,7 +410,7 @@ describe('PageAuditor Interaction safety summary', () => {
       { code: 'TEST_INJECTED_VIOLATION', message: 'injected interaction violation' })));
     // 違反は Evidence に含めない。
     expect(JSON.stringify(outcome.result)).not.toContain('TEST_INJECTED_VIOLATION');
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // RB-10: 設定で外したときに候補を探さないこと・Mobile で Desktop の候補を押し直さないこと・違反の後と上限の後に次の候補を始めない順（間隔の待ちを含む）は、
@@ -471,7 +468,7 @@ describe('PageAuditor Interaction Context construction failure (R14 I2)', () => 
       ],
     });
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   // P14f（R14r の Important-1）: Guard の取り付けに失敗し、Guard が Context を閉じた場合も、その Ledger を集計に含める。
   it('counts GUARD_INSTALLATION_FAILED of an Interaction session whose Guard closed the Context', async () => {
@@ -492,7 +489,7 @@ describe('PageAuditor Interaction Context construction failure (R14 I2)', () => 
       incompleteReasons: [{ code: 'COLLECTOR_INCOMPLETE', detail: 'interaction:EVALUATION_FAILED' }],
     });
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // P14e（R14 の m1、設計書 4.5.4）: 最後の Interaction の候補の処理中に Passive の page が crash した場合も、
@@ -529,7 +526,7 @@ describe('PageAuditor Passive page crash during the last Interaction candidate (
     ]);
     expect(outcome.result.viewports.mobile.status).toBe('AUDITED');
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // L3（サイトへの負荷の制御の設計書 3.1 の4、4.3）: 上限は、入れ子の押下（開いた状態から押し直す）も数える。上限・違反の順と間隔の待ちは偽の口の単体へ移した（RB-10）。
@@ -550,5 +547,5 @@ describe('PageAuditor Interaction candidate limit per page (load control design 
     expect(outcome.result.status).toBe('AUDITED');
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });

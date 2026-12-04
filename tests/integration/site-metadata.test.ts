@@ -37,7 +37,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { NO_PACING_WAIT } from '../helpers/navigation-pacer.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 /** 取得するファイルの数（robots.txt と sitemap.xml）。結果の `records` の長さと同じ。 */
 const SITE_METADATA_FILE_COUNT = 2;
 const SHORT_NAVIGATION_TIMEOUT_MS = 1_000;
@@ -240,7 +239,7 @@ describe('collectSiteMetadata', () => {
     expect(Object.isFrozen(result)).toBe(true);
     expect(Object.isFrozen(result.records)).toBe(true);
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records NOT_FOUND for both files when the site has neither (404)', async () => {
     const server = await startServer({ siteMetadata: false });
@@ -262,7 +261,7 @@ describe('collectSiteMetadata', () => {
     expect(result.sitemap).toBeNull();
     expect(result.failures).toEqual([]);
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // LZ-2: 本文の長さの上限は撤廃した（`textTruncated` はいつも偽）。LZ-3a: sitemap の URL の件数の上限も撤廃した（`sitemapUrlsTruncated` はいつも偽）。
 
@@ -305,7 +304,7 @@ describe('collectSiteMetadata', () => {
     expect(run.result.unnormalizableSitemapUrlCount).toBe(4);
     expect(server.nonReadRequests()).toBe(0);
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the entities of the query when allowed query parameters are configured', async () => {
     const server = await startCustomServer({
@@ -327,7 +326,7 @@ describe('collectSiteMetadata', () => {
       beforeNavigation: NO_PACING_WAIT,
     });
     expect(sitemapOf(result).payload.sitemapUrls).toEqual([`${server.origin}/entity.html?a=1&b=23`]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not follow a sitemap index and leaves no page URLs, keeping the nested sitemap URLs in the text (R15d)', async () => {
     const server = await startCustomServer({
@@ -357,7 +356,7 @@ describe('collectSiteMetadata', () => {
     expect(run.result.sitemap).toBeNull();
     expect(run.result.unnormalizableSitemapUrlCount).toBe(0);
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not extract URLs from a 2xx body that is not a sitemap', async () => {
     const server = await startCustomServer({
@@ -373,7 +372,7 @@ describe('collectSiteMetadata', () => {
     });
     expect(run.result.sitemap).toBeNull();
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records 410 as NOT_FOUND, other statuses as FAILED, and a navigation timeout as FAILED', async () => {
     const statuses = await startCustomServer({
@@ -405,7 +404,7 @@ describe('collectSiteMetadata', () => {
     expect(timeoutRun.result.ledgerSnapshot?.invariantViolationCount).toBe(0);
     expect(timeoutRun.result.closeFailures).toEqual([]);
     await expectValidPageEvidence(timeoutRun);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-038（設計書 `2026-10-08-beaksight-def-038-passive-page-close-design.md` の変更履歴の DEF-038-fix の Blocker）: robots.txt を
   // HTML として返し、そのページが離れるとき（`pagehide`・`visibilitychange`）に POST を送っても、サーバに届かない。前の page
@@ -459,7 +458,7 @@ describe('collectSiteMetadata', () => {
     expect(counters).toMatchObject({ post: 0, put: 0, patch: 0, delete: 0, options: 0, other: 0, webSocketUpgrade: 0 });
     const requests = server.getRequestObservations().map(({ method, pathname }) => `${method} ${pathname}`);
     expect(requests.filter((request) => request !== `GET ${BROWSER_DEFAULT_FAVICON_PATH}`)).toEqual(['GET /robots.txt', 'GET /sitemap.xml']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('leaves no Context behind, and returns FAILED Evidence when the Passive Context cannot be constructed', async () => {
     const server = await startServer();
@@ -478,7 +477,7 @@ describe('collectSiteMetadata', () => {
     expect(server.getRequestObservations()).toEqual([]);
     expect(testContextsOf(browser)).toHaveLength(0);
     await expectValidPageEvidence(failing);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-038（決まりの変更。以前は R15 の Minor-1: 前の page を閉じる処理が終わらない場合は、期限で見切り、その Context での取得を
   // やめることを確かめていた）: 前の page（robots.txt）は個別に閉じずに残し、最後に Context と一緒に閉じる。page を閉じる処理を
@@ -528,7 +527,7 @@ describe('collectSiteMetadata', () => {
     expect(server.getRequestObservations().map(({ pathname }) => pathname)).toContain('/sitemap.xml');
     expect(testContextsOf(browser)).toHaveLength(0);
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-008（Task 18 の前の整理の設計書 4.4）: Context と page の作成、Context を閉じる処理が終わらない場合も、期限の中で戻る。
   // 作成が期限を過ぎた場合は、今の取得の失敗と同じく `FAILED` にする。閉じる処理の期限切れは、`closeFailures` に記録する。
@@ -653,7 +652,7 @@ describe('collectSiteMetadata', () => {
       collectSiteMetadata({ ...base, origin: server.origin, beforeNavigation: 'wait' as unknown as () => Promise<number> }),
     ).rejects.toThrow(TypeError);
     expect(testContextsOf(browser)).toHaveLength(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // L2（サイトへの負荷の制御の設計書 4.1、4.4）: robots.txt と sitemap.xml の読み込みの直前に、ページの読み込みの間隔の待ち
@@ -690,7 +689,7 @@ describe('collectSiteMetadata navigation pacing (load control design 4.1, 4.4)',
       .rejects.toThrow(TypeError);
     expect(testContextsOf(browser)).toHaveLength(0);
     expect(metadataRequestsAt(server)).toEqual({ robots: 0, sitemap: 0 });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('waits right before the navigation of each file', async () => {
     const server = await startServer();
@@ -709,7 +708,7 @@ describe('collectSiteMetadata navigation pacing (load control design 4.1, 4.4)',
     expect(metadataRequestsAt(server)).toEqual({ robots: 1, sitemap: 1 });
     expect(robotsOf(run.result).payload).toMatchObject({ outcome: 'OK', httpStatus: 200 });
     expect(sitemapOf(run.result).payload).toMatchObject({ outcome: 'OK', httpStatus: 200 });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('counts the deadline of each file from the end of the wait, so that a wait longer than the timeout does not fail it', async () => {
     const server = await startServer();
@@ -727,7 +726,7 @@ describe('collectSiteMetadata navigation pacing (load control design 4.1, 4.4)',
     expect(robotsOf(run.result).payload).toMatchObject({ outcome: 'OK', httpStatus: 200 });
     expect(sitemapOf(run.result).payload).toMatchObject({ outcome: 'OK', httpStatus: 200 });
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records FAILED without navigating when the wait fails', async () => {
     const server = await startServer();
@@ -748,7 +747,7 @@ describe('collectSiteMetadata navigation pacing (load control design 4.1, 4.4)',
       { kind: 'SITEMAP_XML', timedOut: false, detail: 'injected pacing failure' },
     ]);
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // SU3b（サイトが応答しないときに Run を止める設計書 2.1、3.1）: robots.txt と sitemap.xml の読み込みの観測を、省略できる受け口
@@ -835,7 +834,7 @@ describe('collectSiteMetadata observations of the main frame load (site unavaila
     expect(server.requestedPaths()).toEqual(['/robots.txt', '/sitemap.xml']);
     expect(run.result.ledgerSnapshot?.invariantViolationCount).toBe(0);
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not call afterNavigation for a file whose navigation did not start', async () => {
     const server = await startServer();
@@ -859,7 +858,7 @@ describe('collectSiteMetadata observations of the main frame load (site unavaila
     });
     expect(failedContext.observations).toEqual([]);
     expect(server.getRequestObservations()).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('rejects an afterNavigation that is not a function with a TypeError, before creating a Context', async () => {
     const server = await startCustomServer({ '/robots.txt': { body: 'User-agent: *\n' } });
@@ -870,7 +869,7 @@ describe('collectSiteMetadata observations of the main frame load (site unavaila
 
     expect(testContextsOf(browser)).toHaveLength(0);
     expect(server.requestedPaths()).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not load sitemap.xml when the wrapped beforeNavigation throws after the unavailability of robots.txt, and records it as FAILED', async () => {
     const server = await startCustomServer({
@@ -906,7 +905,7 @@ describe('collectSiteMetadata observations of the main frame load (site unavaila
     expect(run.result.sitemap).toBeNull();
     expect(run.result.ledgerSnapshot?.invariantViolationCount).toBe(0);
     await expectValidPageEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // DEF-029 の設計書 2.3、DEF-030（CLI と同じ起動の設定の Chromium で、本文が空の 4xx・5xx が応答の後に失敗になる場合）は、SLIM-GROUP で

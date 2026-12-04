@@ -155,7 +155,7 @@ describe('L0: the progress watch with Chromium', () => {
     expect(elapsedMs).toBeGreaterThan(TEST_QUIET_LIMIT_MS * 5);
     // 最後まで集める。
     await expect(slow.locator('#list > *').count()).resolves.toBe(SLOW_BATCH_SIZE * SLOW_BATCH_COUNT);
-  }, 3 * 60_000);
+  });
 
   it('settles a page that keeps fetching new paths before the watch ends the stage (DEF-283)', async () => {
     const { origin } = await startServer();

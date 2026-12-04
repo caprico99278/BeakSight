@@ -33,7 +33,6 @@ import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
 
-const AUDIT_TEST_TIMEOUT_MS = 180_000;
 /** 読み込みの期限（ms）。実際に時間切れを起こすので、短くする。 */
 const SHORT_NAVIGATION_TIMEOUT_MS = 1_000;
 /**
@@ -338,7 +337,7 @@ describe('PageAuditor stops the page when the Passive load detects site unavaila
     expect(retry.calls()).toBe(0);
     expect(outcome.safety.invariantViolationCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   // RB-10: 503 で集めず Mobile を始めない順と、Mobile の 503 の詳細は、偽の口の単体（`tests/unit/page-auditor-steps.test.ts`）へ移した。
 });
@@ -376,7 +375,7 @@ describe('PageAuditor goes on with the page when the Passive load is not site un
     // 不調ではないので、今までどおり、Desktop の後に再試行の判断を1回呼ぶ。
     expect(retry.calls()).toBe(1);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   it.each([NOT_FOUND_STATUS, INTERNAL_SERVER_ERROR_STATUS])(
     'audits both viewports for an HTTP %d response (not site unavailability)',
@@ -396,7 +395,6 @@ describe('PageAuditor goes on with the page when the Passive load is not site un
       expect(server.pageGets()).toBe(2);
       await expectPageSchema(outcome);
     },
-    AUDIT_TEST_TIMEOUT_MS,
   );
 });
 
@@ -433,7 +431,7 @@ describe('PageAuditor stops the page when the stress sweep or an interaction can
     expect(server.pageGets()).toBe(2);
     expect(pacer.snapshot().navigationCount).toBe(2);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   // 応答しない幅の読み込みは、`stress-layout:TIMEOUT` として止める。
   // Interaction をしない設定なので、候補の予算との関係の検証（`validateInteractionCandidateBudget`）には掛からない。
@@ -465,7 +463,7 @@ describe('PageAuditor stops the page when the stress sweep or an interaction can
     expect(retry.calls()).toBe(0);
     expect(outcome.safety.invariantViolationCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor goes on with the stress sweep when its load is not site unavailability (design 2, 3.1)', () => {
@@ -498,6 +496,5 @@ describe('PageAuditor goes on with the stress sweep when its load is not site un
       expect(retry.calls()).toBe(1);
       await expectPageSchema(outcome);
     },
-    AUDIT_TEST_TIMEOUT_MS,
   );
 });

@@ -13,7 +13,6 @@ const QUIET_LIMIT_MS = 2_000;
 /** 応答を遅らせる長さ（ms）。反応なしの長さより長いが、その間もサーバは本文を少しずつ送る。 */
 const DRIP_COUNT = 6;
 const DRIP_INTERVAL_MS = 700;
-const TEST_TIMEOUT_MS = 60_000;
 
 let browser: Browser;
 let server: LoopbackHttpServer | undefined;
@@ -79,7 +78,7 @@ describe('L14: a load without a chosen time limit waits under the progress watch
 
     expect(result.navigationOutcome).toBe('TIMEOUT');
     expect(Date.now() - startedAtMs).toBeGreaterThanOrEqual(QUIET_LIMIT_MS);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('loads a page whose server answers slowly but keeps sending', async () => {
     const { origin } = await startServer();
@@ -93,5 +92,5 @@ describe('L14: a load without a chosen time limit waits under the progress watch
     });
 
     expect(result).toMatchObject({ navigationOutcome: 'OK', httpStatus: 200, finalUrl: `${origin}/drip` });
-  }, TEST_TIMEOUT_MS);
+  });
 });

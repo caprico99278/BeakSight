@@ -32,7 +32,6 @@ import { settleLateDeliveries, startLoopbackHttpServer, type LoopbackHttpServer 
 import { fastRunConfig } from '../helpers/run-harness.js';
 import { TEST_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 /** 各ジョブの後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
 const MAX_PAGES = 4;
@@ -278,7 +277,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T37R-fix-B: the audit stage of the jobs 
       expect(reached.filter(({ url }) => url.includes(`token=${TOKEN_VALUE}`)).length).toBe(2);
     }
     expect(reached.filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37R-fix-B: the audit stage of the jobs (the review findings) with %s', (_label, launch) => {
@@ -287,13 +286,13 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37R-fix-B: the audit stage of the jo
   it.each(BODY_DELAYS_WITHIN_GRACE)('waits for a body %i ms late within the grace, and the page READ is MATCHED (I-2)', async (delayMs) => {
     const evidence = await slowListReadCheck(delayMs);
     expect(resultsOf(evidence)).toEqual(['MATCHED']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 限界（Task 37 の設計書 8 章の T37R の行）: 猶予を超えて本文が遅い応答は、描かれる前に読みうる。今の振る舞い（行がまだ描かれていない画面を照らす）を固定する。
   it('reads before a body later than the grace (the known limit, I-2)', async () => {
     const evidence = await slowListReadCheck(BODY_DELAY_BEYOND_GRACE);
     expect(resultsOf(evidence)).toEqual(['NOT_MATCHED']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // M-2 は、1 回の読み込みで登録した呼び出しの回数の上限を超えた画面の印だった。L11（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4）で
   // 読み込みあたりの回数を数えなくなったので、同じ読み込みの 2 回目の呼び出しも通り、その画面は読み切れたものとする。
@@ -301,7 +300,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37R-fix-B: the audit stage of the jo
     const document = await discover('rpcTwice', [LIST_RPC_PATH]);
     expect(reasonsOf(document, '/s/rpcTwice/1/edit')).not.toContain('SERVICE_READ_REFUSED');
     expect(document.authentication?.registeredReadRequestsAllowed).toBeGreaterThan(1);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T37R-fix-B2（設計書 8 章の最後の行。M-5 の既定の取り下げ）: 許可 Origin への `fetch`・`xhr` の読み取りでない要求を止めた数は、成果物に残すが、
   // 描けなかった画面の判定には使わない（`fetch` で送る計測の送信と見分けられない）。同じ Origin の POST でデータを取る画面は、行が描かれないまま照らされ、
@@ -318,5 +317,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37R-fix-B: the audit stage of the jo
     expect(evidence.authentication?.allowedOriginDataRequestsBlocked).toBeGreaterThan(0);
     const beaconEvidence = await pageReadCheck('beaconOnly');
     expect(beaconEvidence.checks.map((check) => (check.state === 'EXECUTED' ? check.result : check.state))).toEqual(['MATCHED']);
-  }, TEST_TIMEOUT_MS);
+  });
 });

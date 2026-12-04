@@ -30,7 +30,6 @@ import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { readPngPixels } from '../helpers/png-pixels.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 3 * 60_000;
 const STRESS_WIDTH = 800;
 /** 覆いの色（画像の上で見分ける）。 */
 const RED: readonly [number, number, number] = [255, 0, 0];
@@ -217,7 +216,7 @@ describe('AUD-3d: the rectangle of an axe finding', () => {
     const shot = outcome.result.evidence.find((record) => record.evidenceId === region?.screenshotEvidenceId);
     expect(shot).toMatchObject({ type: 'screenshot', viewport: 'desktop', payload: { captureType: 'VIEWPORT' } });
     expect(shot?.capture?.phase).not.toBe('recheck');
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-3d: the image and the region of a finding at a width of the stress sweep', () => {
@@ -281,7 +280,7 @@ describe('AUD-3d: the image and the region of a finding at a width of the stress
     const widthLayout = layout?.type === 'layout' ? layout.payload.stressSweep?.find((entry) => entry.width === STRESS_WIDTH)?.layout : undefined;
     expect([widthLayout?.stateMark?.hiddenNotificationFrameCount, widthShot.payload.stateMark?.hiddenNotificationFrameCount]).toEqual([0, 0]);
     expect(outcome.result.findings.filter((candidate) => regionOf(candidate)?.holdReason === 'EVIDENCE_MISMATCH')).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('EV-2: the image taken after moving to the target', () => {
@@ -366,7 +365,7 @@ describe('EV-2: the image taken after moving to the target', () => {
     const checks = focus?.type === 'focus' ? focus.payload.scrollableRegions ?? [] : [];
     expect(targets.map((target) => checks.find((check) => JSON.stringify(check.targetSelectors) === target)?.outcome))
       .toEqual(['REACHED_AND_MOVED', 'NOT_REACHED', 'REACHED_NOT_MOVED']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('separates the cover that hides the target even at the end from the cover only at the first position, and says "cannot press" only for a control', async () => {
     const occlusionOf = async (path: string): Promise<string> => {
@@ -384,7 +383,7 @@ describe('EV-2: the image taken after moving to the target', () => {
     const hidden = await occlusionOf('/hide-banner');
     expect(hidden).toContain(FIXED_OCCLUSION_REVEAL_TEXT.HIDDEN_AT_END);
     expect(hidden).toContain(FIXED_OVERLAP_TEXT.RENDER_AND_POINTER);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('EV-2 (REV-EV12): the parts that decide what the image shows', () => {
@@ -414,7 +413,7 @@ describe('EV-2 (REV-EV12): the parts that decide what the image shows', () => {
     const inclusionOf = (selector: string): string | undefined =>
       captured.flatMap(({ targets }) => targets).find((target) => target.selectors[0] === selector)?.inclusion;
     expect([inclusionOf('#ft-a'), inclusionOf('#cl-a')]).toEqual(['OUTSIDE', 'PARTIAL']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('TII: counts an overlap on a tool bar as inside the image, taking it where it is when moving the bar would pull the two apart', async () => {
     const ids = ['in', 'ce', 'dc', 'ab', 'sv', 'fb'];
@@ -433,7 +432,7 @@ describe('EV-2 (REV-EV12): the parts that decide what the image shows', () => {
     const imagesAt = (position: string): number => captured.filter(({ targets }) => targets.some((target) => target.position === position)).length;
     expect({ target: imagesAt('TARGET'), end: imagesAt('END') }).toEqual({ target: 1, end: 1 });
     expect(captured.flatMap(({ targets }) => targets).filter((target) => target.position === 'END').map(({ selectors }) => selectors[0]).sort()).toEqual(['#ask', '#buy']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('EV-4: tries Tab and an arrow key on each scrollable region, records the positions before and after, and puts the page back', async () => {
     const origin = await startPages();

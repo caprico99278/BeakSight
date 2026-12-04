@@ -13,7 +13,6 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { runDiscoveryOnPlainSite } from '../helpers/plain-discovery-site-run.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 const PAGE_PATH = '/n/p1';
 
 const PAGE_HTML = `<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>ページ</title><link rel="icon" href="data:,"></head><body>
@@ -57,7 +56,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('NO-2: the discovery closes the notifi
     expect(lines.filter((line) => !line.startsWith('NOT_OBSERVED ')).length).toBeGreaterThanOrEqual(1);
     expect(lines.filter((line) => (line.startsWith('NOT_OBSERVED ') && line !== 'NOT_OBSERVED SAME_SHAPE_NO_CHANGE') || line.includes('PRESS_LIMIT_REACHED'))).toEqual([]);
     expect(run.seen.filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 3 (R-C2, R-I2, R-I4): hides, moves and popups of the close press do not deliver sends, do not stop the discovery, and keep reading the pages', async () => {
     const other: string[] = [];
@@ -82,7 +81,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('NO-2: the discovery closes the notifi
     } finally {
       await otherServer.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('NO-2 fix round 4 (N-I3): pages whose close press tried to move are recorded with the reason (%s)', (_label, launch) => {
@@ -105,11 +104,9 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('NO-2 fix round 4 (N-I3): pages whose 
     }
     // 止めた移動は届かず、読み取りでない要求も届かない。
     expect(run.seen.filter(({ method, path }) => !READ_METHODS.has(method) || path === '/moved')).toEqual([]);
-  }, BUSY_TEST_TIMEOUT_MS);
+  });
 });
 
-/** fix round 4: 長く止まる画面を含むテストの時間の上限（ms）。 */
-const BUSY_TEST_TIMEOUT_MS = 180_000;
 /** fix round 4: 閉じる押下の後にページが止まる時間（ms）。SLIM BD-3: 前の 17 秒は、撤廃した 15 秒の上限（L1）を越える名残なので短くした。 */
 const BUSY_PAGE_MS = 2_000;
 

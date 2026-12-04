@@ -67,7 +67,6 @@ import {
 } from '../helpers/spa-auth-site-fixture.js';
 import { TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 const UI_TIMEOUT_MS = 15_000;
 /** 各場面の終わりに、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
@@ -184,7 +183,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35b: the audit stage Guard of the scrip
     expect(blocked()).toEqual([]);
     expect(monitor.snapshot()).toMatchObject({ registeredReadRequestsAllowed: 2, tokenRefreshBlocked: 0, otherNonReadBlocked: 0 });
     expect(monitor.snapshot().blockedByReason.READ_REQUEST_OVER_LIMIT ?? 0).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('blocks the unregistered RPC read and records it; the list is not read', async () => {
     const site = await startSite({ rpcReads: true });
@@ -194,7 +193,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35b: the audit stage Guard of the scrip
     expect(backendNonReads(site)).toEqual([]);
     expect(blocked()).toEqual([`POST ${site.backendOrigin}${SPA_BACKEND_PATHS.rpcListMembers} NON_READ_METHOD`]);
     expect(monitor.snapshot()).toMatchObject({ registeredReadRequestsAllowed: 0, blockedByReason: { UNREGISTERED_NON_READ: 1 } });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('passes the registered tenant RPC (required) of /admin and reads the list', async () => {
     const site = await startSite({ preLoginRpc: 'required' });
@@ -203,7 +202,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35b: the audit stage Guard of the scrip
     await wait(LATE_REQUEST_WAIT_MS);
     expect(backendNonReads(site)).toEqual([`POST ${SPA_BACKEND_PATHS.rpcResolveTenant}`]);
     expect(blocked()).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('blocks the token refresh, the server function, the measurement beacon and the WebSocket, and counts the token refresh', async () => {
     const site = await startSite({ refreshAfterMs: SHORT_REFRESH_MS, rumBeacon: true, websocket: true });
@@ -225,7 +224,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35b: the audit stage Guard of the scrip
     ].sort());
     expect(ledger().blockedWebSockets).toEqual([]);
     expect(monitor.snapshot()).toMatchObject({ tokenRefreshBlocked: 1, otherNonReadBlocked: 2 });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // BN-0（設計書 `2026-10-23-beaksight-bundle-beaksight-block-noise-design.md` 3.0）: 監査の段の Passive の Context では、ページが出す文書でない GET（fetch を
   // 含む）には読む範囲を当てない（読む）。読む範囲の外の文書の読み込み（iframe）は、今どおり止める。
@@ -244,7 +243,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35b: the audit stage Guard of the scrip
     expect(site.requests.filter((request) => request.origin === 'app' && request.path === SPA_APP_PATHS.script)).toHaveLength(1);
     expect(site.requests.filter((request) => request.origin === 'app' && request.path === '/outside-range')).toHaveLength(1);
     expect(ledger().blockedAuditExclusions).toBeUndefined();
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not pass a registered RPC on a revisit load (the stress sweep and the Interaction)', async () => {
     const site = await startSite({ rpcReads: true });
@@ -253,7 +252,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35b: the audit stage Guard of the scrip
     await wait(LATE_REQUEST_WAIT_MS);
     expect(backendNonReads(site)).toEqual([]);
     expect(monitor.snapshot()).toMatchObject({ registeredReadRequestsAllowed: 0, blockedByReason: { READ_REQUEST_OVER_LIMIT: 1 } });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // 2. T35R-fix（もと guard-audit-stage-revisit）。レビュー担当の実験（T35R の B05）を写した形。自前の 127.0.0.1 のサーバ 2 つ（アプリ = 許可 Origin、
@@ -370,7 +369,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35R-fix: the audit stage Guard on the w
     } finally {
       await factory.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T35R2-fix（T35R2 の C-1 の (a)）: 監査の段の口があって、上限の部品を渡さない factory は、Context を作らずに投げる（数えずに通さない。fail-closed）。
   it.each<ResourceDeliveryRole>(['PRIMARY', 'REVISIT'])('throws without creating a %s context when the audit stage has no budget', async (role) => {
@@ -383,7 +382,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35R-fix: the audit stage Guard on the w
     } finally {
       await factory.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // 3. AS-a と AS-c fix round 1〜3（もと guard-audit-send-policy・guard-audit-send-review-fixes）。
@@ -507,7 +506,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     ]);
     // 値（query の値）は記録しない。
     expect(JSON.stringify(snapshot)).not.toContain('secret-value');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-4b: Isolated Interaction Context の押す前の段は、既定は通す（押す前の通り方の代表は `tests/contract/pass-through-paths.test.ts`）。ここでは、送信の扱いの
   // 口のある認証つきの factory でも、押した後（凍結の後）の POST が、テストの Origin・サービスの Origin・ほかの Origin のどれにも届かないこと（守り 2）だけを確かめる。
@@ -532,7 +531,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     expect(nonReads(app)).toEqual([]);
     expect(nonReads(service)).toEqual([]);
     expect(nonReads(other)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AS-c（設計書 5 章の「ユーザーの言葉と選択（AS-c）」の行）: 送り先の Origin の制限をなくした。ほかの Origin への fetch・XHR の POST は、出口の中継を通って届き、
   // ほかの Origin へ通した数として記録する。
@@ -547,7 +546,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     expect(snapshot.blockedRequests).toEqual([]);
     expect(snapshot.passedAuditSendRequests).toMatchObject({ count: 3, otherOrigins: 2 });
     expect(JSON.stringify(snapshot)).not.toContain('secret-value');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AS-c: WebSocket の接続は、通して形（Origin・path・数）だけを記録する。危険な語の path は今どおり止める（L10 の前の上限を超える数の場面は消した）。
   // SD-2: 危険な語の path の接続も通す（代表は `tests/contract/pass-through-paths.test.ts`）。ここでは形の記録だけを確かめる。
@@ -576,7 +575,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
       expect(snapshot.blockedWebSockets).toEqual([]);
       expect(JSON.stringify(snapshot.passedAuditSendWebSockets)).not.toContain('secret-value');
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the default (no policy) read-only for the same requests', async () => {
     const { page, ledger } = await openPage(readOnlyFactory);
@@ -595,7 +594,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     expect(snapshot.passedAuditSendRequests).toBeUndefined();
     expect(snapshot.passedAuditSendWebSockets).toBeUndefined();
     expect(snapshot.blockedWebSockets).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('I-2: keeps passing the overrides that are not DELETE', async () => {
     const { page, ledger } = await openPage(sendFactory);
@@ -603,7 +602,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     expect(await formDataPost(page, `${app.server.origin}/api/patch-form`, 'patch')).toBe(200);
     expect(await waitForArrivals(app, ['POST /api/put-override', 'POST /api/patch-form'])).toEqual(expect.arrayContaining(['POST /api/put-override', 'POST /api/patch-form']));
     expect(ledger().passedAuditSendRequests?.count).toBe(2);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AS-c fix round 2（I-D。AS-R2 の B03・B07・F41）: リダイレクトの先の要求（route が呼ばれない段）も、CDP の層で通した要求として記録する。数えずに全部の段を
   // 通して記録する。
@@ -624,7 +623,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     expect(snapshot.blockedRequests).toEqual([]);
     await wait(LATE_REQUEST_WAIT_MS);
     expect(nonReads(other)).toEqual(['POST /api/ok-b03']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AS-c fix round 3（AS-R3 の B03・W4）: ほかの Origin への 307 の先も、届いたら CDP の層で記録する（`redirectedRequestId` のない段も、同じ Network の
   // 要求の ID を手がかりにする）。
@@ -638,7 +637,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
       `POST ${other.server.origin}/api/ok-w4`,
     ]);
     expect(snapshot.passedAuditSendRequests).toMatchObject({ count: 2, otherOrigins: 1 });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('C-1: records the connections that bypassed the WebSocket mock from the browser facts, with marks, without invalidating the Context', async () => {
     const { page, ledger } = await openPage(sendFactory);
@@ -677,7 +676,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     announceOwnMainFrameNavigation(page);
     await page.reload();
     expect(await page.title()).toBe('p');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AS-c fix round 2（I-C。AS-R2 の R07・R08x）: route が通した数との照らし合わせは、Guard が `connectToServer()` を呼んだ後の短い時間に観察した接続とだけ行う。
   // 照らせなかった route の通過（迂回で URL を差し替えた、先に開いていた）は残らず、後で同じ URL へ開いた接続は route の外（`outsideGuard`）になる。
@@ -702,7 +701,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     // 後で Worker から開いた ok-r07 は、route の外。
     expect(rows.filter((row) => row.startsWith(`${appSocket}/ws/ok-r07 `) && row.endsWith('OUTSIDE_GUARD')).length).toBeGreaterThanOrEqual(1);
     expect(rows.some((row) => row === `${appSocket}/ws/ok-r08x 1`)).toBe(false);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('C-2: records the connections in a Worker from the browser facts, with marks (D14, D16)', async () => {
     const { page, ledger } = await openPage(sendFactory);
@@ -724,7 +723,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
       `${otherSocket}/ws/delete-d16 1 OUTSIDE_GUARD DANGEROUS`,
     ]);
     expect(snapshot.invariantViolationCount).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // I-1（AS-R の P01・P02。設計書 5 章の「AS-c fix round 1 の Blocker」の行）: 通す見込みの要求の、ほかの Origin への CORS の事前確認は、Guard が同じ形の
   // 事前確認をサーバへ送り、その応答でブラウザの事前確認を満たす。CORS を許さないサーバには事前確認だけが届き、本番の要求は届かない。CORS を許すサーバには
@@ -747,7 +746,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
       'PUT /api/cors-put',
     ]);
     expect(snapshot.passedAuditSendRequests?.otherOrigins).toBe(4);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // I-1: サーバが事前確認に応答しない（時間切れ）ときは、拒む応答でブラウザの事前確認を満たす（本番の要求は届かない）。
   it('I-1: answers the browser with a rejection when the server does not answer the preflight in time', async () => {
@@ -759,7 +758,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     const snapshot = ledger();
     expect(snapshot.invariantViolationCount).toBe(0);
     expect(snapshot.passedAuditSendRequests?.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([`OPTIONS ${SILENT_PREFLIGHT_PATH_PREFIX}/put`]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // REV-RB14 の I-1: 承認したサービスの Origin（AS-R の P05）と許可 Origin への事前確認も、サーバへ送って、その答えで満たす（前は Guard が返した）。サーバが
   // CORS のヘッダを返さない（拒む）ので、本番の要求はブラウザが送らない。既定の READ_ONLY は今のまま（事前確認も送らない）。
@@ -774,7 +773,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     await wait(LATE_REQUEST_WAIT_MS);
     expect(other.preflights).toEqual([]);
     expect(nonReads(other)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // C-1: 別のプロセスの iframe（OOPIF）の中の接続も、観察の session が子の target に付いて数える。観察の付与は、Guard の OOPIF の横取り（止めて付ける）を
   // 妨げない（違反 0、iframe は読み込める）。この場面だけ、`--site-per-process` の Chromium と、その factory を作る。
@@ -813,7 +812,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
       await factory.close();
       await isolated.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // M-3（AS-R の PX02）: about:blank のポップアップの realm の POST は、ブラウザから送られない（Playwright が進めない）。送った事実の時点（route の層が進める時点。
   // route を通らない送信は CDP の層が進める時点）で記録するので、届かない要求を通したと記録しない。Worker の送信と beacon は、今どおり届いて記録する。
@@ -845,7 +844,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('AS-a and AS-c: the audit send policy PAS
     const snapshot = ledger();
     expect(snapshot.passedAuditSendRequests?.requests.map(({ method, path }) => `${method} ${path}`)).toEqual(['POST /api/worker-post', 'POST /api/beacon']);
     expect(snapshot.passedAuditSendRequests?.count).toBe(2);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-4b: 既定（READ_ONLY）で、模擬の迂回と Worker の中の WebSocket が開かないことの場面は外した（READ_ONLY でもリアルタイムの通信を止めない。ユーザーの
   // 判断 2026-11-15）。止める先がないので、別の所の確かめはない。

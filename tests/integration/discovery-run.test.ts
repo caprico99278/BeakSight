@@ -298,7 +298,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27d: the discovery job flow (%s)', (nam
     // 秘密: 成果物に出ない。
     expect(leaked(readFileSync(artifactFilePath(result.outcome.runDirectory, DISCOVERY_ARTIFACT_FILE_NAME), 'utf8'))).toEqual([]);
     expect(site.secretValues().length).toBeGreaterThan(5);
-  }, TEST_TIMEOUT_MS);
+  });
 
   itOnDefault('does not write the text, aria-label or title of the row buttons into discovery.json, only the classification words (T27R-fix-1, DEF-086)', async () => {
     // 注文の一覧の各行のボタンの文字・`aria-label`・`title` に、行の目印（表の行の中身の代わり）がある（`readCheckPages`）。

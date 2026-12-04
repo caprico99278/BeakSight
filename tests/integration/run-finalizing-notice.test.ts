@@ -104,17 +104,17 @@ describe('DEF-143: the audit tells the start of the finalizing stage before it w
       { kind: 'finalizing', runJsonExists: false },
     ]);
     expect(existsSync(join(runDirectory, RUN_ARTIFACT_FILE_NAMES.run))).toBe(true);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('tells it once when the Run is stopped by the stop mark (the cleaning up after the stop)', async () => {
     const { events } = await auditEvents('stopped', { stopAfterPages: 1 });
     expect(events).toEqual([{ kind: 'progress', pagesFinished: 1 }, { kind: 'finalizing', runJsonExists: false }]);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('tells it once when the PREFLIGHT fails without a browser', async () => {
     const { events } = await auditEvents('preflight-failed', { launchFails: true });
     expect(events).toEqual([{ kind: 'finalizing', runJsonExists: false }]);
-  }, SUITE_TIMEOUT_MS);
+  });
 });
 
 /** どこにも接続しない、認証つきの Run の指定（Browser を起動できないので、状態は使われない）。 */
@@ -154,7 +154,7 @@ describe('DEF-143: the discovery and READ check jobs tell the start of the final
     expect(outcome.kind).toBe('RAN');
     expect(seen).toEqual([false]);
     expect(existsSync(artifactFilePath(runDirectory, DISCOVERY_ARTIFACT_FILE_NAME))).toBe(true);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('tells it once in the READ check flow, before read-evidence.json is written', async () => {
     const seen: boolean[] = [];
@@ -171,7 +171,7 @@ describe('DEF-143: the discovery and READ check jobs tell the start of the final
     expect(outcome.kind).toBe('RAN');
     expect(seen).toEqual([false]);
     expect(existsSync(artifactFilePath(runDirectory, READ_EVIDENCE_ARTIFACT_FILE_NAME))).toBe(true);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   // T44g（Task 44 の設計書 P4-5。DEF-143 の残り）: 入口の確かめのジョブの流れも、成果物（`entry-check.json`）を書く前に 1 回だけ知らせる。
   it('tells it once in the entry check flow, before entry-check.json is written', async () => {
@@ -189,5 +189,5 @@ describe('DEF-143: the discovery and READ check jobs tell the start of the final
     expect(outcome.kind).toBe('RAN');
     expect(seen).toEqual([false]);
     expect(existsSync(artifactFilePath(runDirectory, ENTRY_CHECK_ARTIFACT_FILE_NAME))).toBe(true);
-  }, SUITE_TIMEOUT_MS);
+  });
 });

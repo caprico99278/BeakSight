@@ -21,7 +21,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 300_000;
 
 // 2 つのタブ（同じ作り）。どちらも開くと、名前のないボタンのある区画が出る。
 const PAGE = '<!doctype html><html lang="ja"><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>tabs</title></head><body><main><h1>タブ</h1>'
@@ -112,7 +111,7 @@ describe('COV-4 part 3: the opened states are audited without reloading', () => 
     expect(inState.length).toBeGreaterThan(0);
     const region = findingImageRegionIndexOf({ pages: [outcome.result] } as unknown as AuditRunResult)(inState[0]!);
     expect(region).toMatchObject({ screenshotEvidenceId: shot?.evidenceId });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-375（設計書 `doc/design/2026-12-01-beaksight-def-375-opened-state-image-position-design.md`）: 縦に長い画面の下の方で開いた物が、必ず画像に写る。
   it('keeps the position of the press through the opened state, and leaves every part changed by the press in an image', async () => {
@@ -309,5 +308,5 @@ describe('COV-4 part 3: the opened states are audited without reloading', () => 
     expect(outcome.result.findings.some((finding) => finding.evidenceRefs.some((id) => nestedIds.has(id)))).toBe(true);
     // サイトの読み込み（隔離した session の読み込み。候補 1 つにつき 1 回）の数を、報告のために残す。
     console.info(`COV-4 nested: desktop interaction loads = ${String(interactions.length)}, nested = ${String(interactions.filter((payload) => payload.pressTrail !== undefined).length)}`);
-  }, TEST_TIMEOUT_MS);
+  });
 });

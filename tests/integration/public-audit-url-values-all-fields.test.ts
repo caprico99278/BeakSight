@@ -23,7 +23,6 @@ import { chromiumRunsOf, launchCliChromium, launchHeadlessChromium } from '../he
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { cliTargetConfig, findTextOccurrences, readRunArtifactFiles, runCliInProcess } from '../helpers/run-harness.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
 /** 目印（項目ごとに 1 つ。値は query の値に入る）。 */
@@ -125,5 +124,5 @@ describe.each(LAUNCHERS)('T44R C-1: no recorded request URL value remains in ano
     expect(files.some(({ path }) => path.endsWith('report.html'))).toBe(true);
     expect(findTextOccurrences(files, Object.values(MARKS))).toEqual([]);
     expect(findTextOccurrences(files, [`/api/data?mk=${REDACTED}`]).length).toBeGreaterThan(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });

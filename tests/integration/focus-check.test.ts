@@ -33,7 +33,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 3 * 60_000;
 const STRESS_WIDTH = 800;
 
 const PAGE = '<!doctype html><html lang="ja"><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>skip links</title>'
@@ -295,7 +294,7 @@ describe('AUD-4d: the controls hidden until focus', () => {
     expect(outcome.result.findings.some((finding) => finding.ruleId === 'UNSUPPORTED_URL_SCHEME')).toBe(false);
     const links = outcome.result.evidence.find((record) => record.type === 'link');
     expect(links?.type === 'link' ? links.payload.links.some((link) => link.admission.kind === 'SPECIAL_SCHEME_RECORD_ONLY') : false).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-3: the kinds of the focus items and the findings tied to their own items', () => {

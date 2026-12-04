@@ -353,7 +353,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       // 束: 作業の画面の axe は、この 1 回（同じ部品で描くほかの状態は、主のボタンの数だけ）。
       await expectScreenShape(page, 'running');
       await screenshot(page, 'pl2-01-running');
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('DEF-195・DPROG: shows the progress of the discovery job in the words of the stage, without the numbers of the audit', async () => {
       startAuditJob('job-def195-discovery', 'DISCOVERY');
@@ -380,7 +380,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       await waitForResult(chained, 'RUNNING');
       expect(await chained.getByTestId('job-stage-progress').getByTestId('job-screens-discovered').textContent())
         .toBe(LOCAL_UI_AUDIT_TEXT.job.screensDiscoveredSplit(formatCount(5), formatCount(4), formatCount(1)));
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('waits for the manual login in one panel: the result line, the primary "login finished" and the secondary stop', async () => {
       startAuditJob('job-pl2-awaiting');
@@ -398,7 +398,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       expect(await page.getByTestId('job-browser-watch-only').count()).toBe(0);
       await expectAtMostOnePrimaryButton(page);
       await screenshot(page, 'pl2-02-awaiting-login');
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('shows the stop requested text as the result line while stopping', async () => {
       startAuditJob('job-pl2-stopping');
@@ -408,7 +408,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       expect(await page.getByTestId('job-stop-requested').textContent()).toBe(AUDIT_JOB_STOP_REQUESTED_TEXTS.AUDIT);
       expect(await primaryButtonLabelsInMain(page)).toEqual([]);
       await expectAtMostOnePrimaryButton(page);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('PL-2: the job screen after the job ended (7 章、13 章の 13)', () => {
@@ -431,7 +431,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       await expectStays(page, 'job-pl2-complete');
       await expectAtMostOnePrimaryButton(page);
       await screenshot(page, 'pl2-03-complete');
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // PL-R（設計書 14 章、13 章の 13。PL-2 の持ち越し）: 点検が最後まで終わり、報告を作る時に書いた小さなまとめ（`report-summary.json`）を読めたときは、結果の
     // 1 行に問題の数を出す。まとめが読めない（形が違う）ときは、今の文のまま。束: 問題が 0 件の場面は、表示の関数の単体（`job-summary.test.ts` の PL-R）に任せた。
@@ -450,7 +450,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
         expect(await primaryButtonLabelsInMain(page), jobId).toEqual([summaryText.openResult]);
         await expectAtMostOnePrimaryButton(page);
       }
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // OP-U（設計者の判断の 2）: 作業の画面には、通したことの知らせを出さない（通した数は成果物と報告に残す）。
     it('does not show the notice of the passed sends on the job screen', async () => {
@@ -463,7 +463,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       expect(await page.content()).not.toContain(AUDIT_SEND_TEXT.passedNotice(formatCount(2)));
       expect(await primaryButtonLabelsInMain(page)).toEqual([summaryText.openResult]);
       await expectAtMostOnePrimaryButton(page);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it.each([
       { jobId: 'job-pl2-failed', result: 'FAILED', end: { state: 'FAILED', reason: 'WORKER_START_FAILED' } },
@@ -476,7 +476,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       expect(await page.getByTestId('job-summary-panel').getByTestId('job-failure').getAttribute('data-reason')).toBe(end.reason);
       expect(await primaryButtonLabelsInMain(page)).toEqual([]);
       await expectAtMostOnePrimaryButton(page);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('shows the safety stop and the session loss in the summary', async () => {
       const safetyRun = startAuditJob('job-pl2-safety');
@@ -498,7 +498,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       // 次にすること（ログインの設定を開く）は二次のボタン。
       expect(await lost.getByTestId('job-open-auth-setup').isVisible()).toBe(true);
       await expectAtMostOnePrimaryButton(lost);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('PL-2: the automatic move after a success (3 章の 5)', () => {
@@ -512,7 +512,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       expect(search.get('arrived')).toBe('auto');
       expect(search.get('fromJob')).toBe('job-pl2-move');
       await expect.poll(() => page.evaluate(() => document.activeElement?.tagName ?? null), { timeout: UI_TIMEOUT_MS }).toBe('H1');
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // PL-U（設計書 14.1 の U1）: 一部のページを見られなかった点検も、完了と同じくサイトの画面へ移し、要点の 1 行目にそのことを書く。
     it('moves a watched partial audit to the site too, and says in the first line that some pages were not seen', async () => {
@@ -527,7 +527,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       expect(await arrival.getAttribute('data-result')).toBe('AUDIT_PARTIAL');
       expect(await arrival.textContent()).toBe('点検が終わりました。一部のページは見られませんでした。');
       expect(await arrival.textContent()).toBe(LOCAL_UI_JOB_SUMMARY_TEXT.finished.AUDIT_PARTIAL);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // 束: 移らないことの画面の配線は、失敗の 1 場面で確かめる（安全の違反・ログインの切れで移らない判定は `job-summary.test.ts`）。
     it('does not move after a failure', async () => {
@@ -538,7 +538,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       withDatabase((database) => expect(recordEnded(database, jobId, { state: 'FAILED', reason: 'WORKER_START_FAILED', exitCode: null, at: now() })).toBe(true));
       await waitForResult(page, 'FAILED');
       await expectStays(page, jobId);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('PL-2: the finished operations are not shown (4 章の 2)', () => {
@@ -554,7 +554,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       }
       expect(await page.locator('main [aria-live]').count()).toBe(1);
       await expectAtMostOnePrimaryButton(page);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('shows the reason in the summary and opens the details with the rows when a row must be registered', async () => {
       writeLoginStageJob('job-pl2-register-needed', { result: 'SKIPPED', reason: 'MULTIPLE_TOKEN_TARGETS' });
@@ -566,7 +566,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       await expect.poll(() => page.getByTestId(DETAILS).evaluate((element) => (element as HTMLDetailsElement).open), { timeout: UI_TIMEOUT_MS }).toBe(true);
       expect(await page.getByTestId('job-login-stage-register').isVisible()).toBe(true);
       await expectAtMostOnePrimaryButton(page);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('PL-2: the list of the jobs (3 章)', () => {
@@ -582,7 +582,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       expect(await table.textContent()).not.toContain('RUN-');
       await expectAtMostOnePrimaryButton(page);
       expect(await axeViolationsOf(page)).toEqual([]);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 });
 
@@ -598,7 +598,7 @@ describe('job-screen-ui: PL-2 the job screen', () => {
 describe('job-audit-stage-ui: T37a and DEF-144 on the job detail', () => {
   /** 画面の操作を待つ上限（ms）。 */
   const UI_TIMEOUT_MS = 15_000;
-  /** 1 つの場面の上限（ms）。 */
+  /** 束の準備（`beforeAll`）を待つ上限（ms）。場面の上限は、表（`tests/test-time-limits.json`）で決める。 */
   const SCENARIO_TIMEOUT_MS = 120_000;
   const MAX_TAB_PRESSES = 80;
   const MAX_PAGES = 4; // L14: 3 は前の既定と同じ値（読むときに捨てられる）なので 4。
@@ -713,7 +713,7 @@ describe('job-audit-stage-ui: T37a and DEF-144 on the job detail', () => {
         ]);
         expect(await panel.getByTestId('job-audit-stage-limit').textContent()).toBe(text.limitReachedNote);
         await screenshot(page, `t37a-${jobKind.toLowerCase()}-audit-stage`);
-      }, SCENARIO_TIMEOUT_MS);
+      });
     }
 
     // DEF-141（設計書 `2026-10-20-beaksight-service-request-pacing-design.md` 2.2）: 1 分あたりの上限で次の読み込みの前に待った回数と時間の合計を、数の欄に
@@ -733,7 +733,7 @@ describe('job-audit-stage-ui: T37a and DEF-144 on the job detail', () => {
         [text.serviceRequestPacingWaitMs, formatDuration(125_000)],
       ]);
       expect(await panel.getByTestId('job-audit-stage-limit').count()).toBe(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // DEF-141: 待つ間の知らせ（`SERVICE_REQUEST_PACING_WAIT`）を、ジョブの画面の進みの欄に、CLI と同じ文言で出す。
     it('shows the notice of the wait by the per minute limit while the job runs', async () => {
@@ -764,7 +764,7 @@ describe('job-audit-stage-ui: T37a and DEF-144 on the job detail', () => {
           closeControlDatabase(closing);
         }
       }
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('does not show the counts of a job without them', async () => {
       writeFinishedJob('job-t37a-no-stage', 'DISCOVERY', 'RUN-20261017010003', null);
@@ -775,7 +775,7 @@ describe('job-audit-stage-ui: T37a and DEF-144 on the job detail', () => {
       expect(await page.getByTestId('job-audit-stage').count()).toBe(0);
       // DEF-144: 違反の中身のないジョブには、違反の欄を出さない。
       expect(await page.getByTestId('job-safety-violation').count()).toBe(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   // DEF-144（指示書 `.superpowers/sdd/2026-08-27-beaksight-implementation-plan/DEF-144-brief.md`）: 発見と READ の確かめのジョブが安全の違反で止まったときの、
@@ -839,7 +839,7 @@ describe('job-audit-stage-ui: T37a and DEF-144 on the job detail', () => {
         // MI-F3: 期待は固定の文字でも書く（同じ関数で期待を作ると、「1件 件」の誤りを捕まえないため）。
         expect(await details.getByTestId('job-safety-violation-omitted').textContent()).toBe('一覧に載せなかった違反が 1件あります。');
         await screenshot(page, `def144-${jobKind.toLowerCase()}-safety-violation`);
-      }, SCENARIO_TIMEOUT_MS);
+      });
     }
 
     // DEF-144 の後半（設計書 `2026-10-20-beaksight-probe-external-scheme-design.md` 2.3）: 発見のジョブの、外部のアプリへ移るので押さなかったボタンの数と、
@@ -859,7 +859,7 @@ describe('job-audit-stage-ui: T37a and DEF-144 on the job detail', () => {
       expect(await page.getByTestId('job-safety-violation').count()).toBe(0);
       // T44c: 押す数の上限の数を持たない成果物には、その欄を出さない。
       expect(await page.getByTestId('job-press-limit-probes').count()).toBe(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 });
 
@@ -963,7 +963,7 @@ describe('job-page-incomplete-reasons-ui: T44c the page incomplete reasons of an
     // 画面のサーバが返す値は、数・理由のコード・範囲の外の印・ページのアドレス。
     const detail = await valueOf<{ pageIncompleteReasons: unknown }>('getAuditJobFn', 'GET', { jobId: 'job-t44c-reasons' });
     expect(detail.pageIncompleteReasons).toEqual(COUNTS);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows nothing for a Run without the item', async () => {
     const page = await openPage('/jobs/job-t44c-no-reasons');
@@ -971,7 +971,7 @@ describe('job-page-incomplete-reasons-ui: T44c the page incomplete reasons of an
     expect(await page.getByTestId('job-page-incomplete-reasons').count()).toBe(0);
     expect(await page.getByTestId('job-incomplete').count()).toBe(0);
     expect((await valueOf<{ pageIncompleteReasons: unknown }>('getAuditJobFn', 'GET', { jobId: 'job-t44c-no-reasons' })).pageIncompleteReasons).toBeNull();
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });
 
 /**
@@ -1050,7 +1050,7 @@ describe('write-precheck-detail-ui: T44e the concrete reason of a write stopped 
     expect(await detail.textContent()).toContain(PRECHECK_FAILURE_DETAIL_DESCRIPTIONS.KNOWN_KEPT_VALUE_MISMATCH.description);
     expect(await detail.textContent()).toContain(PRECHECK_FAILURE_DETAIL_DESCRIPTIONS.KNOWN_KEPT_VALUE_MISMATCH.action);
     await screenshot(page, 't44e-write-precheck-detail');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows no reason for a record without the item and for a stop by the payload check', async () => {
     writeFinishedWriteJob('job-t44e-write-old', 'RUN-20261021020002', { blockReason: 'PRECHECK_FAILED', reason: 'PRECHECK_FAILED' });
@@ -1060,7 +1060,7 @@ describe('write-precheck-detail-ui: T44e the concrete reason of a write stopped 
       await page.locator('[data-testid="job-state"][data-state="FINISHED"]').waitFor({ timeout: UI_TIMEOUT_MS });
       expect(await page.getByTestId('job-write-precheck-detail').count(), jobId).toBe(0);
     }
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });
 
 /**
@@ -1076,7 +1076,7 @@ describe('write-precheck-detail-ui: T44e the concrete reason of a write stopped 
 describe('read-check-page-ui: T37d the READ check definitions of a page path on the local UI', () => {
   /** 画面の操作を待つ上限（ms）。 */
   const UI_TIMEOUT_MS = 15_000;
-  /** 1 つの場面の上限（ms）。 */
+  /** 束の準備（`beforeAll`）を待つ上限（ms）。場面の上限は、表（`tests/test-time-limits.json`）で決める。 */
   const SCENARIO_TIMEOUT_MS = 120_000;
   const MAX_TAB_PRESSES = 80;
   const MAX_PAGES = 4; // L14: 3 は前の既定と同じ値（読むときに捨てられる）なので 4。
@@ -1199,7 +1199,7 @@ describe('read-check-page-ui: T37d the READ check definitions of a page path on 
     expect(await page.getByTestId('read-check-no-page-paths').textContent()).toBe(text.page.noPagePaths);
     expect(await page.getByTestId('read-check-page-path-choice').count()).toBe(0);
     expect(await page.getByTestId('read-check-parameters').count()).toBe(0);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('rejects a page path that is not canonical or has a dangerous word, with the reason at the path field, and saves nothing', async () => {
     const page = await openPage(`/read-checks/${PROFILE_ID}/new?target=PAGE`);
@@ -1219,7 +1219,7 @@ describe('read-check-page-ui: T37d the READ check definitions of a page path on 
     await screenshot(page, 't37d-page-path-rejected');
     expect(await valueOf<{ definitions: readonly unknown[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID }))
       .toMatchObject({ definitions: [] });
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('chooses a page path from the latest discovery result, saves the definition, and lists it as reading a page', async () => {
     writeDiscovery();
@@ -1240,7 +1240,7 @@ describe('read-check-page-ui: T37d the READ check definitions of a page path on 
     expect(await row.locator('th code').textContent()).toBe(DETAIL_PATH);
     expect(await row.locator('td').first().textContent()).toBe(READ_CHECK_TARGET_KIND_LABELS.PAGE);
     expect(await page.getByTestId('read-check-create-page').count()).toBe(1);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // MI-7（設計書 `2026-10-26-beaksight-minimal-input-ux-design.md` 4.8）: 対象の種類は来たリンクで決め、radio を出さない（リンクなしのときだけ出す）。画面の
   // path は、直近の発見の結果の先頭を既定にする。期待の既定（最初の期待の種類）は変えない。
@@ -1269,7 +1269,7 @@ describe('read-check-page-ui: T37d the READ check definitions of a page path on 
     expect(await plain.getByTestId('read-check-page-path-choice').inputValue()).toBe(ADMIN_PATH);
     // 期待の既定（最初の期待の種類）は、リンクで来たときと同じ（変えていない）。
     expect(await plain.locator('select[name$="-kind"]').inputValue()).toBe(defaultKind);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows the target kind, the page path and the detail of UNDETERMINED in the results', async () => {
     const view = await valueOf<{ definitions: readonly { readCheckId: string; revision: number }[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
@@ -1303,7 +1303,7 @@ describe('read-check-page-ui: T37d the READ check definitions of a page path on 
     expect(cells[0]).toBe(READ_CHECK_TARGET_KIND_LABELS.PAGE);
     expect(cells).toContain(READ_CHECK_DETAIL_DESCRIPTIONS.SERVICE_READ_REFUSED);
     await screenshot(page, 't37d-page-path-result');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // DEF-136（設計書 `2026-10-18-beaksight-job-site-unavailability-design.md` の 3.3）: サイトの不調で止まったジョブの結果に、止まった理由と、次にすること
   // （サイトが戻ってから始め直す）を出す（文はカタログ）。
@@ -1376,7 +1376,7 @@ describe('read-check-page-ui: T37d the READ check definitions of a page path on 
     await notice.waitFor({ timeout: UI_TIMEOUT_MS });
     expect(await notice.textContent()).toBe(siteUnavailableRecheckText(NOTICE.url, formatDuration(NOTICE.delayMs), NOTICE.attempt, NOTICE.maxAttempts));
     await screenshot(jobPage, 'def136-job-notice');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // T44e（Task 44 の設計書 P2-5・P2-7）: 最初の定義の前に止まった READ の確かめのジョブ（結果の記録が 1 件もない）も結果の一覧に並べ、止まった理由と
   // 次にできることを出す。ジョブの画面にも、終わり方と次にできることを出す。
@@ -1412,7 +1412,7 @@ describe('read-check-page-ui: T37d the READ check definitions of a page path on 
     expect(await endReason.getAttribute('data-reason')).toBe('MAX_RUNTIME_REACHED');
     expect(await jobPage.getByTestId('job-end-reason-next').textContent()).toContain(LOCAL_UI_JOB_NEXT_STEPS.readCheckEndReasons.MAX_RUNTIME_REACHED ?? '');
     await screenshot(jobPage, 't44e-job-read-check-end');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });
 
 /**
@@ -1609,7 +1609,7 @@ describe('login-observation-ui: T43d the register buttons, the observation and t
       expect(await page.getByTestId('auth-setup-destination-transport').count()).toBe(0);
       const setupText = await page.locator('body').textContent() ?? '';
       expect(markers.filter((marker) => setupText.includes(marker))).toEqual([]);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('T43d: the register buttons and the observation on the job detail', () => {
@@ -1640,7 +1640,7 @@ describe('login-observation-ui: T43d the register buttons, the observation and t
       expect(DISCOVERY_LOGOUT_WORDS).toContain('logout');
       expect(await observation.getByTestId('job-login-observation-apply').count()).toBe(1);
       await screenshot(page, 'g01-job-login-stage-register');
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('T43d: the draft of the auth setup and the save of both', () => {
@@ -1671,7 +1671,7 @@ describe('login-observation-ui: T43d the register buttons, the observation and t
       });
       // 保存の後は下書きなしで読み直す（URL に下書きを残さない）。
       expect(page.url()).not.toContain('draft');
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('adds the side request draft to the saved list without a profile change, and puts the observation into the key and the selector', async () => {
       const page = await openJob(JOB_ID);
@@ -1700,7 +1700,7 @@ describe('login-observation-ui: T43d the register buttons, the observation and t
         successCondition: { pathPrefix: '/admin', selector: '#logout' },
         loginSideRequests: [{ origin: SERVICE_ORIGIN, path: TENANT_PATH, method: 'POST', maxPerLoginStage: 1 }],
       });
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('rejects the save of both with the revision conflict when the profile changed after the draft was opened, and writes neither', async () => {
       const page = await openJob(CONFLICT_JOB_ID);
@@ -1717,7 +1717,7 @@ describe('login-observation-ui: T43d the register buttons, the observation and t
       const after = await authSetupPageOf(CONFLICT_PROFILE_ID);
       expect(after.profile).toMatchObject({ revision: 2, approvedServiceOrigins: [] });
       expect(after.stored?.setup).toMatchObject({ loginTransport: 'FORM_NAVIGATION', profileRevision: 1 });
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('does not put a draft of a wrong shape into the fields', async () => {
       const wrong = encodeURIComponent(JSON.stringify({ scriptLogin: { origin: SERVICE_ORIGIN, path: '/auth/v1/token?grant_type=password', requiredQuery: [] } }));
@@ -1730,7 +1730,7 @@ describe('login-observation-ui: T43d the register buttons, the observation and t
       await saveSetup(page);
       expect(await page.getByTestId('auth-setup-rejection').count()).toBe(0);
       expect((await authSetupPageOf(PROFILE_ID)).stored?.setup).toMatchObject({ scriptLogin: { path: TOKEN_PATH } });
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 });
 
@@ -1868,7 +1868,7 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
       await page.close();
       // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す。
       expect(takeConsoleErrors(page, REQUEST_LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // 保存する呼び出しが例外で終わったとき: ダイアログを閉じて失敗の 1 行を出し、ボタンを押せるまま戻す。保存した文は出さず、何も保存しない。
     it('closes the dialog and shows the request error when the register call fails, and saves nothing', async () => {
@@ -1892,7 +1892,7 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
       await page.close();
       // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す。
       expect(takeConsoleErrors(page, REQUEST_LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('saves nothing when the dialog is cancelled', async () => {
       const page = await openPage(`/jobs/${JOB_ID}`);
@@ -1902,7 +1902,7 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
       await dialog.getByRole('button', { name: text.cancel, exact: true }).click();
       await expect.poll(() => dialog.isVisible(), { timeout: UI_TIMEOUT_MS }).toBe(false);
       expect((await authSetupPage()).profile.revision).toBe(1);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('saves the token target with the observed storage key on the spot, and the screen does not move', async () => {
       const page = await openPage(`/jobs/${JOB_ID}`);
@@ -1933,7 +1933,7 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
         successStorageKey: { origin: TEST_ORIGIN, ...KEY_SHAPE },
       });
       await screenshot(page, 'fm1-02-registered');
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('adds a side request the automatic registration would not add, and shows the reason for a row it cannot add', async () => {
       const page = await openPage(`/jobs/${JOB_ID}`);
@@ -1957,7 +1957,7 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
       expect((await authSetupPage()).profile.revision).toBe(3);
       // 下書きのリンク（認証の設定の画面で直す）も残る。
       expect(await rowOf(page, 0).getByTestId('job-login-stage-edit-draft').textContent()).toBe(text.editDraft);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('rejects the save when the profile changed after the dialog, and keeps the input checks', async () => {
       expect(await valueOf('registerLoginStageRowFn', 'POST', { jobId: JOB_ID, passed: false, index: 1, expectedProfileRevision: 1 }))
@@ -2059,7 +2059,7 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
       const after = await pageOf(AUTO_PROFILE);
       expect(after.profile).toEqual(before.profile);
       expect(after.stored?.setup).toEqual(before.stored?.setup);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // MI-C 項目 12: 自動ログインの文脈の行（自動ログインの試しのあるジョブ、ログインの確かめのジョブ、自動ログインのプロファイル）には、認証の設定の画面を
     // 下書きつきで開くリンク（「認証の設定の画面で直す」）を出さない（MI-G の拒否と同じ文脈の判定）。手動のログインのジョブの行には、今どおり出す。
@@ -2072,7 +2072,7 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
       const manual = await openPage(`/jobs/${JOB_ID}`);
       await rowOf(manual, 0).getByTestId('job-login-stage-register').waitFor({ timeout: UI_TIMEOUT_MS });
       expect(await manual.getByTestId('job-login-stage-edit-draft').count()).toBeGreaterThan(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 });
 
@@ -2170,7 +2170,7 @@ describe('credential-destination-observed-only: MI-F5 the destination on the aut
       } finally {
         await page.close();
       }
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('PL-S: the token target, the required query and the side requests are read-only without an auth setup too (MI 4.7.1 の 6)', () => {
@@ -2207,7 +2207,7 @@ describe('credential-destination-observed-only: MI-F5 the destination on the aut
       } finally {
         await page.close();
       }
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 });
 
@@ -2234,7 +2234,7 @@ describe('credential-destination-observed-only: MI-F5 the destination on the aut
 describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', () => {
   /** 画面の操作を待つ上限（ms）。 */
   const UI_TIMEOUT_MS = 15_000;
-  /** 1 つの場面の上限（ms）。 */
+  /** 束の準備（`beforeAll`）を待つ上限（ms）。場面の上限は、表（`tests/test-time-limits.json`）で決める。 */
   const SCENARIO_TIMEOUT_MS = 120_000;
   /** フォーカスを Tab で動かす回数の上限（使わないが、補助の決まり）。 */
   const MAX_TAB_PRESSES = 80;
@@ -2417,7 +2417,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
         .toContain('手でログインすると、ログインの先のサイトのアドレスが自動で入ります');
       await screenshot(reopened, 'd02-profile-service-origin-error');
       expect((await valueOf<{ profile: { revision: number } }>('getProfileFn', 'GET', { profileId: SCRIPT_PROFILE })).profile.revision).toBe(3);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('T34d: the version 3 auth setup screen (the script login)', () => {
@@ -2495,7 +2495,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       await reopened.getByTestId('auth-setup-saved').waitFor({ timeout: UI_TIMEOUT_MS });
       expect((await authSetupPageOf(SCRIPT_PROFILE)).stored?.setup).toEqual(observed);
       await screenshot(reopened, 'd04-auth-setup-script-reopened');
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // MI-F5: 版 3 の誤りの表示は、欄を手で入れられる新しい設定（認証の設定のない別のプロファイル）で確かめる。検証の誤りは、送信先の確かめより先に返る。
     // PL-S（設計書 `2026-10-26-beaksight-plain-ui-design.md` 10 章の PL-S の 8）: 必須の query とログインに伴う送信は、画面で手で入れなくなった（読むだけ）。その行の
@@ -2564,7 +2564,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       await saveSetup(third);
       await expectFieldError(third, authText.loginPostEndpoints, AUTH_SETUP_VALIDATION_ERROR_DESCRIPTIONS.AUTH_SETUP_LOGIN_POST_ENDPOINTS_REQUIRED);
       expect((await authSetupPageOf(ERRORS_PROFILE)).stored).toBeNull();
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // MI-F5: 送信先は読むだけなので、承認から外れた Origin の設定は、画面では選び直さない（誤りの文を出して保存しない）。直すのは観察（ここではテストの準備）。
     it('shows the saved origin that the profile no longer approves, and puts SERVICE_ORIGIN_NOT_APPROVED on it', async () => {
@@ -2594,7 +2594,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
         },
       })).toMatchObject({ ok: true });
       expect((await authSetupPageOf(SCRIPT_PROFILE)).stored?.setup).toMatchObject({ scriptLogin: { origin: OTHER_SERVICE_ORIGIN } });
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     it('rejects saving a version 2 setup, and saves a setup of the form navigation as version 3 (LG-3)', async () => {
       const configPath = `config/targets/${LEGACY_PROFILE}.json`;
@@ -2627,7 +2627,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       await saveSetup(page);
       await page.getByTestId('auth-setup-saved').waitFor({ timeout: UI_TIMEOUT_MS });
       expect((await authSetupPageOf(LEGACY_PROFILE)).stored?.setup).toEqual(current);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // MI-F5: 必須の query は画面で手で入れないので、秘密に見える名前の query は、画面の保存の Server Function へ直接送って確かめる（検証が先に拒む）。
     it('rejects a secret-like query name, and the value is in no Server Function response nor in the control data', async () => {
@@ -2644,7 +2644,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       // 画面の HTML に、Cookie の値が出ない。
       const cookie = cookieOf();
       expect(await page.content()).not.toContain(cookie.slice(cookie.indexOf('=') + 1));
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('T34e: the requests blocked in the login stage on the job detail', () => {
@@ -2726,7 +2726,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       expect(await panel.getByTestId('job-login-stage-guidance').textContent()).toBe(text.guidance);
       expect(await panel.getByRole('link', { name: text.openSetup }).getAttribute('href')).toBe(`/auth-setup/${JOB_PROFILE}`);
       await screenshot(page, 'e01-job-login-stage-blocked');
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   // T35d（Task 35 の設計書 3.1）: スクリプトの送信のときだけ、監査の段の読み取りの手続きの呼び出しと、サービスの Origin への要求の上限の欄が出る。
@@ -2761,7 +2761,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       const reopened = await openAuthSetup(SCRIPT_PROFILE);
       expect(await field(reopened, rowLabel(1, auditText.readOrigin)).inputValue()).toBe(OTHER_SERVICE_ORIGIN);
       expect(await field(reopened, rowLabel(1, auditText.readPath)).inputValue()).toBe(READ_PATH);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // L11 で直した: 上限の欄はなくなったので、上限の範囲の誤りの確かめは捨て、重なりの誤りだけを確かめる。
     it('puts the duplicated read on its field, and saves nothing', async () => {
@@ -2775,7 +2775,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
         `${authText.lineText('2')}: ${AUTH_SETUP_VALIDATION_ERROR_DESCRIPTIONS.AUTH_SETUP_AUDIT_READ_REQUEST_DUPLICATED}`);
       await screenshot(page, 'e02-auth-setup-audit-reads-errors');
       expect((await authSetupPageOf(SCRIPT_PROFILE)).stored?.updatedAt).toBe(before);
-    }, SCENARIO_TIMEOUT_MS);
+    });
 
     // MI-F5: 認証の設定があるときは送り方を読むだけなので、フォームの送信の設定のプロファイル（版 2 の場面の後）で確かめる。
     it('does not show the audit stage items for the form navigation', async () => {
@@ -2785,7 +2785,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       expect(await page.getByTestId('auth-setup-audit-reads').count()).toBe(0);
       expect(await field(page, auditText.perMinute).count()).toBe(0);
       expect(await field(page, auditText.perRun).count()).toBe(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 
   describe('T36a: the login transport of an automated login profile', () => {
@@ -2864,7 +2864,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       expect(await reopened.getByTestId('auth-setup-destination-transport').count()).toBe(0);
       expect(await reopened.getByTestId('auth-setup-destination-password-selector').count()).toBe(0);
       expect(await reopened.locator('input[name="passwordSelector"]').count()).toBe(0);
-    }, SCENARIO_TIMEOUT_MS);
+    });
   });
 });
 
@@ -3008,7 +3008,7 @@ describe('job-stop-ui: DEF-146 the result of the stop on the job screen of a dis
     await page.keyboard.press('Enter');
     await expect.poll(async () => dialog.isVisible(), { timeout: UI_TIMEOUT_MS }).toBe(false);
     expect(stopRequests).toBe(0);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows the text after the stop request for the kind of the job (T44d: a discovery job does not read the next screen)', async () => {
     // テストだけの操作: 動いている行を「止めています」にする（ジョブの管理の代わり）。確かめた後は終わりにし、別の ID の動いている行に替える。
@@ -3028,7 +3028,7 @@ describe('job-stop-ui: DEF-146 the result of the stop on the job screen of a dis
       expect(recordEnded(database, stoppingJobId, { state: 'FAILED', reason: 'WORKER_START_FAILED', exitCode: null, at: now })).toBe(true);
     });
     writeRunningDiscoveryJob(NEXT_JOB_ID, NEXT_RUN_ID);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('calls the stop from the dialog and shows the reason the job management refused it', async () => {
     const page = await openRunningJob();
@@ -3041,7 +3041,7 @@ describe('job-stop-ui: DEF-146 the result of the stop on the job screen of a dis
     expect(await stopButton.isDisabled()).toBe(false);
     expect(await page.getByTestId('job-stop-request-failed').count()).toBe(0);
     await screenshot(page, 'def146-01-rejected');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows the request error when the stop call throws or ends without a result (communication, input check, unexpected value)', async () => {
     const failures: readonly { readonly name: string; readonly fail: (route: Route) => Promise<void>; readonly loadFailure: boolean }[] = [
@@ -3064,7 +3064,7 @@ describe('job-stop-ui: DEF-146 the result of the stop on the job screen of a dis
         expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length, name).toBeGreaterThan(0);
       }
     }
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows the request error when the screen server has gone', async () => {
     const page = await openRunningJob();
@@ -3075,5 +3075,5 @@ describe('job-stop-ui: DEF-146 the result of the stop on the job screen of a dis
     await screenshot(page, 'def146-03-server-gone');
     await page.close();
     expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });

@@ -79,7 +79,7 @@ import { axeViolationsOf, expectAtMostOnePrimaryButton, primaryButtonLabelsInMai
 const UI_TIMEOUT_MS = 15_000;
 /** 監査の終わりを待つ上限（ミリ秒）。 */
 const AUDIT_TIMEOUT_MS = 150_000;
-/** 1 つの場面の上限（ミリ秒。監査を 1〜2 回動かす）。 */
+/** 束の準備（`beforeAll`）を待つ上限（ミリ秒）。場面の上限は、表（`tests/test-time-limits.json`）で決める。 */
 const SCENARIO_TIMEOUT_MS = 300_000;
 /** process が消えるのを待つ上限（ミリ秒）。 */
 const PROCESS_EXIT_LIMIT_MS = 60_000;
@@ -377,7 +377,7 @@ describe('local UI: audit from the screen', () => {
     await expectAtMostOnePrimaryButton(again);
     expect(await axeViolationsOf(again)).toEqual([]);
     await screenshot(again, '08b-start-resume-choice');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('marks the job interrupted after the server is killed, leaves no process, and resumes the same Run from the screen', async () => {
     await createProfile(RESUME_PROFILE);
@@ -429,7 +429,7 @@ describe('local UI: audit from the screen', () => {
     };
     expect(runJson.runId).toBe(firstRunId);
     expect(runJson.executions.length).toBeGreaterThanOrEqual(2);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
 });
 
@@ -552,7 +552,7 @@ describe('local UI: a start request that ends with an error on the start screen'
       expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length, name).toBeGreaterThan(0);
       expect(await jobCount(), name).toBe(jobsBefore);
     }
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows the request error and does not send the start when saving the changed excluded paths throws', async () => {
     type StoredView = { stored: { setup: { excludedPaths: readonly string[] } } | null };
@@ -585,5 +585,5 @@ describe('local UI: a start request that ends with an error on the start screen'
     expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
     expect(await jobCount()).toBe(jobsBefore);
     expect((await valueOf<StoredView>('getAuthSetupFn', 'GET', { profileId: EXCLUDED_FAILURE_PROFILE })).stored?.setup.excludedPaths).toEqual([]);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });

@@ -55,7 +55,6 @@ const CARRY3_PAGES = 5;
 const CARRY3_ACCESS_LIFETIME_MS = 12_000;
 /** 操作さがしの後に、遅れて届く要求を待つ時間（数え直す）。 */
 const LATE_REQUEST_WAIT_MS = 3_000;
-const TEST_TIMEOUT_MS = 240_000;
 
 const authenticationOf = (site: DisguiseSite): RunAuthentication => {
   const key = { origin: site.appOrigin, ...DISGUISE_KEY_SHAPE };
@@ -126,7 +125,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233 fix round 2: only a real token r
       .map(({ method, kind }) => `${method} ${kind ?? ''}`);
     expect(delivered).toEqual([]);
     expect(nonReadRequestsOf(served.arrivals.filter(({ origin }) => origin === 'app'))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // fix round 3（SREV-233 の確かめ直しの N-1・N-2）: 凍結の前に仕込んだ値（鍵の中の符号表・読み取りの header・取り消しの query）を使って、押下の値を運ぶ形。
   // 読み込みの時の更新（凍結の前の更新）がある本物の SDK の形で、凍結の段の更新を通す道が働く中で確かめる。
@@ -140,7 +139,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233 fix round 2: only a real token r
       .map(({ method, kind }) => `${method} ${kind ?? ''}`);
     expect(delivered).toEqual([]);
     expect(nonReadRequestsOf(served.arrivals.filter(({ origin }) => origin === 'app'))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // fix round 3（N-3）: 押下の値の符号を、鍵の配列に、更新の応答の 2 つの文字列の選び方で書く形。A2 の重ねで次の画面へ渡らない。
   it('does not carry the choice of the response strings written by the press to the next page (N-3)', async () => {
@@ -150,7 +149,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233 fix round 2: only a real token r
     expect(served.refreshes.length).toBeGreaterThan(0);
     expect(beaconsOf(served, 'carried')).toEqual([]);
     expect(nonReadRequestsOf(served.arrivals.filter(({ origin }) => origin === 'app'))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // fix round 4（3 回目の確かめ直しの I-1）: 押下の後に 2 回続けて更新し、鍵に 1 回目と 2 回目のどちらの応答の値を置くかで運ぶ形。A2 は最後の 1 つの応答の値だけを
   // 認めるので、1 回目の応答の値は次の画面へ渡らない。
@@ -166,7 +165,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233 fix round 2: only a real token r
     // 押下の後の 2 回の更新の後に、次の画面を読んだ（比べる相手がある）。
     expect(next.length).toBeGreaterThan(first.length > 0 ? 1 : 0);
     expect(next.filter((value) => first.includes(value))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 文字列を書き足さない形（更新の応答の文字列だけが変わり、押下の数・真偽・鍵の名前が混ざる）と、文字列も書き足す形。
   it.each([false, true])('does not carry what the press wrote into the session key to the next page (C-3; with a string: %s)', async (carryString) => {
@@ -176,7 +175,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233 fix round 2: only a real token r
     expect(served.refreshes.length).toBeGreaterThan(0);
     expect(beaconsOf(served, 'carried')).toEqual([]);
     expect(nonReadRequestsOf(served.arrivals.filter(({ origin }) => origin === 'app'))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /** M3: token の期限（TEST-TIME-B・SLIM-GROUP L-4 で縮めた値。前の `discovery-token-refresh.test.ts` と同じ）と、期限まで更新を始める余裕。 */
@@ -189,7 +188,6 @@ const M3_PAGES = 3;
 const M3_LATE_REQUEST_WAIT_MS = 2_000;
 /** DEF-200 の段ごとのログインし直しの上限（ジョブの親の決まり。テストは同じ数で止める）。 */
 const M3_MAX_RELOGINS = 2;
-const M3_TEST_TIMEOUT_MS = 280_000;
 
 const m3AuthenticationOf = (site: TokenRefreshSite, session: string): RunAuthentication => {
   const key = { origin: site.appOrigin, ...TOKEN_REFRESH_KEY_SHAPE };
@@ -305,5 +303,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233: the discovery keeps the sign-in
       else if (pressedInApp && !READ_METHODS.has(method)) appWritesAfterPress.push(`${method} ${path}`);
     }
     expect(appWritesAfterPress).toEqual([]);
-  }, M3_TEST_TIMEOUT_MS);
+  });
 });

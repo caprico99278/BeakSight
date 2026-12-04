@@ -414,7 +414,7 @@ describe('runPreflight (R15c)', () => {
     expect(failure.message).toContain('newContext failed in the test');
     expect(failure.message).toContain(`browser close failed: ${BROWSER_CLOSE_DEADLINE_MESSAGE}`);
     expect(elapsedMs).toBeLessThan(INJECTED_TIMEOUT_MS + CLOSE_MARGIN_MS);
-  }, INJECTED_TIMEOUT_MS + CLOSE_MARGIN_MS + 20_000);
+  });
 
   // DEF-008（Task 18 の前の整理の設計書 4.4）: Context と page の作成、Context を閉じる処理が終わらない場合も、期限の中で戻り、
   // PREFLIGHT の失敗（PASSIVE_GUARD）にする。対象のサイトにはアクセスしない。

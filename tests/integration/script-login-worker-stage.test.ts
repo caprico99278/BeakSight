@@ -34,8 +34,6 @@ import {
   type SpaAuthSiteRequest,
 } from '../helpers/spa-auth-site-fixture.js';
 
-/** 1 つの場面の上限（ms）。 */
-const TEST_TIMEOUT_MS = 120_000;
 /** 画面の状態を待つ上限（ms）。 */
 const UI_TIMEOUT_MS = 15_000;
 /** 成功する場面のログインを待つ上限（ms）。 */
@@ -191,7 +189,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T34c: the worker login stage of the s
     }
     // T34e: 止めた要求がなければ、一覧は持たない。
     expect(blockedOf(result)).toBeUndefined();
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SLIM L-3: 登録した手続きの呼び出し・サーバの関数が通る場面は、Guard の結合 `guard-login-stage.test.ts`（「登録すれば通る」を畳んだ場面）と、手動の
   // ログインの段がどれも通す下の場面へ任せた。登録していないサーバの関数・上限を超えた token・別の grant を手動の段が通して記録する場面は、単体
@@ -215,7 +213,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T34c: the worker login stage of the s
       origin: site.backendOrigin, path: SPA_BACKEND_PATHS.rpcResolveTenant, resourceType: SCRIPT_RESOURCE_TYPE, reason: 'UNREGISTERED_NON_READ',
     })]);
     expectNoSecretIn(site, passed);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not succeed without the success key, even on the success page with the list', async () => {
     const site = await startSite();
@@ -223,7 +221,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T34c: the worker login stage of the s
     expect(result.kind).toBe('LOGIN_TIMEOUT');
     expect(backendNonReads(site)).toEqual([`POST ${tokenPath}`]);
     expect(site.successfulLogins).toBe(1);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T34R-fix-a（T34R の M-1）: 成功には、token の送信を 1 回以上通したことも要る。ページの JS が成功の鍵の名前だけを作って成功の条件の画面へ移っても、
   // 成功にならない（時間切れ）。
@@ -241,7 +239,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T34c: the worker login stage of the s
     expect(backendNonReads(site)).toEqual([]);
     expect(site.successfulLogins).toBe(0);
     expect(result.kind === 'STOPPED' ? undefined : result.scriptLogin?.tokenRequestsAllowed).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T34R-fix-a（T34R の I-1）: ログインの段で止めても、それまでの送信の一覧と数を結果に持つ（ワーカーが親に渡す）。ML-a（意図して直した期待）: 登録していない
   // 手続きの呼び出しは、止めずに通して、通した送信の一覧に残す（前は止めた送信の一覧）。
@@ -264,5 +262,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T34c: the worker login stage of the s
     });
     expect(result.kind === 'STOPPED' ? result.scriptLogin?.blockedByReason.UNREGISTERED_NON_READ : undefined).toBe(0);
     expectNoSecretIn(site, result);
-  }, TEST_TIMEOUT_MS);
+  });
 });

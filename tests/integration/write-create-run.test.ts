@@ -303,7 +303,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
     expect(Number(evidence.response?.judgedAt)).toBeGreaterThanOrEqual(Number(evidence.submission.submittedAt));
     expect(Object.values(evidence.guard?.blockedByPayloadReason ?? {}).every((count) => count === 0)).toBe(true);
     expect(run.report.approvalSummary).toMatchObject({ scenario: { kind: 'CREATE' }, grantAtStart: { grantId: 'grant-w' } });
-  }, TEST_TIMEOUT_MS);
+  });
 
   if (!tls) {
     // http の回: すべての結果の種類と、送らない回（https の回は、下の DEF-099 fix の回だけ）。
@@ -358,7 +358,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
           stage: 'FILL', reason: 'FORM_CHANGED', fieldPosition: null, fieldType: null, fieldAttributes: null, valueChange: null,
         });
       }
-    }, TEST_TIMEOUT_MS);
+    });
 
     // RB-14a: 値を入れる間にページの JS が出す承認どおりの form の POST を止めること（T40R-fix-A）は guard-write-stage（窓を開かない POST・ページが自分で
     // 送る要求）が、止めたら押さない判定（`UNEXPECTED_REQUEST`）は単体 write-stage-steps（`submissionWindowVerdictOf`）が確かめる。
@@ -381,7 +381,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       expect(run.document).toMatchObject({
         submission: 'NOT_SENT', blockReason: 'PAYLOAD_MISMATCH', httpStatus: null, reservationState: 'RELEASED', result: 'BLOCKED',
       });
-    }, TEST_TIMEOUT_MS);
+    });
   }
 
   // T31R-fix-1（C-1。DEF-108）: 秘密に見えない hidden・readonly の欄は、画面の確かめで読んだ値で照らす。ページの JS が送信の前に hidden の
@@ -398,7 +398,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       expect(run.document).toMatchObject({
         submission: 'NOT_SENT', blockReason: 'PAYLOAD_MISMATCH', httpStatus: null, reservationState: 'RELEASED', result: 'BLOCKED',
       });
-    }, TEST_TIMEOUT_MS);
+    });
 
     // T31R2-fix-1（C-1。DEF-108 の残り）: 見えない checkbox をチェックする、見えない select を選び直す、disabled の hidden を有効にして値を入れる
     // （T31R2 の E8 の形）は、届かない。秘密に見える名前の一覧に当たる一般の名前の hidden（`code`・`key`）がある画面は、期待を作らず送らない。
@@ -413,7 +413,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       expect(run.document).toMatchObject({
         submission: 'NOT_SENT', blockReason: 'PAYLOAD_MISMATCH', httpStatus: null, reservationState: 'RELEASED', result: 'BLOCKED',
       });
-    }, TEST_TIMEOUT_MS);
+    });
 
     it('C-1 (T31R2): does not send on a form with the hidden code and key (secret-like names other than the page-issued tokens)', async () => {
       site.setSecretHiddenFields(true);
@@ -427,7 +427,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       } finally {
         site.setSecretHiddenFields(false);
       }
-    }, TEST_TIMEOUT_MS);
+    });
 
     it('C-1: still sends when the page script rewrites the CSRF hidden (checked by the name only)', async () => {
       const before = site.postBodies.length;
@@ -435,7 +435,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       expectedPosts += 1;
       expect(site.postBodies.length - before).toBe(1);
       expect(run.document).toMatchObject({ submission: 'SENT' });
-    }, TEST_TIMEOUT_MS);
+    });
   }
 
   // T30R-fix-1（DEF-103）: 送る直前の確かめ直しは、押す前の最後の待ちと止める印の確かめの後（押す直前）。最後の待ちの間に止める印が来る・承認が
@@ -451,7 +451,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       } });
       expect(site.postBodies.length - before).toBe(0);
       expect(run.document).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', reservationState: 'RELEASED', result: 'BLOCKED' });
-    }, TEST_TIMEOUT_MS);
+    });
 
     it('DEF-103: measures the window from the recheck answer to the POST arrival', async () => {
       const run = await runWrite('success', undefined, 'default', true, {});
@@ -463,7 +463,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
 `);
       expect(windowMs).toBeGreaterThanOrEqual(0);
       expect(windowMs).toBeLessThan(RECHECK_TO_POST_WINDOW_LIMIT_MS);
-    }, TEST_TIMEOUT_MS);
+    });
   }
 
   // RB-11: M-b（遅い応答の間にページが移り、応答をページに返せなかった）の段の輪の反応は `write-run-loop`、観察の順は `write-stage-steps` の

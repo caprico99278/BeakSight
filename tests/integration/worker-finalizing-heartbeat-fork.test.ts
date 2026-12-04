@@ -186,5 +186,5 @@ describe('DEF-143 (acceptance 2): resuming a Run with a large checkpoint with th
     expect({ discovered: run.discoveredPageCount, skipped: run.skippedPageCount }).toEqual({ discovered: HEAVY_PAGE_COUNT, skipped: 0 });
     expect(existsSync(artifactFilePath(runDirectory, RUN_ARTIFACT_FILE_NAMES.report))).toBe(true);
     expect(heavySite.nonReadRequests()).toBe(0);
-  }, SUITE_TIMEOUT_MS);
+  });
 });

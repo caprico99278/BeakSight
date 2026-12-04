@@ -143,5 +143,5 @@ describe('L1: the page auditor stages without deadlines, watched by the progress
     );
     const nextOutcome = await next.audit(normalized(`${origin}/plain`, nextConfig), nextAllocator.allocatePageId());
     expect(nextOutcome.result.status).toBe('AUDITED');
-  }, 3 * 60_000);
+  });
 });

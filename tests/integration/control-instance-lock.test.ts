@@ -37,7 +37,6 @@ const PROFILE_TWO = 'p-two';
 const CONCURRENT_CREATION_ROUNDS = 3;
 /** 1 つ目の管理の port（ロックの持ち主の表示に使う）。 */
 const FIRST_SERVER_PORT = 4401;
-const TEST_TIMEOUT_MS = 180_000;
 /** 状態を待つ上限と、読み直す間隔（ms）。 */
 const WAIT_LIMIT_MS = 30_000;
 const WAIT_POLL_MS = 100;
@@ -229,7 +228,7 @@ describe('the control instance lock: a stalled holder (T24R2 m1)', () => {
     expect(isProcessRunning(firstWorker)).toBe(false);
     await closeChild(second);
     await closeChild(first);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops its own worker when the heartbeat finds that the lock was taken over', async () => {
     const manager = createInProcess({ heartbeatIntervalMs: TEST_INSTANCE_HEARTBEAT_INTERVAL_MS });
@@ -243,7 +242,7 @@ describe('the control instance lock: a stalled holder (T24R2 m1)', () => {
     expect(manager.getAuditJob(jobId)).toMatchObject({ state: 'FINISHED', resultRunStatus: 'PARTIAL' });
     expect(worker.received().map(({ type }) => type)).toContain('STOP');
     expect(manager.runningWorkerCount()).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('kills its own worker that does not end within the named time after losing the lock', async () => {
     const ignoring = writeFakeWorker(workDirectory, 'ignore-stop', fakeWorkerValues());
@@ -260,7 +259,7 @@ describe('the control instance lock: a stalled holder (T24R2 m1)', () => {
     expect(await waitUntil(() => manager.getAuditJob(jobId)?.finishedAt !== null), 'the job did not end').toBe(true);
     expect(manager.getAuditJob(jobId)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'STOP_TIMEOUT' });
     expect(manager.runningWorkerCount()).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /** ほかの管理が、古いと判定して管理のロックを取り直した（模す。死んだ PID の、新しいロック）。 */
@@ -289,7 +288,7 @@ describe('the control instance lock: the flows of the review T24R (t24r/e1)', ()
     expect(await request(first, `${INSTANCE_CHILD_PROTOCOL.start} ${PROFILE_ONE} ${MIN_PROFILE_REVISION}`)).toBe('RESULT JOB_ALREADY_ACTIVE -');
     expect(startsReceived()).toBe(1);
     await closeChild(first);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('flow 2 (driver2.mjs): the second manager that exits at once does not interrupt the job, and the first cannot start a second audit', async () => {
     const first = await startChild();
@@ -305,7 +304,7 @@ describe('the control instance lock: the flows of the review T24R (t24r/e1)', ()
     expect(await jobsOf(first)).toEqual([[PROFILE_ONE, 'RUNNING', null]]);
     expect(startsReceived()).toBe(1);
     await closeChild(first);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('the control instance lock: stale locks, concurrency, release', () => {
@@ -321,7 +320,7 @@ describe('the control instance lock: stale locks, concurrency, release', () => {
     expect(child.first).toBe(`${INSTANCE_CHILD_PROTOCOL.ready} 1`);
     expect(await jobsOf(child)).toEqual([[PROFILE_ONE, 'INTERRUPTED', 'SERVER_RESTARTED']]);
     await closeChild(child);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('creates only one of two managers created at almost the same time by two processes', async () => {
     for (let round = 0; round < CONCURRENT_CREATION_ROUNDS; round += 1) {
@@ -334,7 +333,7 @@ describe('the control instance lock: stale locks, concurrency, release', () => {
       await closeChild(ready[0] as InstanceChild);
       await locked[0]?.exited;
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SR-1-F（DEF-168 と同じ形）: ほかの管理が古いロックを自分のものに書き換えている途中（書き込みのトランザクションを開いたまま、まだ確定して
   // いない）に、別の管理を作っても、取り直さない（ロックはファイルでなく、管理データの 1 行をトランザクションの中で書くので、作りかけの行は
@@ -366,7 +365,7 @@ describe('the control instance lock: stale locks, concurrency, release', () => {
     expect(readControlInstanceLock(openInProcess())).toEqual({
       processId: process.pid, bootedAtMs: host.bootedAtMs, acquiredAtMs: host.nowMs, heartbeatAtMs: host.nowMs, port: null,
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('can be created again after close(), and does not delete the lock of another manager', async () => {
     const first = createInProcess();
@@ -397,7 +396,7 @@ describe('the control instance lock: stale locks, concurrency, release', () => {
     expect(readControlInstanceLock(openInProcess())).toBeNull();
     createInProcess();
     expect(readControlInstanceLock(openInProcess())?.processId).toBe(process.pid);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('renews the heartbeat, and starts no new job after it lost the lock (without deleting the new holder)', async () => {
     const manager = createInProcess({ heartbeatIntervalMs: TEST_INSTANCE_HEARTBEAT_INTERVAL_MS });
@@ -420,5 +419,5 @@ describe('the control instance lock: stale locks, concurrency, release', () => {
     await manager.close();
     inProcess.manager = undefined;
     expect(readControlInstanceLock(openInProcess())).toEqual(holder);
-  }, TEST_TIMEOUT_MS);
+  });
 });

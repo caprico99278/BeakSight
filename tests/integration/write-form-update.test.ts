@@ -48,7 +48,6 @@ import { startWriteSubmissionProxy, type WriteSubmissionProxy } from '../helpers
 
 const VIEWPORT = Object.freeze({ width: 900, height: 700 });
 const NAVIGATION_SETTLE_TIMEOUT_MS = 5_000;
-const ROUND_TIMEOUT_MS = 60_000;
 /** 変える欄に入れる新しい値。 */
 const NEW_NAME = '佐藤 花子';
 
@@ -237,11 +236,11 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-1: the update form reading and i
     expect(JSON.stringify(read)).not.toContain(server.csrfMarker);
     expect(JSON.stringify(read.ok ? { ...read.values, passthroughValues: {} } : read)).not.toContain(server.lockMarker);
     expect(posts(server.requests)).toEqual(expectedPosts);
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it('does not read a form whose pair of hidden and checkbox is not adjacent in the DOM', async () => {
     expect(await readPrior('pair-split')).toEqual({ ok: false, reason: 'CHECKBOX_PAIR_NOT_ADJACENT' });
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it.each<UpdateFormFixtureEnctype>(['urlencoded', 'multipart'])('delivers the approved %s update POST once, with the kept fields as before', async (enctype) => {
     const read = await readPrior('plain', enctype);
@@ -272,7 +271,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-1: the update form reading and i
     expect(sent.get('lock_version')).toEqual([server.lockMarker]);
     expect(ledger.snapshot().invariantViolations).toEqual([]);
     expectNoMarker(JSON.stringify([ledger.snapshot(), monitor.snapshot(), monitor.submissionReport()]));
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it.each(BLOCKED_VARIANTS)('does not deliver $round', async ({ round, variant }) => {
     const read = await readPrior(variant);
@@ -286,7 +285,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-1: the update form reading and i
     expect(monitor.submissionReport()).toMatchObject({ submission: 'NOT_SENT', sendAttempts: 0 });
     expect(Object.values(monitor.snapshot().blockedByPayloadReason).reduce((sum, count) => sum + count, 0), `${round}: blocking evidence`).toBe(1);
     expectNoMarker(JSON.stringify([ledger.snapshot(), monitor.snapshot()]));
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it('stops before the input when the form of the write stage has another value than the prior value', async () => {
     const read = await readPrior('plain');
@@ -298,7 +297,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-1: the update form reading and i
     expect(stoppedAt).toBe('PRIOR_VALUE_CHANGED');
     expect(posts(server.requests)).toEqual(expectedPosts);
     expect(monitor.submissionReport()).toMatchObject({ submission: 'NOT_SENT', sendAttempts: 0 });
-  }, ROUND_TIMEOUT_MS);
+  });
 
   // T31g-1 fix round 1: 状態の語でもあり秘密に見える名前でもある hidden（`state`）がある画面は、値を読めず照らせないので、実行しない（期待を
   // 作らない）。前の作りでは名前だけを照らしたので、ページの JS が `state` を変えても POST が届いた。
@@ -320,5 +319,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-1: the update form reading and i
     expect(read).toEqual({ ok: false, reason: 'SECRET_LIKE_STATE_FIELD' });
     expect(made).toBeNull();
     expect(updatePayloadFieldsOf(spec, expectedPriorOf(), { customer_name: NEW_NAME })).toEqual({ ok: false, reason: 'SECRET_LIKE_STATE_FIELD' });
-  }, ROUND_TIMEOUT_MS);
+  });
 });

@@ -48,7 +48,6 @@ const TICK_MS = 1_000;
 const STRESS_WIDTH = 600;
 /** Run の後に、遅れて届く要求を待つ時間（数え直す）。 */
 const LATE_REQUEST_WAIT_MS = 2_000;
-const RUN_TIMEOUT_MS = 290_000;
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-191: a long audit keeps the sign-in on a server that rotates the refresh token (%s)', (_label, launch) => {
   let site: RotatingTokenSite | undefined;
@@ -136,5 +135,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-191: a long audit keeps the sign-
     expect(started.requestLog.filter(({ path }) => path === ROTATING_TOKEN_PATHS.auth)).toEqual([]);
     expect(started.requestLog.filter(({ origin, status }) => origin === 'svc' && status >= 400)).toEqual([]);
     expect(run.safety.invariantViolationCount).toBe(0);
-  }, RUN_TIMEOUT_MS);
+  });
 });

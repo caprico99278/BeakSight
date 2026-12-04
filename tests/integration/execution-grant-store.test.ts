@@ -51,7 +51,6 @@ const CONSUMED_AT = '20261012030100';
 const LATER_AT = '20261012040000';
 const AFTER_APPROVAL_TTL = '20261111020000';
 const OTHER_PROFILE_ID = 'example-grant-other';
-const LOCK_TEST_TIMEOUT_MS = 20_000;
 const MINUTE_MS = 60_000;
 
 let workDirectory = '';
@@ -409,5 +408,5 @@ describe('execution grants (T28d): persistence and locks', () => {
       holder.close();
     }
     expect(readExecutionGrant(database, 'grant-1')).toBeNull();
-  }, LOCK_TEST_TIMEOUT_MS);
+  });
 });

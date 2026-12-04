@@ -43,12 +43,6 @@ import { createTestConfig } from '../helpers/test-config.js';
 const STRESS_WIDTHS = Object.freeze([600]);
 /** 巡回するページの数の上限（管理画面、2 つ目の画面、別の Origin の部品の画面）。 */
 const MAX_PAGES = 4;
-/**
- * 複数のページを、幅の走査を含めて最後まで監査するテストの期限（ms。DEF-067）。単独での実行で 11〜16 秒かかり（2026-10-11 の 3 回の計測。最大は
- * CLI の起動の設定で約 16 秒）、全体の検証の混雑で既定の 30 秒を超えた。計測の最大のおよそ 7.5 倍にして、ほかの Run の全体を行うテストの期限
- * （`guard-response-received-failures.test.ts` などの `RUN_TEST_TIMEOUT_MS`）とそろえる。確かめる内容と Run の期限は変えない。
- */
-const FULL_RUN_TEST_TIMEOUT_MS = 120_000;
 
 /** 監査の段の除外（ログアウトを除外のパスに、管理画面を読む範囲に、危険な語は既定の一覧）。 */
 function exclusionsWith(auditPathPrefixes: readonly string[]): RunAuthentication['auditExclusions'] {
@@ -182,6 +176,8 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25c: the authenticated Run (%s)', (_
       expect(pathOf(page?.viewports.mobile.finalUrl ?? null), path).toBe(path);
     }
     // サーバに届いた管理画面の要求は、すべて認証済み（PREFLIGHT、Desktop、幅の走査、Mobile のすべての Context）。読み取り以外は 0。
+    // DEF-430: 3 ページとも、しっかり点検した（DUP・DEF-403 で幅の走査を任せたページがない）ことが、下の件数の前提。
+    expect(result.pages.filter(({ sameness }) => sameness !== undefined).map(({ pageUrl, sameness }) => ({ pageUrl, sameness }))).toEqual([]);
     const adminRequests = started.requests.filter(({ site: origin, path }) => origin === 'A' && path.startsWith(AUTH_SITE_PATHS.admin));
     expect(adminRequests.length).toBeGreaterThanOrEqual(auditedPaths.length * (2 + STRESS_WIDTHS.length));
     expect(adminRequests.filter(({ authenticated }) => !authenticated)).toEqual([]);
@@ -218,7 +214,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25c: the authenticated Run (%s)', (_
     expect(second.result.run.runStatus).toBe('COMPLETE');
     expect(second.result.run.incompleteReasons.filter(({ code }) => code === 'AUTH_SESSION_LOST')).toEqual([]);
     expect(started.requests.filter(({ path }) => path.startsWith(AUTH_SITE_PATHS.login))).toEqual([]);
-  }, FULL_RUN_TEST_TIMEOUT_MS * 2);
+  });
 
   // SLIM-GROUP L-4: 期限切れのサーバの `AUTH_SESSION_LOST` の 2 場面は消した（`authenticated-url-secrets.test.ts` の切れと再開、`session-loss-evidence-run.test.ts` の
   // 読む範囲の外へ Guard が止める場面が確かめる）。

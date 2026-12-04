@@ -253,7 +253,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('OP-R (R1): the verification READ of a
     expectedOtherNonReads += 1;
     // 一覧の画面からの更新（PATCH）は届かない（押さない）。
     expect(backendRequests(run.since, 'PATCH', SPA_BACKEND_PATHS.members)).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // OP-REV6 の I-1: 期待が人の名前で、前の登録と同じ名前が一覧にあり、新しい登録が一覧にまだ出ていない場面。本番の判定（実行のたびに違う値になる欄）では、書き込みの
   // 指定を作らない（送らない。`VERIFIED` と報告しない）。登録は届かない。
@@ -275,7 +275,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('OP-R (R1): the verification READ of a
     } finally {
       site.setMemberListRpcLimit(null);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 読み取りだけ（`READ_ONLY`）なら、今どおり、一覧の手続きの呼び出しも止める（届かない。確かめられないので `VERIFIED` にしない）。
   it(`does not claim the verification when the data procedure call of the list page is stopped with READ_ONLY (${label})`, async () => {
@@ -284,5 +284,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('OP-R (R1): the verification READ of a
     expect(run.document).toMatchObject({ submission: 'SENT', responseJudgement: 'SUCCESS' });
     expect(run.document.result).not.toBe('VERIFIED');
     expect(backendRequests(run.since, 'POST', SPA_BACKEND_PATHS.rpcListMembers)).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });
