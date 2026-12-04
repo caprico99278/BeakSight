@@ -7,7 +7,7 @@
 //   サイトが応答しなくなると、k+1 ページ目の文書の GET（最初の試行と各確かめ直し）のほかはサイトに届かずに止まり、サイトが戻った後の同じ設定の実行で
 //   再開して終える。確かめ直しの知らせの文言・robots.txt の不調・戻る前の再開は、単体（`tests/unit/run-coordinator.test.ts` の SU の場面、
 //   `site-metadata-unresponsive.test.ts`）と `page-auditor-site-unavailability.test.ts`・`job-site-unavailability.test.ts`。
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { Agent, request as httpRequest, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -23,6 +23,7 @@ import {
 import { EXIT_CODES, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { RUN_ARTIFACT_FILE_NAMES, artifactFilePath } from '../../src/core/artifact-layout.js';
+import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
 import { acquireRunExclusion } from '../../src/core/run-exclusion.js';
 import type { RunSummary } from '../../src/core/contracts.js';
 import { RunCoordinator, SITE_UNAVAILABLE_RECHECK_DELAYS_MS } from '../../src/orchestration/run-coordinator.js';
@@ -154,11 +155,18 @@ describe('T24a: executeAuditRun with the real Run Coordinator and headless Chrom
   it('stops the Run with the stop signal (PARTIAL), and resumes the same Run with the RESUME decision', async () => {
     const config = configFor('stop-and-resume');
     const first = observingObserver();
-    const stopped = ranOutcome(await executeAuditRun(config, realDependencies(PAGES_BEFORE_STOP), { startNew: false }, first.observer));
+    // Q45: 測りの記録を入にして、止めた後の終わりの処理の段が、止めた時から保存の終わりまで順に書かれることも確かめる（入切で振る舞いは変わらない）。
+    const stopped = ranOutcome(await executeAuditRun(config, { ...realDependencies(PAGES_BEFORE_STOP), debugTimingSwitch: async () => true }, { startNew: false }, first.observer));
 
     expect(stopped.runStatus).toBe('PARTIAL');
     expect(stopped.exitCode).toBe(EXIT_CODES.PARTIAL);
     expect(first.observed.pagesFinished).toEqual([1, PAGES_BEFORE_STOP]);
+    const rows = (await readFile(join(stopped.runDirectory, DEBUG_TIMING_FILE_NAME), 'utf8')).trim().split('\n')
+      .map((line) => JSON.parse(line) as { readonly point: string; readonly part?: string });
+    expect(rows.filter(({ point }) => point === 'RUN_FINISH').map(({ part }) => part)).toEqual([
+      'STOP_REQUESTED', 'PAGE_WORKS', 'TAB_STAGE_CLOSE', 'CRAWL_END_CONTENT', 'BROWSER_CLOSE', 'FINALIZE',
+      'WRITE_RUN', 'VIEW_MODEL', 'BUNDLE_PREPARE', 'REPORT_HTML', 'BUNDLE_PARTS', 'CHECKPOINT_FINISH',
+    ]);
 
     const second = observingObserver();
     const resumed = ranOutcome(await executeAuditRun(config, realDependencies(), { startNew: false }, second.observer));
@@ -169,6 +177,7 @@ describe('T24a: executeAuditRun with the real Run Coordinator and headless Chrom
     expect(await Promise.all(second.observed.lockHeldWhenStarted)).toEqual([true]);
     expect((await readRun(resumed.runDirectory)).executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL', 'COMPLETED']);
   });
+
   // 観測の口がすべて例外を投げても監査を続けることは、偽の Run Coordinator の `tests/unit/audit-run.test.ts`（SLIM-GROUP で結合の 2 回の Run を外した）。
 });
 

@@ -87,8 +87,27 @@ export const DEBUG_TIMING_POINTS = Object.freeze([
   'AUDIT_PRESS',
   /** DEF-389: 読み込んで押さなかった候補の数（`counts` は理由ごと。`labels.last` は、その状態の押した並びの最後の候補）。 */
   'AUDIT_PRESS_LEFT_OUT',
+  /**
+   * Q45（DEF-427）: 点検の Run の終わりの処理の 1 段（`part` は `RUN_FINISH_STAGES` の名前。`ms` は段の始めから終わりまで、`atMs` は段の終わり。
+   * `STOP_REQUESTED` だけは止める印が付いた時刻で、`ms` を持たない）。`counts.pages` は、その段が扱ったページの数（あるときだけ）。
+   */
+  'RUN_FINISH',
 ] as const);
 export type DebugTimingPoint = (typeof DEBUG_TIMING_POINTS)[number];
+
+/**
+ * Q45（DEF-427）: 点検の Run の終わりの処理の段（`RUN_FINISH` の `part`。起きる順）。
+ * - `STOP_REQUESTED`: 止める印が付いた（時刻だけ）。`PAGE_WORKS`: ページの作業の並びが終わった（途中のページの終わりと確定を待つ）。
+ * - `TAB_STAGE_CLOSE`: 段の持ち主を閉じる。`CRAWL_END_CONTENT`: 巡回の終わりの保存の中身を作る。`BROWSER_CLOSE`: Browser を閉じる。`FINALIZE`: 集計（確定した Run）。
+ * - `WRITE_RUN`: page.json・run.json・audit.json を書く。`VIEW_MODEL`: 表示用モデル。
+ * - `BUNDLE_PREPARE`: バンドルの部の割り当てと manifest（参照のファイルの大きさと sha256）。`REPORT_HTML`: report.html を描いて書く。`BUNDLE_PARTS`: バンドルの部を作って書く。
+ * - `CHECKPOINT_FINISH`: 最後の状態の保存。`CHECKPOINT_CLEANUP`: 使わない保存の片付け。
+ */
+export const RUN_FINISH_STAGES = Object.freeze([
+  'STOP_REQUESTED', 'PAGE_WORKS', 'TAB_STAGE_CLOSE', 'CRAWL_END_CONTENT', 'BROWSER_CLOSE', 'FINALIZE',
+  'WRITE_RUN', 'VIEW_MODEL', 'BUNDLE_PREPARE', 'REPORT_HTML', 'BUNDLE_PARTS', 'CHECKPOINT_FINISH', 'CHECKPOINT_CLEANUP',
+] as const);
+export type RunFinishStage = (typeof RUN_FINISH_STAGES)[number];
 
 /** DEF-393: 点検の段の 1 件の押下の段（`REPLAY_` は押し直しの並び（押下の分の和）、`OPENED_` は開いた状態の監査、`OTHER` はどの段でもない残り）。 */
 export const AUDIT_PRESS_PHASES = Object.freeze([
@@ -194,6 +213,57 @@ export const DEBUG_TIMING_OFF: DebugTimingLog = Object.freeze<DebugTimingLog>({
   record: () => undefined,
   flush: async () => undefined,
 });
+
+/** Q45: 終わりの処理の 1 段を測る（切なら `work` をそのまま待つ）。 */
+export const measureRunFinish = <T>(
+  log: DebugTimingLog,
+  stage: RunFinishStage,
+  work: () => PromiseLike<T>,
+  counts?: () => Readonly<Record<string, number>>,
+): Promise<T> => log.measure('RUN_FINISH', () => ({ part: stage, ...(counts === undefined ? {} : { counts: counts() }) }), work);
+
+/**
+ * Q45: 断片の並びを読み終えるまでを、終わりの処理の 1 段として測る（最初の断片を求めた時から、読み終えたか、やめた時まで。読む側が断片ごとに書くなら、書く時間も
+ * 含む。切なら、そのまま返す）。
+ */
+export function measuredRunFinishChunks<T>(log: DebugTimingLog, stage: RunFinishStage, chunks: Iterable<T>): Iterable<T>;
+export function measuredRunFinishChunks<T>(log: DebugTimingLog, stage: RunFinishStage, chunks: AsyncIterable<T>): AsyncIterable<T>;
+export function measuredRunFinishChunks<T>(log: DebugTimingLog, stage: RunFinishStage, chunks: Iterable<T> | AsyncIterable<T>): Iterable<T> | AsyncIterable<T> {
+  if (!log.enabled) {
+    return chunks;
+  }
+  // 測りを始める（`measure` は `finish` で終えた時に 1 行を足す。待つものは解決しかしないので、例外を投げない）。
+  const begin = (): { readonly finish: () => void; readonly measured: Promise<void> } => {
+    let finish = (): void => undefined;
+    const measured = log.measure('RUN_FINISH', () => ({ part: stage }), () => new Promise<void>((resolve) => {
+      finish = resolve;
+    }));
+    return { finish, measured };
+  };
+  if (Symbol.asyncIterator in chunks) {
+    return {
+      async *[Symbol.asyncIterator]() {
+        const { finish, measured } = begin();
+        try {
+          yield* chunks;
+        } finally {
+          finish();
+          await measured;
+        }
+      },
+    };
+  }
+  return {
+    *[Symbol.iterator]() {
+      const { finish } = begin();
+      try {
+        yield* chunks;
+      } finally {
+        finish();
+      }
+    },
+  };
+}
 
 /** Q14: event loop の遅れのヒストグラムのうち、測りに使う所（node の `monitorEventLoopDelay` が返す `ELDHistogram`。値は ns）。 */
 type EventLoopDelayHistogram = Pick<ELDHistogram, 'enable' | 'disable' | 'count' | 'percentile' | 'max'>;
