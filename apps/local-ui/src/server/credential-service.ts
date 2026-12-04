@@ -37,7 +37,7 @@ import {
   type CredentialWriteAssumption,
 } from '../../../../src/control/auth/automated-login-switch.js';
 import { AUTOMATED_LOGIN_AUTH_STRATEGY, type AuditMode, type AuthStrategy, type SiteProfile } from '../../../../src/control/contracts.js';
-import { readAllJobs, type AuditJobUnreadableField } from '../../../../src/control/job/job-store.js';
+import { readProfileJobs, type AuditJobUnreadableField } from '../../../../src/control/job/job-store.js';
 import { loginFieldDraftsOf, type LoginFieldDrafts } from '../../../../src/control/login-observation-draft.js';
 import type { WorkerLoginFieldProposals } from '../../../../src/control/worker-protocol.js';
 import { type ProfileValidationContext } from '../../../../src/control/profile-policy.js';
@@ -605,9 +605,8 @@ const latestLoginFieldDraftsOf = (
   profileId: string,
   currentRevision: number,
 ): { readonly jobId: string; readonly drafts: LoginFieldDrafts } | null => {
-  const job = readAllJobs(database).find((candidate) =>
-    candidate.profileId === profileId
-    && (candidate.loginStage !== null || candidate.unreadableFields.includes(UNREADABLE_LOGIN_STAGE))
+  const job = readProfileJobs(database, { profileId }).find((candidate) =>
+    (candidate.loginStage !== null || candidate.unreadableFields.includes(UNREADABLE_LOGIN_STAGE))
     && candidate.autoLoginAttempt === null);
   if (job === undefined) {
     return null;

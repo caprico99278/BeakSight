@@ -53,7 +53,7 @@ import { awaitsAutoRegistration } from '../display/job-polling';
 import type { JobSummaryChainStage } from '../display/job-summary-values';
 import { inspectionWriteOutcomeOf, type InspectionWriteOutcome } from '../display/write-screen-values';
 import type { WorkerChainStageKind } from '../../../../src/control/worker-protocol.js';
-import type { AuditJobLoginStageSummary, AuditJobView } from '../../../../src/control/job/job-store.js';
+import { readProfileJobs, type AuditJobLoginStageSummary, type AuditJobView } from '../../../../src/control/job/job-store.js';
 import { isAutomatedLoginSource, loginStageRowSourceOf } from '../../../../src/control/manual-login-registration.js';
 import type { AuthSetupFreshness } from '../../../../src/control/store/auth-setup-store.js';
 import { getProfile, readProfileDisplaySettings } from '../../../../src/control/store/profile-store.js';
@@ -1432,9 +1432,9 @@ export const auditStartSummaryFn = createServerFn({ method: 'GET' })
  * 監査のジョブがなければ偽。終わり方の記録が読めない（Run を書く前に終わった・中断した）か、最後の実行が最後まで終えていなければ真。
  */
 const resumeChoiceOfferedOf = async (profileId: string): Promise<boolean> => {
-  // ジョブの一覧は新しい順（`listAuditJobs`）。
-  const finished = localUiAuditJobs().listAuditJobs()
-    .filter((job) => job.profileId === profileId && job.jobKind === WORKER_AUDIT_JOB_KIND && !ACTIVE_STATES.has(job.state));
+  // ジョブは新しい順（`readProfileJobs`）。
+  const finished = readProfileJobs(localUiStore(), { profileId, jobKind: WORKER_AUDIT_JOB_KIND })
+    .filter((job) => !ACTIVE_STATES.has(job.state));
   // WSO: 「チェックした画面だけ」の点検の Run は続きから始めないので、飛ばして、サイトの全部の画面の最後の点検を見る。
   for (const job of finished) {
     const runEnd = await runEndOf(job);

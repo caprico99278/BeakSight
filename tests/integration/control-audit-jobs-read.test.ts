@@ -9,12 +9,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
-import { createStartingJob, hasActiveJobForProfile, readAllJobs, readJob, recordHeartbeat } from '../../src/control/job/job-store.js';
+import { createStartingJob, hasActiveJobForProfile, readAllJobs, readJob, readProfileJobs, recordHeartbeat } from '../../src/control/job/job-store.js';
 import { CONTROL_DB_BUSY_TIMEOUT_MS, closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';
 import { createProfile } from '../../src/control/store/profile-store.js';
 import { insertRow, loginStageSummaryBeforeCredentialReason, type SqlValue } from '../helpers/control-store-schema.js';
-import { publicProfile, resolveTestContext } from './control-profile-fixtures.js';
+import { SECOND_PUBLIC_TARGET_PATH, publicProfile, resolveTestContext } from './control-profile-fixtures.js';
 
 const PROFILE_ID = 'example-read-job';
 const JOB_ID = 'job-read-1';
@@ -112,6 +112,23 @@ describe('readAllJobs with a row stored by a former version (Q07)', () => {
     insertFormerJob({ [column]: value });
     const former = readAllJobs(database).find(({ jobId }) => jobId === FORMER_JOB_ID);
     expect(former).toMatchObject({ jobId: FORMER_JOB_ID, state: 'FINISHED', [field]: null, unreadableFields: [field] });
+  });
+});
+
+// Q23（D-05）: 1 つのプロファイルのジョブの読み取りは、一覧の読み取りをそのプロファイルで絞ったものと同じ（順・値・前の版の行の「不明」）。種類・状態・件数でも絞れる。
+describe('readProfileJobs (Q23)', () => {
+  it('returns the rows of readAllJobs for the profile, narrowed by the kind, the state and the count', () => {
+    const otherProfileId = 'example-read-job-other';
+    expect(createProfile(database, publicProfile(otherProfileId, MIN_PROFILE_REVISION, SECOND_PUBLIC_TARGET_PATH), { resolveContext: resolveTestContext }).ok).toBe(true);
+    insertFormerJob({ login_stage_summary: loginStageSummaryBeforeCredentialReason() });
+    insertFormerJob({ job_id: 'job-read-other', profile_id: otherProfileId, created_at: '20261010000000' });
+    const ofProfile = readAllJobs(database).filter(({ profileId }) => profileId === PROFILE_ID);
+
+    expect(ofProfile.map(({ jobId }) => jobId)).toEqual([JOB_ID, FORMER_JOB_ID]);
+    expect(readProfileJobs(database, { profileId: PROFILE_ID })).toEqual(ofProfile);
+    expect(readProfileJobs(database, { profileId: PROFILE_ID, jobKind: 'AUDIT', state: 'FINISHED' })).toEqual(ofProfile.slice(1));
+    expect(readProfileJobs(database, { profileId: PROFILE_ID, limit: 1 })).toEqual(ofProfile.slice(0, 1));
+    expect(readProfileJobs(database, { profileId: PROFILE_ID, jobKind: 'ENTRY_CHECK' })).toEqual([]);
   });
 });
 

@@ -28,11 +28,12 @@ import {
   type AuditJobTiming,
   type AuditWorkerForker,
 } from '../../src/control/job/audit-job-manager.js';
+import { AUDIT_JOB_UNOWNED_WORKER_STALE_AFTER_MS } from '../../src/control/job/job-records.js';
 import type { AuditJobView } from '../../src/control/job/job-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';
 import { createProfile, retireProfile, saveProfileDisplaySettings } from '../../src/control/store/profile-store.js';
-import { WORKER_PROTOCOL_VERSION, targetConfigDigestOf } from '../../src/control/worker-protocol.js';
+import { WORKER_HEARTBEAT_INTERVAL_MS, WORKER_PROTOCOL_VERSION, targetConfigDigestOf } from '../../src/control/worker-protocol.js';
 import { isProcessRunning } from '../../src/core/process-lock.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 import { writeFakeWorker, type FakeWorker, type FakeWorkerMode } from '../helpers/fake-audit-worker.js';
@@ -896,6 +897,49 @@ describe('audit jobs (DEF-143): the watchdog after the parent itself was blocked
     child?.deliver(SCRIPTED_FINISHED);
     expect(await endedWith(jobManager, job.jobId, child)).toMatchObject({ state: 'FINISHED', resultRunStatus: 'COMPLETE' });
   }, TEST_TIMEOUT_MS);
+});
+
+// Q23（D-09）: ワーカーの合図は毎回メモリの中の見張りに数えるが、管理データへの記録は、残ったワーカーの判定の時間の半分の間隔に間引く。間引いても、
+// 合図が届いている間の記録は、その判定の時間より古くならない（次の起動は、動いているワーカーを今どおり残ったものとみなす）。
+describe('audit jobs (Q23): the heartbeat record in the control data', () => {
+  it('records at most twice for ten heartbeats, and keeps the record within the limit of the leftover worker check', async () => {
+    let clockMs = Date.parse('2026-12-04T00:00:00Z');
+    const scripted: ScriptedChild[] = [];
+    const jobManager = managerWith(fakeWorker('finish'), {
+      forkWorker: () => {
+        const child = new ScriptedChild(deadProcessId());
+        scripted.push(child);
+        return child as unknown as ChildProcess;
+      },
+      timing: { unownedWorkerStaleAfterMs: AUDIT_JOB_UNOWNED_WORKER_STALE_AFTER_MS },
+      now: () => new Date(clockMs),
+    });
+    const job = await startedJob(jobManager);
+    const child = scripted[0];
+    child?.deliver(SCRIPTED_READY);
+    child?.deliver(SCRIPTED_RUN_STARTED);
+    const recordedAt = (): string | null => jobManager.getAuditJob(job.jobId)?.lastHeartbeatAt ?? null;
+    let previous = recordedAt();
+    let records = 0;
+    for (let heartbeat = 0; heartbeat < 10; heartbeat += 1) {
+      clockMs += WORKER_HEARTBEAT_INTERVAL_MS;
+      child?.deliver(SCRIPTED_HEARTBEAT);
+      const current = recordedAt();
+      records += current === previous ? 0 : 1;
+      previous = current;
+      // 次の合図が届く直前でも、記録は残ったワーカーの判定の時間の中にある。
+      const leftoverLimit = formatCompactUtcTimestamp(
+        new Date(clockMs + WORKER_HEARTBEAT_INTERVAL_MS - AUDIT_JOB_UNOWNED_WORKER_STALE_AFTER_MS),
+        'leftover worker limit',
+      );
+      expect(current !== null && current >= leftoverLimit).toBe(true);
+    }
+
+    expect(records).toBeGreaterThan(0);
+    expect(records).toBeLessThanOrEqual(2);
+    child?.deliver(SCRIPTED_FINISHED);
+    expect(await endedWith(jobManager, job.jobId, child)).toMatchObject({ state: 'FINISHED', resultRunStatus: 'COMPLETE' });
+  });
 });
 
 describe('audit jobs: stopping', () => {
