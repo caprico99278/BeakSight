@@ -168,6 +168,7 @@ import {
 import {
   auditInteraction,
   InteractionOwnerCleanupError,
+  type AbandonedInteractionSession,
   passiveRejectedInteractionResult,
   readCoveredCandidates,
   readSameCoverCandidates,
@@ -175,7 +176,6 @@ import {
   type CoverSighting,
   unpressedInteractionResult,
   type InteractionAuditResult,
-  type InteractionAuditSession,
   interactionPressStepOf,
   type InteractionPressStep,
   type InteractionRollCallInput,
@@ -420,7 +420,7 @@ export interface AuditInteractionInput extends Omit<InteractionAuditInput, 'sess
 }
 
 /**
- * RB-10: Interaction の候補 1 つの結果。後片付けの失敗（4.5.8）は、口が session を 1 回だけ閉じてから返す。Context の構築の失敗（R14 の I2）は、口が Context を閉じ、
+ * RB-10: Interaction の候補 1 つの結果。後片付けの失敗（4.5.8）は、口が session を 1 回だけ閉じ直してから、閉じ直す口（B-04）を付けて返す。Context の構築の失敗（R14 の I2）は、口が Context を閉じ、
  * 閉じた後の snapshot を付けて返す（Page Auditor が理由を残し、段の失敗にする）。
  */
 export type AuditInteractionOutcome =
@@ -665,8 +665,8 @@ export function playwrightAuditLoadPortsOf(
         };
       } catch (error) {
         if (error instanceof InteractionOwnerCleanupError) {
-          await closeAbandonedInteractionSession(error.session, cleanupDeadlineAtMs());
-          return { kind: 'CLEANUP_FAILED', safety: error.safety };
+          await error.abandoned.retryClose(cleanupDeadlineAtMs());
+          return { kind: 'CLEANUP_FAILED', safety: error.safety, abandoned: error.abandoned };
         }
         if (error instanceof ContextConstructionError) {
           // Guard が Context を閉じた場合も、エラーが持つ Ledger を含める（R14r の Important-1）。閉じていなければ閉じる。
@@ -1047,10 +1047,10 @@ interface ViewportSafetySources {
 /** BN-a: ページの監査の読み込み（Desktop と Mobile の Passive の Context）の safety の Evidence の読み込みの印。 */
 const PAGE_AUDIT_LOAD: SafetyEvidenceLoad = Object.freeze({ kind: 'PAGE_AUDIT' });
 
-/** 候補1つの監査の結果。後片付けの失敗は、エラーが保持する Safety の snapshot だけを持つ（4.5.8）。 */
+/** 候補1つの監査の結果。後片付けの失敗は、エラーが保持する Safety の snapshot と、閉じきれなかった session を閉じ直す口（B-04）を持つ（4.5.8）。 */
 type InteractionCandidateOutcome =
   | { readonly kind: 'AUDITED'; readonly result: InteractionAuditResult }
-  | { readonly kind: 'CLEANUP_FAILED'; readonly safety: SafetyLedgerSnapshot };
+  | { readonly kind: 'CLEANUP_FAILED'; readonly safety: SafetyLedgerSnapshot; readonly abandoned: AbandonedInteractionSession };
 
 /**
  * 段階の結果。L1b: 見張りが段階を終えても、collector が途中の記録を返した場合は、`ok` で、終えた理由（`watchEnded`）を付ける（理由は見張りが記録
@@ -1076,6 +1076,8 @@ export class PageAuditor {
   readonly #allocator: IdAllocator;
   readonly #clock: () => Date;
   readonly #now: () => number;
+  /** B-04: 後片付けで閉じきれずに手放した Interaction の session（ページの終わりに閉じ直す）。 */
+  readonly #abandonedInteractions = new Set<AbandonedInteractionSession>();
   readonly #screenshotRootDirectory: string;
   readonly #createRuleEngine: (firstFindingSequence: number) => PageRuleEvaluator;
   readonly #deadlines: ResolvedPassiveSessionDeadlines;
@@ -1283,6 +1285,28 @@ export class PageAuditor {
    * 詳細（`<ビューポート>:<段階>:<判定の詳細>`）である（サイトが応答しないときに Run を止める設計書 3.1）。
    */
   async audit(url: NormalizedHttpUrlEvidence, pageId: PageId, attempt?: PageAuditAttempt): Promise<PageAuditOutcome> {
+    try {
+      return await this.#auditPage(url, pageId, attempt);
+    } finally {
+      await this.#retryAbandonedInteractions();
+    }
+  }
+
+  /**
+   * B-04: 後片付けで閉じきれずに手放した Interaction の session を、ページの終わりに閉じ直す（ページの合間。レーンの最後のページの後も）。閉じ直す口が、
+   * DEF-417 の比べをその時点の数でやり直す。待つのは、どれも `INTERACTION_CLEANUP_ALLOWANCE_MS` まで（並べて待つ）。閉じ終えたものは一覧から外す。
+   */
+  async #retryAbandonedInteractions(): Promise<void> {
+    const deadlineAtMs = this.#now() + INTERACTION_CLEANUP_ALLOWANCE_MS;
+    await Promise.all([...this.#abandonedInteractions].map((abandoned) => abandoned.retryClose(deadlineAtMs)));
+    for (const abandoned of this.#abandonedInteractions) {
+      if (abandoned.isClosed()) {
+        this.#abandonedInteractions.delete(abandoned);
+      }
+    }
+  }
+
+  async #auditPage(url: NormalizedHttpUrlEvidence, pageId: PageId, attempt?: PageAuditAttempt): Promise<PageAuditOutcome> {
     if (attempt !== undefined && (
       !isPositiveSafeInteger(attempt.attempt)
       || typeof attempt.precedesRetry !== 'function'
@@ -3984,6 +4008,9 @@ export class PageAuditor {
       }
       safety.interactionSnapshots.push({ snapshot: audited.value.safety, candidateIndex: index });
       reasons.push(interactionStoppedReason(INTERACTION_STOP_REASONS.cleanup, group?.restAfterChecked() ?? remaining - 1));
+      if (!audited.value.abandoned.isClosed()) {
+        this.#abandonedInteractions.add(audited.value.abandoned);
+      }
       return 'STOP';
     }
     const { safety: snapshot, rollCall: called, ...interaction } = audited.value.result;
@@ -4317,8 +4344,9 @@ export class PageAuditor {
   }
 
   /**
-   * 候補1つを `auditInteraction` で監査する。`InteractionOwnerCleanupError` の場合は、エラーが保持する session で `close()` を
-   * 1回だけ、`INTERACTION_CLEANUP_ALLOWANCE_MS` を上限に試み、エラーが保持する Safety の snapshot を返す（設計書 4.5.8）。
+   * 候補1つを `auditInteraction` で監査する。`InteractionOwnerCleanupError` の場合は、エラーが保持する session を、閉じ直す口で
+   * 1回だけ、`INTERACTION_CLEANUP_ALLOWANCE_MS` を上限に閉じ直し、エラーが保持する Safety の snapshot と閉じ直す口を返す（設計書 4.5.8。閉じきれなければ、
+   * ページの終わりにもう一度閉じ直す。B-04）。
    * session を作る処理が `ContextConstructionError` を投げた場合は、Guard がまだ Context を閉じていなければ閉じてから、投げ直す。
    * エラーが持つ Ledger は、閉じた後の snapshot を INTERACTION の Safety の記録に加える（Guard が Context を閉じていた場合も含む）。
    * 閉じる処理の失敗は、場面 `interaction-context-close` の理由として記録する（設計書 4.3、4.5.5、R14 の I2、R14r の Important-1・Minor-3）。
@@ -5596,15 +5624,6 @@ function noteOpenedStateNotAudited(reasons: IncompleteReason[], reason: Incomple
  */
 function interactionStoppedReason(reason: InteractionStopReason, remainingCandidateCount: number): IncompleteReason {
   return collectorIncompleteReason('interaction', `${reason}:remaining=${remainingCandidateCount}`);
-}
-
-/**
- * `InteractionOwnerCleanupError` が保持する、まだ閉じていない session の `close()` を1回だけ試みる（設計書 4.5.8）。
- * `deadlineAtMs` を過ぎたら、終わりを待たない。失敗は投げない（理由の `interaction:cleanup` と、エラーが保持する Safety の
- * snapshot の違反で、すでに記録している）。
- */
-async function closeAbandonedInteractionSession(session: InteractionAuditSession, deadlineAtMs: number): Promise<void> {
-  await awaitBeforeDeadline((async (): Promise<void> => session.close())(), deadlineAtMs);
 }
 
 /**

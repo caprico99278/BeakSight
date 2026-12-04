@@ -80,7 +80,7 @@
   - `BrowserContextFactory` は、Context の構築に失敗した場合、Context が閉じられたかどうかに関係なく、`ContextConstructionError` を投げる。このエラーは、その Context の Ledger を持つ。
   - factory は、失敗した Context と Ledger の対応を消さない。
   - Passive、Interaction の session、幅の走査の session の、3つの経路のどれでも、この Ledger を集計する。
-- Interaction の監査で `InteractionOwnerCleanupError` が起きた場合、Page Auditor は、エラーが保持する session で `close()` を1回試みる。そのうえで、ページを `PARTIAL` にし、理由を記録する。
+- Interaction の監査で `InteractionOwnerCleanupError` が起きた場合、Page Auditor は、エラーが保持する閉じ直しの口で閉じ直す（閉じきれなければページの終わりにもう一度。下の 4.5.8）。そのうえで、ページを `PARTIAL` にし、理由を記録する。
 - `close()` が reject しても、`isClosed()` が真なら、Context は閉じられている。この場合も異常として記録する（基盤修正の設計書 4.1）。
 
 ### 4.3.0 ナビゲーションの結果（2026-09-24 追加）
@@ -278,7 +278,7 @@ Page Auditor は、発見した Interaction の候補を、機械的に除外さ
 #### 4.5.8 Interaction の後片付けの失敗
 
 - `InteractionOwnerCleanupError` が起きた場合は、4.3 のとおりに扱う。
-  - エラーが保持する session で、`close()` を1回試みる。
+  - エラーが保持する閉じ直しの口（`abandoned.retryClose`）で、1回閉じ直す。閉じきれなければ、レーンの手放した Context の一覧に入れ、ページの終わりにもう一度閉じ直す（Q13・B-04。待つのは `INTERACTION_CLEANUP_ALLOWANCE_MS` まで）。閉じ直すたびに、最初の不調の後に読み取りでない送信が通っていないかを比べ直し、通っていれば違反として記録する（DEF-417 の比べ）。
   - Desktop のビューポートを `PARTIAL` にし、理由を `COLLECTOR_INCOMPLETE`、`interaction:cleanup` とする。
   - エラーが保持する Safety の snapshot も、Evidence と違反の集計に含める。
 - そのページの残りの候補は、監査しない。件数は、4.5.7 と同じように記録する。

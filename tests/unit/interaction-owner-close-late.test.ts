@@ -16,17 +16,24 @@ const TARGET = 'http://127.0.0.1:1/';
 
 /** 最初の期限（`cleanupTimeoutMs` の半分）の後、後片付けの期限の前に、最初の close が閉じ終わる時間。 */
 const LATE_CLOSE_MS = 150;
+/** B-04: 後片付けの期限（`cleanupTimeoutMs`）の後、確かめが手放した後に、最初の close が閉じ終わる時間。 */
+const ABANDONED_CLOSE_MS = 400;
 
 /**
  * 偽の持ち主。本物の factory の `closePassiveContext` を写す（DEF-423）: 最初の close は `closesLate` なら最初の期限の後に閉じて Context を手放し
  * （手放す直前に `beforeRelease` を呼ぶ）、そうでなければ決着しない。その途中で呼ばれた 2 回目の close は、Context が手放された後に投げる。
  * 読み込みは失敗させ、押さずに後片付けへ進む。
  */
-const ownerOf = (ledger: SafetyLedger, options: { readonly closesLate: boolean; readonly beforeRelease?: () => void }) => {
+const ownerOf = (
+  ledger: SafetyLedger,
+  options: { readonly closesLate: boolean; readonly closeAfterMs?: number; readonly beforeRelease?: () => void },
+) => {
   let closed = false;
   let first: Promise<void> | null = null;
   const owner = {
     closeCalls: 0,
+    /** 最初の close の約束（呼ばれる前は null）。 */
+    firstClose: (): Promise<void> | null => first,
     session: {
       page: { context: () => ({}), url: () => TARGET, goto: async (): Promise<never> => { throw new Error('load failed'); } } as unknown as Page,
       ledger,
@@ -42,7 +49,7 @@ const ownerOf = (ledger: SafetyLedger, options: { readonly closesLate: boolean; 
             options.beforeRelease?.();
             closed = true;
             resolve();
-          }, LATE_CLOSE_MS))
+          }, options.closeAfterMs ?? LATE_CLOSE_MS))
           : new Promise<void>(() => undefined);
         return first;
       },
@@ -90,5 +97,20 @@ describe('DEF-417: an owner close that misses its deadline', () => {
     }).session);
     expect(result.safety.invariantViolations.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLOSE_TIMED_OUT');
     expect(result).toMatchObject({ status: 'BLOCKED_BY_SAFETY', reason: 'OWNER_CLOSE_SAFETY_FAILURE' });
+  });
+
+  // B-04: 確かめが手放した後に閉じ終えたら、その時点の数で比べ直す（生きている Ledger の違反で、Run が止まる）。
+  it('is a violation when a non-read request passed before an abandoned owner closed after the check gave up', async () => {
+    const ledger = new SafetyLedger();
+    const owner = ownerOf(ledger, {
+      closesLate: true,
+      closeAfterMs: ABANDONED_CLOSE_MS,
+      beforeRelease: () => ledger.recordPassedAuditSendRequest({ method: 'POST', url: `${TARGET}after` }),
+    });
+    const error = await auditWith(owner.session).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(InteractionOwnerCleanupError);
+    expect((error as InteractionOwnerCleanupError).safety.invariantViolationCount).toBe(0);
+    await owner.firstClose();
+    await expect.poll(() => ledger.snapshot().invariantViolations.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLOSE_TIMED_OUT');
   });
 });

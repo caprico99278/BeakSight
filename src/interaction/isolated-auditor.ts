@@ -725,9 +725,25 @@ export interface InteractionCleanupFailure {
   readonly lastCloseError: unknown;
 }
 
+/**
+ * B-04: 閉じきれずに手放した session を、後で閉じ直す口（`InteractionOwnerCleanupError.abandoned`）。DEF-417 の比べ（後片付けの最初の不調の時点から後に、
+ * 読み取りでない送信が通ったか）を、閉じ直すたびと、決着していなかった close が決着したときに、その時点の数でやり直す。通っていれば、控えた不調を違反に記録する
+ * （1 回だけ。生きている Ledger の違反で Run が止まる）。
+ */
+export interface AbandonedInteractionSession {
+  /** 閉じ終えたか（Guard が終端に達した）。 */
+  isClosed(): boolean;
+  /**
+   * 閉じ直して、`deadlineAtMs` まで待つ。決着していない close があれば、呼び直さずにそれを待つ（DEF-423）。閉じ終えていれば何もしない。投げない。
+   */
+  retryClose(deadlineAtMs: number): Promise<void>;
+}
+
 /** クリーンアップに許された時間を使い切った後、まだ生存しているセッションの所有権を引き継ぐ。 */
 export class InteractionOwnerCleanupError extends Error {
   readonly session: InteractionAuditSession;
+  /** B-04: 引き継いだ session を後で閉じ直す口。 */
+  readonly abandoned: AbandonedInteractionSession;
   readonly candidateId: string;
   readonly work: InteractionWorkOutcome;
   readonly lifecycle: InteractionNonTerminalLifecycle;
@@ -745,10 +761,12 @@ export class InteractionOwnerCleanupError extends Error {
     readonly lastCloseRejected: boolean;
     readonly lastCloseError: unknown;
     readonly cleanup: InteractionCleanupFailure;
+    readonly abandoned: AbandonedInteractionSession;
   }) {
     super(INTERACTION_OWNER_CLEANUP_EXHAUSTED_MESSAGE);
     this.name = 'InteractionOwnerCleanupError';
     this.session = input.session;
+    this.abandoned = input.abandoned;
     this.candidateId = input.candidateId;
     this.work = input.work;
     this.lifecycle = input.lifecycle;
@@ -1007,6 +1025,35 @@ type CloseSettlement =
   | { readonly status: 'REJECTED'; readonly error: unknown };
 
 type BoundedCloseSettlement = CloseSettlement | { readonly status: 'TIMED_OUT' };
+
+/**
+ * B-04: 手放した session の後で閉じ直す口（`AbandonedInteractionSession`）。`pending` は、手放した時点で決着していない close。close が決着するたびと、
+ * 閉じ直すたびに `recheck`（DEF-417 の比べのやり直し）を呼ぶ。
+ */
+function abandonedSessionOf(
+  session: InteractionAuditSession,
+  pending: Promise<CloseSettlement> | null,
+  recheck: () => void,
+): AbandonedInteractionSession {
+  let closing: Promise<CloseSettlement> | null = null;
+  const follow = (settlement: Promise<CloseSettlement>): Promise<CloseSettlement> => {
+    closing = settlement;
+    void settlement.then(() => {
+      if (closing === settlement) closing = null;
+      recheck();
+    });
+    return settlement;
+  };
+  if (pending !== null) follow(pending);
+  return Object.freeze({
+    isClosed: (): boolean => session.isClosed(),
+    retryClose: async (deadlineAtMs: number): Promise<void> => {
+      recheck();
+      if (session.isClosed()) return;
+      await observeCloseUntil(closing ?? follow(containedCloseSettlement(session)), deadlineAtMs);
+    },
+  });
+}
 
 function containedCloseSettlement(session: InteractionAuditSession): Promise<CloseSettlement> {
   return settlementOf(Promise.resolve().then(() => session.close()));
@@ -2369,15 +2416,19 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
     if (pendingAnomalies.length === 0) sendsAtFirstAnomaly = passedNonReadSendsOf(session);
     pendingAnomalies.push(code);
   };
-  const settleCleanupAnomalies = (closedLate: boolean): void => {
-    if (pendingAnomalies.length === 0) return;
-    if (passedNonReadSendsOf(session) !== sendsAtFirstAnomaly) {
-      cleanupViolation = true;
-      for (const code of pendingAnomalies) {
-        session.ledger.recordInvariantViolation({ code, message: OWNER_CLEANUP_ANOMALY_MESSAGES[code] });
-      }
-      return;
+  // 控えた不調を違反に記録したか（1 回だけ記録する。B-04: 手放した後の比べのやり直しも同じ）。
+  let anomaliesViolated = false;
+  const violateIfSentAfterAnomaly = (): boolean => {
+    if (anomaliesViolated || pendingAnomalies.length === 0 || passedNonReadSendsOf(session) === sendsAtFirstAnomaly) return anomaliesViolated;
+    anomaliesViolated = true;
+    cleanupViolation = true;
+    for (const code of pendingAnomalies) {
+      session.ledger.recordInvariantViolation({ code, message: OWNER_CLEANUP_ANOMALY_MESSAGES[code] });
     }
+    return true;
+  };
+  const settleCleanupAnomalies = (closedLate: boolean): void => {
+    if (pendingAnomalies.length === 0 || violateIfSentAfterAnomaly()) return;
     for (const code of pendingAnomalies) session.ledger.recordOwnerCleanupAnomaly(code);
     if (closedLate) session.ledger.recordOwnerCleanupAnomaly('INTERACTION_OWNER_CLOSED_LATE');
   };
@@ -2407,7 +2458,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
   ): never => {
     const deadlineReached = Date.now() >= cleanupDeadlineAtMs;
     noteCleanupAnomaly(kind === 'DEADLINE_EXCEEDED' ? 'INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED' : 'INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED');
-    // 閉じきれていない Context は、呼び出し側がこれ以上使わない（今どおり）。
+    // 閉じきれていない Context は、呼び出し側がこれ以上使わず、`abandoned` で後で閉じ直す（B-04）。
     settleCleanupAnomalies(false);
     const lifecycle = nonTerminalLifecycle(
       latestCleanupAnomalyReason?.reason ?? 'OWNER_CLOSE_NON_TERMINAL',
@@ -2432,6 +2483,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
       lastCloseRejected,
       lastCloseError,
       cleanup,
+      abandoned: abandonedSessionOf(session, pendingClose, () => { violateIfSentAfterAnomaly(); }),
     });
   };
   // DEF-423: 決着していない close があれば、やり直しは close を呼び直さず、その約束を残りの期限まで待ち直す（呼び直すと factory の閉じる手順が 2 本並び、

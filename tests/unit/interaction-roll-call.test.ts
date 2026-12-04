@@ -287,7 +287,7 @@ describe('DEF-373: the Interaction stage with the roll call', () => {
       interaction: (load, audited) => {
         if (load === 1) return audited;
         if (end === 'violation') { violated = true; return audited; }
-        if (end === 'cleanup') return { kind: 'CLEANUP_FAILED', safety: new SafetyLedger().snapshot() };
+        if (end === 'cleanup') return { kind: 'CLEANUP_FAILED', safety: new SafetyLedger().snapshot(), abandoned: { isClosed: () => true, retryClose: async () => undefined } };
         throw new Error('the load failed');
       },
     });
