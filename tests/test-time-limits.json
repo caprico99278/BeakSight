@@ -140,6 +140,7 @@
     { "file": "tests/integration/notification-dismissal.test.ts", "count": 14, "limitMs": 180000, "reason": "場面ごとは未測（ファイル 353 秒。RB-9: 閉じる輪と名前の見分けの 6 場面を単体と読み取りの結合へ。RB-14a: 外した止めの 2 場面を消した）。AUD-2 で操作用の小窓と画像の閉じるボタンの 2 場面を足した（各 8 秒ほど）" },
     { "file": "tests/integration/oopif-guard.test.ts", "count": 13, "limitMs": 120000, "reason": "場面ごとは未測（ファイル 12 秒）" },
     { "file": "tests/integration/opened-state-audit.test.ts", "count": 4, "limitMs": 300000, "reason": "場面ごとは未測（ファイル 32 秒。DEF-331 の I-3 で 1 場面を足した）。DEF-375 で縦に長い画面の開いた状態 4 つの場面を足した（測り 30 秒）" },
+    { "file": "tests/integration/opened-state-recheck-css.test.ts", "count": 3, "limitMs": 60000, "reason": "Q29（C-06）: 開いた状態を監査する 3 場面。測り 10〜13 秒（混雑の揺れの分を足した）" },
     { "file": "tests/integration/output-start-lock.test.ts", "count": 1, "limitMs": 300000, "reason": "場面ごとは未測（ファイル 28 秒）" },
     { "file": "tests/integration/page-auditor-capture.test.ts", "count": 4, "limitMs": 180000, "reason": "場面ごとは未測（ファイル 26 秒）" },
     { "file": "tests/integration/page-auditor-collector-watch.test.ts", "count": 3, "limitMs": 180000, "reason": "場面ごとは未測（ファイル 37 秒）" },
