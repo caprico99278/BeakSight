@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { RUN_ARTIFACT_FILE_NAMES, pageArtifactRelativePath } from '../../src/core/artifact-layout.js';
 import type { AuditRunResult } from '../../src/core/contracts.js';
 import { CHATGPT_BUNDLE_GUIDE_TEXT } from '../../src/presentation/messages.js';
-import { pageArtifactReferencePathsIn, type BundleArtifactFiles } from '../../src/report/artifact-references.js';
+import type { BundleArtifactFiles } from '../../src/report/artifact-references.js';
 import {
   CHATGPT_BUNDLE_FILE_NAMES,
   CHATGPT_BUNDLE_OMISSION_REASONS,
@@ -17,6 +17,7 @@ import {
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { createPageId, createSha256FingerprintOfBytes } from '../../src/core/ids.js';
 import { auditRun, dom, edgeCaseAuditRun, page } from '../helpers/audit-run-fixture.js';
+import { stringsShapedLikePageArtifactReferences } from '../helpers/bundle-findings.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -115,7 +116,7 @@ describe('AUD-1d: the bundle in parts, leaving no collected evidence out', () =>
     for (const part of entries) {
       for (const [name, bytes] of Object.entries(part)) {
         if (name.endsWith('.json')) {
-          expect(pageArtifactReferencePathsIn(JSON.parse(decoder.decode(bytes))).filter((path) => !inZip.has(path)), name).toEqual([]);
+          expect(stringsShapedLikePageArtifactReferences(JSON.parse(decoder.decode(bytes))).filter((path) => !inZip.has(path)), name).toEqual([]);
         }
       }
     }

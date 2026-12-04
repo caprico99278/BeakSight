@@ -4,7 +4,8 @@
  * - 参照の一覧（`buildArtifactReferences`）は、表示用モデルが 1 回だけ作る（`ReportViewModel.artifactReferences`）。HTML とバンドルは、これを使い、作り直さない。
  *   持つものは、パス・種類・撮り方・証拠 ID・ページ・ビューポート・試行・関係する Finding・欠けたか。
  * - 参照のパスの見分け（`isPageArtifactReferencePath`）は、配置の owner（`src/core/artifact-layout.ts`）の名前の形だけを認める（サイトのリンクの
- *   `pages/about.html` などを参照と取り違えないため）。JSON の中の参照を集めるのは `pageArtifactReferencePathsIn` の 1 か所（バンドルの作る時点の確かめが使う）。
+ *   `pages/about.html` などを参照と取り違えないため）。Q11 の候補 4: 形だけではサイト由来の値（題名・リンク・画像の `src` など）と区別できないので、バンドルの
+ *   作る時点の確かめは、BeakSight が書いた参照の欄の位置の値だけにこれを使う（`src/report/chatgpt-bundle.ts` の `referenceFieldValuesOf`）。
  * - 発表の前の確かめ（`missingArtifactReferencePaths`）は、参照先を `ReadArtifactFile` で 1 回ずつ読み、ないものを返す（AUD-1c）。
  */
 import {
@@ -181,26 +182,6 @@ const isNumberedDirectoryName = (name: string, prefix: string): boolean => {
   const digits = name.slice(prefix.length);
   return /^[1-9][0-9]*$/u.test(digits) && isPositiveSafeInteger(Number(digits));
 };
-
-/** JSON の値の中の、ページの成果物のファイルへの参照（重複なし、現れた順）。キーは見ず、文字列の値だけを見る。 */
-export function pageArtifactReferencePathsIn(value: unknown): readonly string[] {
-  const found = new Set<string>();
-  const visit = (current: unknown): void => {
-    if (isPageArtifactReferencePath(current)) {
-      found.add(current);
-    } else if (Array.isArray(current)) {
-      for (const item of current) {
-        visit(item);
-      }
-    } else if (current !== null && typeof current === 'object') {
-      for (const item of Object.values(current)) {
-        visit(item);
-      }
-    }
-  };
-  visit(value);
-  return [...found];
-}
 
 /** 関係する Finding と欠けを付ける前の参照（MEM-4: 表示用モデルが、ページを 1 つずつ足すときに作る）。 */
 export type ArtifactReferenceDraft = Omit<ArtifactReferenceView, 'missing' | 'relatedFindingIds'>;

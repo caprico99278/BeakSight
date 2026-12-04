@@ -8,11 +8,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { writeAuditRunOutputs } from '../../src/cli/audit-run.js';
-import { REPORT_SUMMARY_ARTIFACT_FILE_NAME, runArtifactDirectory } from '../../src/core/artifact-layout.js';
+import { REPORT_SUMMARY_ARTIFACT_FILE_NAME, RUN_ARTIFACT_FILE_NAMES, bundleFileName, runArtifactDirectory } from '../../src/core/artifact-layout.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { REPORT_SUMMARY_SCHEMA_VERSION, reportSummaryBytesOf, reportSummaryDocumentOf } from '../../src/report/report-summary.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
-import { auditRun, edgeCaseAuditRun } from '../helpers/audit-run-fixture.js';
+import { auditRun, edgeCaseAuditRun, siteStringsShapedLikeReferencesAuditRun } from '../helpers/audit-run-fixture.js';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -65,5 +65,18 @@ describe('writeAuditRunOutputs: the small summary is written with the report (PL
     const written: unknown = JSON.parse(readFileSync(join(runDirectory, REPORT_SUMMARY_ARTIFACT_FILE_NAME), 'utf8'));
     expect(written).toEqual(reportSummaryDocumentOf(buildReportViewModel(result)));
     expect(await validateArtifact('report-summary', written)).toEqual({ ok: true });
+  });
+
+  it('writes report.html, report-summary.json and the bundle when strings of the audited site look like references to a page not in the Run', async () => {
+    const outputDirectory = mkdtempSync(join(tmpdir(), 'beaksight-report-summary-'));
+    directories.push(outputDirectory);
+    const result = siteStringsShapedLikeReferencesAuditRun();
+    const outputs = await writeAuditRunOutputs(result, outputDirectory);
+    const runDirectory = runArtifactDirectory(outputDirectory, outputs.runId);
+    const names = readdirSync(runDirectory);
+    expect(names).toContain(RUN_ARTIFACT_FILE_NAMES.report);
+    expect(names).toContain(REPORT_SUMMARY_ARTIFACT_FILE_NAME);
+    expect(outputs.bundlePartCount).toBe(1);
+    expect(names).toContain(bundleFileName(outputs.summary.executions.lastFinishedAt));
   });
 });

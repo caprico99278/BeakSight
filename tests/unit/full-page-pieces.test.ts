@@ -1,7 +1,7 @@
 // DEF-376（設計書 `doc/design/2026-12-01-beaksight-def-376-tall-full-page-image-design.md`）: 縦に長いページの全体の画像の分け方と、置き場所。
 import { strFromU8, unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
-import { fullPagePartRelativePath, screenshotRelativePath } from '../../src/core/artifact-layout.js';
+import { fullPagePartRelativePath, pageArtifactRelativePath, screenshotRelativePath } from '../../src/core/artifact-layout.js';
 import type { PageId } from '../../src/core/contracts.js';
 import { FULL_PAGE_MAX_DEVICE_PX, fullPagePiecesOf } from '../../src/core/full-page-pieces.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
@@ -100,8 +100,10 @@ describe('DEF-376: the pieces in the record, the report and the bundle', () => {
     expect(html).toContain('ページ全体（2 枚中 2 枚目）');
     expect(html).toContain(`href="${fullPagePartRelativePath(base, 2)}"`);
 
+    // page.json は書いた記録（バンドルは、その参照の欄を確かめる）。run.json は中身を見ない。
+    const pageJsonOf = new Map(result.pages.map((value) => [pageArtifactRelativePath(value.pageId, 'page'), JSON.stringify(value)]));
     const entries = unzipSync(await createChatGptBundle(model, result, async (path) => (
-      new TextEncoder().encode(path.endsWith('.json') ? '{}' : 'x'))));
+      new TextEncoder().encode(pageJsonOf.get(path) ?? (path.endsWith('.json') ? '{}' : 'x')))));
     expect(Object.keys(entries)).toContain(fullPagePartRelativePath(base, 2));
     expect(Object.entries(entries).filter(([name]) => name.endsWith('.json')).map(([, bytes]) => strFromU8(bytes)).join('')).toMatch(/"piece":\s*\{\s*"index":\s*1,/u);
   });
