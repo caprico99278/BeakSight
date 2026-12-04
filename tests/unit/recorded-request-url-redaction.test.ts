@@ -573,3 +573,19 @@ describe('BS-1: the measurement tag identifier is the only query value kept', ()
     expect(written.requests[0]?.url).toBe(`${TAG_MANAGER}?id=${REDACTED}`);
   });
 });
+
+// N10（Q11 の候補 10）: query の `=` のない組も、fragment と同じく組そのものを伏せる（値に見える `?<メールアドレス>`・`?<JWT>` を残さない）。空の組は残す。
+describe('N10: the query pairs without "=" of the recorded request URLs', () => {
+  const EMAIL = 'member1@example.invalid';
+  const JWT = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl';
+
+  it.each([
+    [`https://a.example.test/unsubscribe?${EMAIL}`, `https://a.example.test/unsubscribe?${REDACTED}`],
+    [`https://a.example.test/x?a=1&${EMAIL}`, `https://a.example.test/x?a=${REDACTED}&${REDACTED}`],
+    [`https://a.example.test/x?${JWT}#top`, `https://a.example.test/x?${REDACTED}#${REDACTED}`],
+    ['https://a.example.test/x?a=1&&b=', `https://a.example.test/x?a=${REDACTED}&&b=`],
+  ])('redacts the pair without "=" in %s', (raw, expected) => {
+    expect(redactRecordedRequestUrl(raw)).toBe(expected);
+    expect(redactRecordedRequestUrl(expected)).toBe(expected);
+  });
+});
