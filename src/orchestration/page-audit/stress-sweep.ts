@@ -7,7 +7,7 @@ import { rm } from 'node:fs/promises';
 import type { AuditConfig, Viewport } from '../../config/types.js';
 import { viewportSizeFor } from '../../config/viewport-size.js';
 import { screenshotRelativePath } from '../../core/artifact-layout.js';
-import { VIEWPORT_PROFILES, type EvidenceCapture, type EvidencePayloadByType, type EvidenceStateId, type IncompleteReason, type PageId } from '../../core/contracts.js';
+import { VIEWPORT_PROFILES, type EvidenceCapture, type EvidencePayloadByType, type EvidenceStateId, type PageId } from '../../core/contracts.js';
 import type { Clock } from '../../core/clock.js';
 import { PhaseClock, type DebugTimingLog, type StressWidthPhase } from '../../core/debug-timing.js';
 import type { FocusCheckEvidence, LayoutEvidence, NormalizedHttpUrlEvidence } from '../../core/evidence-types.js';
@@ -16,7 +16,7 @@ import { PROGRESS_SIGNAL_KINDS, progressWatchEndReason, watchProgress, type Prog
 import { collectorIncompleteReason } from '../../core/status.js';
 import type { LaneBoundNavigationPacer } from '../../crawl/navigation-pacer.js';
 import type { NotificationDismissalProgress } from '../../interaction/notification-overlay.js';
-import { AUTH_SESSION_LOST_SKIP_REASON, SESSION_LOSS_CHECK_POINTS, type SessionLossCheckPoint } from '../authenticated-run.js';
+import { AUTH_SESSION_LOST_SKIP_REASON, SESSION_LOSS_CHECK_POINTS } from '../authenticated-run.js';
 import { stressWidthAbortOf } from '../page-audit-plan.js';
 import { PassiveContextCloseDeadlineError } from '../passive-session-close.js';
 import type { ResolvedPassiveSessionDeadlines } from '../passive-session-open.js';
@@ -33,6 +33,7 @@ import {
   type PageScreenshots,
   type ShotRecord,
 } from './screenshots.js';
+import type { SessionLossLoad, ViewportSessionLoss } from './session-loss.js';
 import type { StageFailureReason, StageRunner } from './stage-runner.js';
 import {
   hasNotificationFacts,
@@ -41,15 +42,12 @@ import {
   SAFETY_VIOLATION_ABORT_CODE,
   type CollectionState,
   type DeferredStressSweep,
-  type SessionLossLoad,
-  type ViewportAuthSessionLoss,
   type ViewportSafetySources,
-  type ViewportSiteUnavailability,
 } from './viewport-state.js';
 
 /**
- * 幅の走査が使う、Page Auditor の口と判定（今のページの試行の撮影 `shots` を含むので、走査のたびに作る）。違反・不調・セッションの切れの判定と、
- * 見せたままの待ち・点検の範囲・見た通知の枠の覚えは、Passive の読み込みと同じ Page Auditor の 1 か所を使う。
+ * 幅の走査が使う、Page Auditor の口と判定（今のページの試行の撮影 `shots` を含むので、走査のたびに作る）。違反の判定と、見せたままの待ち・点検の範囲・
+ * 見た通知の枠の覚えは、Passive の読み込みと同じ Page Auditor の 1 か所を使う。不調とセッションの切れは、ビューポートの値（`state`）を使う。
  */
 export interface StressSweepContext {
   readonly ports: Pick<AuditLoadPorts, 'stressSessions' | 'collectStressLayout' | 'collectResizedStressLayout'>;
@@ -62,20 +60,9 @@ export interface StressSweepContext {
   readonly windows: ObservationWindows;
   readonly shots: PageScreenshots;
   readonly watch: AuditWatch;
-  /** 認証つきの Run のセッションの切れの path の前方一致（T25c）。公開監査では `null`。 */
-  readonly sessionLostPathPrefix: string | null;
   readonly safetyViolationRecorded: () => boolean;
   /** DEF-236: 止めたことを記録しない違反の確かめ。 */
   readonly safetyViolationDetected: () => boolean;
-  /** T25c・DF-3: 読み込んだ page のセッションの切れを確かめる（当たれば記録して、当たった読み込みの段階を返す）。 */
-  readonly detectSessionLoss: (
-    point: SessionLossCheckPoint,
-    loads: readonly SessionLossLoad[],
-    loss: ViewportAuthSessionLoss,
-    reasons: IncompleteReason[],
-  ) => SessionLossLoad['stage'] | null;
-  /** DEF-236: 次の読み込みを始めうるか。 */
-  readonly nextLoadMayStart: (siteUnavailability: ViewportSiteUnavailability, authSessionLoss: ViewportAuthSessionLoss) => boolean;
   /** DEF-236: 前の画面を見せたまま、読み込みの間隔を待つ。 */
   readonly waitWithPageShown: (view: AuditView, safety: ViewportSafetySources, signals: Pick<ProgressSignals, 'mark'> | null) => Promise<void>;
   /** REV-SD の I-1: `view` の main frame の今の URL が、点検の範囲の中か。 */
@@ -256,7 +243,11 @@ export async function sweepStressWidths(
   url: NormalizedHttpUrlEvidence,
   pending: DeferredStressSweep,
   runner: StageRunner,
-  state: Pick<CollectionState, 'reasons' | 'safety' | 'siteUnavailability' | 'authSessionLoss' | 'sessionLossLoads' | 'notification'> & {
+  state: Pick<CollectionState, 'reasons' | 'safety' | 'siteUnavailability' | 'notification'> & {
+    /** T25c・DF-3: このビューポートのセッションの切れ（読み込んだ幅を加え、決めた時機に確かめる）。 */
+    readonly sessionLoss: ViewportSessionLoss;
+    /** DEF-236: 次の読み込みを始めうるか（違反・不調・セッションの切れ・Run の時間の上限）。 */
+    readonly nextLoadMayStart: () => boolean;
     /** AUD-3d・4d: 幅の画像とフォーカスの確かめを残す口。 */
     readonly stressScreenshots: StressScreenshotSink;
     /** fix round 3・SWR の 4: 押す期間に移動かポップアップを止めた幅（ここで足し、捨てた幅は除く）。 */
@@ -275,7 +266,7 @@ export async function sweepStressWidths(
   // 読み込み直す幅も、幅の段は 1 つずつ直列に行う）。
   let loadingStressWidth: number | null = null;
   // T25c: 読み込み中の幅のセッションの page と、DEF-138 の経路の記録（認証つきの Run だけ）。読み込みの後に、セッションの切れを確かめるため。
-  // DF-3: 読み込んだ幅は、このビューポートの読み込みの一覧（`state.sessionLossLoads`）にも加え、後の時機にも確かめ直す。
+  // DF-3: 読み込んだ幅は、このビューポートの読み込みの一覧（`state.sessionLoss`）にも加え、後の時機にも確かめ直す。
   let loadingStressLoad: SessionLossLoad | null = null;
   // DEF-247: 読み込み中の幅の session を閉じる口（1 回だけ閉じる。`stressWidthSessionCloser`）。
   let loadingStressClose: (() => Promise<void>) | null = null;
@@ -295,12 +286,7 @@ export async function sweepStressWidths(
     switch (stressWidthAbortOf({
       violationRecorded: context.safetyViolationRecorded,
       siteUnavailable: siteUnavailability.detected !== null,
-      sessionLost: () => state.authSessionLoss.stage !== null || context.detectSessionLoss(
-        SESSION_LOSS_CHECK_POINTS.beforeNextLoad,
-        state.sessionLossLoads,
-        state.authSessionLoss,
-        reasons,
-      ) !== null,
+      sessionLost: () => state.sessionLoss.stage !== null || state.sessionLoss.detect(SESSION_LOSS_CHECK_POINTS.beforeNextLoad) !== null,
     })) {
       case 'SAFETY_VIOLATION_ABORT':
         throw new SafetyViolationAbortError();
@@ -340,12 +326,7 @@ export async function sweepStressWidths(
         shownView.attachProgressSignals(widthSignals);
       }
       // DEF-138: 読み込みの前に、経路の記録を付ける（認証つきの Run だけ）。
-      loadingStressLoad = {
-        stage: STRESS_LAYOUT_STAGE,
-        view: shownView,
-        route: context.sessionLostPathPrefix === null ? null : shownView.observeSessionLossNavigation(),
-      };
-      state.sessionLossLoads.push(loadingStressLoad);
+      loadingStressLoad = state.sessionLoss.track(STRESS_LAYOUT_STAGE, shownView);
       // DEF-236（設計書 3.1 の 5）: その幅の証拠を集め終えた後、閉じる前に、その幅の画面を見せたまま読み込みの間隔を待つ（幅の走査の後には、次の幅か Mobile が
       // 続く。始めない条件のときは待たない）。待つ間も、その幅の見張りに中身の進みの印を付ける（BeakSight 自身の間隔は「反応なし」に数えない）。
       // DEF-247: その幅の session を閉じる口（factory が持ち主として Context ごと閉じる）を、1 回だけ閉じる形にする。幅を早く終える所（外部スキームの記録・
@@ -357,7 +338,7 @@ export async function sweepStressWidths(
         close: async (): Promise<void> => {
           // PERF-03 の S6: 送らずに終えた幅の読み込みの許可を決着させる（見せたままの待ちより前。送った許可は決着済みなので何もしない）。
           context.pacer.releaseNavigationPermit();
-          if (!shownView.isClosed() && context.nextLoadMayStart(siteUnavailability, state.authSessionLoss)) {
+          if (!shownView.isClosed() && state.nextLoadMayStart()) {
             await context.waitWithPageShown(shownView, safety, widthSignals);
           }
           await closeSession();
@@ -552,12 +533,7 @@ export async function sweepStressWidths(
           throw new Error('the close press of a notification frame tried to move the page');
         }
         // DF-3（DEF-167）: 落ち着きを待った後にも確かめる（当たれば、次の幅を始めない）。
-        context.detectSessionLoss(
-          SESSION_LOSS_CHECK_POINTS.settled,
-          state.sessionLossLoads.filter((load) => load.view === stressView),
-          state.authSessionLoss,
-          reasons,
-        );
+        state.sessionLoss.detect(SESSION_LOSS_CHECK_POINTS.settled, state.sessionLoss.loads.filter((load) => load.view === stressView));
         noteWidthPhase('LAYOUT');
       },
       // AUD-3d: その幅の layout を読んだ直後に、その幅の viewport の画像を撮る（画像を撮る設定のときだけ）。
@@ -567,12 +543,7 @@ export async function sweepStressWidths(
         context.pacer.releaseNavigationPermit();
         // T25c: セッションの切れを先に確かめる（当たれば、次の幅を始めない。サイトの不調とは取り違えない）。
         const stressLoad = loadingStressLoad;
-        if (stressLoad === null || context.detectSessionLoss(
-          SESSION_LOSS_CHECK_POINTS.navigation,
-          [stressLoad],
-          state.authSessionLoss,
-          reasons,
-        ) === null) {
+        if (stressLoad === null || state.sessionLoss.detect(SESSION_LOSS_CHECK_POINTS.navigation, [stressLoad]) === null) {
           siteUnavailability.observe(STRESS_LAYOUT_STAGE, observation);
         }
         // L1: 幅の読み込みが終わった（中身の進み）。

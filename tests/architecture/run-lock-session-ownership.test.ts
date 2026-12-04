@@ -33,6 +33,8 @@ const SOURCE_FILES = loadSourceFiles();
 const RUN_EXCLUSION_USERS: readonly string[] = ['src/orchestration/audit-run.ts', 'src/worker/worker-run-session.ts', 'src/worker/discovery-run.ts'];
 const AUTHENTICATED_RUN = 'src/orchestration/authenticated-run.ts';
 const PAGE_AUDITOR = 'src/orchestration/page-auditor.ts';
+/** Q37c: Page Auditor のビューポートのセッションの切れ（Page Auditor から分けた部品）。 */
+const PAGE_AUDIT_SESSION_LOSS = 'src/orchestration/page-audit/session-loss.ts';
 const WORKER_RUN_SESSION = 'src/worker/worker-run-session.ts';
 /** T30f: 書き込みのジョブの流れ（書き込みの段の Context の読み込みと、押した後の結果の判定で、セッションの切れを確かめる）。 */
 const WRITE_CREATE_RUN = 'src/worker/write-create-run.ts';
@@ -62,7 +64,7 @@ const CALL_RULES: readonly CallRule[] = [
   { name: 'isSessionLostUrl', allowed: [AUTHENTICATED_RUN] },
   // DF-3: 読み取りの流れは、時機の補助（`sessionLostUrlAt`）を通す。書き込みのジョブは、書き込みの段の判定（DF-3 の範囲の外）なので今のまま。
   { name: 'sessionLostUrlOf', allowed: [AUTHENTICATED_RUN, WRITE_CREATE_RUN] },
-  { name: 'sessionLostUrlAt', allowed: [PAGE_AUDITOR, WORKER_RUN_SESSION] },
+  { name: 'sessionLostUrlAt', allowed: [PAGE_AUDIT_SESSION_LOSS, WORKER_RUN_SESSION] },
 ];
 
 /** (i) 確かめる時機の一覧の本文（owner の `SESSION_LOSS_CHECK_POINTS = Object.freeze({ … })`。`bare` に当てる）。 */
@@ -331,7 +333,7 @@ describe('run lock and session lost ownership (CCX-6, CC-070)', () => {
     expect(callCount(sourceFile(AUTHENTICATED_RUN).bare, 'isSessionLostUrl')).toBeGreaterThan(0);
     // DF-3: 判定は owner の時機の補助が呼び、Page Auditor とワーカーの 1 画面の読み込みは補助を呼ぶ。
     expect(callCount(sourceFile(AUTHENTICATED_RUN).bare, 'sessionLostUrlOf')).toBeGreaterThan(0);
-    expect(callCount(sourceFile(PAGE_AUDITOR).bare, 'sessionLostUrlAt')).toBeGreaterThan(0);
+    expect(callCount(sourceFile(PAGE_AUDIT_SESSION_LOSS).bare, 'sessionLostUrlAt')).toBeGreaterThan(0);
     expect(callCount(sourceFile(WORKER_RUN_SESSION).bare, 'sessionLostUrlAt')).toBeGreaterThan(0);
   });
 

@@ -1,5 +1,5 @@
 /**
- * Q37b（A-01）: 1 つのビューポートの監査の状態の型（集める段の状態 `CollectionState`、セッションの切れ・サイトの不調・Safety の記録・通知の枠の事実、
+ * Q37b（A-01）: 1 つのビューポートの監査の状態の型（集める段の状態 `CollectionState`、サイトの不調・Safety の記録・通知の枠の事実、
  * 幅の走査の控え、監査した開いた状態）。Page Auditor から分けた（振る舞いは同じ）。
  */
 
@@ -29,7 +29,6 @@ import type { InteractionPressStep } from '../../interaction/isolated-auditor.js
 import type { NotificationDismissalProgress } from '../../interaction/notification-overlay.js';
 import type { SafetyLedger, SafetyLedgerSnapshot } from '../../safety/safety-ledger.js';
 import type { InteractionCandidate } from '../../safety/interaction-policy.js';
-import type { SessionLossNavigationObserver, SessionLossNavigationRecord } from '../authenticated-run.js';
 import type { OpenedTrailState } from '../opened-state.js';
 import {
   SITE_UNAVAILABLE_SKIP_REASON,
@@ -49,30 +48,6 @@ import type { AttemptStage, StageRunner } from './stage-runner.js';
  * 幅の走査と Interaction の段階の理由の `detail` にも、同じ文字列を使う。
  */
 export const SAFETY_VIOLATION_ABORT_CODE: Extract<IncompleteReasonCode, 'SAFETY_VIOLATION_ABORT'> = 'SAFETY_VIOLATION_ABORT';
-
-/**
- * 1 つのビューポートで、セッションの切れを検知した段階（T25c）。最初の 1 つだけを持つ。DEF-138: `source` は、証拠を組み立てるための、判定した読み込みの
- * page と Context と経路の記録（Context を閉じた後に、factory が読んだ状態の名前と合わせて組み立てる）。
- * DF-3: `stage` は場所の印の段階の部分（`sessionLossStageDetailOf`。読み込みの直後は `passive`・`stress-layout`、後の時機は `passive:settled` など）。
- */
-export interface ViewportAuthSessionLoss {
-  stage: string | null;
-  source: SessionLossSource | null;
-}
-
-/** DF-3: このビューポートで読み込んだ page（Passive と、幅の走査の各幅）。決めた時機に、セッションの切れを確かめ直すために、読み込んだ順に持つ。 */
-export interface SessionLossLoad {
-  readonly stage: Extract<SiteUnavailabilityStage, 'passive' | 'stress-layout'>;
-  readonly view: AuditView;
-  /** DEF-138: 経路の記録（認証つきの Run だけ）。ビューポートの Context を閉じる前に外す。 */
-  readonly route: SessionLossNavigationObserver | null;
-}
-
-/** DEF-138: セッションの切れを判定した読み込みの、証拠の材料（値は持たない。page と Context は閉じた後に読む）。 */
-export interface SessionLossSource {
-  readonly view: AuditView;
-  readonly navigation: SessionLossNavigationRecord | null;
-}
 
 /** 検知したサイトの不調（サイトが応答しないときに Run を止める設計書 3.1）。`detail` の組み立ては `site-availability.ts` が行う。 */
 export interface DetectedSiteUnavailability {
@@ -194,10 +169,6 @@ export interface CollectionState {
   readonly safety: ViewportSafetySources;
   /** このビューポートで最初に検知したサイトの不調。幅の走査と Interaction の読み込みの観測も、ここで判定して記録する（設計書 3.1）。 */
   readonly siteUnavailability: ViewportSiteUnavailability;
-  /** このビューポートで最初に検知したセッションの切れ（T25c）。幅の走査の各幅の読み込みの後にも確かめて記録する。 */
-  readonly authSessionLoss: ViewportAuthSessionLoss;
-  /** DF-3: このビューポートで読み込んだ page（Passive と、幅の走査の各幅。読み込んだ順）。幅の走査は、読み込んだ幅を加える。 */
-  readonly sessionLossLoads: SessionLossLoad[];
   /** DEF-191: Desktop の幅の走査を、Context を閉じた後に回すための控え（`#collect` が書き、`#auditViewport` が閉じた後に読む）。 */
   readonly deferredStressSweep: { value: DeferredStressSweep | null };
   /** DEF-210: このビューポートの通知の枠の事実（`#auditViewport` が作り、閉じる処理と幅の走査が書き、layout の Evidence に入れる）。 */
