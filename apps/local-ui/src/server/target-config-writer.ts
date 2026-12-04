@@ -26,7 +26,7 @@
 import { link as linkFile, mkdir, open, readFile, rename as renameFile, rm, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ConfigErrorKind } from '../../../../src/config/config-error.js';
-import { targetConfigTextWithoutByteOrderMark, targetConfigWithDefaultsOf } from '../../../../src/config/load-config.js';
+import { targetConfigTextWithoutByteOrderMark, targetConfigWithDefaultsOf, withoutOldHiddenDefaults } from '../../../../src/config/load-config.js';
 import {
   effectiveConfigInputOf,
   isReservedTargetConfigName,
@@ -296,7 +296,10 @@ export type PreparedTargetCrawlLimitsChange =
     readonly problems: readonly TargetCrawlLimitProblem[];
   };
 
-/** 今の中身の 3 つの値だけを `limits` に変えた中身を組み立て、確かめる（ほかの項目は変えない）。 */
+/**
+ * 今の中身の 3 つの値だけを `limits` に変えた中身を組み立て、確かめる（ほかの項目は変えない。N02: 前の版の画面が既定を丸ごと書いたファイルでは、
+ * 効いていない前の既定の値を除く）。
+ */
 export const prepareTargetCrawlLimitsChange = (
   content: string,
   limits: TargetCrawlLimits,
@@ -317,7 +320,10 @@ export const prepareTargetCrawlLimitsChange = (
     return { ok: false, reason: 'CRAWL_LIMITS_UNCHANGED', problems: [] };
   }
   // L14 の後の段: 指定なしにした項目は、ファイルから除く（ほかの項目は変えない）。
-  const currentCrawl: Record<string, unknown> = { ...(isRecord(document['crawl']) ? document['crawl'] : {}) };
+  // N02: 前の版の画面が既定を丸ごと書いたファイルは、先に、効いていない前の既定の値を除く（`loadConfig` と同じ判定）。除かずに選んだ値を重ねると、
+  // 前の既定と同じ値（ページの上限 3、時間の上限 1 時間など）を選んだときに、読むときに捨てられ、保存した値が効かない。
+  const normalized = withoutOldHiddenDefaults(document);
+  const currentCrawl: Record<string, unknown> = { ...(isRecord(normalized) && isRecord(normalized['crawl']) ? normalized['crawl'] : {}) };
   for (const field of TARGET_CRAWL_LIMIT_FIELDS) {
     if (!Object.hasOwn(after, field)) {
       delete currentCrawl[field];

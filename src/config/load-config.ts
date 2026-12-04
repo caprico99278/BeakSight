@@ -47,9 +47,11 @@ export const targetConfigWithDefaultsOf = (targetConfig: unknown): unknown => de
 
 /**
  * L14（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 3・6 の L14）: 前の画面に出ない既定の値（`DEFAULT_CONFIG.crawl` にあった値）。
- * 画面で作った前のプロファイルのファイルは、`DEFAULT_CONFIG.crawl` を丸ごと書いたので、利用者が選んだ値と見分ける印がない。そのため、この値と同じ値は
- * 「選んでいない」とみなして読まない（上限・期限なしになる）。違う値は、利用者が選んだ値として効く。読み込みの間隔（`minNavigationIntervalMs`）は守る
- * 決まりなので、ここに入れない。`allowedQueryParameters` の前の既定 `[]` は、読み方が「指定なし」と同じ（`normalize-url.ts`）なので、ここに入れない。
+ * 画面で作った前のプロファイルのファイルは、`DEFAULT_CONFIG.crawl` を丸ごと書いたので、値ごとには利用者が選んだ値と見分けられない。そのため、
+ * 前の版が丸ごと書いたファイル（`isOldFullCopyCrawl`）に限り、この値と同じ値は「選んでいない」とみなして読まない（上限・期限なしになる）。違う値は、
+ * 利用者が選んだ値として効く。N02（Q11 の候補 2）: ほかのファイル（手で書いたファイル、今の版が作ったファイル）では、同じ値でも利用者が選んだ値として効く。
+ * 読み込みの間隔（`minNavigationIntervalMs`）は守る決まりなので、ここに入れない。`allowedQueryParameters` の前の既定 `[]` は、読み方が「指定なし」と
+ * 同じ（`normalize-url.ts`）なので、ここに入れない。
  */
 export const OLD_HIDDEN_CRAWL_DEFAULTS = Object.freeze({
   // L14 の後の段（設計書 6.1）: ページの数の上限と Run の時間の上限の、前の `DEFAULT_CONFIG.crawl` の値。
@@ -65,7 +67,7 @@ export const OLD_HIDDEN_CRAWL_DEFAULTS = Object.freeze({
 
 /**
  * L14 の後の段（設計書 6.1）: 画面で作った前のプロファイルのファイルに書いた、最初の読み込みのページの上限（前の `GENERATED_TARGET_CRAWL_LIMITS`）。
- * `OLD_HIDDEN_CRAWL_DEFAULTS` と同じく、この値と同じ値は「選んでいない」とみなして読まない。
+ * `OLD_HIDDEN_CRAWL_DEFAULTS` と同じく、前の版が丸ごと書いたファイルでは、この値と同じ値は「選んでいない」とみなして読まない。
  */
 const OLD_GENERATED_CRAWL_DEFAULTS = Object.freeze({
   maxPages: 3,
@@ -73,13 +75,32 @@ const OLD_GENERATED_CRAWL_DEFAULTS = Object.freeze({
 
 const OLD_HIDDEN_CRAWL_DEFAULT_TABLES: readonly Readonly<Record<string, number>>[] = [OLD_HIDDEN_CRAWL_DEFAULTS, OLD_GENERATED_CRAWL_DEFAULTS];
 
+/**
+ * N02: 前の版の画面だけが書き、今の版のどの書き手（作成の `targetConfigDocumentOf`、画面の負荷の変更 `prepareTargetCrawlLimitsChange`）も書かない
+ * `crawl` の項目（前の `DEFAULT_CONFIG.crawl` を丸ごと書いた印。ページの上限と Run の時間の上限は、今の画面も書くので入れない）。
+ */
+const OLD_FULL_COPY_CRAWL_KEYS = Object.freeze(
+  Object.keys(OLD_HIDDEN_CRAWL_DEFAULTS).filter((key) => key !== 'maxPages' && key !== 'maxRuntimeMs'),
+);
+
 /** `crawl` の項目の値が、前の既定（どれかの表）と同じか。 */
 const isOldHiddenCrawlDefault = (key: string, value: unknown): boolean =>
   OLD_HIDDEN_CRAWL_DEFAULT_TABLES.some((table) => Object.hasOwn(table, key) && table[key] === value);
 
-/** 設定のファイルの中身から、前の画面に出ない既定の値と同じ `crawl` の値を除く（元の値は変えない）。 */
-const withoutOldHiddenDefaults = (targetConfig: unknown): unknown => {
-  if (!isRecord(targetConfig) || !isRecord(targetConfig.crawl)) {
+/**
+ * N02: `crawl` が、前の版の画面が既定を丸ごと書いたものか（印の項目がすべてあり、少なくとも 1 つが前の既定と同じ）。前の既定と同じ値が 1 つもなければ、
+ * 捨てる値はないので、写しとみなさない（`withoutOldHiddenDefaults` で除いた後の `crawl` は、必ず写しから外れる）。
+ */
+const isOldFullCopyCrawl = (crawl: UnknownRecord): boolean =>
+  OLD_FULL_COPY_CRAWL_KEYS.every((key) => Object.hasOwn(crawl, key))
+  && OLD_FULL_COPY_CRAWL_KEYS.some((key) => isOldHiddenCrawlDefault(key, crawl[key]));
+
+/**
+ * 設定のファイルの中身から、前の版の画面が既定を丸ごと書いた `crawl`（`isOldFullCopyCrawl`）に限り、前の画面に出ない既定の値と同じ値を除く
+ * （元の値は変えない）。ほかのファイルは、そのまま返す。N02: 画面から負荷の値を変える部品も、前の版のファイルを書き直す前に使う（判定を写さない）。
+ */
+export const withoutOldHiddenDefaults = (targetConfig: unknown): unknown => {
+  if (!isRecord(targetConfig) || !isRecord(targetConfig.crawl) || !isOldFullCopyCrawl(targetConfig.crawl)) {
     return targetConfig;
   }
   const crawl: UnknownRecord = {};

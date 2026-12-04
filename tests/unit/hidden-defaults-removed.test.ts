@@ -133,10 +133,48 @@ describe('L14: no hidden limit or time limit in the default configuration', () =
     expect(config.crawl.allowedQueryParameters).toEqual([]);
   });
 
-  it('reads the old default of the configuration file (500 pages, 1 hour) as no limit', async () => {
+  // N02（Q11 の候補 2）: 前は、手で書いた 500 ページ・1 時間を「上限なし」と読むことを固定していた（見逃し）。前の版の画面が既定を丸ごと書いた
+  // ファイル（`crawl` に前の段の 6 項目がすべてある）でなければ、前の既定と同じ値でも利用者が選んだ値として効く。
+  it('applies 500 pages and 1 hour written by hand in a file that is not an old full copy', async () => {
     const config = await loadConfig(await writeTargetConfig({ ...MINIMAL_TARGET, crawl: { maxPages: 500, maxRuntimeMs: 3_600_000 } }));
-    expect(config.crawl.maxPages).toBeUndefined();
-    expect(config.crawl.maxRuntimeMs).toBeUndefined();
+    expect(config.crawl.maxPages).toBe(500);
+    expect(config.crawl.maxRuntimeMs).toBe(3_600_000);
+  });
+
+  it('applies each value equal to an old default when it is written by hand', async () => {
+    const choices = [
+      ['maxPages', 3],
+      ['maxPages', 500],
+      ['maxRuntimeMs', 3_600_000],
+      ['maxDepth', 20],
+      ['navigationTimeoutMs', 30_000],
+      ['overallPageTimeoutMs', 60_000],
+      ['resourceSettlingTimeoutMs', 5_000],
+      ['interactionTimeoutMs', 3_000],
+      ['maxInteractionsPerPage', 20],
+    ] as const;
+    for (const [key, value] of choices) {
+      const config = await loadConfig(await writeTargetConfig({ ...MINIMAL_TARGET, crawl: { [key]: value, minNavigationIntervalMs: 10_000 } }));
+      expect(config.crawl[key], `${key} ${value}`).toBe(value);
+    }
+  });
+
+  it('applies the page limit, the time limit and the depth written together by hand', async () => {
+    const config = await loadConfig(await writeTargetConfig({
+      ...MINIMAL_TARGET,
+      crawl: { maxPages: 500, maxRuntimeMs: 3_600_000, maxDepth: 20, minNavigationIntervalMs: 10_000 },
+    }));
+    expect([config.crawl.maxPages, config.crawl.maxRuntimeMs, config.crawl.maxDepth]).toEqual([500, 3_600_000, 20]);
+  });
+
+  it('applies the time limits and the number of interactions when only some of the old items are written', async () => {
+    const config = await loadConfig(await writeTargetConfig({
+      ...MINIMAL_TARGET,
+      crawl: { navigationTimeoutMs: 30_000, interactionTimeoutMs: 3_000, maxInteractionsPerPage: 20 },
+    }));
+    expect(config.crawl.navigationTimeoutMs).toBe(30_000);
+    expect(config.crawl.interactionTimeoutMs).toBe(3_000);
+    expect(config.crawl.maxInteractionsPerPage).toBe(20);
   });
 
   it('applies the values that the user chose', async () => {
@@ -159,6 +197,25 @@ describe('L14: no hidden limit or time limit in the default configuration', () =
     expect(config.crawl.maxInteractionsPerPage).toBe(5);
     expect(config.crawl.interactionTimeoutMs).toBe(4_000);
     expect(config.crawl.overallPageTimeoutMs).toBeUndefined();
+  });
+
+  // N02: 前の段の 6 項目がそろっていても、どれも前の既定と違えば、前の版の写しとみなさない（捨てる値がない）。前の既定と同じページの上限 3・1 時間も効く。
+  it('applies every value when the six old items are all present but none equals an old default', async () => {
+    const crawl = {
+      maxPages: 3,
+      maxRuntimeMs: 3_600_000,
+      maxDepth: 7,
+      navigationTimeoutMs: 45_000,
+      overallPageTimeoutMs: 70_000,
+      resourceSettlingTimeoutMs: 6_000,
+      interactionTimeoutMs: 4_000,
+      maxInteractionsPerPage: 5,
+      minNavigationIntervalMs: 10_000,
+    } as const;
+    const config = await loadConfig(await writeTargetConfig({ ...MINIMAL_TARGET, crawl }));
+    for (const key of HIDDEN_CRAWL_KEYS) {
+      expect(config.crawl[key], key).toBe(crawl[key]);
+    }
   });
 
   it('does not write the hidden defaults into a profile made on the screen', () => {

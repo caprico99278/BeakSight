@@ -8,7 +8,7 @@ export const DEFAULT_CONFIG: AuditConfigDefaults = {
   },
   crawl: {
     // L14（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6.1）: 既定の上限・期限（ページの数・Run の時間・深さ・1 ページの操作の数・読み込みなどの期限）は
-    // 置かない。利用者が設定のファイルに書いたときだけ効く。前の既定と同じ値は、読むときに捨てる（`load-config.ts` の `withoutOldHiddenDefaults`）。
+    // 置かない。利用者が設定のファイルに書いたときだけ効く。前の版の画面が既定を丸ごと書いたファイルに限り、前の既定と同じ値は、読むときに捨てる（`load-config.ts` の `withoutOldHiddenDefaults`）。
     minNavigationIntervalMs: 5_000,
     // L14: 空は「残す名前を選んでいない」（query を残す。`normalize-url.ts`）。
     allowedQueryParameters: [],
