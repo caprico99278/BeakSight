@@ -10,6 +10,8 @@
 //   プロファイルの改訂が変わった（取り消しを含む）設定は、`freshness: 'STALE'` で返す（古い改訂の設定では監査を始めない。設計書 4.1）。
 // - LG-3b（2026-10-24 のテストの組の設計 3.7.2）: 保存も読み出しも版 3 だけ（`validateAuthSetup` が版 3 だけを受け、読むときは版 3 のスキーマで
 //   確かめる）。版 1・版 2 の文書の行は、読み替えずに壊れた行（`DATABASE_INTEGRITY_FAILED`）にする（T26b・T34a の読み替えは捨てた）。
+// - N06: 画面の保存の口は、画面が読んだ時点の設定（`expectedStored`。なければ `null`）を渡す。書き込みのトランザクションの中で、改訂の照合の後に今保存してある
+//   設定と内容で比べ、違えば書かない（`AUTH_SETUP_CHANGED`。別の保存の変更を、画面が読んだ古い値に黙って戻さない）。保存の日時（秒）では比べない。
 // - 秘密（Cookie、localStorage、パスワード）は扱わない（認証の設定は秘密を含まない文書。設計書 3 章）。
 // - 生の接続（`ControlDatabase.connection`）を外へ出さない。返す値は凍結した写し。
 import {
@@ -18,6 +20,7 @@ import {
   STALE_AUTH_SETUP_FRESHNESS,
   type AuthSetupFreshness,
 } from '../../core/auth-setup-freshness.js';
+import { isDeepStrictEqual } from 'node:util';
 import { deepFreeze } from '../../core/immutable.js';
 import { isRecord } from '../../core/guards.js';
 import { formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
@@ -69,6 +72,8 @@ export const AUTH_SETUP_STORE_REJECTION_REASONS = Object.freeze([
    * （保存の前も後も自動ログインのプロファイルは、今どおり `CREDENTIAL_DESTINATION_LOCKED`）。
    */
   CREDENTIAL_DESTINATION_OBSERVED_ONLY_REASON,
+  /** N06: 画面が設定を読んだ後に、別の保存が設定を変えた（画面が読んだ設定 `expectedStored` と、書き込みのトランザクションの中で読んだ今の設定が違う）。書かない。 */
+  'AUTH_SETUP_CHANGED',
 ] as const);
 export type AuthSetupStoreRejectionReason = (typeof AUTH_SETUP_STORE_REJECTION_REASONS)[number];
 
@@ -117,6 +122,12 @@ export interface AuthSetupWriteOptions {
   readonly observedDestinationsOnly?: {
     readonly baselinesOf: (profile: SiteProfile, stored: AuthSetup | null) => readonly AuthSetup[];
   };
+  /**
+   * N06: 画面の保存の口（認証の設定の画面の保存、行から開いた下書きの保存、監査の開始の画面の読まないパスの保存）が渡す、画面が読んだ時点の設定（なければ
+   * `null`）。あれば、書き込みのトランザクションの中で今保存してある設定と比べ、違えば `AUTH_SETUP_CHANGED` で書かない（`authSetupChangedRejectionIn`）。
+   * 画面が読んだ文書を送らず、サーバが今の値から組み立てる口（ジョブの管理、資格情報、表の行の「登録する」など）とテストの準備は渡さない。
+   */
+  readonly expectedStored?: object | null;
 }
 
 type Rejection = Extract<AuthSetupStoreResult, { ok: false }>;
@@ -241,6 +252,10 @@ export const saveAuthSetup = (database: ControlDatabase, input: unknown, options
     if (latest === null || latest.status !== ACTIVE_PROFILE_STATUS || latest.profile.revision !== profile.profile.revision) {
       return rejected('PROFILE_REVISION_CONFLICT', 'the profile changed after the auth setup was validated');
     }
+    const changed = options.expectedStored === undefined ? null : authSetupChangedRejectionIn(connection, profileId, options.expectedStored);
+    if (changed !== null) {
+      return changed;
+    }
     if (options.onlyWhenAbsent === true && storedSetupDocumentIn(connection, profileId) !== null) {
       return rejected('AUTH_SETUP_ALREADY_EXISTS', 'an auth setup already exists for the profile');
     }
@@ -258,6 +273,16 @@ const storedSetupDocumentIn = (connection: SqliteConnection, profileId: string):
   const row = connection.prepare(SELECT_AUTH_SETUP_SQL).get(profileId) as AuthSetupRow | undefined;
   return row === undefined ? null : rowSetupOf(row);
 };
+
+/**
+ * N06: 書き込みのトランザクションの中で、画面が読んだ時点の設定（なければ `null`）と今保存してある設定を内容で比べ、違えばその拒否（同じなら `null`）。
+ * 画面が読んだ値は Server Function を通ってくるので、JSON の値に直してから比べる（プロトタイプや凍結の違いで食い違わない）。保存の日時は秒までなので使わない
+ * （同じ秒に入った別の保存を見落とす）。認証の設定の保存（`saveAuthSetup`）と、プロファイルと認証の設定のまとめて保存（`profile-auth-setup-store.ts`）が使う。
+ */
+export const authSetupChangedRejectionIn = (connection: SqliteConnection, profileId: string, expectedStored: object | null): Rejection | null =>
+  (isDeepStrictEqual(JSON.parse(JSON.stringify(expectedStored)) as unknown, storedSetupDocumentIn(connection, profileId))
+    ? null
+    : rejected('AUTH_SETUP_CHANGED', 'the auth setup changed after the screen read it'));
 
 /**
  * MI-F5（設計書 4.7.1 の 6・7）: 画面の保存の口の選択肢。`baselinesOf` は、書き込みのトランザクションの中で読んだ今保存してある設定（なければ `null`）から、

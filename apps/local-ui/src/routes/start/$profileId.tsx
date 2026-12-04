@@ -204,6 +204,9 @@ function StartAuditPage() {
   const [requestFailed, setRequestFailed] = useState(false);
   const { authSetup, primaryStart, target, chain } = summary;
   const [excludedText, setExcludedText] = useState(textOfLines(authSetup?.excludedPaths ?? []));
+  // N06: 保存してあると分かっている読まないパス（照らす元）。初めは画面が読んだ値で、この画面の保存が通ったら、保存した値にする（開始の要求が届かずに
+  // もう一度押したとき、自分の保存を「ほかの保存で変わった」と拒まない）。ほかの保存の値は取り込まない（読み込み直すまで、今どおり拒む）。
+  const [savedExcludedPaths, setSavedExcludedPaths] = useState<readonly string[] | null>(authSetup?.excludedPaths ?? null);
   const [excludedRejection, setExcludedRejection] = useState<ExcludedPathsRejection | null>(null);
   const text = LOCAL_UI_AUDIT_TEXT.start;
   const authText = LOCAL_UI_AUTH_TEXT.start;
@@ -215,15 +218,21 @@ function StartAuditPage() {
    * （`settleServerFunction`。D-03: 要求が届かなかったときは、始めずに失敗の 1 行を出す）。
    */
   const saveExcludedPaths = async (): Promise<ServerFunctionOutcome<unknown, ExcludedPathsRejection>['kind']> => {
-    if (authSetup === null || !excludedPathsChanged(excludedText, authSetup.excludedPaths)) {
+    if (savedExcludedPaths === null || !excludedPathsChanged(excludedText, savedExcludedPaths)) {
       return 'ACCEPTED';
     }
     // MI-F3（MI-R の Minor 5）: 読まないパスだけを送る（サーバが今の設定の読まないパスだけを替える。別のタブで保存した変更を古い値に戻さない）。
     const outcome = await settleServerFunction<Extract<AuthSetupSaveView, { ok: true }>, ExcludedPathsRejection>(
-      saveExcluded({ data: { profileId: summary.profileId, expectedRevision: summary.revision, excludedPaths: linesOf(excludedText) } }),
+      // N06: 保存してあると分かっている読まないパスも送る（別の保存が変えた読まないパスを、古い一覧で置き換えない）。
+      saveExcluded({
+        data: { profileId: summary.profileId, expectedRevision: summary.revision, excludedPaths: linesOf(excludedText), expectedExcludedPaths: [...savedExcludedPaths] },
+      }),
       isExcludedPathsRejection,
     );
     setExcludedRejection(outcome.kind === 'REJECTED' ? outcome.rejection : null);
+    if (outcome.kind === 'ACCEPTED') {
+      setSavedExcludedPaths(outcome.result.stored.setup.excludedPaths);
+    }
     return outcome.kind;
   };
   /**

@@ -3712,6 +3712,11 @@ export const AUTH_SETUP_STORE_REJECTION_DESCRIPTIONS = deepFreeze({
     description: '保存の途中で、サイトの設定が変わりました。保存していません。',
     action: '画面を読み込み直して、今の内容を確かめてから、もう一度保存してください。',
   },
+  // N06: 画面を開いた後に、別の保存（ほかの画面の保存など）がログインの設定を変えた（画面が読んだ古い値に戻さない）。
+  AUTH_SETUP_CHANGED: {
+    description: 'この画面を開いた後に、ほかの保存でログインの設定が変わりました。保存していません。',
+    action: '画面を読み込み直して、今の内容を確かめてから、もう一度保存してください。',
+  },
   NEW_TARGET_FROM_AUTOMATED_LOGIN: {
     description: '自動ログインのサイトには、「ログインのときに通ってよい外のサイトのアドレス」（ログインの送信先）を新しく足せません。保存していません。',
     action: `${ADVANCED_SETTINGS_REF_TEXT}でログインのしかたを手でログインに戻してから、一度、手でログインしてください。ログインの送信先が自動で登録されます。`,

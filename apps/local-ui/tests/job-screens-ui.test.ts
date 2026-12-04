@@ -1436,6 +1436,12 @@ describe('login-observation-ui: T43d the register buttons, the observation and t
   const JOB_ID = 'job-t43d-observed';
   const CONFLICT_JOB_ID = 'job-t43d-conflict';
   const HOSTILE_JOB_ID = 'job-t43r2-hostile';
+  /** N06: 行から開いた下書きの保存（Origin を足す枝）で、下書きを開いた後に別の保存が設定を変えるプロファイル（サービスの Origin なし）。 */
+  const CHANGED_ADD_PROFILE_ID = 'n06-add';
+  const CHANGED_ADD_JOB_ID = 'job-n06-add';
+  /** N06: 行から開いた下書きの保存（Origin を足さない枝）で、同じことをするプロファイル（サービスの Origin を承認済み）。 */
+  const CHANGED_KEEP_PROFILE_ID = 'n06-keep';
+  const CHANGED_KEEP_JOB_ID = 'job-n06-keep';
   const JOB_CREATED_AT = '20261017010000';
   const JOB_ENDED_AT = '20261017011000';
   const TEST_ORIGIN = 'http://127.0.0.1:4173';
@@ -1577,6 +1583,14 @@ describe('login-observation-ui: T43d the register buttons, the observation and t
     }
     writeJob(JOB_ID, PROFILE_ID);
     writeJob(CONFLICT_JOB_ID, CONFLICT_PROFILE_ID);
+    // N06: 画面の作成の口は承認したサービスの Origin を足す保存を拒むので、Origin を承認済みのプロファイルは保存の部品で直接作る（テストの準備）。
+    for (const [profileId, serviceOrigins] of [[CHANGED_ADD_PROFILE_ID, []], [CHANGED_KEEP_PROFILE_ID, [SERVICE_ORIGIN]]] as const) {
+      writeAuthTargetConfig(rootOf().root, profileId, TEST_ORIGIN, '/admin', MAX_PAGES);
+      expect(await createProfileInStore(rootOf().root, profileDocumentOf(profileId, 1, serviceOrigins))).toMatchObject({ ok: true });
+      expect(await saveAuthSetupRequestInStore(rootOf(), { setup: formSetupOf(profileId) })).toMatchObject({ ok: true });
+    }
+    writeJob(CHANGED_ADD_JOB_ID, CHANGED_ADD_PROFILE_ID);
+    writeJob(CHANGED_KEEP_JOB_ID, CHANGED_KEEP_PROFILE_ID);
   }, SCENARIO_TIMEOUT_MS);
 
   afterEach(async () => {
@@ -1717,6 +1731,44 @@ describe('login-observation-ui: T43d the register buttons, the observation and t
       const after = await authSetupPageOf(CONFLICT_PROFILE_ID);
       expect(after.profile).toMatchObject({ revision: 2, approvedServiceOrigins: [] });
       expect(after.stored?.setup).toMatchObject({ loginTransport: 'FORM_NAVIGATION', profileRevision: 1 });
+    }, SCENARIO_TIMEOUT_MS);
+
+    /**
+     * N06: 行の token の送信の下書きを開き、成功の鍵の形を入れる。下書きを開いた後に、別の保存（開始の画面の読まないパスの保存）が設定を変えてから保存すると、
+     * 保存を拒み、別の保存の値を残す。
+     */
+    const saveDraftAfterAnotherSave = async (jobId: string, profileId: string): Promise<Page> => {
+      const page = await openJob(jobId);
+      await openDraftFromRow(page, 0);
+      await field(page, scriptText.storageOrigin).selectOption(TEST_ORIGIN);
+      await field(page, scriptText.storagePrefix).fill(KEY_NAME);
+      expect(await valueOf('saveExcludedPathsFn', 'POST', {
+        profileId, expectedRevision: 1, excludedPaths: ['/auth/logout', '/admin/n06-other'], expectedExcludedPaths: ['/auth/logout'],
+      })).toMatchObject({ ok: true });
+      await saveSetup(page);
+      return page;
+    };
+
+    const expectChangedRejection = async (page: Page, profileId: string, serviceOrigins: readonly string[]): Promise<void> => {
+      const rejection = page.getByTestId('auth-setup-rejection');
+      expect(await rejection.getAttribute('data-reason')).toBe('AUTH_SETUP_CHANGED');
+      expect(await rejection.textContent()).toBe(AUTH_SETUP_STORE_REJECTION_DESCRIPTIONS.AUTH_SETUP_CHANGED.description);
+      expect(await page.getByRole('button', { name: LOCAL_UI_TEXT.reload }).count()).toBe(1);
+      const after = await authSetupPageOf(profileId);
+      expect(after.profile).toMatchObject({ revision: 1, approvedServiceOrigins: serviceOrigins });
+      expect(after.stored?.setup).toMatchObject({
+        profileRevision: 1, loginTransport: 'FORM_NAVIGATION', excludedPaths: ['/auth/logout', '/admin/n06-other'],
+      });
+    };
+
+    it('rejects the save of both with AUTH_SETUP_CHANGED when another save changed the auth setup after the draft was opened, and writes neither', async () => {
+      const page = await saveDraftAfterAnotherSave(CHANGED_ADD_JOB_ID, CHANGED_ADD_PROFILE_ID);
+      await expectChangedRejection(page, CHANGED_ADD_PROFILE_ID, []);
+    }, SCENARIO_TIMEOUT_MS);
+
+    it('rejects the save of the auth setup alone with AUTH_SETUP_CHANGED when another save changed it after the draft was opened', async () => {
+      const page = await saveDraftAfterAnotherSave(CHANGED_KEEP_JOB_ID, CHANGED_KEEP_PROFILE_ID);
+      await expectChangedRejection(page, CHANGED_KEEP_PROFILE_ID, [SERVICE_ORIGIN]);
     }, SCENARIO_TIMEOUT_MS);
 
     it('does not put a draft of a wrong shape into the fields', async () => {
@@ -2475,7 +2527,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
         loginSideRequests: [{ origin: SERVICE_ORIGIN, path: SIDE_PATH, method: 'POST', maxPerLoginStage: SIDE_COUNT }],
         successStorageKey: { origin: TEST_ORIGIN, prefix: 'app-', suffix: '-auth-token' },
       };
-      expect(await valueOf('saveAuthSetupFn', 'POST', { setup: observed })).toMatchObject({ ok: false, reason: 'CREDENTIAL_DESTINATION_OBSERVED_ONLY' });
+      expect(await valueOf('saveAuthSetupFn', 'POST', { setup: observed, expectedSetup: null })).toMatchObject({ ok: false, reason: 'CREDENTIAL_DESTINATION_OBSERVED_ONLY' });
       expect((await authSetupPageOf(SCRIPT_PROFILE)).stored).toBeNull();
 
       // テストの準備: 手動のログインの観察の後の形の設定を、保存の部品で直接保存する。
@@ -2514,6 +2566,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       // 必須の query の名前が空、ログインに伴う送信が token の送信先と同じ（画面の保存の Server Function へ直接。何も保存しない）。
       const revision = (await authSetupPageOf(ERRORS_PROFILE)).profile.revision;
       expect(await valueOf('saveAuthSetupFn', 'POST', {
+        expectedSetup: null,
         setup: {
           schemaVersion: AUTH_SETUP_SCHEMA_VERSION_3,
           profileId: ERRORS_PROFILE,
@@ -2614,7 +2667,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
         allowedIdpOrigins: [],
         automatedLogin: null,
       };
-      expect(await valueOf('saveAuthSetupFn', 'POST', { setup: legacy })).toMatchObject({ ok: false });
+      expect(await valueOf('saveAuthSetupFn', 'POST', { setup: legacy, expectedSetup: null })).toMatchObject({ ok: false });
       expect((await authSetupPageOf(LEGACY_PROFILE)).stored).toBeNull();
       // 同じ項目の版 3（フォームの送信）は保存でき（テストの準備。送信先は観察から入る）、画面はフォームの送信のまま開く（送信先は読むだけ）。
       const current = { ...legacy, schemaVersion: AUTH_SETUP_SCHEMA_VERSION_3, loginTransport: 'FORM_NAVIGATION', scriptLogin: null, loginSideRequests: [], successStorageKey: null };
@@ -2634,6 +2687,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
       const stored = await authSetupPageOf(SCRIPT_PROFILE);
       const setup = stored.stored?.setup ?? {};
       expect(await valueOf('saveAuthSetupFn', 'POST', {
+        expectedSetup: stored.stored?.setup ?? null,
         setup: { ...setup, scriptLogin: { origin: OTHER_SERVICE_ORIGIN, path: TOKEN_PATH, requiredQuery: [{ name: 'client_secret', value: SECRET_MARKER }] } },
       })).toMatchObject({ ok: false, reason: 'AUTH_SETUP_INVALID', errors: expect.arrayContaining([{ code: 'AUTH_SETUP_SECRET_LIKE_VALUE', field: 'requiredQuery', line: 1 }]) });
       const page = await openAuthSetup(SCRIPT_PROFILE);
@@ -2846,7 +2900,7 @@ describe('script-login-ui: T34d・T34e・T35d・T36a the script login screens', 
         successStorageKey: { origin: TEST_ORIGIN, prefix: 'app-', suffix: '-auth-token' },
       };
       // MI-F5（設計書 4.7.1 の 6）: 手で入れた送信先（前は欄で入れた値）の最初の保存は、画面の保存の Server Function でも拒む（設定のない自動ログインのプロファイルを含む）。
-      expect(await valueOf('saveAuthSetupFn', 'POST', { setup: observed })).toMatchObject({ ok: false, reason: 'CREDENTIAL_DESTINATION_OBSERVED_ONLY' });
+      expect(await valueOf('saveAuthSetupFn', 'POST', { setup: observed, expectedSetup: null })).toMatchObject({ ok: false, reason: 'CREDENTIAL_DESTINATION_OBSERVED_ONLY' });
       expect((await authSetupPageOf(AUTO_PROFILE)).stored).toBeNull();
       expect(await saveAuthSetupRequestInStore(rootOf(), { setup: observed })).toMatchObject({ ok: true });
 

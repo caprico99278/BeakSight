@@ -107,6 +107,28 @@ describe('T43d: saving the profile and the auth setup in one transaction', () =>
     expect(getAuthSetup(database, PROFILE_ID)?.setup).toEqual(formSetup(MIN_PROFILE_REVISION));
   });
 
+  // N06: 行から開いた下書きの保存（Origin を足す）も、画面が読んだ後に別の保存が変えた設定を、読んだ文書から組み立てた設定で黙って戻さない。
+  it('writes neither when another save changed the auth setup after the screen read it', () => {
+    const readA = JSON.parse(JSON.stringify(getAuthSetup(database, PROFILE_ID)?.setup ?? null)) as AuthSetupV3;
+    const elsewhere = { ...formSetup(MIN_PROFILE_REVISION), excludedPaths: ['/auth/logout', '/auth/export'] };
+    expect(saveAuthSetup(database, elsewhere, { resolveContext: resolveTestContext }).ok).toBe(true);
+    const result = saveProfileAndAuthSetup(database, {
+      profile: profileWithService(NEXT_REVISION), expectedRevision: MIN_PROFILE_REVISION, setup: scriptSetup(NEXT_REVISION),
+    }, { resolveContext: resolveTestContext, expectedStored: readA });
+    expect(result).toMatchObject({ ok: false, part: 'AUTH_SETUP', reason: 'AUTH_SETUP_CHANGED' });
+    expect(getProfile(database, PROFILE_ID)?.profile.revision).toBe(MIN_PROFILE_REVISION);
+    expect(getAuthSetup(database, PROFILE_ID)?.setup).toEqual(elsewhere);
+  });
+
+  it('writes both when nothing changed after the screen read the auth setup', () => {
+    const readA = JSON.parse(JSON.stringify(getAuthSetup(database, PROFILE_ID)?.setup ?? null)) as AuthSetupV3;
+    const result = saveProfileAndAuthSetup(database, {
+      profile: profileWithService(NEXT_REVISION), expectedRevision: MIN_PROFILE_REVISION, setup: scriptSetup(NEXT_REVISION),
+    }, { resolveContext: resolveTestContext, expectedStored: readA });
+    expect(result.ok, JSON.stringify(result)).toBe(true);
+    expect(getAuthSetup(database, PROFILE_ID)?.setup).toEqual(scriptSetup(NEXT_REVISION));
+  });
+
   it('writes neither when the next profile does not pass the validation', () => {
     const result = saveProfileAndAuthSetup(database, {
       profile: { ...profileWithService(NEXT_REVISION), approvedServiceOrigins: ['ftp://service.example.invalid'] },

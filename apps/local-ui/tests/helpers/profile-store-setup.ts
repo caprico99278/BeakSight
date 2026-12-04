@@ -71,7 +71,8 @@ export const saveAuthSetupInStore = async (root: string, setup: Readonly<Record<
 };
 
 /**
- * MI-F5: \`saveAuthSetupInStore\` を、画面の保存（\`saveAuthSetupFn\`）の入力の形（\`{ setup }\`）で呼ぶ（テストの準備の呼び出しを、入力の形を変えずに置き換えるため）。
+ * MI-F5: \`saveAuthSetupInStore\` を、画面の保存（\`saveAuthSetupFn\`）の入力の \`setup\` だけの形（\`{ setup }\`）で呼ぶ（テストの準備の呼び出しを、入力の形を変えずに置き換えるため）。
+ * N06: 画面が読んだ時点の設定（\`expectedSetup\`）は受けない（テストの準備は、別の保存の変更との照合をしない）。
  * \`root\` は一時の root（\`TemporaryUiRoot\`）か、そのフォルダ。
  */
 export const saveAuthSetupRequestInStore = (
