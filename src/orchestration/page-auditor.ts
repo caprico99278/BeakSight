@@ -63,15 +63,11 @@ import {
 import {
   PAGE_SCHEMA_VERSION,
   type NormalizedHttpUrlEvidence,
-  type SafetyEvidenceLoad,
-  type ScreenshotEvidence,
   type ScrollEvidence,
   type SessionLossEvidence,
-  type NotificationOverlayEvidence,
   type RevealTargetSpec,
   type OpenedStateEvidence,
   type OpenedStateStatus,
-  type StressNotificationOverlayEvidence,
 } from '../core/evidence-types.js';
 import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { deepFreeze } from '../core/immutable.js';
@@ -84,7 +80,6 @@ import {
   collectorIncompleteReason,
   derivePageAuditStatus,
   isSameContentSkippedViewport,
-  ruleEvaluationFailureReason,
   unhandledFailureReason,
 } from '../core/status.js';
 import { discoverLinks } from '../crawl/discover-links.js';
@@ -98,7 +93,7 @@ import { breakpointSideWidthsOf } from '../evidence/media-query-widths.js';
 import type { DataRequestActivity, NetworkCollectorHandle } from '../evidence/network-collector.js';
 import { PerformanceCollector } from '../evidence/performance-collector.js';
 import { captureScreenshots, captureViewportScreenshot } from '../evidence/screenshot-collector.js';
-import { dismissNotificationFrames, type NotificationDismissalProgress } from '../interaction/notification-overlay.js';
+import { dismissNotificationFrames } from '../interaction/notification-overlay.js';
 import {
   discoverInteractionCandidates,
   identityFieldsOf,
@@ -126,7 +121,6 @@ import { auditPageContentDigestOf, auditPageFamilyKeyOf, auditPageTemplateKeyOf,
 import {
   coveredCandidatesToRead,
   coverSightingsToRead,
-  findingsNotInBase,
   nestedCheckRepeatsMainScreen,
   openedCandidatesToPress,
   openedCandidateVerdictOf,
@@ -141,7 +135,6 @@ import {
   mainScreenOnlyKeyOf, PageDecidedPresses, pressedElementsIn, sharedAcrossPages, sharedOnMainScreenOnly, sharedPressKeyOf, shortDigestOf, type PressScope,
 } from './page-decided-presses.js';
 import {
-  safetyEventsEvidenceFromSnapshot,
   summarizePageSafety,
   type SafetyLedger,
   type SafetyLedgerSnapshot,
@@ -150,7 +143,7 @@ import { SESSION_LOSS_CHECK_POINTS, type SessionLossCheckPoint } from './authent
 import { createEvidenceRecord } from './evidence-builder.js';
 import type { IdAllocator } from './id-allocator.js';
 import { movedOutsideAuditScopeNavigation, navigationFailureDetail, type PageNavigationResult } from './page-navigation.js';
-import { auditScopeLeftUrl, type AuditScopeWatch } from '../safety/audit-scope-watch.js';
+import type { AuditScopeWatch } from '../safety/audit-scope-watch.js';
 import {
   type PassiveSessionCloseFailure,
 } from './passive-session-close.js';
@@ -166,7 +159,6 @@ import {
   type SiteUnavailabilityStage,
 } from './site-availability.js';
 import { skippedPageResult } from './skipped-page.js';
-import { withoutPacingWaitEvents } from './visible-pacing-wait.js';
 import { OPEN_ENDED_STAGE_MS } from '../core/stage-deadline.js';
 import { openedPressKeyText, type OpenedPressKey } from './crawl-frontier.js';
 import { interactionIdentityShared, interactionReusable, interactionReuseKeyOf, ownAuditMemoryClaims, type AuditMemoryClaims, type InteractionReuseSource } from './run-audit-memory.js';
@@ -192,11 +184,18 @@ import {
 import {
   hiddenFrameCountOf, layoutResultWithHiddenFrameCount, markTargetsOf, PageScreenshots, revealTargetsOf, stageCaptureOf,
 } from './page-audit/screenshots.js';
-import { recheckAfterSettled, recheckRecordOf, type RecheckContext } from './page-audit/recheck.js';
+import { recheckAfterSettled, type RecheckContext, type RecheckRules } from './page-audit/recheck.js';
+import { evaluateViewportRules, recordViewportSafety } from './page-audit/viewport-findings.js';
+import {
+  claimSeenNotificationDigestOf,
+  handleNotificationFrames,
+  inAuditScope,
+  notificationHandlingRecordOf,
+  withStressHiddenCount,
+  type NotificationFramesContext,
+} from './page-audit/notification-frames.js';
 import { AuditWatch } from './page-audit/audit-watch.js';
 import {
-  hasNotificationFacts,
-  notificationOverlayAfterTimeout,
   NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED_REASON,
   SAFETY_VIOLATION_ABORT_CODE,
   ViewportSiteUnavailability,
@@ -440,9 +439,6 @@ interface ViewportAuditOutcome {
   /** DEF-138: セッションの切れの証拠（検知したビューポートだけ。ほかは `null`）。 */
   readonly authSessionLoss: SessionLossEvidence | null;
 }
-
-/** BN-a: ページの監査の読み込み（Desktop と Mobile の Passive の Context）の safety の Evidence の読み込みの印。 */
-const PAGE_AUDIT_LOAD: SafetyEvidenceLoad = Object.freeze({ kind: 'PAGE_AUDIT' });
 
 /**
  * 1つのページを、Desktop と Mobile の両方のビューポートで監査する（Task 14〜17 の設計書 4.5）。
@@ -1075,10 +1071,16 @@ export class PageAuditor {
           // DEF-210（設計書 3.2・3.3）: 落ち着いた後、測る前に、通知の枠を閉じる（閉じられない枠は隠す）。初めての枠があるときだけ、閉じる前の layout を
           // 測って残す（覆いの規則が 1 回だけ評価する）。落ち着きの待ちの段の続きとして行う（段の名前は増やさない）。押したことで画面が移っても、
           // 読み込み直さず、そのまま点検を続ける（移ったことは Evidence に残る）。
-          await attempt('settling', (signals) => this.#handleNotificationFrames(
-            activePage, profile, viewportSize, notification, signalsOf(signals), () => scope.outsideUrl() === null,
-            { pageId, retryAttempt: screenshotRetryAttempt, record: (shot) => record('screenshot', shot) },
-          ));
+          await attempt('settling', (signals) => handleNotificationFrames(this.#notificationFramesContext(), {
+            view: activePage,
+            pageId,
+            profile,
+            viewportSize,
+            retryAttempt: screenshotRetryAttempt,
+            notification,
+            inAuditScope: () => scope.outsideUrl() === null,
+            recordShot: (shot) => record('screenshot', shot),
+          }, signalsOf(signals)));
           // AUD-2a: 通知の枠の扱い（閉じた数・隠した数・見た枠の digest）を、ビューポートの記録に残す。
           notificationHandling = notificationHandlingRecordOf(notification.overlay);
           // fix round 2（設計書 3.2.1 の 4）: 閉じる押下で main frame の移動を試みた（Guard が数えた）ビューポートは、誤りの画面を測らない（scroll と収集をしない）。
@@ -1274,97 +1276,21 @@ export class PageAuditor {
       pendingRecheck.value = Object.freeze({ ...pendingRecheck.value, evidenceIds: Object.freeze([...pendingRecheck.value.evidenceIds, ...recordedIds]), layout: null });
     }
 
-    // 7. Safety の Evidence を、Ledger ごとに1つ作る（Passive の Context、Interaction の候補ごと、幅の走査のセッション）。BN-a（設計書
-    // `2026-10-23-beaksight-bundle-beaksight-block-noise-design.md` 3.1 の 2・4）: Context を閉じた後の snapshot で作る（閉じる途中・ページを離れた後に止めた
-    // 要求も、時点 `CLOSING` で page.json に残す。違反の集計 `summarizePageSafety` と同じ時点）。各 Evidence に、読み込みの印を付ける。
-    // DEF-236: 前の画面を見せたまま待った Ledger は、待ちの間の事象を Rule の入力から除いた写しを作る（Evidence には全部を残す）。
-    const ruleInputs = new Map<EvidenceRecord, EvidenceRecord>();
-    // AUD-2a: Safety の Evidence は、Context を閉じた後に、ビューポートを始めた時から今までの記録で作る（段は `safety`）。
-    const recordSafety = (ledger: SafetyLedger, payload: EvidencePayloadByType['safety']): void => {
-      const created = record('safety', payload, viewportCaptureOf('safety', null));
-      const window = safety.pacingWaits.get(ledger);
-      if (window !== undefined && created.type === 'safety') {
-        ruleInputs.set(created, Object.freeze({ ...created, payload: withoutPacingWaitEvents(created.payload, window) }));
-      }
-    };
-    for (const ledger of safety.passiveLedgers) {
-      recordSafety(ledger, safetyEventsEvidenceFromSnapshot(ledger.snapshot(), 'PASSIVE', PAGE_AUDIT_LOAD));
-    }
-    for (const { snapshot, candidateIndex } of safety.interactionSnapshots) {
-      record('safety', safetyEventsEvidenceFromSnapshot(snapshot, 'INTERACTION', { kind: 'INTERACTION', candidateIndex }), viewportCaptureOf('safety', null));
-    }
-    for (const { ledger, width, widths } of safety.stressLedgers) {
-      // REV-SWR の M-1: 大きさを変えた Context は、結果を残した幅がなくても `widths`（空）を持つ（どの幅の指摘にも結び付けない）。
-      recordSafety(ledger, safetyEventsEvidenceFromSnapshot(ledger.snapshot(), 'PASSIVE', widths === undefined
-        ? { kind: 'STRESS_WIDTH', width }
-        : { kind: 'STRESS_WIDTH', width, widths: Object.freeze([...widths]) }));
-    }
-
-    // 8. page rule を評価する。Safety の Evidence は、ここまでに Rule の入力にそろっている（設計書 4.3）。Rule は Evidence だけを読む（page と Context を
-    // 閉じた後でもよい）。DEF-236: 見せたままの待ちの間の事象は、Rule の入力に入れない。
-    // AUD-2d の直し・AUD-2e: 確かめ直しの Evidence（axe と主の layout）は、1 回目の Rule の評価の入力に入れない（確かめ直しの評価で比べる）。
-    const recheckedEvidenceIds = new Set<EvidenceId>(pendingRecheck.value?.evidenceIds ?? []);
-    // COV-4 の区切り 3: 開いた状態の記録は、1 回目の評価の入力に入れない（開いた状態ごとに、その記録だけで評価する）。
-    const openedEvidenceIds = new Set<EvidenceId>(openedStates.flatMap(({ evidenceIds, recheck }) => [...evidenceIds, ...(recheck?.evidenceIds ?? [])]));
-    // DUP（設計者の判断 2026-11-18、REV-DUP の M-3・M-6）: Rule に渡す記録の種類は、深さの段の表（`ruleEvidenceTypes`。点検を省くページは安全・通信・console
-    // だけ。layout などの事実は判定にだけ使い、同じ中身の画面の指摘と重なる表示の指摘を作らない）。
-    const ruleEvidenceTypes = pageAuditStagesOf(this.#pageDecision.depth, profile).ruleEvidenceTypes;
-    const baseFindings = this.#evaluateRules(
+    // 7. Safety の Evidence を、Ledger ごとに1つ作る（Context を閉じた後の snapshot で。AUD-2a: 段は `safety`）。
+    const ruleInputs = recordViewportSafety(safety, record, () => viewportCaptureOf('safety', null));
+    // 8. page rule を評価する（1 回目・開いた状態ごと・確かめ直し）。
+    const { findings, recheck } = evaluateViewportRules(this.#viewportRules(), {
       url,
       pageId,
       profile,
-      evidence
-        .filter((created) => !recheckedEvidenceIds.has(created.evidenceId) && !openedEvidenceIds.has(created.evidenceId))
-        .filter((created) => ruleEvidenceTypes === null || ruleEvidenceTypes.includes(created.type))
-        .map((created) => ruleInputs.get(created) ?? created),
+      stateId,
+      evidence,
       reasons,
-    );
-    // COV-4 の区切り 3（設計者の判断 2026-11-10）: 開いた状態ごとに、その記録だけで Rule を評価し、開く前の画面と fingerprint が同じ指摘を除く。除いた数は、
-    // その状態を開いた操作の記録（`openedState.duplicateFindingCount`）に書き直す（バンドルの summary に出す）。
-    const openedFindings: Finding[] = [];
-    for (const opened of openedStates) {
-      const ids = new Set(opened.evidenceIds);
-      const stateFindings = this.#evaluateRules(url, pageId, profile, evidence.filter((created) => ids.has(created.evidenceId)), reasons);
-      // その状態の確かめ直し（AUD-2d・2e）の表と、後から出た問題（`LATE`）。比べるのは、その状態の記録と指摘だけ。
-      const recheckIds = new Set(opened.recheck?.evidenceIds ?? []);
-      const stateRecheck = opened.recheck === null
-        ? null
-        : recheckRecordOf(
-          { createRuleEngine: this.#createRuleEngine, allocator: this.#allocator },
-          opened.recheck,
-          opened.openedState.stateId,
-          url,
-          pageId,
-          profile,
-          evidence.filter((created) => ids.has(created.evidenceId) || recheckIds.has(created.evidenceId)),
-          stateFindings,
-        );
-      const { kept, droppedCount } = findingsNotInBase([...baseFindings, ...openedFindings], [...stateFindings, ...(stateRecheck?.lateFindings ?? [])]);
-      openedFindings.push(...kept);
-      const position = evidence.findIndex((created) => created.evidenceId === opened.interactionEvidenceId);
-      const interactionRecord = evidence[position];
-      if (interactionRecord?.type === 'interaction') {
-        evidence[position] = Object.freeze({
-          ...interactionRecord,
-          payload: Object.freeze({
-            ...interactionRecord.payload,
-            openedState: Object.freeze({
-              ...opened.openedState,
-              duplicateFindingCount: droppedCount,
-              ...(stateRecheck === null ? {} : { recheck: stateRecheck.record }),
-            }),
-          }),
-        });
-      }
-    }
-    const firstFindings: readonly Finding[] = [...baseFindings, ...openedFindings];
-    // AUD-2d: 確かめ直しの表（指摘の印は、ここで 1 回目の指摘と比べて付ける）。`LATE` の指摘は、本体の Finding に足す。
-    const rechecked = pendingRecheck.value === null
-      ? null
-      // COV-4 の区切り 3: 確かめ直しは、開く前の画面の指摘とだけ比べる（開いた状態の指摘は、確かめ直しの対象の外）。
-      : recheckRecordOf({ createRuleEngine: this.#createRuleEngine, allocator: this.#allocator }, pendingRecheck.value, stateId, url, pageId, profile, evidence, baseFindings);
-    const recheck = rechecked?.record ?? null;
-    const findings: readonly Finding[] = rechecked === null ? firstFindings : [...firstFindings, ...rechecked.lateFindings];
+      ruleInputs,
+      ruleEvidenceTypes: pageAuditStagesOf(this.#pageDecision.depth, profile).ruleEvidenceTypes,
+      recheck: pendingRecheck.value,
+      openedStates,
+    });
     stages?.recordPendingCrash('rules');
 
     // DEF-129: Context を閉じた後に、文書の読み込みの事実を読む（Guard の 1 か所が数えた値）。ページが始めた読み込み（main frame か、T37R2-fix で子の
@@ -1425,60 +1351,6 @@ export class PageAuditor {
     const window = await view.waitWithPageShown({ ledger, pacer, signals });
     if (window !== null) {
       safety.pacingWaits.set(ledger, window);
-    }
-  }
-
-  /** DEF-210: 見た通知の枠の digest の覚えの口（`scope` はビューポートの種類か幅の走査。初めてなら記録して真）。 */
-  #claimSeenNotificationDigestOf(scope: string): (digest: string) => boolean {
-    return (digest) => this.#auditMemory.claim(JSON.stringify(['NOTIFICATION', scope, digest]));
-  }
-
-  /**
-   * DEF-210（設計書 3.2・3.3）: 主の読み込みで、通知の枠を閉じる（閉じられない枠は隠す）。この Run のこのビューポートの種類で初めての枠があるときだけ、閉じる前の
-   * layout を測って `notification.beforeDismissal` に残す。結果は `notification.overlay` に残す（読めて枠がなければ残さない）。例外を投げない。
-   * L1: 予算（`NOTIFICATION_HANDLING_BUDGET_MS`）とページの期限は撤廃し、段の見張り（`signals`）で待つ。見張りが段を終えたら（abort）、その時点の途中の結果
-   * （押した数と押した枠）を打ち切りの印つきで、すぐに残す（段を見放しても、それまでの記録を残す。fix round 2。設計書 3.2.1 の 6）。
-   */
-  /** REV-SD の I-1: `view`（`requestedUrl` を読み込んだ）の main frame の今の URL が、点検の範囲の中か（判定は `auditScopeLeftUrl`。範囲の判定がなければ中）。 */
-  #inAuditScope(view: Pick<AuditView, 'url'>, requestedUrl: string): boolean {
-    return this.#isOutsideAuditScope === undefined || auditScopeLeftUrl(view.url(), this.#isOutsideAuditScope, requestedUrl) === null;
-  }
-
-  async #handleNotificationFrames(
-    view: AuditView,
-    profile: ViewportProfile,
-    viewportSize: Viewport,
-    notification: ViewportNotification,
-    signals: ProgressSignals,
-    inAuditScope: () => boolean,
-    shots: { readonly pageId: PageId; readonly retryAttempt: number | null; readonly record: (shot: ScreenshotEvidence) => void },
-  ): Promise<void> {
-    const progress: NotificationDismissalProgress = { current: null };
-    const keep = (overlay: NotificationOverlayEvidence): void => {
-      if (hasNotificationFacts(overlay)) {
-        notification.overlay = overlay;
-      }
-    };
-    const keepPartial = (): void => keep(notificationOverlayAfterTimeout(progress));
-    // AUD-2（5.2）: 隠す前の画面の画像（隠したときだけ残す）。
-    const beforeHide = this.#shots.beforeHide({ view, pageId: shots.pageId, profile, retryAttempt: shots.retryAttempt, stressWidth: null });
-    signals.signal.addEventListener('abort', keepPartial, { once: true });
-    try {
-      keep(await view.dismissNotificationFrames({
-        deadlineAtMs: this.#watch.openEndedAtMs(),
-        pressMode: 'AUDIT',
-        claimSeenDigest: this.#claimSeenNotificationDigestOf(profile),
-        progress,
-        // REV-SD の I-1: 押す・隠す直前に、範囲の外へ移っていないかを見る。
-        inAuditScope,
-        beforeFirstDismissal: async () => {
-          notification.beforeDismissal = await view.collectLayoutEvidence(viewportSize);
-        },
-        beforeFirstHide: beforeHide.capture,
-      }));
-    } finally {
-      signals.signal.removeEventListener('abort', keepPartial);
-      await beforeHide.commit(notification.overlay?.frames ?? [], shots.record);
     }
   }
 
@@ -2773,29 +2645,6 @@ export class PageAuditor {
     return this.#watch.runDeadlineAtMs === undefined || deadlineAtMs <= this.#watch.runDeadlineAtMs ? deadlineAtMs : null;
   }
 
-  /**
-   * 採番器の現在の Finding の連番から `RuleEngine` を作って評価し、`nextFindingSequence` を採番器に戻す（設計書 4.5.3）。
-   * 評価の失敗は `RULE_EVALUATION_FAILED`（`detail` は `<ruleId>:<内容>`）として記録する。
-   */
-  #evaluateRules(
-    url: NormalizedHttpUrlEvidence,
-    pageId: PageId,
-    profile: ViewportProfile,
-    evidence: readonly EvidenceRecord[],
-    reasons: IncompleteReason[],
-  ): readonly Finding[] {
-    try {
-      const engine = this.#createRuleEngine(this.#allocator.nextFindingSequence);
-      const evaluated = engine.evaluate({ pageId, pageUrl: url, viewport: profile, evidence: [...evidence] });
-      this.#allocator.advanceFindingSequence(evaluated.nextFindingSequence);
-      reasons.push(...evaluated.failures.map(ruleEvaluationFailureReason));
-      return evaluated.findings;
-    } catch (error) {
-      reasons.push(Object.freeze({ code: 'RULE_EVALUATION_FAILED', detail: safeErrorMessage(error) }));
-      return [];
-    }
-  }
-
   /** Q37b: 幅の走査の口（今のページの試行の撮影）。 */
   #stressSweepContext(): StressSweepContext {
     return {
@@ -2811,9 +2660,14 @@ export class PageAuditor {
       safetyViolationRecorded: this.#safetyViolationRecorded,
       safetyViolationDetected: this.#safetyViolationDetected,
       waitWithPageShown: (view, safety, signals) => this.#waitWithPageShown(view, safety, signals),
-      inAuditScope: (view, requestedUrl) => this.#inAuditScope(view, requestedUrl),
-      claimSeenNotificationDigestOf: (scope) => this.#claimSeenNotificationDigestOf(scope),
+      inAuditScope: (view, requestedUrl) => inAuditScope(this.#isOutsideAuditScope, view, requestedUrl),
+      claimSeenNotificationDigestOf: (scope) => claimSeenNotificationDigestOf(this.#auditMemory, scope),
     };
+  }
+
+  /** Q37d: 主の読み込みの通知の枠の段の口（今のページの試行の撮影）。 */
+  #notificationFramesContext(): NotificationFramesContext {
+    return { shots: this.#shots, openEndedAtMs: () => this.#watch.openEndedAtMs(), claims: this.#auditMemory };
   }
 
   /** Q37c: 主の読み込みのフォーカスの確かめの段の口（今のページの試行の撮影）。 */
@@ -2830,6 +2684,11 @@ export class PageAuditor {
   /** AUD-2d・2e: 確かめ直しの段の口（今のページの試行の撮影）。 */
   #recheckContext(): RecheckContext {
     return { clock: this.#clock, shots: this.#shots, waitForSettled: (view, signals, dataActivity) => this.#watch.waitForSettled(view, signals, dataActivity) };
+  }
+
+  /** 採番器の今の連番から Rule を評価する口（1 回目・開いた状態・確かめ直しの共通）。 */
+  #viewportRules(): RecheckRules {
+    return { createRuleEngine: this.#createRuleEngine, allocator: this.#allocator };
   }
 }
 
@@ -2884,28 +2743,6 @@ async function snapshotCollector<TEvidence>(
 
 /** AUD-2b: network の collector がないときのデータの要求の数（データの条件は満たしたものとして扱う）。 */
 const NO_DATA_ACTIVITY: DataRequestActivity = Object.freeze({ inFlight: 0, events: 0, endpoints: Object.freeze({ inFlight: [], completed: [] }) });
-
-/** AUD-2a: 主の読み込みの通知の枠の事実から、扱いの記録を作る（枠がなければ 0 と空）。 */
-function notificationHandlingRecordOf(overlay: NotificationOverlayEvidence | null): ViewportNotificationHandlingRecord {
-  const frames = overlay?.frames ?? [];
-  return Object.freeze({
-    dismissedCount: frames.filter((frame) => frame.dismissed).length,
-    hiddenCount: frames.filter((frame) => frame.hidden).length,
-    digests: Object.freeze(frames.map((frame) => frame.digest)),
-  });
-}
-
-/** S-03a: 幅の走査で隠した枠の数（digest で数える）を、主の読み込みの数と分けて足す（幅の走査で枠を見なければ足さない）。 */
-function withStressHiddenCount(
-  record: ViewportNotificationHandlingRecord,
-  stress: readonly StressNotificationOverlayEvidence[],
-): ViewportNotificationHandlingRecord {
-  if (stress.length === 0) {
-    return record;
-  }
-  const hidden = new Set(stress.flatMap(({ overlay }) => overlay.frames.filter((frame) => frame.hidden).map((frame) => frame.digest)));
-  return Object.freeze({ ...record, stressHiddenCount: hidden.size });
-}
 
 /**
  * L14（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6 の L14）: 利用者が期限を指定していないときに、Interaction の部品（`auditInteraction`。
