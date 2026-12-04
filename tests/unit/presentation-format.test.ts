@@ -170,6 +170,21 @@ describe('formatBytes', () => {
     expect(formatBytes(3 * 1024 * 1024 * 1024)).toBe('3072 MB');
   });
 
+  it('chooses KB after rounding, so a value just below 1024 B never shows 1024 B', () => {
+    expect(formatBytes(1023.5)).toBe('1 KB');
+    expect(formatBytes(1023.6)).toBe('1 KB');
+  });
+
+  it('chooses MB after rounding, so a value just below 1 MB never shows 1024 KB', () => {
+    expect(formatBytes(1_048_525)).toBe('1 MB');
+    expect(formatBytes(1_048_575)).toBe('1 MB');
+  });
+
+  it('keeps the smaller unit for a value just below a boundary that does not round up to 1024', () => {
+    expect(formatBytes(1023.4)).toBe('1023 B');
+    expect(formatBytes(1_048_524)).toBe('1023.9 KB');
+  });
+
   it.each(UNOBSERVED_NUMBERS)('shows the not-observed text for %s', (value) => {
     expect(formatBytes(value)).toBe(NOT_OBSERVED_TEXT);
   });

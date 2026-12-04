@@ -26,14 +26,18 @@ const DEFAULT_PERCENT_MAX_FRACTION_DIGITS = 1;
 /** 割合から百分率への倍率。 */
 const PERCENT_SCALE = 100;
 
+/** 数値を、小数 `maxFractionDigits` 桁までに四捨五入（`Math.round`）した数にする。`formatDecimal` と、丸めた値で単位を選ぶ書式が使う。 */
+const roundToFractionDigits = (value: number, maxFractionDigits: number): number => {
+  const scale = 10 ** maxFractionDigits;
+  return Math.round(value * scale) / scale;
+};
+
 /**
  * 数値を、小数 `maxFractionDigits` 桁までに四捨五入（`Math.round`）した10進の文字列にする。末尾の0は書かない（例: 12、0.1、1.235）。
  * -0 に丸まった値は `0` と書く。
  */
-export const formatDecimal = (value: number, maxFractionDigits: number = DEFAULT_MAX_FRACTION_DIGITS): string => {
-  const scale = 10 ** maxFractionDigits;
-  return String(Math.round(value * scale) / scale);
-};
+export const formatDecimal = (value: number, maxFractionDigits: number = DEFAULT_MAX_FRACTION_DIGITS): string =>
+  String(roundToFractionDigits(value, maxFractionDigits));
 
 /** EV-1: 比の値を書くときの小数の桁数（コントラスト比の `4.49` の形）。 */
 const RATIO_FRACTION_DIGITS = 2;
@@ -154,20 +158,23 @@ export const formatDuration = (milliseconds: number | null): string => {
 };
 
 /**
- * データ量（バイト）を書く。1024 B 未満は整数の B、1024 KB 未満は小数1桁までの KB、それ以上は小数1桁までの MB
- * （例: `1023 B`、`1.5 KB`、`5.3 MB`）。観測できなかった値は「未観測」。
+ * データ量（バイト）を書く。整数に丸めた値が 1024 未満なら整数の B、小数1桁までに丸めた KB の値が 1024 未満なら KB、
+ * それ以外は小数1桁までの MB（例: `1023 B`、`1.5 KB`、`5.3 MB`）。観測できなかった値は「未観測」。
+ * 単位は丸めた後の値で選ぶ（`formatDuration` と同じ順序）。丸める前の値で選ぶと、境目のすぐ下の値が `1024 B`・`1024 KB` になるため。
  */
 export const formatBytes = (bytes: number | null): string => {
   if (!isObservedQuantity(bytes)) {
     return formatNotObserved();
   }
-  if (bytes < BYTES_PER_KILOBYTE) {
-    return `${formatDecimal(bytes, 0)} B`;
+  const roundedBytes = roundToFractionDigits(bytes, 0);
+  if (roundedBytes < BYTES_PER_KILOBYTE) {
+    return `${String(roundedBytes)} B`;
   }
-  if (bytes < BYTES_PER_KILOBYTE ** 2) {
-    return `${formatDecimal(bytes / BYTES_PER_KILOBYTE, BYTE_UNIT_MAX_FRACTION_DIGITS)} KB`;
+  const roundedKilobytes = roundToFractionDigits(bytes / BYTES_PER_KILOBYTE, BYTE_UNIT_MAX_FRACTION_DIGITS);
+  if (roundedKilobytes < BYTES_PER_KILOBYTE) {
+    return `${String(roundedKilobytes)} KB`;
   }
-  return `${formatDecimal(bytes / BYTES_PER_KILOBYTE ** 2, BYTE_UNIT_MAX_FRACTION_DIGITS)} MB`;
+  return `${String(roundToFractionDigits(bytes / BYTES_PER_KILOBYTE ** 2, BYTE_UNIT_MAX_FRACTION_DIGITS))} MB`;
 };
 
 /**
