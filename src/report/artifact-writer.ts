@@ -85,7 +85,7 @@ import { isPageId, isRunId } from '../core/ids.js';
 import { deepFreeze } from '../core/immutable.js';
 import { jsonPointerOf } from '../core/json-pointer.js';
 import { renameWithRetry } from '../core/rename-retry.js';
-import { forEachRunPage, isRunPageStoreValue, type RunPages } from '../core/run-page-store.js';
+import { forEachRunPage, isRunPageStoreValue, ZLIB_RUN_PAGE_CODEC, type RunPages } from '../core/run-page-store.js';
 import {
   schemaValidationResultAt,
   validateArtifact,
@@ -105,6 +105,7 @@ import {
   type RecordedRequestUrlRedactionOptions,
   type RecordedRequestUrlRedactionTable,
 } from '../safety/redact.js';
+import { forEachPageArtifactInWorkers, pageArtifactWorkerCountOf, type WrittenPageArtifact } from './page-artifact-workers.js';
 import { reportSummaryBytesOf, type ReportSummaryDocument } from './report-summary.js';
 
 /** audit.json の `schemaVersion`（`schemas/audit.schema.json`）。 */
@@ -156,6 +157,65 @@ export const visibleTextSourceOf = (
   }
   return null;
 };
+
+// ---------------------------------------------------------------------------------------------------------------
+// writeRun の 2 回目の 1 ページの処理（Q51a。メインのスレッドと worker の両方が使う。ファイルは書かない）
+// ---------------------------------------------------------------------------------------------------------------
+
+/** 2 回目の伏せ字の決まり（この書き手の設定と、1 回目に Run 全体から作った表。worker に写して渡せる値だけ）。 */
+export interface RunPartRedaction {
+  readonly table: RecordedRequestUrlRedactionTable;
+  /** `ArtifactWriterOptions.urlSecretRedaction`。 */
+  readonly urlSecretRedaction: boolean;
+  /** `ArtifactWriterOptions.serviceOrigins`。 */
+  readonly serviceOrigins: readonly string[];
+}
+
+/** 1 ページの処理に要る値（伏せ字の決まりと、伏せた Run の再試行の記録。可視テキストの選び方が見る）。 */
+export interface PageArtifactContext extends RunPartRedaction {
+  readonly retries: RunSummary['retries'];
+}
+
+/** 1 ページの書く中身（`preparePageArtifact` の結果）。 */
+export interface PreparedPageArtifact {
+  /** 伏せたページ（メモリの形）。 */
+  readonly page: PageAuditResult;
+  /** page.json のバイト列（`serializeArtifactJson` の文字列の UTF-8）。 */
+  readonly pageJson: Uint8Array;
+  /** visible-text.txt のバイト列（改行は LF にした UTF-8）。書かないページは `null`。 */
+  readonly visibleText: Uint8Array | null;
+  /** page.json の値を `page` のスキーマで確かめた誤り（合えば空）。 */
+  readonly errors: readonly string[];
+}
+
+const utf8Encoder = new TextEncoder();
+
+/**
+ * 記録した要求の URL を表で伏せ（`redactRecordedRequestUrlsByTable`）、`urlSecretRedaction` が真なら、すべての文字列の URL の秘密に見える名前の値も伏せた写し
+ * （`#outgoing` を部分ごとに行う形。MEM-1。部分ごとの結果を元の位置に戻すと、Run 全体を `#outgoing` に通した結果と同じ）。
+ */
+const redactRunPart = <TValue>(value: TValue, redaction: RunPartRedaction): TValue => {
+  const byTable = redactRecordedRequestUrlsByTable(value, redaction.table);
+  return redaction.urlSecretRedaction ? redactUrlSecretsInValue(byTable, { serviceOrigins: redaction.serviceOrigins }) : byTable;
+};
+
+/**
+ * 1 ページを伏せ、ディスクの形（REC-3）にして `page` のスキーマで確かめ、書く中身（page.json と visible-text.txt のバイト列）を作る（`writeRun` の 2 回目。
+ * Q51a: 置き場所の Run では worker の中で行う）。例外は、そのまま伝える。入力は変えない。
+ */
+export async function preparePageArtifact(input: PageAuditResult, context: PageArtifactContext): Promise<PreparedPageArtifact> {
+  const page = redactRunPart(input, context);
+  const record = encodePageRecord(page);
+  const validation = await validateArtifact('page', record);
+  // 可視テキストの選び方は、Run の再試行の記録だけを見る（導き直しで変わらない）。
+  const visibleText = visibleTextOf(context, page);
+  return {
+    page,
+    pageJson: utf8Encoder.encode(serializeArtifactJson(record)),
+    visibleText: visibleText === null ? null : utf8Encoder.encode(toLf(visibleText)),
+    errors: validationErrorsOf(validation),
+  };
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // 書き出しの型
@@ -904,7 +964,7 @@ export class ArtifactWriter {
   /**
    * Run のディレクトリに書く値（T25f）。記録した要求の URL の値を伏せ（T44g）、`urlSecretRedaction` が真（既定）なら、伏せ字の owner の
    * `redactUrlSecretsInValue` も通した写し。書き出しの関数は、値を受けたら最初にここを通す（伏せ字を通す場所を、この 1 か所にする。`writeRun` だけは、
-   * 同じ段をページごとに行う `#outgoingPart` を通す。MEM-1）。
+   * 同じ段を部分ごとに行う `redactRunPart` を通す。MEM-1）。
    */
   #outgoing<TValue>(
     value: TValue,
@@ -917,14 +977,6 @@ export class ArtifactWriter {
     // 再開の保存のページは、巡回が知っている URL（`keptUrls`）を照らさない（呼び出し側が渡す）。
     // Q15: 保存の状態は、文字列ごとの結果を覚える伏せ字（`#checkpointStateUrlSecrets`）を渡す（結果は同じ）。
     return this.#urlSecretsRedacted(redactRecordedRequestUrlsInValue(value, requestUrlRedaction), redactUrlSecrets);
-  }
-
-  /**
-   * MEM-1（DEF-266）: `#outgoing` を部分ごとに行う形（`writeRun`）。記録した要求の URL は、1 回目に Run 全体から作った表（`table`）で伏せる。部分ごとの結果を
-   * 元の位置に戻すと、Run 全体を `#outgoing` に通した結果と同じ。
-   */
-  #outgoingPart<TValue>(value: TValue, table: RecordedRequestUrlRedactionTable): TValue {
-    return this.#urlSecretsRedacted(redactRecordedRequestUrlsByTable(value, table));
   }
 
   /** `urlSecretRedaction` が真（既定）なら、すべての文字列の URL の秘密に見える名前の値を伏せた写し（名前で伏せる段）。 */
@@ -959,9 +1011,10 @@ export class ArtifactWriter {
    *
    * MEM-1（DEF-266）: Run 全体を 1 つの文字列や写しにせず、ページごとに伏せて、確かめて、書く。
    * 1. 伏せ字の 1 回目: ページの一覧を空にした Run と、各ページを順に見て、Run 全体の照らす表を作る（`recordedRequestUrlRedactionTableOf`。部分の写しは捨てる）。
-   * 2. ページごとに、表で伏せ（`#outgoingPart`）、page.json を `validateArtifact` で確かめ、ページのファイル（page.json、visible-text.txt）を書く。
+   * 2. ページごとに、表で伏せ、page.json を `validateArtifact` で確かめ（`preparePageArtifact`）、ページのファイル（page.json、visible-text.txt）を書く。
    *    visible-text.txt を書かないページで、前の回（中断した Run の、途中で止めた回）の visible-text.txt が残っていれば消す（中断した Run の再開の
-   *    設計書 4.5）。伏せたページは、戻り値の Run のために持つ（1 つの写し）。
+   *    設計書 4.5）。伏せたページは、戻り値の Run のために持つ（1 つの写し）。Q51a（DEF-427）: 既定の書式の置き場所の Run は、ページの処理を worker に
+   *    分け（`forEachPageArtifactInWorkers`。本数は `pageArtifactWorkerCountOf`）、ファイルはページの順にこのスレッドで書く。書くバイト列は同じ。
    * 3. run.json と、audit.json の最上位の Finding を確かめる。audit.json の誤りは、Finding の誤りを audit.json の中の位置に置いたもの
    *    （`schemaValidationResultAt`。まるごと確かめた誤りと同じ）。REC-2: audit.json は目録なので、run とページの誤りは run.json と page.json の誤りだけ。
    * 4. どれかがスキーマに合わない場合は、`statusInput.requiredArtifactsValid` を偽にし、Run の理由に `REQUIRED_ARTIFACT_INVALID`
@@ -971,7 +1024,7 @@ export class ArtifactWriter {
    *
    * MEM-3d（DEF-266）: ページは、配列でも置き場所（`RunPageStore`）でもよい。`forEachRunPage` で 2 回だけなめる（1 回目は表とページの ID の確かめ、2 回目は
    * 伏せて書く）。戻り値の `pages` は、入力と同じ形（置き場所は、
-   * 入力を写した置き場所に伏せた本体を `replace` で入れたもの。要約は入力のまま）。全ページの写しを同時に持たない（配列の入力では、今どおり伏せたページの配列）。
+   * 入力を写した置き場所に伏せた本体を入れたもの。要約は入力のまま）。全ページの写しを同時に持たない（配列の入力では、今どおり伏せたページの配列）。
    *
    * 入力は変えない（伏せ字の段が写しを作る。入力の Run は Run Coordinator が深く凍結した値）。戻り値の `result` は深く凍結する。入出力の失敗は
    * `ArtifactWriteError` を投げる。Run Status の入力がない Run と、パスに使えない ID（`runId`、`pageId`）、重なった `pageId` は、書く前に例外を投げる。
@@ -987,8 +1040,8 @@ export class ArtifactWriter {
       assertWritablePageId(page, pageIds);
       tableBuilder.add(page);
     });
-    const table = tableBuilder.table();
-    const source: AuditRunResult = this.#outgoingPart(withoutPages, table);
+    const redaction: RunPartRedaction = { table: tableBuilder.table(), urlSecretRedaction: this.#urlSecretRedaction, serviceOrigins: this.#serviceOrigins };
+    const source: AuditRunResult = redactRunPart(withoutPages, redaction);
     const runDirectory = runArtifactDirectory(options.outputDirectory, source.run.runId);
     try {
       await mkdir(runDirectory, { recursive: true });
@@ -996,44 +1049,57 @@ export class ArtifactWriter {
       throw new ArtifactWriteError(runDirectory, error);
     }
     const files: string[] = [];
-    const write = async (relativePath: string, data: string): Promise<void> => {
+    const write = async (relativePath: string, data: string | Uint8Array): Promise<void> => {
       await writeFileAtomically(artifactFilePath(runDirectory, relativePath), data, this.#rename);
       files.push(relativePath);
     };
 
     // 2. ページごとに、伏せて、確かめて、書く。MEM-3d: 伏せたページは、配列の入力なら配列に、置き場所の入力なら、入力を写した置き場所（圧縮した本体を
-    //    共有する。入力は変えない）に `replace` で戻す。
+    //    共有する。入力は変えない）に戻す。
     const storedPages = isRunPageStoreValue(result.pages) ? result.pages.ordered(Array.from({ length: result.pages.length }, (_unused, index) => index)) : null;
+    const context: PageArtifactContext = { ...redaction, retries: source.run.retries };
     const pages: PageAuditResult[] = [];
     const writtenPagePaths: string[] = [];
     const pageFindingIds = new Set<string>();
     const pageChecks: CheckedArtifact[] = [];
-    await forEachRunPage(result.pages, async (input, index) => {
-      const page = this.#outgoingPart(input, table);
-      const pagePath = pageArtifactRelativePath(page.pageId, 'page');
-      // REC-3: 伏せた後の値を、ディスクの形（`page-schema/2.0`）にして確かめて書く（メモリの形は変えない）。
-      const record = encodePageRecord(page);
-      const validation = await validateArtifact('page', record);
-      pageChecks.push(checkedArtifactOf('page', pagePath, page.pageId, validationErrorsOf(validation)));
-      await write(pagePath, serializeArtifactJson(record));
-      // 可視テキストの選び方は、Run の再試行の記録だけを見る（導き直しで変わらない）。
-      const visibleText = visibleTextOf(source.run, page);
+    // ファイルは、ページの順に、このスレッドで書く（書いた順・誤りの伝え方・途中の失敗で後のページを書かないことは、worker で作っても同じ）。
+    const writePage = async ({ pageId, pageJson, visibleText, errors, findingIds }: WrittenPageArtifact): Promise<void> => {
+      const pagePath = pageArtifactRelativePath(pageId, 'page');
+      pageChecks.push(checkedArtifactOf('page', pagePath, pageId, errors));
+      await write(pagePath, pageJson);
       if (visibleText !== null) {
-        await write(pageArtifactRelativePath(page.pageId, 'visibleText'), toLf(visibleText));
+        await write(pageArtifactRelativePath(pageId, 'visibleText'), visibleText);
       } else {
         // 前の回（中断した Run の、途中で止めた回）の `visible-text.txt` が残っていれば消す（中断した Run の再開の設計書 4.5）。
-        await removeFileIfPresent(artifactFilePath(runDirectory, pageArtifactRelativePath(page.pageId, 'visibleText')));
+        await removeFileIfPresent(artifactFilePath(runDirectory, pageArtifactRelativePath(pageId, 'visibleText')));
       }
       writtenPagePaths.push(pagePath);
-      for (const { findingId } of page.findings) {
+      for (const findingId of findingIds) {
         pageFindingIds.add(findingId);
       }
-      if (storedPages === null) {
-        pages.push(page);
-      } else {
-        await storedPages.replace(index, page);
-      }
-    });
+    };
+    // Q51a（DEF-427）: 既定の書式の置き場所は、ページの処理（戻す・伏せる・確かめる・文字列にする・伏せたページを圧縮する）を worker に分ける。伏せたページの
+    // 圧縮した本体は worker が同じ回で作るので、このスレッドで文字列にして圧縮し直さない。
+    const workerCount = storedPages !== null && storedPages.codec === ZLIB_RUN_PAGE_CODEC
+      ? pageArtifactWorkerCountOf(storedPages.length, storedPages.storedByteLength())
+      : 0;
+    if (storedPages !== null && workerCount > 1) {
+      await forEachPageArtifactInWorkers(storedPages, context, workerCount, async (prepared, index) => {
+        await writePage(prepared);
+        storedPages.replaceEncoded(index, prepared.body);
+      });
+    } else {
+      await forEachRunPage(result.pages, async (input, index) => {
+        const prepared = await preparePageArtifact(input, context);
+        const { page } = prepared;
+        await writePage({ ...prepared, pageId: page.pageId, findingIds: page.findings.map(({ findingId }) => findingId) });
+        if (storedPages === null) {
+          pages.push(page);
+        } else {
+          await storedPages.replace(index, page);
+        }
+      });
+    }
 
     // 3. run.json と audit.json の確かめ。
     const runOnlyFindings = runOnlyFindingsByPageFindingIds(source.findings, pageFindingIds);

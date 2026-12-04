@@ -110,4 +110,9 @@ export const COMPONENT_TEST_LEDGER: readonly ComponentTests[] = Object.freeze([
     component: 'BeakSight.cmd',
     tests: ['tests/architecture/root-launcher-files.test.ts'],
   },
+  {
+    // Q51a: writeRun の 2 回目のページの処理の worker（`page-artifact-workers.ts` がパスで起こす）。
+    component: 'src/report/page-artifact-worker.ts',
+    tests: ['tests/unit/page-artifact-workers.test.ts', 'tests/unit/artifact-writer.test.ts'],
+  },
 ]);
