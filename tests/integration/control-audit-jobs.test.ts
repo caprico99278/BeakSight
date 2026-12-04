@@ -95,6 +95,8 @@ const managerWith = (
     readonly timing?: Partial<AuditJobTiming>;
     /** DEF-146: 結果の前に終わったワーカーの終わり方の受け手。 */
     readonly onUnexpectedWorkerExit?: AuditJobManagerOptions['onUnexpectedWorkerExit'];
+    /** 背後の処理の誤りの受け手。 */
+    readonly onBackgroundError?: AuditJobManagerOptions['onBackgroundError'];
     /** RB-2: ジョブの管理の時計。 */
     readonly now?: AuditJobManagerOptions['now'];
     /** PAR-b: 端末のメモリの読み取り（省略は、テストの補助の足りる値）。 */
@@ -109,6 +111,7 @@ const managerWith = (
     forkWorker: options.forkWorker ?? countingFork,
     ...(options.timing === undefined ? {} : { timing: options.timing }),
     ...(options.onUnexpectedWorkerExit === undefined ? {} : { onUnexpectedWorkerExit: options.onUnexpectedWorkerExit }),
+    ...(options.onBackgroundError === undefined ? {} : { onBackgroundError: options.onBackgroundError }),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.machineMemory === undefined ? {} : { machineMemory: options.machineMemory }),
   });
@@ -564,6 +567,8 @@ const DRAIN_TEST_LONG_WAIT_MS = 120_000;
 /**
  * テストが `message`・`exit`・`disconnect` を出す偽の子（DEF-084）。`connected` は、`disconnect()` を呼ぶまで真のまま（`exit` だけでは
  * 変わらない）。送られたメッセージを記録し、止める要求（`kill`）では何もしない。
+ * 送信は Node の `ChildProcess.send` と同じく、callback を渡せば結果（成功は null）を callback で、渡さなければ失敗だけを `'error'` で、どちらも
+ * 後から（`process.nextTick`）知らせる。
  */
 class ScriptedChild extends EventEmitter {
   readonly pid: number;
@@ -571,15 +576,27 @@ class ScriptedChild extends EventEmitter {
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   readonly sent: unknown[] = [];
+  #dead = false;
 
   constructor(pid: number) {
     super();
     this.pid = pid;
   }
 
-  send(message: unknown): boolean {
+  send(message: unknown, callback?: (error: Error | null) => void): boolean {
     this.sent.push(message);
-    return true;
+    const failure = this.#dead ? Object.assign(new Error('write EPIPE'), { code: 'EPIPE', syscall: 'write' }) : null;
+    if (callback !== undefined) {
+      process.nextTick(callback, failure);
+    } else if (failure !== null) {
+      process.nextTick(() => this.emit('error', failure));
+    }
+    return failure === null;
+  }
+
+  /** process が落ちた（親はまだ `exit` も `disconnect` も受けていない）。以後の送信は EPIPE で失敗する。 */
+  die(): void {
+    this.#dead = true;
   }
 
   kill(): boolean {
@@ -618,6 +635,7 @@ const SCRIPTED_FINISHED = Object.freeze({
 async function startScriptedJob(
   timing: Partial<AuditJobTiming>,
   onUnexpectedWorkerExit?: AuditJobManagerOptions['onUnexpectedWorkerExit'],
+  onBackgroundError?: AuditJobManagerOptions['onBackgroundError'],
 ): Promise<{
   readonly jobManager: AuditJobManager;
   readonly job: AuditJobView;
@@ -633,6 +651,7 @@ async function startScriptedJob(
     },
     timing,
     ...(onUnexpectedWorkerExit === undefined ? {} : { onUnexpectedWorkerExit }),
+    ...(onBackgroundError === undefined ? {} : { onBackgroundError }),
   });
   const job = await startedJob(jobManager);
   return { jobManager, job, scripted };
@@ -1019,6 +1038,33 @@ describe('audit jobs (DEF-146): the end of a worker that exited before its resul
     child?.exit(null, 'SIGKILL');
     await waitForJob(jobManager, job.jobId, isJobEnded);
     expect(exits).toEqual([{ jobId: job.jobId, jobKind: 'AUDIT', exitCode: null, signal: 'SIGKILL' }]);
+  }, TEST_TIMEOUT_MS);
+
+  // 落ちた直後（親がまだ `exit` を受けていない間）に送った STOP の失敗（EPIPE）は、起動の失敗ではない。後から来る `exit` で、落ちたときの記録にする。
+  it('records the exit of a worker that died before a message sent to it failed (EPIPE), not as a start failure', async () => {
+    const exits: unknown[] = [];
+    const errors: unknown[] = [];
+    const { jobManager, job, scripted } = await startScriptedJob(
+      { ipcDrainWaitMs: DRAIN_TEST_WAIT_MS },
+      (event) => exits.push(event),
+      (error) => errors.push(error),
+    );
+    const child = scripted[0];
+    child?.deliver(SCRIPTED_READY);
+    child?.deliver(SCRIPTED_RUN_STARTED);
+    child?.die();
+    expect(jobManager.stopAuditJob(job.jobId)).toMatchObject({ ok: true });
+    // 送信の失敗の知らせ（`process.nextTick`）が届き終わってから、`exit` を届ける。
+    await new Promise<void>((resolvePromise) => {
+      setImmediate(resolvePromise);
+    });
+    child?.disconnect();
+    child?.exit(3);
+
+    expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED', exitCode: 3 });
+    expect(exits).toEqual([{ jobId: job.jobId, jobKind: 'AUDIT', exitCode: 3, signal: null }]);
+    // 送信の失敗は捨てずに、背後の処理の誤りとして渡す。
+    expect(errors).toEqual([expect.objectContaining({ code: 'EPIPE' })]);
   }, TEST_TIMEOUT_MS);
 
   it('does not pass the end of a worker that sent its result', async () => {
