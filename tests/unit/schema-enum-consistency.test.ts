@@ -19,6 +19,7 @@ import * as entryCheck from '../../src/control/entry-check.js';
 import * as workerProtocol from '../../src/control/worker-protocol.js';
 import * as contracts from '../../src/core/contracts.js';
 import * as evidenceTypes from '../../src/core/evidence-types.js';
+import * as safetyRecordDispositions from '../../src/core/safety-violation-dispositions.js';
 import { createEvidenceId } from '../../src/core/ids.js';
 import * as apiRequestShape from '../../src/core/api-request-shape.js';
 import { AUDIT_SEND_POLICIES } from '../../src/core/audit-send-policy.js';
@@ -98,8 +99,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   // WSO: 点検の範囲（「チェックした画面だけ」。保存は run.json の定義を参照する）。
   mapping('run', '/properties/pageScope/properties/kind/enum', 'AUDIT_PAGE_SCOPE_KINDS'),
   // DEF-417・Q12（B-08）: 後片付けの不調のコード（page の記録と、run.json の安全の要約のコードごとの数）。
-  mapping('page', '/$defs/ownerCleanupAnomalies/properties/events/items/properties/code/enum', 'OWNER_CLEANUP_ANOMALY_CODES'),
-  mapping('run', '/properties/safety/properties/ownerCleanupAnomaliesByCode/propertyNames/enum', 'OWNER_CLEANUP_ANOMALY_CODES'),
+  mapping('page', '/$defs/ownerCleanupAnomalies/properties/events/items/properties/code/enum', 'INTERNAL_TROUBLE_CODES'),
+  mapping('run', '/properties/safety/properties/ownerCleanupAnomaliesByCode/propertyNames/enum', 'INTERNAL_TROUBLE_CODES'),
   // checkpoint.schema.json（R2。中断した Run の再開の設計書 4.1、4.2）: 保存の状態、実行の終わり方（実行の途中は null）、
   // 巡回の記録の状態。checkpoint-page.schema.json は、page.schema.json の定義を参照するだけで、enum を持たない。
   mapping('checkpoint', '/properties/state/enum', 'RUN_CHECKPOINT_STATES'),
@@ -448,6 +449,7 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
 const coreExports: Readonly<Record<string, unknown>> = Object.freeze({
   ...contracts,
   ...evidenceTypes,
+  ...safetyRecordDispositions,
   ...discoveryResult,
   ...coverageQueue,
   ...searchReadContracts,

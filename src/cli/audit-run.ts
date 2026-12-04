@@ -89,7 +89,7 @@ import { prepareChatGptBundleParts, type PreparedChatGptBundle, type ReadArtifac
 import { renderHtmlReportChunks } from '../report/html-report.js';
 import { reportSummaryDocumentOf } from '../report/report-summary.js';
 import { buildPublishedReportViewModel, type RunSummaryView } from '../report/view-model.js';
-import { SafetyLedger } from '../safety/safety-ledger.js';
+import { createAuditRunSafetyLedger } from '../safety/safety-ledger.js';
 import { RUN_UNAVAILABLE_EXIT_CODE, exitCodeForRunStatus } from './exit-codes.js';
 import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
@@ -549,7 +549,8 @@ async function startAndRunAudit(input: {
     config,
     launchBrowser: dependencies.launchBrowser,
     ...(dependencies.browserLease === undefined ? {} : { browserLease: dependencies.browserLease }),
-    createSafetyLedger: () => new SafetyLedger(),
+    // DEF-418: 点検の Run の Ledger は、内部の不調を記録して続ける（送信が届いたおそれのある違反だけで Run を止める）。
+    createSafetyLedger: createAuditRunSafetyLedger,
     clock: dependencies.clock,
     outputDirectory,
     // 進み具合と知らせは、観測の口に渡す（Run Coordinator も、受け手の例外を握りつぶす）。

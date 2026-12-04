@@ -1,5 +1,6 @@
-// DEF-417（改訂 1。ユーザーの判断 2026-12-03）: 確かめの持ち主の close の期限切れ・やり直しの不調は、Run を止める違反にしない（Ledger の別の記録に残す）。
-// 期限の後に読み取りでない要求が通った事実があるときだけ、今どおり違反にする。ブラウザを使わず、偽の持ち主で確かめる（期限は短い値を注入する）。
+// DEF-417（改訂 1。ユーザーの判断 2026-12-03）: 確かめの持ち主の close の期限切れ・やり直しの不調は、Run を止める違反にしない（Ledger の不調の記録に残す）。
+// B-03（ユーザーの判断 2026-12-03「許した送信は数えない」）: 不調の後に方針で許した送信が通っても違反にせず、記録に残す。不調の後に方針の外の通過（Guard の
+// 違反）があれば、その確かめを安全の失敗にする。ブラウザを使わず、偽の持ち主で確かめる（期限は短い値を注入する）。
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { auditInteraction, InteractionOwnerCleanupError, type InteractionAuditSession } from '../../src/interaction/isolated-auditor.js';
@@ -58,6 +59,9 @@ const ownerOf = (
   return owner;
 };
 
+/** 点検の Run の Ledger（DEF-418: 内部の不調を記録して続ける）。 */
+const runLedger = (): SafetyLedger => new SafetyLedger({ internalTroubles: 'RECORD_AND_CONTINUE' });
+
 const auditWith = (session: InteractionAuditSession) => auditInteraction({
   sessionFactory: async () => session,
   targetUrl: TARGET, candidate: CANDIDATE, viewport: { width: 800, height: 600 },
@@ -66,7 +70,7 @@ const auditWith = (session: InteractionAuditSession) => auditInteraction({
 
 describe('DEF-417: an owner close that misses its deadline', () => {
   it('is not a violation when it closes later, and keeps the late close as a record', async () => {
-    const ledger = new SafetyLedger();
+    const ledger = runLedger();
     // 期限の前に通した要求（押す前の送信の扱い）は、期限の後の事実に数えない。
     ledger.recordPassedAuditSendRequest({ method: 'POST', url: `${TARGET}before` });
     const owner = ownerOf(ledger, { closesLate: true });
@@ -82,26 +86,39 @@ describe('DEF-417: an owner close that misses its deadline', () => {
   });
 
   it('is not a violation when it never closes (the Context is left unused)', async () => {
-    const error = await auditWith(ownerOf(new SafetyLedger(), { closesLate: false }).session).catch((caught: unknown) => caught);
+    const error = await auditWith(ownerOf(runLedger(), { closesLate: false }).session).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(InteractionOwnerCleanupError);
     const { safety } = error as InteractionOwnerCleanupError;
     expect(safety.invariantViolationCount).toBe(0);
     expect(safety.ownerCleanupAnomalies?.events.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED');
   });
 
-  it('is a violation when a non-read request passed after the deadline', async () => {
-    const ledger = new SafetyLedger();
+  it('is not a violation when a send allowed by the policy passed after the deadline, and records that it passed', async () => {
+    const ledger = runLedger();
     const result = await auditWith(ownerOf(ledger, {
       closesLate: true,
       beforeRelease: () => ledger.recordPassedAuditSendRequest({ method: 'POST', url: `${TARGET}after` }),
     }).session);
-    expect(result.safety.invariantViolations.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLOSE_TIMED_OUT');
+    expect(result.safety.invariantViolationCount).toBe(0);
+    expect(result.safety.ownerCleanupAnomalies?.events.map(({ code }) => code)).toEqual([
+      'INTERACTION_OWNER_CLOSE_TIMED_OUT', 'INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED', 'INTERACTION_OWNER_CLOSED_LATE',
+    ]);
+    expect(result.status).not.toBe('BLOCKED_BY_SAFETY');
+  });
+
+  it('is a safety failure of the check when a send outside the policy may have passed after the deadline', async () => {
+    const ledger = runLedger();
+    const result = await auditWith(ownerOf(ledger, {
+      closesLate: true,
+      beforeRelease: () => ledger.recordInvariantViolation({ code: 'HTTP_ABORT_FAILED', message: 'abort failed' }),
+    }).session);
+    expect(result.safety.invariantViolations.map(({ code }) => code)).toEqual(['HTTP_ABORT_FAILED']);
     expect(result).toMatchObject({ status: 'BLOCKED_BY_SAFETY', reason: 'OWNER_CLOSE_SAFETY_FAILURE' });
   });
 
-  // B-04: 確かめが手放した後に閉じ終えたら、その時点の数で比べ直す（生きている Ledger の違反で、Run が止まる）。
-  it('is a violation when a non-read request passed before an abandoned owner closed after the check gave up', async () => {
-    const ledger = new SafetyLedger();
+  // B-04: 確かめが手放した後に閉じ終えたら、その時点の数で比べ直す（方針で許した送信は、生きている Ledger の記録に残す。違反にしない）。
+  it('records a send allowed by the policy that passed before an abandoned owner closed after the check gave up', async () => {
+    const ledger = runLedger();
     const owner = ownerOf(ledger, {
       closesLate: true,
       closeAfterMs: ABANDONED_CLOSE_MS,
@@ -109,8 +126,9 @@ describe('DEF-417: an owner close that misses its deadline', () => {
     });
     const error = await auditWith(owner.session).catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(InteractionOwnerCleanupError);
-    expect((error as InteractionOwnerCleanupError).safety.invariantViolationCount).toBe(0);
     await owner.firstClose();
-    await expect.poll(() => ledger.snapshot().invariantViolations.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLOSE_TIMED_OUT');
+    await expect.poll(() => ledger.snapshot().ownerCleanupAnomalies?.events.map(({ code }) => code))
+      .toContain('INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED');
+    expect(ledger.invariantViolationCount).toBe(0);
   });
 });

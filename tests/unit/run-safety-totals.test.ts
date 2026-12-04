@@ -2,7 +2,7 @@
 // snapshot を全部並べて `summarizeRunSafety` に渡したときと同じになる。
 import { describe, expect, it } from 'vitest';
 import { RunSafetyTotals, summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
-import { SafetyLedger, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
+import { createAuditRunSafetyLedger, SafetyLedger, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 
@@ -49,11 +49,11 @@ describe('MEM-3c: the Safety totals of the resumed Run (D7)', () => {
 
 describe('Q12 (B-08): the owner cleanup troubles in the Run Safety summary', () => {
   it('counts the troubles of the cleanup by code over the pages', () => {
-    const first = new SafetyLedger();
-    first.recordOwnerCleanupAnomaly('INTERACTION_OWNER_CLOSE_TIMED_OUT');
-    first.recordOwnerCleanupAnomaly('INTERACTION_OWNER_CLOSED_LATE');
-    const second = new SafetyLedger();
-    second.recordOwnerCleanupAnomaly('INTERACTION_OWNER_CLOSE_TIMED_OUT');
+    const first = createAuditRunSafetyLedger();
+    first.recordInvariantViolation({ code: 'INTERACTION_OWNER_CLOSE_TIMED_OUT', message: 'late' });
+    first.recordInvariantViolation({ code: 'INTERACTION_OWNER_CLOSED_LATE', message: 'closed' });
+    const second = createAuditRunSafetyLedger();
+    second.recordInvariantViolation({ code: 'INTERACTION_OWNER_CLOSE_TIMED_OUT', message: 'late' });
     const input = { guardEnabled: true, auditSendPolicy: 'PASS_EXCEPT_DELETE' as const };
     const summary = summarizeRunSafety({ ...input, snapshots: [first.snapshot(), snapshotOf(1), second.snapshot()] });
     expect(summary.ownerCleanupAnomaliesByCode).toEqual({ INTERACTION_OWNER_CLOSED_LATE: 1, INTERACTION_OWNER_CLOSE_TIMED_OUT: 2 });

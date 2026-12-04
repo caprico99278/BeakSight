@@ -35,7 +35,6 @@ import type {
   InteractionReasonCode,
   InteractionReasonCodeFor,
   InteractionWorkOutcome,
-  OwnerCleanupAnomalyCode,
   UnpressableReason,
 } from '../core/evidence-types.js';
 import { INTERACTION_REASON_CODES_BY_STATUS } from '../core/evidence-types.js';
@@ -510,7 +509,7 @@ async function readCandidateReach(
         .then((work) => work.status === 'SETTLED' && work.value, () => false);
     return { hit, coverAppeared };
   } finally {
-    await resolution.reference.handle.dispose().catch(() => undefined);
+    await releaseHandle(resolution.reference.handle, null);
   }
 }
 
@@ -540,7 +539,7 @@ export async function readSameCoverCandidates(
     const resolution = match.status === 'FOUND' ? await resolveInteractionCandidateHandle(page, match.candidate.ordinal, undefined, deadlineAtMs) : null;
     if (resolution?.status === 'FOUND') {
       const work = await awaitBrowserWork(() => sameCoverAt(page, resolution.reference.backendNodeId, mark), deadlineAtMs).catch(() => null);
-      await resolution.reference.handle.dispose().catch(() => undefined);
+      await releaseHandle(resolution.reference.handle, null);
       if (work?.status === 'SETTLED' && work.value) {
         covered.push(candidate);
       }
@@ -602,18 +601,23 @@ const INTERACTION_OWNER_CLOSE_TIMEOUT_MESSAGE = 'Interaction owner close timed o
 /** owner の close が終端に達せずに終わったときの、Ledger の違反の文言（lifecycle の理由のコードは `OWNER_CLOSE_NON_TERMINAL`）。 */
 const INTERACTION_OWNER_CLOSE_NON_TERMINAL_MESSAGE = 'Interaction owner close fulfilled without terminal Guard state';
 const INTERACTION_OWNER_CLEANUP_DEADLINE_MESSAGE = 'Interaction owner cleanup deadline exceeded';
-/** DEF-417: 後片付けの不調を違反に記録するとき（期限の後に読み取りでない要求が通った）の、Ledger の違反の文言（前の文言のまま）。 */
-type HeldCleanupAnomalyCode = Exclude<OwnerCleanupAnomalyCode, 'INTERACTION_OWNER_CLOSED_LATE'>;
+/** DEF-417: 後片付けの不調（内部の不調。DEF-418 の分け方の表で記録して続ける）の、Ledger の不調の記録の文言。 */
+type HeldCleanupAnomalyCode =
+  | 'INTERACTION_OWNER_CLOSE_TIMED_OUT'
+  | 'INTERACTION_OWNER_CLOSE_NON_TERMINAL'
+  | 'INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED'
+  | 'INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED';
 const OWNER_CLEANUP_ANOMALY_MESSAGES: Readonly<Record<HeldCleanupAnomalyCode, string>> = Object.freeze({
   INTERACTION_OWNER_CLOSE_TIMED_OUT: INTERACTION_OWNER_CLOSE_TIMEOUT_MESSAGE,
   INTERACTION_OWNER_CLOSE_NON_TERMINAL: INTERACTION_OWNER_CLOSE_NON_TERMINAL_MESSAGE,
   INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED: INTERACTION_OWNER_CLEANUP_DEADLINE_MESSAGE,
   INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED: INTERACTION_OWNER_CLEANUP_EXHAUSTED_MESSAGE,
 });
+const INTERACTION_OWNER_CLOSED_LATE_MESSAGE = 'Interaction owner closed after a cleanup trouble';
 
 /**
- * DEF-417: その確かめの Context で、Guard が通した読み取りでない送信の数（Ledger の通した要求・WebSocket の接続・押した後の frame と、Guard の凍結の段で通した
- * token の更新）。後片付けの最初の不調の時点と終える時点で比べ、増えていれば「期限の後に通った」事実とする。
+ * DEF-417・B-03: その確かめの Context で、Guard が方針で通した読み取りでない送信の数（Ledger の通した要求・WebSocket の接続・押した後の frame と、Guard の凍結の段で
+ * 通した token の更新）。後片付けの最初の不調の後に増えた数を、不調の記録に残す（方針の内の通過なので、違反にしない）。
  */
 function passedNonReadSendsOf(session: InteractionAuditSession): number {
   const { passedAuditSendRequests, passedAuditSendWebSockets } = session.ledger.snapshot();
@@ -726,9 +730,9 @@ export interface InteractionCleanupFailure {
 }
 
 /**
- * B-04: 閉じきれずに手放した session を、後で閉じ直す口（`InteractionOwnerCleanupError.abandoned`）。DEF-417 の比べ（後片付けの最初の不調の時点から後に、
- * 読み取りでない送信が通ったか）を、閉じ直すたびと、決着していなかった close が決着したときに、その時点の数でやり直す。通っていれば、控えた不調を違反に記録する
- * （1 回だけ。生きている Ledger の違反で Run が止まる）。
+ * B-04: 閉じきれずに手放した session を、後で閉じ直す口（`InteractionOwnerCleanupError.abandoned`）。閉じ直すたびと、決着していなかった close が決着した
+ * ときに、後片付けの最初の不調の後に方針で許した読み取りでない送信が通った数を、その時点で数え直して不調の記録に残す（B-03。違反にしない）。方針の外の通過は、
+ * Guard が生きている Ledger に違反として記録し、その違反で Run が止まる。
  */
 export interface AbandonedInteractionSession {
   /** 閉じ終えたか（Guard が終端に達した）。 */
@@ -1028,7 +1032,7 @@ type BoundedCloseSettlement = CloseSettlement | { readonly status: 'TIMED_OUT' }
 
 /**
  * B-04: 手放した session の後で閉じ直す口（`AbandonedInteractionSession`）。`pending` は、手放した時点で決着していない close。close が決着するたびと、
- * 閉じ直すたびに `recheck`（DEF-417 の比べのやり直し）を呼ぶ。
+ * 閉じ直すたびに `recheck`（B-03 の方針で許した送信の数え直し）を呼ぶ。
  */
 function abandonedSessionOf(
   session: InteractionAuditSession,
@@ -1146,11 +1150,24 @@ async function awaitBrowserWork<T>(
   return PENDING_AT_DEADLINE;
 }
 
-function recordHandleDisposeFailure(session: InteractionAuditSession, error: unknown): void {
-  session.ledger.recordInvariantViolation({
+/** B-05: handle を放せなかったことを、内部の不調 `INTERACTION_HANDLE_DISPOSE_FAILED` として記録する（DEF-418 の分け方の表。点検の Run を止めない）。 */
+function recordHandleDisposeFailure(ledger: SafetyLedger, error: unknown): void {
+  ledger.recordInvariantViolation({
     code: 'INTERACTION_HANDLE_DISPOSE_FAILED',
     message: interactionFailureMessage(error, HANDLE_DISPOSE_FAILURE_FALLBACK_MESSAGE),
   });
+}
+
+/**
+ * B-05: 要素の handle を放す部品（放す所はどこもこれを使う）。放せなければ `ledger` に記録する（`null` は、Ledger を持たない読み取りの口。session を閉じれば
+ * 消えるので、記録しない）。投げない。
+ */
+async function releaseHandle(handle: { dispose(): Promise<void> }, ledger: SafetyLedger | null): Promise<void> {
+  try {
+    await handle.dispose();
+  } catch (error) {
+    if (ledger !== null) recordHandleDisposeFailure(ledger, error);
+  }
 }
 
 /** 期限の後に届いた handle の解決結果を破棄する。破棄の失敗は、期限内に破棄した場合と同じく Ledger に記録する。 */
@@ -1158,14 +1175,7 @@ function disposeLateResolvedHandle(
   session: InteractionAuditSession,
 ): (resolution: InteractionHandleResolution) => Promise<void> {
   return async (resolution) => {
-    if (resolution.status !== 'FOUND') {
-      return;
-    }
-    try {
-      await resolution.reference.handle.dispose();
-    } catch (error) {
-      recordHandleDisposeFailure(session, error);
-    }
+    if (resolution.status === 'FOUND') await releaseHandle(resolution.reference.handle, session.ledger);
   };
 }
 
@@ -1179,17 +1189,8 @@ async function disposeRetainedHandleUntil(
   handle: { dispose(): Promise<void> },
   deadlineAtMs: number,
 ): Promise<void> {
-  const disposal = Promise.resolve().then(() => handle.dispose());
-  const bounded = await awaitBeforeDeadline(disposal, deadlineAtMs);
-  if (bounded.status === 'REJECTED') {
-    recordHandleDisposeFailure(session, bounded.reason);
-    return;
-  }
-  if (bounded.status === 'DEADLINE_EXCEEDED') {
-    disposal
-      .then(() => undefined, (error: unknown) => recordHandleDisposeFailure(session, error))
-      .catch(() => undefined);
-  }
+  // 期限の後に失敗しても、同じ部品が記録する（B-05: 内部の不調なので、記録が page.json の後になっても Run は止まらない。run.json の集計には入る）。
+  await awaitBeforeDeadline(releaseHandle(handle, session.ledger), deadlineAtMs);
 }
 
 /**
@@ -1865,7 +1866,7 @@ async function replayPressTrail(
     } catch {
       return lost('PRESS_FAILED');
     } finally {
-      await reference.handle.dispose().catch(() => undefined);
+      await releaseHandle(reference.handle, session.ledger);
     }
   }
   return { status: 'REPLAYED', exact, difference };
@@ -2090,7 +2091,7 @@ async function executeInteraction(
       elements.pressedElementId = targetReference.backendNodeId;
       elements.before = await candidateElementsUntil(session.page, null, beforePressReadDeadlineAtMs(effectiveDeadlineAtMs));
       elements.shown = await readUntil(
-        () => readShownElements(session.page, targetReference.handle), beforePressReadDeadlineAtMs(effectiveDeadlineAtMs), { release: async (late) => late?.dispose() },
+        () => readShownElements(session.page, targetReference.handle), beforePressReadDeadlineAtMs(effectiveDeadlineAtMs), { release: async (late) => { if (late !== null) await releaseHandle(late, session.ledger); } },
       );
     }
     const resolvedSnapshotWork = await awaitBrowserWork(
@@ -2378,7 +2379,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
       const changes = shown === null ? null : await readUntil(() => changedTargetsSince(session.page, shown), input.deadlineAtMs, { signal });
       const trailFacts = await trailPressFactsOf(session, classifiedWork.work.evidence, afterElements?.candidates, elements.changedClasses, input.deadlineAtMs, signal);
       // REV-375 の M-9: 押す直前に見えていた要素への参照は、もう要らないので放す（待たない。放せなくても、session を閉じれば消える）。
-      shown?.dispose().catch(() => undefined);
+      if (shown !== null) void releaseHandle(shown, session.ledger);
       endProgress();
       if (!session.isClosed() && signal?.aborted !== true) {
         await input.afterVerified(session.page, {
@@ -2408,29 +2409,36 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
   const cleanupTimeoutMs = input.cleanupTimeoutMs ?? input.timeoutMs;
   const cleanupDeadlineAtMs = cleanupStartedAtMs + cleanupTimeoutMs;
   const firstAttemptDeadlineAtMs = cleanupStartedAtMs + Math.floor(cleanupTimeoutMs / 2);
-  // DEF-417（改訂 1。ユーザーの判断 2026-12-03）: 後片付けの期限切れ・やり直しの不調（4 種）は、すぐに違反にせず控える。終える時に、最初の不調の時点から後に
-  // 読み取りでない要求が通った事実（Ledger と Guard）があれば違反にし（Run を止める）、なければ違反の数に入れない別の記録に残す。
+  // DEF-417（改訂 1。ユーザーの判断 2026-12-03）・B-03（2026-12-03「許した送信は数えない」）: 後片付けの期限切れ・やり直しの不調（4 種）は控え、終える時に
+  // 内部の不調として記録する（DEF-418 の分け方の表。点検の Run では Run を止めない）。最初の不調の時点から後に、方針の外の通過（Guard が記録した違反。表の
+  // `STOP_RUN`。Run はその違反で止まる）があれば、その確かめを安全の失敗にする。方針で許した読み取りでない送信が通ったら、その数を不調の記録に残す。
   const pendingAnomalies: HeldCleanupAnomalyCode[] = [];
-  let sendsAtFirstAnomaly = 0;
+  let violationsAtFirstAnomaly = 0;
+  let sendsCountedUntil = 0;
   const noteCleanupAnomaly = (code: HeldCleanupAnomalyCode): void => {
-    if (pendingAnomalies.length === 0) sendsAtFirstAnomaly = passedNonReadSendsOf(session);
+    if (pendingAnomalies.length === 0) {
+      violationsAtFirstAnomaly = session.ledger.invariantViolationCount;
+      sendsCountedUntil = passedNonReadSendsOf(session);
+    }
     pendingAnomalies.push(code);
   };
-  // 控えた不調を違反に記録したか（1 回だけ記録する。B-04: 手放した後の比べのやり直しも同じ）。
-  let anomaliesViolated = false;
-  const violateIfSentAfterAnomaly = (): boolean => {
-    if (anomaliesViolated || pendingAnomalies.length === 0 || passedNonReadSendsOf(session) === sendsAtFirstAnomaly) return anomaliesViolated;
-    anomaliesViolated = true;
-    cleanupViolation = true;
-    for (const code of pendingAnomalies) {
-      session.ledger.recordInvariantViolation({ code, message: OWNER_CLEANUP_ANOMALY_MESSAGES[code] });
-    }
-    return true;
+  // B-03: 前に数えた時点から後に、方針で許した読み取りでない送信が通っていれば、その数を記録する（B-04: 手放した後に閉じ終えたときも、ここで数え直す）。
+  const recordAllowedSendsSinceAnomaly = (): void => {
+    if (pendingAnomalies.length === 0) return;
+    const sends = passedNonReadSendsOf(session);
+    if (sends === sendsCountedUntil) return;
+    session.ledger.recordInvariantViolation({
+      code: 'INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED',
+      message: `${String(sends - sendsCountedUntil)} non-read send(s) allowed by the policy passed after a cleanup trouble`,
+    });
+    sendsCountedUntil = sends;
   };
   const settleCleanupAnomalies = (closedLate: boolean): void => {
-    if (pendingAnomalies.length === 0 || violateIfSentAfterAnomaly()) return;
-    for (const code of pendingAnomalies) session.ledger.recordOwnerCleanupAnomaly(code);
-    if (closedLate) session.ledger.recordOwnerCleanupAnomaly('INTERACTION_OWNER_CLOSED_LATE');
+    if (pendingAnomalies.length === 0) return;
+    cleanupViolation ||= session.ledger.invariantViolationCount > violationsAtFirstAnomaly;
+    for (const code of pendingAnomalies) session.ledger.recordInvariantViolation({ code, message: OWNER_CLEANUP_ANOMALY_MESSAGES[code] });
+    recordAllowedSendsSinceAnomaly();
+    if (closedLate) session.ledger.recordInvariantViolation({ code: 'INTERACTION_OWNER_CLOSED_LATE', message: INTERACTION_OWNER_CLOSED_LATE_MESSAGE });
   };
   const finishClosed = (): InteractionAuditResult => {
     settleCleanupAnomalies(true);
@@ -2483,7 +2491,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
       lastCloseRejected,
       lastCloseError,
       cleanup,
-      abandoned: abandonedSessionOf(session, pendingClose, () => { violateIfSentAfterAnomaly(); }),
+      abandoned: abandonedSessionOf(session, pendingClose, recordAllowedSendsSinceAnomaly),
     });
   };
   // DEF-423: 決着していない close があれば、やり直しは close を呼び直さず、その約束を残りの期限まで待ち直す（呼び直すと factory の閉じる手順が 2 本並び、

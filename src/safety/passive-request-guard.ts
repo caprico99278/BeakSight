@@ -5289,7 +5289,8 @@ async function continueNative(requestInvalidation: () => void, route: Route, led
     try {
       await route.abort('blockedbyclient');
     } catch (abortError) {
-      ledger.recordInvariantViolation({ code: 'HTTP_ABORT_FAILED', message: errorMessage(abortError) });
+      // DEF-418: 方針で通した要求を止める失敗（届いても方針の内）。止める要求の失敗（`HTTP_ABORT_FAILED`。Run を止める）とコードを分ける。
+      ledger.recordInvariantViolation({ code: 'HTTP_FALLBACK_ABORT_FAILED', message: errorMessage(abortError) });
     }
     requestInvalidation();
     throw error;
@@ -5872,7 +5873,8 @@ export async function installPassiveRequestGuard(
     try {
       egressWithdrawalHook(verdict.request.url, verdict.request.method);
     } catch (error) {
-      ledger.recordInvariantViolation({ code: 'GUARD_EGRESS_ADMISSION_FAILED', message: errorMessage(error) });
+      // DEF-418: 中継の通す数を戻せない（中継が 1 つ多く通しうる）。知らせの失敗（`GUARD_EGRESS_ADMISSION_FAILED`。中継は拒む側に倒れる）とコードを分ける。
+      ledger.recordInvariantViolation({ code: 'GUARD_EGRESS_WITHDRAWAL_FAILED', message: errorMessage(error) });
     }
   };
   if (options.loginStage !== undefined && options.writeStage !== undefined) {

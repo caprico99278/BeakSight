@@ -256,15 +256,34 @@
           "minimum": 0
         },
         "ownerCleanupAnomaliesByCode": {
-          "description": "Q12 (B-08): the number of the troubles of the cleanup (owner close) of the isolated interaction Contexts, by code (the sum of the ownerCleanupAnomalies events of the safety evidence; recorded, not violations). Only the codes that occurred. Optional: a Run written before Q12 does not have it (read as no trouble).",
+          "description": "Q12 (B-08), DEF-418: the number of the internal troubles that the audit Run recorded and continued (including the troubles of the cleanup of the isolated interaction Contexts), by code (the sum of the ownerCleanupAnomalies events of the safety evidence; recorded, not violations). Only the codes that occurred. Optional: a Run written before Q12 does not have it (read as no trouble).",
           "type": "object",
           "propertyNames": {
             "enum": [
+              "CDP_CONTINUE_REQUEST_FAILED",
+              "HTTP_FALLBACK_FAILED",
+              "HTTP_FALLBACK_ABORT_FAILED",
+              "GUARD_EGRESS_ADMISSION_FAILED",
+              "GUARD_TOKEN_REFRESH_NOTICE_FAILED",
+              "GUARD_DOCUMENT_SENT_RECORD_FAILED",
+              "GUARD_LISTENER_CLEANUP_FAILED",
+              "GUARD_REPEAT_INSTALLATION",
+              "GUARDED_PAGE_CLOSE_FAILED",
+              "EXTERNAL_SCHEME_DETECTION_FAILED",
+              "WORKER_CONNECT_POLICY_INJECTION_FAILED",
+              "PASSIVE_DOWNLOAD_CANCEL_FAILED",
+              "INTERACTION_DOWNLOAD_CANCEL_FAILED",
+              "GUARD_DOWNLOAD_CANCEL_TASK_FAILED",
+              "WEBSOCKET_CLOSE_FAILED",
+              "WEBSOCKET_CONNECT_FAILED",
+              "INTERACTION_FREEZE_ACTIVATION_FAILED",
+              "INTERACTION_HANDLE_DISPOSE_FAILED",
               "INTERACTION_OWNER_CLOSE_TIMED_OUT",
               "INTERACTION_OWNER_CLOSE_NON_TERMINAL",
               "INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED",
               "INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED",
-              "INTERACTION_OWNER_CLOSED_LATE"
+              "INTERACTION_OWNER_CLOSED_LATE",
+              "INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED"
             ]
           },
           "additionalProperties": { "type": "integer", "minimum": 1 }

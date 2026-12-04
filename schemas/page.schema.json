@@ -3853,7 +3853,7 @@
       }
     },
     "ownerCleanupAnomalies": {
-      "description": "DEF-417 (revision 1): the troubles of the cleanup (owner close) of an isolated interaction Context: the close missed its deadline, finished without the terminal Guard state, or the cleanup ran out of its deadline or retries, and INTERACTION_OWNER_CLOSED_LATE when the Guard reached the terminal state later in the same cleanup. Not violations and not counted in invariantViolationCount (they do not stop the run). When a non-read request passed after the first trouble, they are recorded as invariant violations instead. Only when at least one was recorded. Not a SAFETY finding.",
+      "description": "DEF-418: the internal troubles that the audit Run records and continues (the codes whose disposition is RECORD_AND_CONTINUE in SAFETY_RECORD_DISPOSITIONS of src/core/safety-violation-dispositions.ts): no send may have reached the site. Not violations and not counted in invariantViolationCount (they do not stop the run). The name is kept from DEF-417 (revision 1), when only the troubles of the cleanup (owner close) of an isolated interaction Context were recorded here (code only); since DEF-418 each event also has the message of the trouble. INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED records that non-read sends allowed by the policy passed after a cleanup trouble (B-03). Only when at least one was recorded. Not a SAFETY finding.",
       "type": "object",
       "additionalProperties": false,
       "required": ["count", "events"],
@@ -3866,13 +3866,33 @@
             "additionalProperties": false,
             "required": ["code"],
             "properties": {
+              "message": { "type": "string" },
               "code": {
                 "enum": [
+                  "CDP_CONTINUE_REQUEST_FAILED",
+                  "HTTP_FALLBACK_FAILED",
+                  "HTTP_FALLBACK_ABORT_FAILED",
+                  "GUARD_EGRESS_ADMISSION_FAILED",
+                  "GUARD_TOKEN_REFRESH_NOTICE_FAILED",
+                  "GUARD_DOCUMENT_SENT_RECORD_FAILED",
+                  "GUARD_LISTENER_CLEANUP_FAILED",
+                  "GUARD_REPEAT_INSTALLATION",
+                  "GUARDED_PAGE_CLOSE_FAILED",
+                  "EXTERNAL_SCHEME_DETECTION_FAILED",
+                  "WORKER_CONNECT_POLICY_INJECTION_FAILED",
+                  "PASSIVE_DOWNLOAD_CANCEL_FAILED",
+                  "INTERACTION_DOWNLOAD_CANCEL_FAILED",
+                  "GUARD_DOWNLOAD_CANCEL_TASK_FAILED",
+                  "WEBSOCKET_CLOSE_FAILED",
+                  "WEBSOCKET_CONNECT_FAILED",
+                  "INTERACTION_FREEZE_ACTIVATION_FAILED",
+                  "INTERACTION_HANDLE_DISPOSE_FAILED",
                   "INTERACTION_OWNER_CLOSE_TIMED_OUT",
                   "INTERACTION_OWNER_CLOSE_NON_TERMINAL",
                   "INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED",
                   "INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED",
-                  "INTERACTION_OWNER_CLOSED_LATE"
+                  "INTERACTION_OWNER_CLOSED_LATE",
+                  "INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED"
                 ]
               }
             }
