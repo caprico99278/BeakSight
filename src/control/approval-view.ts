@@ -199,7 +199,7 @@ export type { ExecutionGrantRejectionReason } from './approval/execution-grant.j
 export {
   SCENARIO_STORE_REJECTION_REASONS,
   approveScenario,
-  createScenario,
+  createScenarioUnlessSameCandidate,
   listScenarios,
   readApprovalReceipts,
   readScenario,

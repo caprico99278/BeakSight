@@ -2,7 +2,7 @@
  * シナリオの下書きをボタン 1 回で作る Server Functions（手を減らす段 2 の設計書 3A.2、3A.3。5 章の 2026-10-22 の FM2b の Blocker の判断（案 2））。
  * - 決まり（作る順、`recordId.key` の推し、台帳の結び付けの判定、照合の READ の型と期待の推し、既にあるものの判定、押せない理由）は、純粋な部品
  *   （`src/control/approval/api-scenario-autodraft.ts`。画面向けの公開し直し `approval-view.ts` から読む）の 1 か所。ここは、管理データと最後の発見の
- *   成果物を読んで部品に渡し、今の保存の口（`createScenario`・`updateScenario`・`createReadCheck`・`saveRuleSetAndAttach`）で保存するだけ。保存の口の
+ *   成果物を読んで部品に渡し、今の保存の口（`createScenarioUnlessSameCandidate`・`updateScenario`・`createReadCheck`・`saveRuleSetAndAttach`）で保存するだけ。保存の口の
  *   確かめ（下書きの確かめ、承認の境界）は変えない。サイトには接続しない（読むのは管理データと成果物だけ）。
  * - 作るもの: 登録の型の行ごとに、登録のシナリオの下書き（`DRAFT`。副作用の確認の 4 項目は偽。承認・実行の許可は作らない）、推した入力の規則の集まり
  *   （`inferRuleSetContent`）、照合の READ の `{id}` の型の定義（推せたときだけ。仮の期待つき）と、規則の後に推した期待（推せたときだけ、シナリオの版を
@@ -48,7 +48,7 @@ import {
   formUpdateAutoDraftOf,
   type UpdateAutoDraftFacts,
   type UpdateAutoDraftOutcome,
-  createScenario,
+  createScenarioUnlessSameCandidate,
   CREATE_SCENARIO_KIND,
   listScenarios,
   readScenario,
@@ -441,9 +441,13 @@ const createOne = (facts: AutoDraftFacts, item: AutoDraftCreatePlan): AutoDraftC
     return { ...empty, status: 'REJECTED', reason: item.reason };
   }
   const recordIdKey = valueViewOf(item.recordIdKey);
-  const created = createScenario(localUiStore(), {
+  const created = createScenarioUnlessSameCandidate(localUiStore(), {
     scenarioId: autoDraftScenarioIdOf(randomUUID()), draft: item.draft, discovery: facts.latest, at: nowCompactTimestamp('automatic scenario creation time'),
   });
+  // D-10: 計画を読んだ後に、別のタブが同じ行を作っていたら、作らずに既にあるものを返す。
+  if ('existingScenarioId' in created) {
+    return { ...empty, status: 'EXISTING', scenarioId: created.existingScenarioId };
+  }
   if (!created.ok) {
     return { ...empty, status: 'FAILED', recordIdKey, failure: created.reason, reason: created.draftErrors[0]?.code ?? null, readCheck: 'NOT_ATTEMPTED' };
   }
@@ -628,9 +632,12 @@ const createFormOne = (facts: AutoDraftFacts, item: FormAutoDraftCreatePlan): Au
     return { ...empty, status: 'REJECTED', reason: item.reason };
   }
   const gaps = [...item.gaps];
-  const created = createScenario(localUiStore(), {
+  const created = createScenarioUnlessSameCandidate(localUiStore(), {
     scenarioId: autoDraftScenarioIdOf(randomUUID()), draft: item.draft, discovery: facts.latest, at: nowCompactTimestamp('automatic scenario creation time'),
   });
+  if ('existingScenarioId' in created) {
+    return { ...empty, status: 'EXISTING', scenarioId: created.existingScenarioId };
+  }
   if (!created.ok) {
     return { ...empty, status: 'FAILED', gaps, failure: created.reason, reason: created.draftErrors[0]?.code ?? null, readCheck: 'NOT_ATTEMPTED' };
   }

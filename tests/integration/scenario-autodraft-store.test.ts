@@ -26,6 +26,7 @@ import { apiScenarioDraftInputOf, apiScenarioFormOf } from '../../src/control/ap
 import {
   approveScenario,
   createScenario,
+  createScenarioUnlessSameCandidate,
   listScenarios,
   readScenario,
   readScenarioApprovalStatus,
@@ -283,6 +284,20 @@ describe('FM2b: the automatic drafts saved through the current store', () => {
     }
     expect(createScenario(database, { scenarioId: CREATE_ID, draft: create.draft, discovery: DISCOVERY, at: CREATED_AT })).toMatchObject({ ok: true });
     expect(planOf().creates).toEqual([{ status: 'EXISTING', row: expect.objectContaining({ kind: 'CREATE' }), scenarioId: CREATE_ID }]);
+  });
+
+  // D-10: 2 つのタブが、どちらも保存の前に計画を読んで押しても、同じ行の登録の下書きは 1 つだけ（後の方は既にあるものを返す）。
+  it('makes one create draft when two tabs plan the same row before either saves', () => {
+    const [first] = planOf().creates;
+    const [second] = planOf().creates;
+    if (first?.status !== 'NEW' || second?.status !== 'NEW') {
+      throw new Error(`the creates are ${first?.status} and ${second?.status}`);
+    }
+    expect(createScenarioUnlessSameCandidate(database, { scenarioId: CREATE_ID, draft: first.draft, discovery: DISCOVERY, at: CREATED_AT }))
+      .toMatchObject({ ok: true });
+    expect(createScenarioUnlessSameCandidate(database, { scenarioId: `${CREATE_ID}-2`, draft: second.draft, discovery: DISCOVERY, at: CREATED_AT }))
+      .toEqual({ existingScenarioId: CREATE_ID });
+    expect(listScenarios(database, PROFILE_ID).map(({ scenarioId }) => scenarioId)).toEqual([CREATE_ID]);
   });
 });
 

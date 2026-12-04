@@ -509,14 +509,12 @@ const advanceRevisionIn = (
   return Object.freeze({ ok: true, scenario: scenarioViewOf(connection, scenarioRowOrThrow(connection, row.scenario_id)) });
 };
 
-const createIn = (database: ControlDatabase, connection: SqliteConnection, input: CheckedDraftInput): ScenarioStoreResult => {
-  if (scenarioRowOf(connection, input.scenarioId) !== undefined) {
-    throw new RangeError('the scenario id is already used');
-  }
-  const checked = checkDraftIn(database, connection, input);
-  if (!checked.ok) {
-    return checked.result;
-  }
+/** 確かめた下書きの、版 1 の `DRAFT` を書く。 */
+const insertCheckedIn = (
+  connection: SqliteConnection,
+  input: CheckedDraftInput,
+  checked: Extract<CheckedDraft, { readonly ok: true }>,
+): ScenarioStoreResult => {
   const scenario = scenarioRevisionOf(
     checked.content,
     { scenarioId: input.scenarioId, revision: MIN_SCENARIO_REVISION, createdAt: input.at, updatedAt: input.at },
@@ -525,6 +523,15 @@ const createIn = (database: ControlDatabase, connection: SqliteConnection, input
   connection.prepare(INSERT_SCENARIO_SQL).run(input.scenarioId, input.profileId, MIN_SCENARIO_REVISION, DRAFT_STATE, input.at, input.at);
   insertRevisionIn(connection, scenario, checked.evidence, checked.discoveryJobId, input.at);
   return Object.freeze({ ok: true, scenario: scenarioViewOf(connection, scenarioRowOrThrow(connection, input.scenarioId)) });
+};
+
+/** 同じ ID は `RangeError`。 */
+const createIn = (database: ControlDatabase, connection: SqliteConnection, input: CheckedDraftInput): ScenarioStoreResult => {
+  if (scenarioRowOf(connection, input.scenarioId) !== undefined) {
+    throw new RangeError('the scenario id is already used');
+  }
+  const checked = checkDraftIn(database, connection, input);
+  return checked.ok ? insertCheckedIn(connection, input, checked) : checked.result;
 };
 
 const updateIn = (database: ControlDatabase, connection: SqliteConnection, input: CheckedDraftInput & { readonly expectedRevision: number }): ScenarioStoreResult => {
@@ -600,6 +607,42 @@ export const createScenario = (database: ControlDatabase, input: NewScenario): S
     return checked;
   }
   return withWriteTransaction(database, (connection) => createIn(database, connection, checked));
+};
+
+/** 自動の下書きの作成の結果（同じ候補の行のシナリオが既にあれば、作らずにその ID）。 */
+export type ScenarioCreateOnceResult = ScenarioStoreResult | { readonly existingScenarioId: string };
+
+/**
+ * D-10: 確かめた下書きと同じ候補の行（種類・候補の識別・API の型。form は型なし）の、プロファイルのシナリオ（状態によらない。なければ undefined）。行の決まりは
+ * 自動の下書きの計画の「既にある」（`existingScenarioIdOf`）と同じ。
+ */
+const sameCandidateScenarioIdIn = (connection: SqliteConnection, profileId: string, content: ScenarioContent): string | undefined =>
+  (connection.prepare(SELECT_PROFILE_SCENARIOS_SQL).all(profileId) as unknown as ScenarioRow[]).find((row) => {
+    const { scenario } = revisionViewOf(revisionRowOf(connection, row.scenario_id, row.revision));
+    return scenario.kind === content.kind && scenario.candidate.identityDigest === content.candidate.identityDigest
+      && (scenario.api?.shapeDigest ?? null) === (content.api?.shapeDigest ?? null);
+  })?.scenario_id;
+
+/**
+ * 自動の下書きのシナリオを作る（版 1、`DRAFT`）。D-10: 同じ候補の行のシナリオが既にあれば、同じトランザクションの中で見つけて作らずにその ID を返す
+ * （2 つのタブが、どちらも保存の前に計画を読んで押しても 1 つ）。ほかは `createScenario` と同じ。
+ */
+export const createScenarioUnlessSameCandidate = (database: ControlDatabase, input: NewScenario): ScenarioCreateOnceResult => {
+  const checked = checkedDraftInputOf(database, input);
+  if (isStoreResult(checked)) {
+    return checked;
+  }
+  return withWriteTransaction(database, (connection): ScenarioCreateOnceResult => {
+    if (scenarioRowOf(connection, checked.scenarioId) !== undefined) {
+      throw new RangeError('the scenario id is already used');
+    }
+    const draft = checkDraftIn(database, connection, checked);
+    if (!draft.ok) {
+      return draft.result;
+    }
+    const existingScenarioId = sameCandidateScenarioIdIn(connection, checked.profileId, draft.content);
+    return existingScenarioId === undefined ? insertCheckedIn(connection, checked, draft) : Object.freeze({ existingScenarioId });
+  });
 };
 
 /** シナリオの版を上げる（画面が読んだ版と同じときだけ。状態は `DRAFT` に戻る）。拒むときは理由を返して何も書かない。 */
