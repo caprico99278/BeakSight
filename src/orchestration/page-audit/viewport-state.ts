@@ -136,6 +136,21 @@ export interface ViewportNotification {
   readonly stress: StressNotificationOverlayEvidence[];
 }
 
+/** layout の Evidence の payload（DEF-210: 通知の枠の事実は、あるときだけ足す）。 */
+export function layoutPayloadOf(
+  primary: EvidencePayloadByType['layout']['primary'],
+  stressSweep: EvidencePayloadByType['layout']['stressSweep'],
+  notification: ViewportNotification,
+): EvidencePayloadByType['layout'] {
+  return {
+    primary,
+    stressSweep,
+    ...(notification.beforeDismissal === null ? {} : { beforeNotificationDismissal: notification.beforeDismissal }),
+    ...(notification.overlay === null ? {} : { notificationOverlay: notification.overlay }),
+    ...(notification.stress.length === 0 ? {} : { stressNotificationOverlays: Object.freeze([...notification.stress]) }),
+  };
+}
+
 /** fix round 2（設計書 3.2.1 の 4）: 閉じる押下の移動を止めたビューポートの理由。 */
 export const NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED_REASON: IncompleteReason = Object.freeze({ code: 'NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED', detail: null });
 
