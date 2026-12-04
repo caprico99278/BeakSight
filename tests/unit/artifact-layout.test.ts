@@ -25,7 +25,6 @@ import {
   RETRY_ARTIFACT_DIRECTORY_PREFIX,
   RUN_ARTIFACT_FILE_NAMES,
   SCREENSHOT_FILE_NAMES,
-  WINDOWS_RESERVED_DEVICE_NAMES,
   actionBundleFileName,
   artifactFilePath,
   bundleFileName,
@@ -47,6 +46,7 @@ import {
   screenshotRelativePath,
 } from '../../src/core/artifact-layout.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
+import { WINDOWS_RESERVED_DEVICE_NAMES } from '../../src/core/windows-reserved-names.js';
 import { createRunIdFromTime } from '../../src/orchestration/run-id.js';
 
 const RUN_ID = createRunId(20260924000000);

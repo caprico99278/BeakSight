@@ -59,11 +59,8 @@ import {
 import { wait } from '../../src/core/deadline.js';
 import type { RunCheckpoint } from '../../src/orchestration/run-checkpoint.js';
 import { RunCheckpointSession } from '../../src/orchestration/run-checkpoint-session.js';
-import {
-  SITE_UNAVAILABLE_RECHECK_DELAYS_MS,
-  type RunCoordinatorCheckpointConclusion,
-  type RunNotice,
-} from '../../src/orchestration/run-coordinator.js';
+import type { RunCoordinatorCheckpointConclusion, RunNotice } from '../../src/orchestration/run-coordinator.js';
+import { SITE_UNAVAILABLE_RECHECK_DELAYS_MS } from '../../src/orchestration/site-availability.js';
 import {
   RUN_EXECUTION_END_REASON_CATALOG,
   RUN_STATUS_CATALOG,

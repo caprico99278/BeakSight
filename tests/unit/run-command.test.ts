@@ -35,9 +35,9 @@ import type { AuditRunResult, PageAuditResult, RunSummary } from '../../src/core
 import { deriveRunStatus } from '../../src/core/status.js';
 import type { RunCheckpoint } from '../../src/orchestration/run-checkpoint.js';
 import { RunCheckpointSession } from '../../src/orchestration/run-checkpoint-session.js';
+import { SITE_UNAVAILABLE_RECHECK_DELAYS_MS } from '../../src/orchestration/site-availability.js';
 import {
   RunResumeUnavailableError,
-  SITE_UNAVAILABLE_RECHECK_DELAYS_MS,
   type RunCoordinatorCheckpointConclusion,
   type RunCoordinatorDependencies,
   type RunNotice,

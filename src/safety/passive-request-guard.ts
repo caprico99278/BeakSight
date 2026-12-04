@@ -2088,8 +2088,6 @@ type ExternalNavigationSource = 'CDP_STARTED' | 'CDP_WINDOW_OPEN' | 'CDP_UNREACH
 
 /** EL-12: 同じ移動の別の出どころの事象を、同じ移動とみなす時間（ms）。両方の事象は、同じ移動について数 ms の差で届く。 */
 export const EXTERNAL_NAVIGATION_DUPLICATE_WINDOW_MS = 5_000;
-/** EL-12: 1 つの Context で覚えておく、検出した移動の数の上限（古いものから捨てる）。 */
-export const MAX_EXTERNAL_NAVIGATION_DETECTIONS = 64;
 
 /**
  * EL-12: 外部スキームへの移動を、出どころ（`ExternalNavigationSource`）が違っても 1 回だけ記録するための登録（Context ごと）。
@@ -2599,7 +2597,7 @@ interface GuardState {
    * PERF-AUTH T2（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 2 章）: タブ（page）ごとの押下と hold の表（`guard-tab-state.ts`）。持ち主は
    * 押した page で、効き目は Context の全タブの和（`pressEffectOf`）。外すのは持ち主の page 自身の口（押下の終わり・自身の読み込み・離れる手順）と凍結だけ。
    * Context に page が 1 つのときは、前の Context の項目と同じ振る舞い。各項目の意味:
-   * - `notificationPress`（DEF-210。通知の枠の設計書 3.2.1）: 通知の枠の閉じる押下の期間の扱い。`beginNotificationPress` が入れ、`endNotificationPress` と
+   * - `notificationPress`（DEF-210。通知の枠の設計書 3.2.1）: 通知の枠の閉じる押下の期間の扱い。`beginNotificationPress` が入れ、
    *   凍結（`activateInteractionFreeze`）が外す。判定の口（CDP の層と route の層）に、`notificationPress` として渡す。
    * - `scrollKeyPress`（REV-EV4。設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.4）: 横にスクロールする領域のキーの押下の期間か（`begin` が入れ、
    *   `end` と凍結が外す）。判定の口に `scrollKeyPress` として渡し、その期間の main frame の移動とポップアップを止める（違反にしない）。
@@ -4684,11 +4682,6 @@ export function announcePacingWait(page: Page): void {
   mainFrameNavigationStateOf(page).pacingWait = true;
 }
 
-/** DEF-236: この page で、読み込みの間隔の待ちを始めたか（`announcePacingWait`。読むだけ）。 */
-export function isPacingWaitAnnounced(page: Page): boolean {
-  return mainFrameNavigationStates.get(page)?.pacingWait === true;
-}
-
 /**
  * DEF-129: BeakSight 自身が、この page の main frame を読み込む（`page.goto` の直前に呼ぶ。`src/browser/main-frame-load.ts` の `settleMainFrameLoad` と、
  * 幅の走査の読み込みが呼ぶ）。次の main frame の文書の要求を BeakSight 自身の読み込みとして数えず、ページが始めた読み込みの数を数え直す。Guard の
@@ -5485,17 +5478,6 @@ export function notificationPressNavigationsOf(page: Page): number {
 export function notificationPressNavigationTargetsOf(page: Page): readonly string[] {
   const guardState = guardStates.get(page.context());
   return guardState === undefined ? [] : [...tabOf(guardState, page).counts.notificationPressNavigationTargets];
-}
-
-/**
- * DEF-210: 通知の枠の閉じる押下の期間を終える（見るだけの点検。操作さがしは凍結で終わる）。Guard がなければ何もしない。例外を投げない。
- * PERF-AUTH T2: 終えるのは、この page の押下だけ。
- */
-export function endNotificationPress(page: Page): void {
-  const guardState = guardStates.get(page.context());
-  if (guardState !== undefined) {
-    updatePagePress(guardState, page, (state) => ({ ...state, notificationPress: null }));
-  }
 }
 
 /**

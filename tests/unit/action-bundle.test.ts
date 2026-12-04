@@ -13,13 +13,8 @@ import {
   APPROVAL_SUMMARY_ARTIFACT_FILE_NAME,
 } from '../../src/core/artifact-layout.js';
 import { ACTION_REPORT_TEXT } from '../../src/presentation/messages.js';
-import {
-  ACTION_BUNDLE_MANIFEST_FILE_NAME,
-  ACTION_BUNDLE_SCHEMA_VERSION,
-  createActionBundle,
-  createActionPresentation,
-  type ActionBundleInput,
-} from '../../src/report/action-bundle.js';
+import { ACTION_BUNDLE_MANIFEST_FILE_NAME, ACTION_BUNDLE_SCHEMA_VERSION } from '../../src/core/action-bundle-bytes.js';
+import { createActionBundle, createActionPresentation, type ActionBundleInput } from '../../src/report/action-bundle.js';
 import { renderActionReport } from '../../src/report/action-report.js';
 import { buildActionViewModel } from '../../src/report/action-view-model.js';
 import { escapeHtml } from '../../src/report/html-components.js';

@@ -50,7 +50,7 @@ import { createSha256Fingerprint } from '../../core/ids.js';
 import { VERIFICATION_EXPECTATION_KINDS, type VerificationExpectationKind } from '../../core/read-check-expectation-kinds.js';
 import { compareCodeUnits } from '../../core/text.js';
 import { DAY_MS, MINUTE_MS } from '../../core/time-units.js';
-import { API_FIELD_IDENTITY_KINDS, apiFieldIdentityValueOf, type ApiFieldIdentity, type ApiFieldIdentityKind } from '../../core/api-field-identity.js';
+import { API_FIELD_IDENTITY_KINDS, apiFieldIdentityValueOf, type ApiFieldIdentity } from '../../core/api-field-identity.js';
 import {
   type CandidateClassification,
   type CandidateFieldType,
@@ -206,9 +206,6 @@ export const FORM_STRUCTURE_RESULT_JUDGEMENT = 'FORM_STRUCTURE';
 export const SCENARIO_RESULT_JUDGEMENTS = Object.freeze([FORM_STRUCTURE_RESULT_JUDGEMENT] as const);
 export type ScenarioResultJudgement = (typeof SCENARIO_RESULT_JUDGEMENTS)[number];
 
-/** PL-6a: form のシナリオで求める項目（`SCENARIO_VERIFICATION_ITEMS` のすべて。同じ順）。 */
-export const FORM_SCENARIO_VERIFICATION_ITEMS = SCENARIO_VERIFICATION_ITEMS;
-
 /**
  * PL-6a（設計書 8.1 の「契約の変更」。LG の決まり（設計者の判断 (c)）: 前の文書の成否の条件の項目）: 前に保存したシナリオの文書が持つ、人が入れた成否の
  * 条件の項目の名前。スキーマは受け、読むとき（`scenario-store.ts`）に捨てる。新しく書く文書は持たない。
@@ -334,18 +331,10 @@ export type ScenarioApiMethod = (typeof SCENARIO_API_METHODS)[number];
  * （書き込みの入力の部品と共有する）。ここは公開し直すだけ。
  */
 export const SCENARIO_API_FIELD_IDENTITY_KINDS = API_FIELD_IDENTITY_KINDS;
-export type ScenarioApiFieldIdentityKind = ApiFieldIdentityKind;
 
 /** API のシナリオの登録の ID の取り方（応答の本文の鍵。指定しなければ、検証の指定の今の取り方）。 */
 export const SCENARIO_API_RECORD_ID_SOURCES = Object.freeze(['RESPONSE_BODY_KEY'] as const);
 export type ScenarioApiRecordIdSource = (typeof SCENARIO_API_RECORD_ID_SOURCES)[number];
-
-/**
- * ブラウザ（Chromium）が要求に付けるヘッダの名前の閉じた一覧と、ページが付けた名前かの判定（ユーザーの判断「ヘッダの名前は結ぶ。ブラウザが付ける名前は
- * 除く」）。T39a で、書き込みの段の照合（`src/safety/`）も読めるよう `src/core/api-request-shape.ts` へ移した。ここは、今までの呼び出し側のために
- * 再び export する（第二の一覧を持たない）。
- */
-export { BROWSER_SUPPLIED_HEADER_NAMES, BROWSER_SUPPLIED_HEADER_NAME_PREFIXES, isPageSuppliedHeaderName } from '../../core/api-request-shape.js';
 
 // L13（N25）・URL-LEN: 鍵の数・ヘッダの名前の数・名前の長さ・媒体の型の長さ・path の型の長さの上限は撤廃した（定数は LZ-1 で消した）。
 // LZ-2: 欄の CSS の長さの上限（前は `MAX_SCENARIO_API_FIELD_SELECTOR_LENGTH` 512）も撤廃した。

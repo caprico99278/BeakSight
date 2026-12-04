@@ -15,8 +15,6 @@ import { DAY_MS, MINUTE_MS } from '../../core/time-units.js';
 import { dateOfCompactUtcTimestamp, formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
 import type { AuditJobStartRejectionReason } from './job-records.js';
 
-export { AUTO_LOGIN_MAX_RETRY_AFTER_MS, AUTO_LOGIN_RESULT_TIMEOUT_MS, retryAfterUntilOf } from '../auth/automated-login-timing.js';
-
 /** 1 回のジョブで送ってよいログインの POST の数（認証の設定の版 2 の自動ログインの回数と同じ）。 */
 export const AUTO_LOGIN_MAX_LOGIN_POSTS_PER_JOB = AUTOMATED_LOGIN_MAX_LOGIN_ATTEMPTS;
 
@@ -57,7 +55,6 @@ export const AUTO_LOGIN_LIMIT_REJECTION_REASONS = Object.freeze([
   'AUTO_LOGIN_HELD',
   'AUTO_LOGIN_RATE_LIMITED',
 ] as const satisfies readonly AuditJobStartRejectionReason[]);
-export type AutoLoginLimitRejectionReason = (typeof AUTO_LOGIN_LIMIT_REJECTION_REASONS)[number];
 
 /** 上限の判定の結果。拒むときは、次に始められる時刻（UTC の 14 桁。止めているときは `null`）。 */
 export type AutoLoginLimitDecision =

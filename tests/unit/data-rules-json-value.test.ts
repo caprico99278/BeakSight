@@ -1,4 +1,4 @@
-// T38e（Task 38 の設計書 3.6）: 作った値（文字列）を、鍵の JSON の型に変える部品（`src/control/data-rules/json-value.ts` の `jsonValueOf`）の検査。
+// T38e（Task 38 の設計書 3.6）: 作った値（文字列）を、鍵の JSON の型に変える部品（`src/core/json-value.ts` の `jsonValueOf`）の検査。
 // - string はそのまま。number は正規の 10 進の形だけ（先頭の 0、小数部の末尾の 0、指数、`+`、`-0`、空白、16 進を拒む。桁は
 //   `MAX_JSON_NUMBER_DIGITS` まで。JSON にしたときの文字列が、元の文字列と同じになる）。boolean は `true`・`false` だけ。null は値を作らない（null）
 //   だけ。object・array には変えない。
@@ -11,7 +11,7 @@ import {
   jsonNumberRangeFits,
   jsonValueOf,
   type JsonValueConversionFailure,
-} from '../../src/control/data-rules/json-value.js';
+} from '../../src/core/json-value.js';
 import type { ApiJsonValueType } from '../../src/core/api-request-shape.js';
 
 const failureOf = (value: string | null, type: ApiJsonValueType): JsonValueConversionFailure | null => {

@@ -31,10 +31,10 @@ import type {
   InteractionEvidence,
   InteractionLifecycleReasonCode,
   InteractionNotVerifiableKind,
+  InteractionNotVerifiableReasonCode,
   InteractionReasonCode,
   InteractionReasonCodeFor,
   InteractionWorkOutcome,
-  InteractionWrittenNotVerifiableReasonCode,
   OwnerCleanupAnomalyCode,
   UnpressableReason,
 } from '../core/evidence-types.js';
@@ -630,8 +630,7 @@ const INTERACTION_FREEZE_DEADLINE_MESSAGE = 'Interaction freeze activation did n
  * NOT_VERIFIABLE の理由のコードと、区分（`InteractionNotVerifiableKind`）の対応表（Task 14〜17 の設計書 5.4.1、I15a。
  * Task 19 の前の整理の設計書 5.1）。コードの一覧は `src/core/evidence-types.ts` の `INTERACTION_NOT_VERIFIABLE_REASON_CODES`。
  * NOT_VERIFIABLE の結果は、この表のコードを受け取る `notVerifiable` だけが作るので、区分はコードと1対1に決まる。
- * 型（`satisfies`）で、今の版が書くすべてのコードに区分があり、ほかのコードがないことを保証する。前の版だけが書いたコード
- * （`INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES`。読むだけ）は、この表に持たない（SPEC-5）。
+ * 型（`satisfies`）で、すべてのコードに区分があり、ほかのコードがないことを保証する。
  * - `OBSERVED_NO_CHANGE`: 確かめる手順を最後まで行い、変化が見えなかったか、サイトの振る舞いのために確かめられないと結論した。
  * - `CHECK_NOT_COMPLETED`: 確かめる手順を終えられなかった（期限切れ、下準備の失敗、作業量や探索の上限、比べられない、対象を特定できない）。
  *   判断に迷う理由も、完了の偽りを避けるために、こちらに寄せる。
@@ -692,7 +691,7 @@ export const INTERACTION_NOT_VERIFIABLE_REASONS = Object.freeze({
   STAGE_NEVER_QUIET: 'CHECK_NOT_COMPLETED',
   // COV-4 の区切り 3: 入れ子の開いた状態まで押し直す並びを再現できなかった（確かめる手順を終えられなかった）。
   TRAIL_NOT_REPRODUCED: 'CHECK_NOT_COMPLETED',
-} as const satisfies Readonly<Record<InteractionWrittenNotVerifiableReasonCode, InteractionNotVerifiableKind>>);
+} as const satisfies Readonly<Record<InteractionNotVerifiableReasonCode, InteractionNotVerifiableKind>>);
 
 /** 下準備の hover の後、凍結の前に待つ描画の回数。 */
 const SCROLL_PREPARATION_SETTLE_FRAMES = 2;
@@ -846,7 +845,7 @@ function outcome<S extends Exclude<InteractionStatus, typeof NOT_VERIFIABLE_STAT
  * 技術的な詳細（completeness の値、identityStatus の値、整えたエラーの文言）は `reasonDetail` に渡す。詳細がなければ null。
  */
 function notVerifiable(
-  code: InteractionWrittenNotVerifiableReasonCode,
+  code: InteractionNotVerifiableReasonCode,
   evidence: InteractionChangeEvidence,
   reasonDetail: string | null = null,
 ): ClassifiedWorkOutcome {

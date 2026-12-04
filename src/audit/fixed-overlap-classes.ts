@@ -77,7 +77,6 @@ export type FixedOverlapClass = (typeof FIXED_OVERLAP_CLASSES)[number];
 
 /** Finding にする区分（強い順）。ほかの区分は Finding にせず、数える。 */
 export const FIXED_OVERLAP_FINDING_CLASSES = Object.freeze(['RENDER_AND_POINTER', 'POINTER_ONLY', 'RENDER_ONLY'] as const satisfies readonly FixedOverlapClass[]);
-export type FixedOverlapFindingClass = (typeof FIXED_OVERLAP_FINDING_CLASSES)[number];
 
 /** 描画の度合い（強い順）。`PARTIAL` は、描くが、覆いを決められない（半透明・背景の画像・文字だけ・枠線だけ・不透明度が 1 未満）。 */
 export const FIXED_OVERLAP_RENDER_LEVELS = Object.freeze(['OPAQUE', 'PARTIAL', 'NONE'] as const);

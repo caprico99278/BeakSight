@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as actionContracts from '../../src/control/actions/action-contracts.js';
-import { SAFE_RECORD_ID_PATTERN } from '../../src/control/actions/action-outcome.js';
+import { SAFE_RECORD_ID_PATTERN } from '../../src/core/record-id-path-pattern.js';
 import * as scenarioContracts from '../../src/control/approval/scenario-contracts.js';
 import * as authSetupContracts from '../../src/control/auth/auth-setup-contracts.js';
 import * as automatedLoginResults from '../../src/control/auth/automated-login-results.js';

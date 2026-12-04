@@ -109,7 +109,7 @@ import {
 import type { FindingImageRegionView } from '../core/finding-image-regions.js';
 import type { FindingView, ReasonView, ReportViewModel, RuleDigestView, ScreenshotView } from './view-model.js';
 
-export type { BundleArtifactFiles, ReadArtifactFile } from './artifact-references.js';
+export type { ReadArtifactFile } from './artifact-references.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // 定数と型

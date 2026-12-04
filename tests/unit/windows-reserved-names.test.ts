@@ -5,12 +5,10 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { WINDOWS_RESERVED_DEVICE_NAMES as LAYOUT_NAMES } from '../../src/core/artifact-layout.js';
 import { WINDOWS_RESERVED_DEVICE_NAMES, isWindowsReservedDeviceName } from '../../src/core/windows-reserved-names.js';
 
 describe('CC-101: the Windows reserved device names', () => {
-  it('is the one list that artifact-layout.ts also gives (the same frozen array, not a copy)', () => {
-    expect(LAYOUT_NAMES).toBe(WINDOWS_RESERVED_DEVICE_NAMES);
+  it('is one frozen list', () => {
     expect(Object.isFrozen(WINDOWS_RESERVED_DEVICE_NAMES)).toBe(true);
     expect(WINDOWS_RESERVED_DEVICE_NAMES).toEqual(expect.arrayContaining(['CON', 'PRN', 'AUX', 'NUL', 'COM1', 'COM9', 'LPT1', 'LPT9', 'CONIN$', 'CONOUT$']));
   });

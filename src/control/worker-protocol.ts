@@ -180,7 +180,6 @@ export const PARENT_TO_WORKER_MESSAGE_TYPES = Object.freeze([
   // SWAP-2 B2: 点検の段を画面の区切りで止め、新しい版のワーカーに引き継ぐ（`HANDOVER`）。
   'HANDOVER',
 ] as const);
-export type ParentToWorkerMessageType = (typeof PARENT_TO_WORKER_MESSAGE_TYPES)[number];
 
 /** 子（ワーカー）から親（画面のサーバ）へのメッセージの種類。 */
 export const WORKER_TO_PARENT_MESSAGE_TYPES = Object.freeze([
@@ -202,7 +201,6 @@ export const WORKER_TO_PARENT_MESSAGE_TYPES = Object.freeze([
   // PERF-06 L3: 2 本目のログインのあった操作のさがしの段で、1 本目の系列の最初の作業が無事だったか（自動ログインを止めるかの判断に使う）。
   'LANE_CHECKED',
 ] as const);
-export type WorkerToParentMessageType = (typeof WORKER_TO_PARENT_MESSAGE_TYPES)[number];
 
 /** メッセージの種類のすべて（親 → 子、子 → 親の順。スキーマの最上位の `oneOf` の順）。 */
 export const WORKER_MESSAGE_TYPES = Object.freeze([...PARENT_TO_WORKER_MESSAGE_TYPES, ...WORKER_TO_PARENT_MESSAGE_TYPES] as const);

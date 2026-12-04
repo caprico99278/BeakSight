@@ -70,12 +70,6 @@ const BASE_AUTH_SETUP_FORM_FIELDS = Object.freeze([
 /** 認証の設定のフォームの項目（T26e: 自動ログインの失敗の条件のパスとセレクタの欄を含む）。 */
 export type AuthSetupFormField = (typeof BASE_AUTH_SETUP_FORM_FIELDS)[number] | FailureConditionPathField | FailureConditionSelectorField;
 
-/** 認証の設定のフォームの項目（画面の入力の欄）。 */
-export const AUTH_SETUP_FORM_FIELDS: readonly AuthSetupFormField[] = Object.freeze([
-  ...BASE_AUTH_SETUP_FORM_FIELDS,
-  ...AUTOMATED_LOGIN_FAILURE_CONDITION_KINDS.flatMap((kind) => [failureConditionPathFieldOf(kind), failureConditionSelectorFieldOf(kind)]),
-]);
-
 /** 画面に返す、検証の誤り 1 件。 */
 export interface AuthSetupErrorView {
   readonly code: AuthSetupValidationErrorCode;

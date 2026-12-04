@@ -54,7 +54,7 @@ import {
 import type { CliOutput } from './output-stream.js';
 import { runActiveInOutputDirectoryText } from '../presentation/messages.js';
 
-export { PRODUCTION_RUN_DEPENDENCIES, artifactFileReader } from './audit-run.js';
+export { PRODUCTION_RUN_DEPENDENCIES } from './audit-run.js';
 
 /** `run` に注入するもの（本番の既定値は `PRODUCTION_RUN_DEPENDENCIES`）。監査の中核の依存と同じものである。 */
 export type RunCommandDependencies = AuditRunDependencies;

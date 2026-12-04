@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatCount } from '../../src/presentation/format.js';
 import { INCOMPLETE_REASON_CODES } from '../../src/core/contracts.js';
-import { INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES, INTERACTION_REASON_CODES } from '../../src/core/evidence-types.js';
+import { INTERACTION_REASON_CODES } from '../../src/core/evidence-types.js';
 import {
   CLI_TEXT,
   FORMAT_UNIT_TEXT,
@@ -134,15 +134,10 @@ describe('interaction reason descriptions', () => {
     }
   });
 
-  // SPEC-5: 前の版だけが書いたコード（読むだけ）は、1 つの説明にまとめる。今の版が書くコードは、コードごとに違う説明。
-  it('gives the written codes different descriptions, and the read-only codes one shared description', () => {
-    const readOnly: readonly string[] = INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES;
-    const written = INTERACTION_REASON_CODES.filter((code) => !readOnly.includes(code));
-    const writtenDescriptions = new Set(written.map((code) => describeInteractionReason(code)));
-    expect(writtenDescriptions.size).toBe(written.length);
-    const readOnlyDescriptions = new Set(INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES.map((code) => describeInteractionReason(code)));
-    expect(readOnlyDescriptions.size).toBe(1);
-    expect(writtenDescriptions.has([...readOnlyDescriptions][0] as string)).toBe(false);
+  // 今の版が書くコードは、コードごとに違う説明。
+  it('gives the codes different descriptions', () => {
+    const descriptions = new Set(INTERACTION_REASON_CODES.map((code) => describeInteractionReason(code)));
+    expect(descriptions.size).toBe(INTERACTION_REASON_CODES.length);
   });
 
   it('is frozen', () => {

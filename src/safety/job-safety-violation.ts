@@ -20,12 +20,7 @@ import { isReadMethod } from './request-policy.js';
 import { absoluteUrlPattern, redactUrlSecretsInText } from './redact.js';
 import { summarizePageSafety, type SafetyLedgerSnapshot } from './safety-ledger.js';
 
-export {
-  JOB_SAFETY_VIOLATION_STAGES,
-  type JobSafetyViolation,
-  type JobSafetyViolationPress,
-  type JobSafetyViolationStage,
-} from '../core/contracts.js';
+export type { JobSafetyViolation, JobSafetyViolationPress } from '../core/contracts.js';
 
 /** 文の置き換えの文字（制御文字と行の区切り）。 */
 const TEXT_REPLACEMENT = ' ';

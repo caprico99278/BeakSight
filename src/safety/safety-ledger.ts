@@ -37,31 +37,6 @@ import { saturatingAdd, saturatingIncrement } from '../core/saturating-count.js'
 import { redactValueLikePathSegments } from '../core/url-path-redaction.js';
 import { canonicalHttpOriginOf, redactUrlCredentials } from '../crawl/normalize-url.js';
 
-// 事象の型と記録の上限の情報の型は、Safety の Evidence と同じ型なので、`src/core/evidence-types.ts` に1か所だけ置く
-// （Task 12・13 の設計書 5.4.1）。既存の import 元を保つため、同じ名前で re-export する。
-export type {
-  BlockedAuditExclusionEvent,
-  BlockedAuditExclusionsRecord,
-  BlockedClosingRequestEvent,
-  BlockedClosingRequestsRecord,
-  BlockedDownloadEvent,
-  BlockedExternalActionEvent,
-  BlockedInteractionNavigationEvent,
-  BlockedInteractionRequestEvent,
-  BlockedInteractionWebSocketEvent,
-  BlockedNavigationEvent,
-  BlockedPopupEvent,
-  BlockedRequestEvent,
-  BlockedWebSocketEvent,
-  ExcludedInteractionCandidateEvent,
-  ExternalSchemeNavigationEvent,
-  FrameClassificationFailureEvent,
-  FrameClassificationFailuresRecord,
-  ReadNavigationFailureEvent,
-  ReadNavigationFailuresRecord,
-  SafetyLedgerRecordLimits,
-} from '../core/evidence-types.js';
-
 /**
  * 不変条件の違反の1件（CC-015）。形の owner は core の `SafetyInvariantViolationSummary`（`src/core/contracts.ts`）で、
  * ここは既存の import 元を保つための別名にする（同じ形の型をもう一度書かない）。
@@ -118,18 +93,6 @@ export interface SafetyLedgerSnapshot extends Omit<SafetyEventsEvidence, 'scope'
   /** 記録できなかった分も含む、違反の総数。`RunStatusInput.safetyInvariantViolations` に渡す。 */
   readonly invariantViolationCount: number;
 }
-
-/**
- * AS-a（設計書 `2026-10-19-beaksight-audit-send-policy-design.md` 2.3）: 監査の段の送信の扱い `PASS_EXCEPT_DELETE` で、Guard が通した読み取りでない要求の記録の形。
- * AS-b: 止めた要求と同じく Safety の Evidence の項目（`SafetyEventsEvidence.passedAuditSendRequests`）にしたので、型の定義は core の 1 か所（ここは別名）。
- * 1 件でも通したときだけ snapshot に入れる（今の出力は変えない）。
- */
-export type {
-  PassedAuditSendRequest,
-  PassedAuditSendRequestsRecord,
-  PassedAuditSendWebSocket,
-  PassedAuditSendWebSocketsRecord,
-} from '../core/evidence-types.js';
 
 /**
  * Safety Ledger の snapshot から、safety の Evidence の payload を作る（Task 12・13 の設計書 5.4.1）。

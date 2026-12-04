@@ -3,7 +3,6 @@
 // - 後片付けの期限は、利用者が `interactionTimeoutMs` を指定していないとき、操作の期限から切り離した自前の定数にする（BeakSight 自身の処理の守り）。
 import { describe, expect, it } from 'vitest';
 import {
-  INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES,
   INTERACTION_NOT_VERIFIABLE_REASON_CODES,
   INTERACTION_REASON_CODES,
 } from '../../src/core/evidence-types.js';
@@ -115,15 +114,11 @@ describe('L5: the interaction ends by the progress watch', () => {
   });
 });
 
-// SPEC-5（設計書 2026-11-14 5.1）: 押した後の確かめを 1 回の観察で決める。NOT_VERIFIABLE の理由は、今の版が書くコードと、前の版だけが書いた
-// 読むだけのコード（中断した Run の再開と前の記録を読むため）の和。今の版は、読むだけのコードを書かない。
-describe('SPEC-5: the written and the read-only reasons of NOT_VERIFIABLE', () => {
-  it('writes no read-only code, and reads every code', () => {
-    const readOnly: readonly string[] = INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES;
+// SPEC-5（設計書 2026-11-14 5.1）: 押した後の確かめを 1 回の観察で決める。NOT_VERIFIABLE の理由は、今の版が書くコードだけ。
+describe('SPEC-5: the written reasons of NOT_VERIFIABLE', () => {
+  it('writes every code', () => {
     const written = Object.keys(INTERACTION_NOT_VERIFIABLE_KIND_BY_REASON);
-    expect(written.filter((code) => readOnly.includes(code))).toEqual([]);
-    expect([...written, ...readOnly].sort()).toEqual([...INTERACTION_NOT_VERIFIABLE_REASON_CODES].sort());
-    expect(readOnly).toEqual(expect.arrayContaining(['PERSISTENCE_CHECK_DEADLINE', 'GEOMETRY_ONLY_CHANGED', 'RETAINED_INSPECTION_DOM_WORK_EXHAUSTED']));
+    expect(written.sort()).toEqual([...INTERACTION_NOT_VERIFIABLE_REASON_CODES].sort());
   });
 });
 

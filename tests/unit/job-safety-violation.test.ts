@@ -7,10 +7,8 @@ import { validateArtifact } from '../../src/core/schema-validator.js';
 import { READ_EVIDENCE_ARTIFACT_SCHEMA_VERSION } from '../../src/discovery/read-check-evaluation.js';
 import { summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
 import { pointsToExternalScheme } from '../../src/interaction/submission-probe.js';
-import {
-  JOB_SAFETY_VIOLATION_STAGES,
-  jobSafetyViolationOf,
-} from '../../src/safety/job-safety-violation.js';
+import { JOB_SAFETY_VIOLATION_STAGES } from '../../src/core/contracts.js';
+import { jobSafetyViolationOf } from '../../src/safety/job-safety-violation.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 
 /** 値の目印（どこにも出てはならない）。 */

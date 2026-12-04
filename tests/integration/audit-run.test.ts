@@ -26,7 +26,8 @@ import { RUN_ARTIFACT_FILE_NAMES, artifactFilePath } from '../../src/core/artifa
 import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
 import { acquireRunExclusion } from '../../src/core/run-exclusion.js';
 import type { RunSummary } from '../../src/core/contracts.js';
-import { RunCoordinator, SITE_UNAVAILABLE_RECHECK_DELAYS_MS } from '../../src/orchestration/run-coordinator.js';
+import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
+import { SITE_UNAVAILABLE_RECHECK_DELAYS_MS } from '../../src/orchestration/site-availability.js';
 import { SITE_UNAVAILABLE_SKIP_REASON } from '../../src/orchestration/site-availability.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { READ_METHODS } from '../helpers/leak-places.js';

@@ -22,13 +22,6 @@ import type { IdAllocator } from './id-allocator.js';
 import type { PageWorkId } from './page-work.js';
 import { SITE_UNAVAILABLE_SKIP_REASON } from './site-availability.js';
 
-/**
- * Run Coordinator が URL ごとに持つ状態の閉じた一覧（Task 14〜17 の設計書 5.1、5.6.3。各状態の意味は `src/core/contracts.ts` を見る）。
- * 値の一覧は、再開のための保存のスキーマの enum と一致させるため、core に置く（共通部品台帳 2.2。R2 の Blocker B2）。
- * 既存の import 元を保つため、同じ名前で export し直す。
- */
-export { CRAWL_URL_STATES, type CrawlUrlState } from '../core/contracts.js';
-
 /** 1つの URL の記録（発見の順に並ぶ）。 */
 export interface CrawlUrlEntry {
   readonly url: NormalizedHttpUrlEvidence;

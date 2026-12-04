@@ -374,16 +374,6 @@ async function restoredRunPagesOf(pages: readonly RunCheckpointPage[] | Restored
 }
 
 /**
- * サイトの不調の確かめ直しの待ちの段階と、減速の倍率と上限（DEF-136 で、ジョブと共有するために判定の owner `site-availability.ts` へ移した。今までの
- * 公開の名前を保つために、ここから公開し直す）。
- */
-export {
-  SITE_UNAVAILABLE_RECHECK_DELAYS_MS,
-  SITE_UNAVAILABLE_SLOWDOWN_FACTOR,
-  SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR,
-} from './site-availability.js';
-
-/**
  * Run Coordinator の、実行中の知らせ（サイトが応答しないときに Run を止める設計書 3.5.4、3.6.2）。進み具合（`RunProgressReport`）とは別の口
  * （`RunCoordinatorDependencies.onNotice`）に渡す、事実だけの値である（文言は、CLI が `messages.ts` で作る）。凍結する。
  * - `SITE_UNAVAILABLE_RECHECK`: サイトの不調でページ（`url`）を捨てた後、`delayMs` だけ待ってから、同じページを確かめ直す（`attempt` 回目。
