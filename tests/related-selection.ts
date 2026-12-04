@@ -1,5 +1,6 @@
 /**
  * SLIM-1: 流すテストを選ぶ判断のうち、ファイルを読まない部分（`tests/related-tests.mjs` が使う。単体 `tests/unit/related-selection.test.ts`）。
+ * N15b: 選んだテストを、Vitest を起こす命令の長さの上限に収まる束に分ける部分も置く（`tests/run-suite.mjs` が使う）。
  * このファイルは何も import しない（`node tests/run-suite.mjs` が型の取り除きでそのまま読む）。
  */
 
@@ -53,4 +54,32 @@ export const splitByGroup = (tests: readonly string[], slow: readonly string[]):
   const slowSet = new Set(slow);
   const all = uniqueSorted(tests);
   return { fast: all.filter((test) => !slowSet.has(test)), slow: all.filter((test) => slowSet.has(test)) };
+};
+
+/** N15b: Windows のコマンドの長さの上限（`CreateProcess` の命令の行。終わりの NUL を含む文字数）。 */
+export const WINDOWS_COMMAND_LINE_LIMIT = 32_767;
+
+/** 引数が命令の行で取る長さの見積り（区切りの空白と、空白を含むときの引用符 2 つの分を、どの引数にも多めに足す）。 */
+const commandLineLengthOf = (args: readonly string[]): number => args.reduce((sum, arg) => sum + arg.length + 3, 0);
+
+/**
+ * N15b: `fixed`（実行ファイル・Vitest の入口・ほかの引数）に足して上限に収まるよう、`files` を順を保って束に分ける（`tests/run-suite.mjs` が束ごとに
+ * Vitest を起こす）。上限に 1 件も収まらないファイルは、その 1 件だけの束にする（起動の失敗として出る）。
+ */
+export const batchesWithinCommandLine = (fixed: readonly string[], files: readonly string[], limit = WINDOWS_COMMAND_LINE_LIMIT): string[][] => {
+  const budget = limit - commandLineLengthOf(fixed);
+  const batches: string[][] = [];
+  let current: string[] = [];
+  let used = 0;
+  for (const file of files) {
+    const length = commandLineLengthOf([file]);
+    if (current.length > 0 && used + length > budget) {
+      batches.push(current);
+      current = [];
+      used = 0;
+    }
+    current.push(file);
+    used += length;
+  }
+  return current.length > 0 ? [...batches, current] : batches;
 };
