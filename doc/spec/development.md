@@ -139,9 +139,11 @@ node tests/run-suite.mjs related src/core/deadline.ts   # 変えたファイル�
 
 | 検査 | いつ止めるか | 場所 |
 | --- | --- | --- |
-| Claude Code のフック | Claude Code が Git に載るファイルを書く前（`Write`・`Edit`・`MultiEdit`・`NotebookEdit`、Desktop Commander の `write_file`・`edit_block`） | `.claude/hooks/block-secret-terms.mjs`（`.claude/settings.json` の `PreToolUse`） |
-| Git の pre-commit | コミットのとき（コミットする中身の、追加・変更したファイル） | `.githooks/pre-commit` |
-| Git の pre-push | push のとき（送るコミットのそれぞれで変わったファイル） | `.githooks/pre-push` |
+| Claude Code のフック | Claude Code が Git に載るファイルを書く前（`Write`・`Edit`・`MultiEdit`・`NotebookEdit`、Desktop Commander の `write_file`・`edit_block`）。書く文字列と、書く先の path を調べます | `.claude/hooks/block-secret-terms.mjs`（`.claude/settings.json` の `PreToolUse`） |
+| Git の pre-commit | コミットのとき（コミットする中身の、追加・変更したファイルの中身と path） | `.githooks/pre-commit` |
+| Git の pre-push | push のとき（送るコミットのそれぞれで変わったファイルの中身と path、送るコミットのメッセージ） | `.githooks/pre-push` |
+
+ファイルの中身は、UTF-8、BOM つきの UTF-16（LE・BE）、cp932（Windows PowerShell 5.1 の `Set-Content` の既定）のどれで書いてあっても調べます。UTF-8 として正しくない中身は、cp932 と UTF-8 の両方で読んで調べます。BOM がなく NUL を含むファイルは、バイナリとして中身を調べません（path は調べます）。消すファイルは調べません。
 
 ### 有効にする
 
@@ -154,10 +156,12 @@ git config core.hooksPath .githooks
 ### 一覧の置き場所と形
 
 - 置き場所: `local/secret-terms.txt`（`local/` は Git の外です。この PC にだけ置きます）。
+- 別の場所の一覧を使うときは、環境変数 `BEAKSIGHT_SECRET_TERMS_FILE` にその path を書きます。同じ PC で作る作業用の写し（worktree や clone）には `local/` が入らないので、写しで作業するときはこの環境変数で一覧を渡します。
 - 1 行に 1 語を書きます。`#` で始まる行と空の行は飛ばします。前後の空白は取ります。
-- 大文字と小文字は区別しない、ただの部分一致です（正規表現ではありません）。日本語の語も書けます。
+- 大文字と小文字、全角と半角（Unicode の NFKC で揃えます）は区別しない、ただの部分一致です（正規表現ではありません）。日本語の語も書けます。
 - 文字コードは UTF-8（BOM があってもよい）、改行は CRLF でも LF でもかまいません。
-- 一覧がないとき（クラウドやほかの PC の clone）は、何も止めません（Git のフックは、標準エラーに 1 行の注意を出します）。
+- 一覧がないとき（クラウドやほかの PC の clone、CI）は、何も止めません。Git のフックは標準エラーに 1 行の注意を出し、Claude Code のフックは注意（`systemMessage`）を出します。どちらも照合はしていないので、「一覧がない」と出たら、調べられていないと受け取ってください。
+- 一覧が読めたが使えないときは、「ない」ときとは違い、止めます（Git のフックは終了コード 2、Claude Code のフックは書き込みを拒否）。使えない一覧は、UTF-16 で書かれている、UTF-8 として正しくない（cp932 など）、語に制御文字がある、語が 1 つもない、読み取りに失敗した、のどれかです。出るのは一覧の path と理由だけで、一覧の中身は出しません。
 
 例（架空の語）:
 
@@ -171,24 +175,32 @@ zzforbiddenzz
 
 当たったときは、ファイルの path・行の番号・当たった語の番号（一覧の何行目か）だけを出します。語そのものは、端末やログに残さないため出しません。
 
+path に語があるときは、語を含む区切り（`/` の間）を `<伏せた名前>` に置き換えて出します（語が `/` をまたぐときは、path 全体を `<伏せた path>` にします）。
+
 ```text
 secret-terms: doc/spec/example.md:12: 伏せる語の一覧の 3 行目の語が含まれています
+secret-terms: doc/<伏せた名前>/notes.md: ファイルの path に、伏せる語の一覧の 3 行目の語が含まれています
+secret-terms: コミット 0123456789ab のメッセージ:1: 伏せる語の一覧の 3 行目の語が含まれています
 secret-terms: Git に載せない語です。一般の形（登録の画面、/rest/v1/<x> など）で書き直してください（語の中身は local/secret-terms.txt で確かめます）。
 ```
 
 1. 一覧（`local/secret-terms.txt`）の、出た番号の行を見て、どの語かを確かめます。
-2. 出た path と行で、その語を一般の形（「登録の画面」、`/rest/v1/<x>` など）に書き直します。
+2. 出た path と行で、その語を一般の形（「登録の画面」、`/rest/v1/<x>` など）に書き直します。path に語があるときは、ファイルやフォルダの名前を変えます。
 3. コミットで止まったときは、直したファイルを `git add` し直してから、もう一度コミットします。
-4. push で止まったときは、出たコミット（`（コミット <sha>）`）に語が入っています。後のコミットで直しても、そのコミットが送る中に残るので止まります。語の入ったコミットを直して（`git rebase -i` など）から push します。
+4. push で止まったときは、出たコミット（`（コミット <sha>）`、`コミット <sha> のメッセージ`）に語が入っています。後のコミットで直しても、そのコミットが送る中に残るので止まります。語の入ったコミット（中身・path・メッセージ）を直して（`git rebase -i` など）から push します。
+5. 「一覧が使えません」と出たときは、一覧を UTF-8 で 1 行に 1 語の形に書き直します。
 
-終了コードは、当たらなければ 0、当たれば 1、Git の失敗などで調べられなければ 2 です（1 と 2 は、どちらもコミットと push を止めます）。手で調べるときは、`node tools/secret-terms/scan.mjs --staged`（コミットする中身）、`--push <ローカルの sha> <リモートの sha>`（送るコミット）、`--text <path>`（標準入力の文字列。`<path>` は表示だけ）を使います。一覧の場所は、環境変数 `BEAKSIGHT_SECRET_TERMS_FILE` で変えられます（テスト用）。
+終了コードは、当たらなければ 0、当たれば 1、Git の失敗や使えない一覧などで調べられなければ 2 です（1 と 2 は、どちらもコミットと push を止めます）。手で調べるときは、`node tools/secret-terms/scan.mjs --staged`（コミットする中身）、`--push <ローカルの sha> <リモートの sha>`（送るコミット）、`--text <path>`（標準入力のバイト列。ファイルの中身と同じ読み方をします。`<path>` は表示だけ）を使います。
 
 ### 限界
 
 - 一覧にない語は止められません。新しく伏せる語ができたら、一覧に足します。
-- Claude Code のフックが調べるのは、上の道具で書く文字列だけです（`Edit` は `new_string` だけ）。Bash や PowerShell などで書いたファイルは、書くときには止まらず、コミットのとき（pre-commit）に止まります。
+- Claude Code のフックが調べるのは、上の道具で書く文字列（`Edit` は `new_string` だけ）と書く先の path だけです。Bash や PowerShell などで書いたファイルは、書くときには止まらず、コミットのとき（pre-commit）に止まります。
 - Claude Code のフックは、Git に載らない path（`git check-ignore` で無視されるもの、リポジトリの外）を調べません。
 - Git のフックは、`--no-verify` を付けたコミットと push では流れません。付けないでください。
+- BOM のない UTF-16 と、UTF-8・UTF-16・cp932 のほかの文字コード（EUC-JP など）で書いた語は、見つけられません。
+- コミットのメッセージを調べるのは push のとき（pre-push）だけです。コミットのときは止まりません。
+- push する ref の名前（ブランチ・タグ）と、コミットの作者・コミットした人の名前は調べません。
 
 ## アーカイブのスクリプト
 
