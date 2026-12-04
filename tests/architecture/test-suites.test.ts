@@ -20,7 +20,7 @@ import { posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { TestProjectConfiguration } from 'vitest/config';
 import vitestConfig from '../../vitest.config.js';
-import * as chromiumHelpers from '../helpers/chromium.js';
+import { BOTH_CHROMIUM_RUN_LABELS, chromiumRunsOf, CLI_CHROMIUM_RUN_LABEL, TEST_DEFAULT_CHROMIUM_RUN_LABEL } from '../helpers/chromium-runs.js';
 import { roundsOf, TEST_ROUNDS, type TestRoundsName } from '../helpers/test-rounds.js';
 import {
   BOTH_CHROMIUM_ENVIRONMENT_VARIABLE,
@@ -35,7 +35,7 @@ import {
   TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE,
   TEST_TIER_ENVIRONMENT_VARIABLE,
 } from '../helpers/test-run-environment.js';
-import { findNamedImports, readLfTextFile, readLfTypeScriptFilesUnder, scanSource } from './source-scan.js';
+import { countDefinitions, findModuleReferences, findNamedImports, readLfTextFile, readLfTypeScriptFilesUnder, scanSource } from './source-scan.js';
 import {
   analyzeTestSide,
   cliChromiumMembersOf,
@@ -113,6 +113,14 @@ function duplicatesOf(list: readonly string[]): string[] {
   return list.filter((item, index) => list.indexOf(item) !== index);
 }
 
+/** テストの既定の Chromium の切り替えの口と、2 つの Chromium の組の入口。 */
+const CHROMIUM_HELPER_FILE = 'tests/helpers/chromium.ts';
+
+/** `code` が `specifier` から公開し直す（`export { … } from '<specifier>'`）項目。 */
+const reExportedNamesOf = (code: string, specifier: string): string[] => findModuleReferences(code)
+  .filter(({ form, statement, specifier: target }) => form === 'static' && statement?.keyword === 'export' && target === specifier)
+  .flatMap(({ namedBindings }) => namedBindings);
+
 const LISTS: readonly (readonly [string, readonly string[]])[] = [
   ['SAFETY_TEST_FILES', SAFETY_TEST_FILES],
   ['CLI_CHROMIUM_TEST_FILES', CLI_CHROMIUM_TEST_FILES],
@@ -137,9 +145,11 @@ describe('TS-a: the test suite lists in tests/suites.ts', () => {
 
   it('the CLI run environment is the switch of the test default Chromium', () => {
     expect(CLI_CHROMIUM_RUN_ENVIRONMENT).toEqual({ [TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE]: CLI_CHROMIUM_SELECTION });
-    // テストの既定の Chromium の切り替えの口は、同じ 1 か所の名前と値を読む（書き写さない）。
-    expect(chromiumHelpers.TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE).toBe(TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE);
-    expect(chromiumHelpers.CLI_CHROMIUM_SELECTION).toBe(CLI_CHROMIUM_SELECTION);
+    // テストの既定の Chromium の切り替えの口は、同じ 1 か所の名前と値を公開し直す（書き写さない。Q31: 口は Playwright を読むので、取り込まずに本文で見る）。
+    const names = ['CLI_CHROMIUM_SELECTION', 'TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE'];
+    const chromiumHelper = scanSource(readLfTextFile(CHROMIUM_HELPER_FILE)).code;
+    expect(reExportedNamesOf(chromiumHelper, './test-run-environment.js')).toEqual(expect.arrayContaining(names));
+    expect(names.filter((name) => countDefinitions(chromiumHelper, name) > 0)).toEqual([]);
   });
 });
 
@@ -355,7 +365,7 @@ describe('TEST-SLIM H0: the two Chromium runs are only for the safety leak check
   // SLIM-B0: 2 つの Chromium の組は、入口（`chromiumRunsOf`・`BOTH_CHROMIUM_LAUNCHERS`）を通す（遅い組と区切りでは CLI の起動の設定の 1 つだけになる）。
   it('every two Chromium list (in a test file or exported by a helper module) goes through the entry', () => {
     const outside = [...TEST_SIDE_CODE]
-      .filter(([path]) => path !== 'tests/helpers/chromium.ts')
+      .filter(([path]) => path !== CHROMIUM_HELPER_FILE)
       .filter(([, code]) => twoChromiumListsOutsideEntry(code).length > 0)
       .map(([path]) => path);
     expect(outside).toEqual([]);
@@ -375,9 +385,13 @@ describe('TEST-SLIM H0: the two Chromium runs are only for the safety leak check
     expect(isBothChromiumSelected(BOTH_CHROMIUM_RUN_ENVIRONMENT)).toBe(true);
     expect(isBothChromiumSelected({})).toBe(false);
     expect(isBothChromiumSelected({ [BOTH_CHROMIUM_ENVIRONMENT_VARIABLE]: 'BOTH' })).toBe(false);
-    expect(chromiumHelpers.chromiumRunsOf(['default', 'cli'] as const)).toEqual(isBothChromiumSelected() ? ['default', 'cli'] : ['cli']);
-    expect(chromiumHelpers.BOTH_CHROMIUM_LAUNCHERS.map(([label]) => label))
-      .toEqual(isBothChromiumSelected() ? ['the default test Chromium', chromiumHelpers.CLI_CHROMIUM_RUN_LABEL] : [chromiumHelpers.CLI_CHROMIUM_RUN_LABEL]);
+    expect(chromiumRunsOf(['default', 'cli'] as const)).toEqual(isBothChromiumSelected() ? ['default', 'cli'] : ['cli']);
+    expect(BOTH_CHROMIUM_RUN_LABELS).toEqual(isBothChromiumSelected() ? [TEST_DEFAULT_CHROMIUM_RUN_LABEL, CLI_CHROMIUM_RUN_LABEL] : [CLI_CHROMIUM_RUN_LABEL]);
+    // Q31: 起動の組は Playwright を読むので取り込まず、本文で見る。組は回の名前の一覧から作り、入口の部品を読むのは口だけ（テストと補助は口から読む）。
+    const chromiumHelper = scanSource(readLfTextFile(CHROMIUM_HELPER_FILE)).code;
+    expect(chromiumHelper).toMatch(/^export const BOTH_CHROMIUM_LAUNCHERS\b[^=]*=\s*Object\.freeze\(\s*BOTH_CHROMIUM_RUN_LABELS\.map\(/mu);
+    expect(reExportedNamesOf(chromiumHelper, './chromium-runs.js')).toEqual(expect.arrayContaining(['chromiumRunsOf', 'CLI_CHROMIUM_RUN_LABEL']));
+    expect([...TEST_SIDE_CODE].filter(([path, code]) => path !== CHROMIUM_HELPER_FILE && code.includes('chromium-runs.js')).map(([path]) => path)).toEqual([]);
   });
 
   it('the launcher spreads both Chromium only in the safety suite and in related --with-safety and --both-chromium', () => {
