@@ -47,7 +47,9 @@ import { safeErrorMessage } from '../core/errors.js';
 import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { deepFreeze } from '../core/immutable.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
-import { createDebugTimingLog, DEBUG_TIMING_OFF, watchEventLoopDelay, type DebugTimingLog, type DebugTimingSwitch } from '../core/debug-timing.js';
+import {
+  createDebugTimingLog, DEBUG_TIMING_OFF, measureRunFinish, watchEventLoopDelay, type DebugTimingLog, type DebugTimingSwitch,
+} from '../core/debug-timing.js';
 import { createRunPageStore, forEachRunPage, type RunPages, type RunPageStore } from '../core/run-page-store.js';
 import { BROWSER_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import { lastRunExecutionOf } from '../core/run-executions.js';
@@ -1408,6 +1410,14 @@ export class RunCoordinator {
   }
 
   /**
+   * Q45（DEF-427）: この Run の測りの記録の口（`run()` の後に、Run の外の終わりの処理（成果物の書き出し・保存の終わり方）の段を同じファイルに書くため。
+   * `run()` の前と、測りの記録が切の Run では、何もしない口）。
+   */
+  debugTimingLog(): DebugTimingLog {
+    return this.#debugTimingLog;
+  }
+
+  /**
    * 最後に終わった `run()` の後に、CLI が行う保存の終わり方を返す（中断した Run の再開の設計書 4.3.2、4.7.1。R4b2）。値は凍結している。
    * - `run()` が Run を返した場合: `decideRunCheckpointConclusion` が決めた終わり方。`FINISH` は、最後の状態の保存（巡回の終わりの値か、
    *   最後に書けた保存の値に、決めた状態、`run.json` の `finishedAt` と同じ保存の時刻、この実行を閉じた実行の記録を加えたもの）を持つ。
@@ -1574,6 +1584,11 @@ export class RunCoordinator {
     // DBG-1: 測りの記録（入切は Run の始めに 1 回読む。入のときだけ。Run のディレクトリを作れたときだけ書く。Run の終わりにまとめて書く）。
     const debugTimingOn = directoryFailure === null && this.#debugTimingSwitch !== undefined && await this.#debugTimingSwitch().catch(() => false);
     this.#debugTimingLog = createDebugTimingLog({ enabled: debugTimingOn, directory: runDirectory, now: this.#now });
+    // Q45（DEF-427）: 止める印が付いた時刻（終わりの処理の始まり。入のときだけ）。
+    const debugTimingLog = this.#debugTimingLog;
+    if (debugTimingLog.enabled && this.#stopSignal !== undefined && !this.#stopSignal.aborted) {
+      this.#stopSignal.addEventListener('abort', () => debugTimingLog.record(() => ({ point: 'RUN_FINISH', part: 'STOP_REQUESTED' })), { once: true });
+    }
 
     // 2. PREFLIGHT。PREFLIGHT の Ledger は、上の factory で作るので、登録にある（`safetyLedgers` は集計に使わない）。
     // Run のディレクトリを作れなかった場合と、保存のセッションを始められなかった場合は、PREFLIGHT を行わない（Browser を起動しない）。
@@ -1706,7 +1721,8 @@ export class RunCoordinator {
       this.#notifyFinalizing();
       // 7. Browser を閉じる（RB-5: lease から借りた Browser は返す）。閉じる処理の失敗と、期限（`BROWSER_CLOSE_TIMEOUT_MS`）を過ぎたことは、Run の理由にする（R15 の Minor-2）。
       if (preflight?.ok === true) {
-        const closeFailure = await endPreflightBrowser(preflight, { timeoutMs: this.#browserCloseTimeoutMs });
+        const closeFailure = await measureRunFinish(this.#debugTimingLog, 'BROWSER_CLOSE',
+          () => endPreflightBrowser(preflight, { timeoutMs: this.#browserCloseTimeoutMs }));
         if (closeFailure !== null) {
           progress.reasons.push(unhandledFailureReason(RUN_FAILURE_LABELS.browserClose, closeFailure.error));
         }
@@ -1721,7 +1737,7 @@ export class RunCoordinator {
     }
 
     // `run.json` の環境は、最初の実行のもの（中断した Run の再開の設計書 4.8。版が同じでなければ再開しないので、主な値は変わらない）。
-    const finalized = await this.#finalize({
+    const finalized = await measureRunFinish(this.#debugTimingLog, 'FINALIZE', () => this.#finalize({
       runId,
       toolVersion,
       startedAt: runStartedAt,
@@ -1729,7 +1745,8 @@ export class RunCoordinator {
       progress,
       previousExecutions: previousRunExecutions,
       executionStartedAt: executionStartedAtIso,
-    });
+    }), () => ({ pages: progress.pages.length }));
+    await this.#debugTimingLog.flush();
     const { result } = finalized;
     if (directoryFailure !== null) {
       throw new RunDirectoryUnavailableError({
@@ -2822,7 +2839,7 @@ export class RunCoordinator {
           await tabStage.ensureOpen();
         }
         // PERF-09 G4・G5: 減速は、この実行か前の段で間隔を設定より上げたか（`intervalTrackingNavigationPacer` の `slowed`）。
-        await schedulePageWorks(
+        await measureRunFinish(this.#debugTimingLog, 'PAGE_WORKS', () => schedulePageWorks(
           { claim: claimPageWork, run: runPageWork, commit: settlePageWork },
           // DEF-338: 点検の段の間隔はレーンごとなので、間隔の使われ方（DEF-326）は見ない（PERF-09 のメモリ・CPU・減速の決まりだけ）。
           laneSchedulerOptionsOf(parallelism, this.#runLaneGovernor, {
@@ -2831,9 +2848,9 @@ export class RunCoordinator {
             // DEF-414: 枠の読み直しの待ちは、止める印で打ち切る。
             stopSignal: this.#stopSignal,
           }),
-        );
+        ));
       } finally {
-        await closeTabStage();
+        await measureRunFinish(this.#debugTimingLog, 'TAB_STAGE_CLOSE', closeTabStage);
       }
       // 実行時間の上限を超えたかを、事実として記録する。最後のページで超え、監査していない URL が残らない場合も含む
       // （その場合、SKIPPED の URL がないので、Run の理由は付かない）。
@@ -2861,19 +2878,21 @@ export class RunCoordinator {
     // 巡回の終わり（残りの URL を SKIPPED にした後。Browser を閉じる前）の値を、最後の状態の保存の中身として写す（設計書 4.3.2）。
     // 巡回の記録を作る前に止まった場合は、巡回を始めなかった場合と同じ中身にする。
     const { frontier, allocator } = progress;
+    // Q45（DEF-427）: 巡回の終わりの保存の中身を作る時間も測る。
+    const crawlEndContent = checkpoint === null
+      ? null
+      : await measureRunFinish(this.#debugTimingLog, 'CRAWL_END_CONTENT', async () => runCheckpointContent({
+        config,
+        identity: checkpoint,
+        progress,
+        crawl: frontier === null || allocator === null
+          ? null
+          : { frontier, allocator: allocatorToSave(allocator), pagesStarted: savedPagesStarted(frontier), outsidePageSnapshots: outsidePageSnapshots(), completedPageIds, revisitedPageIds },
+      }));
     return {
       checkpointWriteFailed: checkpointFailed,
       lastWrittenCheckpoint: lastWritten,
-      crawlEndContent: checkpoint === null
-        ? null
-        : runCheckpointContent({
-          config,
-          identity: checkpoint,
-          progress,
-          crawl: frontier === null || allocator === null
-            ? null
-            : { frontier, allocator: allocatorToSave(allocator), pagesStarted: savedPagesStarted(frontier), outsidePageSnapshots: outsidePageSnapshots(), completedPageIds, revisitedPageIds },
-        }),
+      crawlEndContent,
     };
   }
 

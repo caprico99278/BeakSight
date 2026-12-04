@@ -31,7 +31,9 @@ import { readFile, stat } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 import { launchChromium } from '../browser/chromium-launch.js';
 import type { AuditConfig } from '../config/types.js';
-import type { DebugTimingSwitch } from '../core/debug-timing.js';
+import {
+  DEBUG_TIMING_OFF, measureRunFinish, measuredRunFinishChunks, type DebugTimingLog, type DebugTimingSwitch,
+} from '../core/debug-timing.js';
 import type { NavigationPacer } from '../crawl/navigation-pacer.js';
 import type { AuditRunResult, RunId, RunExecutionAutomaticRelogin, RunProgressReport, RunStatus } from '../core/contracts.js';
 import type { RunPages } from '../core/run-page-store.js';
@@ -100,6 +102,8 @@ import { RUN_UNAVAILABLE_EXIT_CODE, exitCodeForRunStatus } from './exit-codes.js
 export interface AuditRunCoordinator {
   run(): Promise<AuditRunResult<RunPages>>;
   checkpointConclusion(): RunCoordinatorCheckpointConclusion;
+  /** Q45（DEF-427）: Run の測りの記録の口（`run()` の後の終わりの処理の段を書く。テストの差し替えは省略してよい＝測らない）。 */
+  debugTimingLog?(): DebugTimingLog;
 }
 
 /** 監査の中核に注入するもの（本番の既定値は `PRODUCTION_RUN_DEPENDENCIES`）。CLI の `RunCommandDependencies` と同じものである。 */
@@ -616,18 +620,22 @@ async function startAndRunAudit(input: {
     throw error;
   }
   const conclusion = coordinator.checkpointConclusion();
+  // Q45（DEF-427）: Run の後の終わりの処理の段も、Run の測りの記録に書く（切なら何もしない）。
+  const debugTiming = coordinator.debugTimingLog?.() ?? DEBUG_TIMING_OFF;
   let outputs: AuditRunOutputs;
   try {
     // MEM-3d: Run Coordinator の置き場所を、そのまま書き出し・表示用モデル・HTML・バンドルに渡す（全ページを配列に戻さない）。
     // DEF-296: リンクの確かめは、巡回と同じ除外の判定で、読む範囲の外の行き先を分ける。
     outputs = await writeAuditRunOutputs(result, outputDirectory, writer, options.profileName, options.plannedWriteScreenCount,
-      excludedCrawlCandidateOf(config, dependencies.authentication ?? null));
+      excludedCrawlCandidateOf(config, dependencies.authentication ?? null), debugTiming);
   } catch (error) {
     await concludeCheckpointAfterOutputFailure(conclusion, session);
+    await debugTiming.flush();
     throw error;
   }
   const checkpointRunDirectory = resumeFrom?.runDirectory ?? runArtifactDirectory(outputDirectory, result.run.runId);
-  const checkpointWarnings = await concludeCheckpoint({ conclusion, session, writer, runDirectory: checkpointRunDirectory });
+  const checkpointWarnings = await concludeCheckpoint({ conclusion, session, writer, runDirectory: checkpointRunDirectory, debugTiming });
+  await debugTiming.flush();
   return {
     kind: 'RAN',
     runId: outputs.runId,
@@ -759,8 +767,9 @@ async function concludeCheckpoint(input: {
   readonly session: RunCheckpointSession;
   readonly writer: ArtifactWriter;
   readonly runDirectory: string;
+  readonly debugTiming: DebugTimingLog;
 }): Promise<readonly AuditRunCheckpointWarning[]> {
-  const { conclusion, session, writer, runDirectory } = input;
+  const { conclusion, session, writer, runDirectory, debugTiming } = input;
   if (conclusion.action === 'ABANDON') {
     await session.abandon();
     return [];
@@ -769,7 +778,7 @@ async function concludeCheckpoint(input: {
     return [];
   }
   try {
-    await session.finish(conclusion.checkpoint);
+    await measureRunFinish(debugTiming, 'CHECKPOINT_FINISH', () => session.finish(conclusion.checkpoint));
   } catch {
     await session.abandon();
     return [{ kind: 'CHECKPOINT_FINISH_FAILED' }];
@@ -778,7 +787,7 @@ async function concludeCheckpoint(input: {
     return [];
   }
   try {
-    await writer.removeFinishedCheckpointFiles(runDirectory);
+    await measureRunFinish(debugTiming, 'CHECKPOINT_CLEANUP', () => writer.removeFinishedCheckpointFiles(runDirectory));
   } catch (error) {
     return [{ kind: 'CHECKPOINT_CLEANUP_FAILED', path: error instanceof ArtifactWriteError ? error.path : runDirectory }];
   }
@@ -913,6 +922,7 @@ export interface AuditRunOutputs {
  * `profileName` は省略できる（PRE42-BN。画面のジョブのプロファイルの名前。バンドルのファイル名だけに使う。CLI は渡さない）。
  * `plannedWriteScreenCount` は省略できる（OP-H。この後に登録・更新するチェックした画面の数。表示用モデルの事実。CLI は渡さない）。
  * `isOutsideReadScope` は省略できる（DEF-296。巡回の候補の除外の判定 `excludedCrawlCandidateOf`。表示用モデルの事実。省略は、除外なし）。
+ * `debugTiming` は省略できる（Q45。Run の測りの記録の口。書き出しの段ごとの時間を足す。省略は測らない）。
  */
 export async function writeAuditRunOutputs(
   result: AuditRunResult<RunPages>,
@@ -921,28 +931,30 @@ export async function writeAuditRunOutputs(
   profileName: string | undefined = undefined,
   plannedWriteScreenCount: number | undefined = undefined,
   isOutsideReadScope: ((url: string) => boolean) | undefined = undefined,
+  debugTiming: DebugTimingLog = DEBUG_TIMING_OFF,
 ): Promise<AuditRunOutputs> {
-  const written = await writer.writeRun(result, { outputDirectory });
+  const written = await measureRunFinish(debugTiming, 'WRITE_RUN', () => writer.writeRun(result, { outputDirectory }), () => ({ pages: result.pages.length }));
   // AUD-1c: 発表の前に、参照先のファイルがあるかを確かめてから表示用モデルを作る（HTML とバンドルが同じ欠けの数を示す）。
-  const viewModel = await buildPublishedReportViewModel(
+  const viewModel = await measureRunFinish(debugTiming, 'VIEW_MODEL', () => buildPublishedReportViewModel(
     written.result,
     artifactFileExistence(written.runDirectory),
     {
       ...(plannedWriteScreenCount === undefined ? {} : { plannedWriteScreenCount }),
       ...(isOutsideReadScope === undefined ? {} : { isOutsideReadScope }),
     },
-  );
-  // MEM-4: HTML は、断片を順に描きながら書く（全部を 1 つの文字列にしない）。
-  const reportHtml = renderHtmlReportChunks(viewModel);
+  ));
+  // MEM-4: HTML は、断片を順に描きながら書く（全部を 1 つの文字列にしない）。Q45: 描いて書き終えるまでを測る。
+  const reportHtml = measuredRunFinishChunks(debugTiming, 'REPORT_HTML', renderHtmlReportChunks(viewModel));
   // AUD-1d: 集めた証拠を全部入れ、大きいときは部に分ける（部の名前は `bundleFileName`）。MEM-2: 部の割り当てと manifest を先に決め（参照の確かめもここで
   // 終える）、部は 1 つずつ作って書く。
-  const prepared = await prepareChatGptBundleParts(viewModel, written.result, artifactBundleFiles(written.runDirectory));
+  const prepared = await measureRunFinish(debugTiming, 'BUNDLE_PREPARE',
+    () => prepareChatGptBundleParts(viewModel, written.result, artifactBundleFiles(written.runDirectory)));
   await writer.writePresentation(written, {
     reportHtml,
     // PL-R: 報告の小さなまとめ（同じ表示用モデルから。画面の作業の画面が問題の数を読む）。
     reportSummary: reportSummaryDocumentOf(viewModel),
     bundle: {
-      bytes: { partCount: prepared.partCount, parts: bundlePartBytesOf(prepared) },
+      bytes: { partCount: prepared.partCount, parts: measuredRunFinishChunks(debugTiming, 'BUNDLE_PARTS', bundlePartBytesOf(prepared)) },
       lastExecutionFinishedAt: viewModel.summary.executions.lastFinishedAt,
       profileName,
     },

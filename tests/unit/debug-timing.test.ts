@@ -6,7 +6,9 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEBUG_TIMING_FILE_NAME, DEBUG_TIMING_OFF, createDebugTimingLog, debugTimingSwitchOf, watchEventLoopDelay } from '../../src/core/debug-timing.js';
+import {
+  DEBUG_TIMING_FILE_NAME, DEBUG_TIMING_OFF, createDebugTimingLog, debugTimingSwitchOf, measureRunFinish, measuredRunFinishChunks, watchEventLoopDelay,
+} from '../../src/core/debug-timing.js';
 
 describe('DBG-1: the debug timing log', () => {
   let directory = '';
@@ -100,6 +102,33 @@ describe('DBG-1: the debug timing log', () => {
     expect(await debugTimingSwitchOf(settings)).toBe(false);
     await writeFile(settings, JSON.stringify({ debugTiming: false }), 'utf8');
     expect(await debugTimingSwitchOf(settings)).toBe(false);
+  });
+
+  it('Q45: measures a finish stage of chunks from the first chunk asked for to the end of reading, and passes the chunks unchanged', async () => {
+    let nowMs = 0;
+    const log = createDebugTimingLog({ enabled: true, directory, now: () => nowMs });
+    async function* parts(): AsyncGenerator<string> {
+      nowMs += 10;
+      yield 'a';
+      nowMs += 20;
+      yield 'b';
+    }
+    const chunks = measuredRunFinishChunks(log, 'BUNDLE_PARTS', parts());
+    nowMs = 100;
+    const read: string[] = [];
+    for await (const chunk of chunks) {
+      read.push(chunk);
+      nowMs += 5;
+    }
+    await measureRunFinish(log, 'WRITE_RUN', async () => { nowMs += 7; }, () => ({ pages: 3 }));
+    await log.flush();
+    const text = await readFile(join(directory, DEBUG_TIMING_FILE_NAME), 'utf8');
+    expect(read).toEqual(['a', 'b']);
+    expect(text.trim().split('\n').map((line) => JSON.parse(line) as unknown)).toEqual([
+      { point: 'RUN_FINISH', part: 'BUNDLE_PARTS', ms: 40, atMs: 140 },
+      { point: 'RUN_FINISH', part: 'WRITE_RUN', ms: 7, counts: { pages: 3 }, atMs: 147 },
+    ]);
+    expect(measuredRunFinishChunks(DEBUG_TIMING_OFF, 'REPORT_HTML', read)).toBe(read);
   });
 });
 

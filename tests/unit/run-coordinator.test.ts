@@ -2881,6 +2881,16 @@ describe('RunCoordinator: the event loop delay and the checkpoint timing in the 
     ]);
   });
 
+  it('Q45: measures the finish stages of the Run in their order when the debug timing is on', async () => {
+    const { harness } = checkpointHarness({ site: CHECKPOINT_SITE, debugTiming: true });
+
+    const result = await harness.coordinator.run();
+
+    const finish = (await timingRowsOf(harness, result)).filter(({ point }) => point === 'RUN_FINISH');
+    expect(finish.map(({ part }) => part)).toEqual(['PAGE_WORKS', 'TAB_STAGE_CLOSE', 'CRAWL_END_CONTENT', 'BROWSER_CLOSE', 'FINALIZE']);
+    expect(finish.every(({ ms }) => typeof ms === 'number' && ms >= 0)).toBe(true);
+  });
+
   it('writes no debug timing file when the debug timing is off', async () => {
     const { harness } = checkpointHarness({ site: CHECKPOINT_SITE });
 
