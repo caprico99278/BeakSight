@@ -8,7 +8,8 @@ import { AuditPressPhaseClock, type DebugTimingEntry, type DebugTimingLog, type 
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { auditInteraction, type InteractionAuditSession } from '../../src/interaction/isolated-auditor.js';
 import { LoadWaitRequests } from '../../src/interaction/load-wait-requests.js';
-import { PageAuditor, type AuditInteractionOutcome, type AuditView } from '../../src/orchestration/page-auditor.js';
+import { PageAuditor } from '../../src/orchestration/page-auditor.js';
+import type { AuditInteractionOutcome, AuditView } from '../../src/orchestration/page-audit/audit-ports.js';
 import type { InteractionCandidate } from '../../src/safety/interaction-policy.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { dom } from '../helpers/audit-run-fixture.js';

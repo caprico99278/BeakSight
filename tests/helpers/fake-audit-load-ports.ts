@@ -14,6 +14,7 @@ import type { CollectorHandle } from '../../src/evidence/collector-handle.js';
 import type { InteractionAuditResult } from '../../src/interaction/isolated-auditor.js';
 import type { InteractionCandidate } from '../../src/safety/interaction-policy.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
+import type { PageAuditorDependencies, PageRuleEvaluator } from '../../src/orchestration/page-auditor.js';
 import type {
   AuditInteractionInput,
   AuditInteractionOutcome,
@@ -24,9 +25,7 @@ import type {
   AuditStressLayoutOptions,
   AuditStressSession,
   AuditView,
-  PageAuditorDependencies,
-  PageRuleEvaluator,
-} from '../../src/orchestration/page-auditor.js';
+} from '../../src/orchestration/page-audit/audit-ports.js';
 import type { PageNavigationResult } from '../../src/orchestration/page-navigation.js';
 import type { TabAuditPageKit, TabAuditViewBinding } from '../../src/orchestration/tab-audit-load-ports.js';
 import type { ResourceDeliveryRole } from '../../src/safety/resource-delivery.js';

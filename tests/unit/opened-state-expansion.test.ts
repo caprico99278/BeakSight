@@ -13,7 +13,8 @@ import type { CoverFacts, CoverMark } from '../../src/interaction/submission-pro
 import { candidatePlacesOf, regionKeyOf } from '../../src/interaction/trail-replay.js';
 import { PageDecidedPresses, pagePressKeyOf, pressedElementsIn, sharedAcrossPages, sharedPressKeyOf } from '../../src/orchestration/page-decided-presses.js';
 import { coveredCandidatesToRead, openedCandidatesToPress } from '../../src/orchestration/opened-state.js';
-import { PageAuditor, type AuditInteractionOutcome, type AuditView } from '../../src/orchestration/page-auditor.js';
+import { PageAuditor } from '../../src/orchestration/page-auditor.js';
+import type { AuditInteractionOutcome, AuditView } from '../../src/orchestration/page-audit/audit-ports.js';
 import type { PageWorkId } from '../../src/orchestration/page-work.js';
 import { RunAuditMemory } from '../../src/orchestration/run-audit-memory.js';
 import type { InteractionCandidate } from '../../src/safety/interaction-policy.js';

@@ -696,6 +696,11 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
       'src/browser/playwright/audit-load-ports.ts: discoverLinks',
       '監査の読み込みの口の adapter が、Page Auditor の渡す collector の `discoverLinks` を page に結ぶ（呼ぶのは Page Auditor）',
     ],
+    // Q37: Page Auditor の口の型（Page Auditor から分けた型だけのファイル）。`typeof discoverLinks` で collector と口の形を書くだけで、呼ばない。
+    [
+      'src/orchestration/page-audit/audit-ports.ts',
+      'Page Auditor の口の型が、collector と口の形を `typeof discoverLinks` で書く（型だけ。呼ぶのは Page Auditor）',
+    ],
   ]),
   ARCH04: new Map([
     [

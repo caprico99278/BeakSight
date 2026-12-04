@@ -4,7 +4,7 @@ import type { OwnedTab, TabOwnerWork } from '../browser/tab-context-owner.js';
 import type { Viewport } from '../config/types.js';
 import { awaitBeforeDeadline } from '../core/deadline.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';
-import type { AuditLoadPorts, AuditPassiveLoad, AuditPassiveOpening, AuditStressSession, AuditStressSessions, AuditView } from './page-auditor.js';
+import type { AuditLoadPorts, AuditPassiveLoad, AuditPassiveOpening, AuditStressSession, AuditStressSessions, AuditView } from './page-audit/audit-ports.js';
 import { PassiveContextCloseDeadlineError, type PassiveSessionCloseFailure } from './passive-session-close.js';
 import {
   PassiveSessionOpenDeadlineError,
