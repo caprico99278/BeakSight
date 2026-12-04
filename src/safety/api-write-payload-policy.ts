@@ -80,7 +80,7 @@ import { PATH_TEMPLATE_ID_SEGMENT, isUsableRecordId } from '../core/record-id-pa
 import { REDACTED } from '../core/redaction.js';
 import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
 import { compareCodeUnits } from '../core/text.js';
-import { canonicalHttpOriginOf } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf } from '../core/normalize-url.js';
 import { isMethodOverrideFieldName } from '../discovery/candidate-contracts.js';
 import { fieldNameHasStateWord, isApiRowKeyNameUsable } from '../discovery/classify.js';
 import { concretePathOfTemplate } from '../discovery/fingerprint.js';

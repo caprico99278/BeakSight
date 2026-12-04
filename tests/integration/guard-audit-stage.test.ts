@@ -26,7 +26,7 @@ import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-
 import type { PassedAuditSendWebSocketsRecord } from '../../src/core/evidence-types.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import { BrowserContextFactory, type AuditStageServiceRequests } from '../../src/browser/context-factory.js';
-import { ResourceCache, type ResourceDeliveryRole } from '../../src/browser/resource-delivery.js';
+import { ResourceCache, type ResourceDeliveryRole } from '../../src/safety/resource-delivery.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
 import { announceOwnMainFrameNavigation, AuditStageMonitor } from '../../src/safety/passive-request-guard.js';
 import { SafetyLedger, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';

@@ -23,7 +23,7 @@ import { composeInPage, type StandardReaders } from '../browser/in-page-readers.
 import { MAX_CREDENTIAL_VALUE_LENGTH } from '../control/credentials/credential-store.js';
 import type { WorkerLoginStageBlockedRequests } from '../control/worker-protocol.js';
 import { redactValueLikePathSegments } from '../core/url-path-redaction.js';
-import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import {
   MIN_COMPARABLE_CREDENTIAL_LENGTH,
   NO_COOKIES,

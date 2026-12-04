@@ -15,7 +15,7 @@ import { isNonNegativeSafeInteger } from '../core/guards.js';
 import { createSha256Fingerprint, isPageId, isSha256Fingerprint } from '../core/ids.js';
 import { deepFreeze } from '../core/immutable.js';
 import type { CrawlEnqueueOptions } from '../crawl/crawl-queue.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
+import { normalizeUrl } from '../core/normalize-url.js';
 import { CoverageQueue, type CoverageQueueSnapshot } from '../discovery/coverage-queue.js';
 import { stateLocationKeyOf } from '../discovery/state-keys.js';
 import type { IdAllocator } from './id-allocator.js';

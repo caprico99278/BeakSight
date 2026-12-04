@@ -79,7 +79,7 @@ import {
   type SubmissionEndpoint,
 } from '../safety/request-policy.js';
 // DEF-193: 自動ログインの段の通し方の印は、監査の段の送信の扱いの口の組み立ての唯一の場所（`auditSendOptionsOf`）で決める。
-import { auditSendOptionsOf } from '../orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from './audit-send-options.js';
 import { isLoginCredentialGuard } from '../safety/login-credential-guard.js';
 import { PREFLIGHT_METHOD } from '../safety/write-submission-sender.js';
 import { SafetyLedger } from '../safety/safety-ledger.js';
@@ -103,7 +103,7 @@ import {
   type ResourceCacheResponseFact,
   type ResourceDeliveryRequestFacts,
   type ResourceDeliveryRole,
-} from './resource-delivery.js';
+} from '../safety/resource-delivery.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 
 export type SafetyLedgerFactory = () => SafetyLedger;

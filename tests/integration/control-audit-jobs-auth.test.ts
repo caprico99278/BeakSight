@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { type AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import { MIN_PROFILE_REVISION, type SiteProfile } from '../../src/control/contracts.js';

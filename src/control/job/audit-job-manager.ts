@@ -192,7 +192,7 @@ import { readCheckPagePathRejectionsOf } from '../read-check-page-path.js';
 import { authSetupProposalProfileOf, entryCheckAuthSetupDecisionOf, entryCheckSwitchesToNoLogin, proposedAuthSetupOf } from '../auth/auth-setup-proposal.js';
 import { isAutomatedLoginProfileAuth } from '../auth/credential-destination.js';
 import { startUrlPathOf } from '../../config/target-config-draft.js';
-import { canonicalizeAllowedOrigins, concurrentSiteKeysOf, isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
+import { canonicalizeAllowedOrigins, concurrentSiteKeysOf, isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import { AUTOMATED_LOGIN_SUBMISSION_NONE, AUTOMATED_LOGIN_UNKNOWN_RESULT } from '../auth/automated-login-results.js';
 import {
   AUTOMATED_LOGIN_AUTH_STRATEGY,

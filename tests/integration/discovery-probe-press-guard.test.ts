@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { wait } from '../../src/core/deadline.js';
 import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { probeDiscoveredSubmissions } from '../../src/interaction/submission-probe.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';

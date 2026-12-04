@@ -8,7 +8,7 @@ import {
 } from '../audit/run-page-summary.js';
 import type { BrowserContextFactory, SafetyLedgerFactory } from '../browser/context-factory.js';
 import type { MainFrameLoadObservation } from '../browser/main-frame-load.js';
-import { ResourceCache } from '../browser/resource-delivery.js';
+import { ResourceCache } from '../safety/resource-delivery.js';
 import { WorkContextFactory } from '../browser/work-context-factory.js';
 import type { AuditConfig } from '../config/types.js';
 import { createRunArtifactDirectoryForStart, revisitIndexOfScreenshotPath, type RunArtifactDirectoryCreation } from '../core/artifact-layout.js';
@@ -73,8 +73,8 @@ import {
   type NavigationPacer,
   type NavigationPacerSnapshot,
 } from '../crawl/navigation-pacer.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
-import { collectSiteMetadata as collectSiteMetadataDefault, type SiteMetadataResult } from '../crawl/site-metadata.js';
+import { normalizeUrl } from '../core/normalize-url.js';
+import { collectSiteMetadata as collectSiteMetadataDefault, type SiteMetadataResult } from './site-metadata.js';
 import { sitemapEvidenceFromMetadata } from '../crawl/sitemap-evidence.js';
 import { recordedRequestUrlRedactionMaterialOf, redactUrlSecrets } from '../safety/redact.js';
 import type { SafetyLedger, SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
@@ -108,10 +108,10 @@ import {
   type RunStageCarry,
   type ServiceRequestPacingNotice,
 } from './audit-stage-run.js';
-import { auditSendOptionsOf } from './audit-send-options.js';
+import { auditSendOptionsOf } from '../browser/audit-send-options.js';
 import { CrawlFrontier, type CrawlUrlEntry } from './crawl-frontier.js';
 import { auditPageOutcomeOf } from './audit-page-structure.js';
-import { classifyUrl } from '../crawl/admission-policy.js';
+import { classifyUrl } from '../core/admission-policy.js';
 import {
   collectRunEnvironment as collectRunEnvironmentDefault,
   readToolVersion as readToolVersionDefault,

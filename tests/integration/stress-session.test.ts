@@ -3,7 +3,7 @@
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BrowserContextFactory, ContextConstructionError } from '../../src/browser/context-factory.js';
-import { ResourceCache } from '../../src/browser/resource-delivery.js';
+import { ResourceCache } from '../../src/safety/resource-delivery.js';
 import type { Viewport } from '../../src/config/types.js';
 import { collectStressLayout } from '../../src/evidence/layout-collector.js';
 import { PassiveContextCloseDeadlineError } from '../../src/orchestration/passive-session-close.js';

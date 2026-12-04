@@ -19,8 +19,8 @@ import {
   type AuditRunObserver,
   type AuditRunOutcome,
   type AuditRunStarted,
-} from '../../src/cli/audit-run.js';
-import { EXIT_CODES, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
+} from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, exitCodeForRunStatus } from '../../src/core/exit-codes.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { RUN_ARTIFACT_FILE_NAMES, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';

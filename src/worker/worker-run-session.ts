@@ -37,7 +37,7 @@
 import type { BrowserContext, Page } from 'playwright';
 import type { BrowserContextFactory } from '../browser/context-factory.js';
 import type { WorkContextFactory } from '../browser/work-context-factory.js';
-import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../cli/exit-codes.js';
+import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../core/exit-codes.js';
 import type { AuditConfig } from '../config/types.js';
 import { createRunArtifactDirectoryForStart } from '../core/artifact-layout.js';
 import { acquireRunExclusion } from '../core/run-exclusion.js';
@@ -70,7 +70,7 @@ import {
   type SessionLossNavigationRecord,
 } from '../orchestration/authenticated-run.js';
 import { navigatePage, type PageNavigationResult } from '../orchestration/page-navigation.js';
-import { watchAuditScope } from '../orchestration/audit-scope-watch.js';
+import { watchAuditScope } from '../safety/audit-scope-watch.js';
 import { closePassiveContextBeforeDeadline } from '../orchestration/passive-session-close.js';
 import { openPassiveSessionBeforeDeadline, passiveSessionOpenDeadlineAtMs, workAttributedContextFactoryOf } from '../orchestration/passive-session-open.js';
 import { blockedRequestsDuringPacingWait, waitWithPageShown } from '../orchestration/visible-pacing-wait.js';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyUrl } from '../../src/crawl/admission-policy.js';
+import { classifyUrl } from '../../src/core/admission-policy.js';
 
 const policy = { allowedOrigins: new Set(['https://example.test']) };
 

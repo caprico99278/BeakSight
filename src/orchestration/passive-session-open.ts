@@ -1,6 +1,6 @@
 import type { BrowserContext, Page } from 'playwright';
 import { ContextConstructionError, type BrowserContextFactory } from '../browser/context-factory.js';
-import type { ResourceDeliveryRole } from '../browser/resource-delivery.js';
+import type { ResourceDeliveryRole } from '../safety/resource-delivery.js';
 import type { WorkContextFactory } from '../browser/work-context-factory.js';
 import type { Viewport } from '../config/types.js';
 import { awaitBeforeDeadline, deadlineWithinTimeoutAtMs, resolveTimeoutMs } from '../core/deadline.js';

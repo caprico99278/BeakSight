@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { classifyUrl } from '../../src/crawl/admission-policy.js';
+import { classifyUrl } from '../../src/core/admission-policy.js';
 import { CrawlQueue, type CrawlCandidate } from '../../src/crawl/crawl-queue.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 
 const normalizedUrl = (path: string) => {
   const normalized = normalizeUrl(`https://example.test${path}`, 'https://unused.test/', new Set());

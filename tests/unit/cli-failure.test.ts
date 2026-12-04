@@ -2,8 +2,8 @@
 // 失敗と予期しない例外 → 1）を 1 つの関数にしたもの。CLI とワーカーで共用する。CLI の表示は、`tests/unit/cli.test.ts` と
 // `tests/integration/cli-stop-resume.test.ts` で確かめる。
 import { describe, expect, it } from 'vitest';
-import { CONFIG_ERROR_EXIT_CODE, CONFIG_ERROR_OUTCOME, FAILURE_EXIT_CODE } from '../../src/cli/exit-codes.js';
-import { CLI_FAILURE_KINDS, classifyCliFailure } from '../../src/cli/failure.js';
+import { CONFIG_ERROR_EXIT_CODE, CONFIG_ERROR_OUTCOME, FAILURE_EXIT_CODE } from '../../src/core/exit-codes.js';
+import { CLI_FAILURE_KINDS, classifyCliFailure } from '../../src/orchestration/run-failure.js';
 import { ConfigError } from '../../src/config/config-error.js';
 import { ArtifactWriteError } from '../../src/report/artifact-writer.js';
 

@@ -185,10 +185,12 @@ const UI03_EXCLUDED_FILES: ReadonlyMap<string, string> = new Map([
 
 /** GATE-UI01 の対象（`src/report/**`、`src/cli/**`。UI追補設計書 6.1）。 */
 const UI01_TARGET_DIRECTORIES: readonly string[] = ['src/report/', 'src/cli/'];
+/** GATE-UI01 の対象に足すファイル（Q26 で `src/cli/` から移した。CLI とワーカーが共に使う。終了コードの表は除外のまま）。 */
+const UI01_TARGET_FILES: readonly string[] = ['src/orchestration/audit-run.ts', 'src/orchestration/interrupt.ts', 'src/orchestration/run-failure.ts', 'src/core/output-stream.ts', 'src/core/exit-codes.ts'];
 
 /** GATE-UI01 の除外（UI追補設計書 6.1）。 */
 const UI01_EXCLUDED_FILES: ReadonlyMap<string, string> = new Map([
-  ['src/cli/exit-codes.ts', 'Run Status から終了コードへの対応表の、唯一のファイル'],
+  ['src/core/exit-codes.ts', 'Run Status から終了コードへの対応表の、唯一のファイル'],
 ]);
 
 /** GATE-UI06 の除外（UI追補設計書 6.1）。`src/audit/*-rules.ts`（Rule の定義）は、`UI06_RULE_FILE_PATTERN` で除く。 */
@@ -445,14 +447,15 @@ describe('UI Gate', () => {
     expect(SOURCE_FILES.some((file) => file.path === 'src/report/html-components.ts')).toBe(true);
   });
 
-  it('GATE-UI01: status and severity literals are not written in src/report/** and src/cli/** (except src/cli/exit-codes.ts)', () => {
+  it('GATE-UI01: status and severity literals are not written in src/report/** and src/cli/** (and the files moved out of src/cli/, except src/core/exit-codes.ts)', () => {
     for (const excluded of UI01_EXCLUDED_FILES.keys()) {
       expect(SOURCE_FILES.some((file) => file.path === excluded), excluded).toBe(true);
     }
     const targetFiles = SOURCE_FILES.filter(
-      (file) => UI01_TARGET_DIRECTORIES.some((directory) => file.path.startsWith(directory)) && !UI01_EXCLUDED_FILES.has(file.path),
+      (file) => (UI01_TARGET_DIRECTORIES.some((directory) => file.path.startsWith(directory)) || UI01_TARGET_FILES.includes(file.path))
+        && !UI01_EXCLUDED_FILES.has(file.path),
     );
-    for (const expected of ['src/report/view-model.ts', 'src/report/artifact-writer.ts', 'src/report/html-components.ts', 'src/cli/index.ts']) {
+    for (const expected of ['src/report/view-model.ts', 'src/report/artifact-writer.ts', 'src/report/html-components.ts', 'src/cli/index.ts', ...UI01_TARGET_FILES.filter((path) => !UI01_EXCLUDED_FILES.has(path))]) {
       expect(targetFiles.some((file) => file.path === expected), expected).toBe(true);
     }
     const violations = targetFiles.flatMap((file) =>

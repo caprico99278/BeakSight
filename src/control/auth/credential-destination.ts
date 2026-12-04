@@ -16,7 +16,7 @@
 //   当て、変わった送信先の項目があれば `CREDENTIAL_DESTINATION_OBSERVED_ONLY` で拒む（3 が当たる自動ログインのプロファイルは、今どおり
 //   `CREDENTIAL_DESTINATION_LOCKED`）。観察の口（自動の登録、表の行の「登録する」、入口の確かめの後の案の保存、切り替え、書き込みにも使う）とテストの準備は、
 //   選択肢を渡さない（今どおり）。
-import { isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import { AUTOMATED_LOGIN_AUTH_STRATEGY, type AuthStrategy, type SiteProfile } from '../contracts.js';
 import { SCRIPT_REQUEST_TRANSPORT, type AuthSetup, type LoginPostEndpoint, type LoginSideRequest, type ScriptLoginTarget } from './auth-setup-contracts.js';
 

@@ -22,7 +22,7 @@ import type { Viewport } from '../../src/config/types.js';
 import type { EvidenceRecordFor, PageAuditOutcome } from '../../src/core/contracts.js';
 import { wait } from '../../src/core/deadline.js';
 import type { BlockedInteractionRequestEvent, NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectDomEvidence } from '../../src/evidence/dom-collector.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor, type PageAuditCollectors } from '../../src/orchestration/page-auditor.js';

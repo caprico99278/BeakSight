@@ -6,7 +6,7 @@ import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { MainFrameLoadObservation } from '../../src/browser/main-frame-load.js';
-import { collectSiteMetadata } from '../../src/crawl/site-metadata.js';
+import { collectSiteMetadata } from '../../src/orchestration/site-metadata.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { BROWSER_DEFAULT_FAVICON_PATH, launchCliChromium, testContextsOf } from '../helpers/chromium.js';

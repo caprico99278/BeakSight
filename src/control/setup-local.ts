@@ -12,7 +12,7 @@
 //   終了コードは変えない（自動ログインが始められないだけ）。フォルダがなければ何も作らない。資格情報のファイルの部品は `createCredentialStore`。
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { FAILURE_EXIT_CODE, SUCCESS_EXIT_CODE } from '../cli/exit-codes.js';
+import { FAILURE_EXIT_CODE, SUCCESS_EXIT_CODE } from '../core/exit-codes.js';
 import { buildLocationOf } from '../core/build-versions.js';
 import { formatCount } from '../presentation/format.js';
 import {

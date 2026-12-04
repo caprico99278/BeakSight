@@ -19,7 +19,7 @@ import {
   RUN_UNAVAILABLE_EXIT_CODE,
   RUN_UNAVAILABLE_OUTCOME,
   SUCCESS_EXIT_CODE,
-} from '../../src/cli/exit-codes.js';
+} from '../../src/core/exit-codes.js';
 import { resolveRunCommandDependencies, runCli } from '../../src/cli/main.js';
 import {
   MAX_LISTED_CONFIG_DIFFERENCES,
@@ -28,7 +28,6 @@ import {
   differentVersionRunLines,
   finalizingRunLines,
   finishedCheckpointCleanupFailedLines,
-  joinLines,
   resumingRunLines,
   runNoticeLines,
   runProgressLines,
@@ -36,7 +35,7 @@ import {
   unreadableCheckpointLines,
   usageLines,
 } from '../../src/cli/output.js';
-import { streamOutput, type CliOutput } from '../../src/cli/output-stream.js';
+import { joinLines, streamOutput, type CliOutput } from '../../src/core/output-stream.js';
 import { PRODUCTION_RUN_DEPENDENCIES, type RunCommandDependencies } from '../../src/cli/run-command.js';
 import { isConfigError } from '../../src/config/config-error.js';
 import {

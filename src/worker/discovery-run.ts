@@ -74,7 +74,7 @@
 import { basename, resolve } from 'node:path';
 import type { AuthenticatedStorageState, BrowserContextFactory } from '../browser/context-factory.js';
 import { WorkContextFactory } from '../browser/work-context-factory.js';
-import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../cli/exit-codes.js';
+import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../core/exit-codes.js';
 import type { AuditConfig } from '../config/types.js';
 import { auditSendPolicyOf } from '../core/audit-send-policy.js';
 import type { DiscoveredPagesSplit, RunId, RunProgressReport, RunStatus, SessionLostDetail } from '../core/contracts.js';
@@ -95,7 +95,7 @@ import {
   type LaneBoundNavigationPacer,
   type NavigationPacer,
 } from '../crawl/navigation-pacer.js';
-import { isOriginInAllowedOrigins, normalizeUrl } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins, normalizeUrl } from '../core/normalize-url.js';
 import { readAuditStageLinks, readAuditStagePages } from '../core/audit-stage-links.js';
 import { createDebugTimingLog, DEBUG_TIMING_OFF, type DebugTimingLog, type DebugTimingSwitch } from '../core/debug-timing.js';
 import { isCreatePageLink } from '../discovery/classify.js';
@@ -125,7 +125,7 @@ import { PageWorkHalt } from '../orchestration/page-work-halt.js';
 import { readListPagePathOf } from '../discovery/read-check-contracts.js';
 import { PATH_TEMPLATE_ID_SEGMENT, isUsableRecordId } from '../core/record-id-path-pattern.js';
 import { discoverPageCandidates, settleAndFreezePage, type SettledFreezeOutcome } from '../discovery/discover-page.js';
-import { openReadDeadline } from '../orchestration/stage-deadline.js';
+import { openReadDeadline } from '../core/stage-deadline.js';
 import type { DiscoveryCandidate } from '../discovery/candidate-contracts.js';
 import { locationOfUrl } from '../discovery/probe.js';
 import { timedOnScreen, trackOnScreen, watchDiscoveryScreen } from '../discovery/screen-watch.js';
@@ -160,7 +160,7 @@ import {
   type AuditStageRunState,
   type RunStageCarry,
 } from '../orchestration/audit-stage-run.js';
-import { auditSendOptionsOf } from '../orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../browser/audit-send-options.js';
 import { isExcludedCrawlCandidate, type RunAuthentication } from '../orchestration/authenticated-run.js';
 import { settleAndDismissNotificationFrames } from '../interaction/notification-overlay.js';
 import { notificationPressNavigationsOf } from '../safety/passive-request-guard.js';

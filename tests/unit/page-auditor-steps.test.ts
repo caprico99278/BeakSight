@@ -30,7 +30,7 @@ import { PassiveContextCloseDeadlineError } from '../../src/orchestration/passiv
 import { PassiveSessionOpenDeadlineError } from '../../src/orchestration/passive-session-open.js';
 import type { TestConfigOverrides } from '../helpers/test-config.js';
 import { TabContextOwner } from '../../src/browser/tab-context-owner.js';
-import type { ResourceDeliveryRole } from '../../src/browser/resource-delivery.js';
+import type { ResourceDeliveryRole } from '../../src/safety/resource-delivery.js';
 import { tabAuditLoadPortsOf } from '../../src/orchestration/tab-audit-load-ports.js';
 import {
   EMPTY_STRESS_LAYOUT,

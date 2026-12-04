@@ -8,7 +8,7 @@
  */
 import { isConfigError, type ConfigError } from '../config/config-error.js';
 import { ArtifactWriteError } from '../report/artifact-writer.js';
-import { CONFIG_ERROR_EXIT_CODE, CONFIG_ERROR_OUTCOME, FAILURE_EXIT_CODE } from './exit-codes.js';
+import { CONFIG_ERROR_EXIT_CODE, CONFIG_ERROR_OUTCOME, FAILURE_EXIT_CODE } from '../core/exit-codes.js';
 
 /** 監査の外の失敗の種類の閉じた一覧（設定のエラー、artifact の書き出しの失敗、予期しない例外）。 */
 export const CLI_FAILURE_KINDS = Object.freeze([CONFIG_ERROR_OUTCOME, 'ARTIFACT_WRITE_FAILED', 'UNEXPECTED_FAILURE'] as const);

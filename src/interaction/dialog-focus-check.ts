@@ -30,7 +30,7 @@ import { readElementsInIsolatedWorld, type InPageElementsResult } from '../disco
 import { dataFreePathKeyOf, layoutFrameStructureKeyOf } from '../discovery/submission-probe-contracts.js';
 import { settledReading } from '../evidence/focus-check-collector.js';
 import { EDITABLE_SELECTOR, pressDialogCheckKey, type ScrollKeyPressGuard } from '../evidence/reveal-and-capture.js';
-import { openReadDeadline } from '../orchestration/stage-deadline.js';
+import { openReadDeadline } from '../core/stage-deadline.js';
 import { LAYOUT_FRAME_INPUT, readLayoutFramesInPage } from './layout-frame-read.js';
 import { CLOSE_BUTTON_FACTS_CRITERIA, CLOSE_BUTTON_PRESSABLE_SELECTOR, isCloseButton } from './notification-overlay.js';
 

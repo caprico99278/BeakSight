@@ -6,7 +6,7 @@
 //   ファイル（T26a）が保存する `loginOrigin` と同じく、既存の Origin の正規化（`canonicalHttpOriginOf`）で確かめる。
 // 値の一覧は `as const` の凍結した配列として 1 回だけ定義し、型はその配列から導く。SQL と秘密を持たない。
 import { SERVER_ERROR_HTTP_STATUS_RANGE, TOO_MANY_REQUESTS_HTTP_STATUS, isHttpStatusInRange } from '../../core/http-status.js';
-import { canonicalHttpOriginOf } from '../../crawl/normalize-url.js';
+import { canonicalHttpOriginOf } from '../../core/normalize-url.js';
 
 /** 自動ログインの成功の結果。 */
 export const AUTOMATED_LOGIN_SUCCEEDED = 'SUCCEEDED';

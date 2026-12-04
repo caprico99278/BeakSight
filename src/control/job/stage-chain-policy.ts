@@ -13,7 +13,7 @@
 import type { AuditMode } from '../contracts.js';
 import type { AuditPageScopeKind } from '../../core/audit-page-scope.js';
 import type { CandidateLocation } from '../../discovery/candidate-contracts.js';
-import { isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import { WORKER_CHAIN_STAGE_SEQUENCES, type WorkerChainStageKind, type WorkerChainStageSequence } from '../worker-protocol.js';
 import type { IncompleteReasonCode, RunStatus } from '../../core/contracts.js';
 import {

@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { AuditRunResult } from '../../src/core/contracts.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { findingImageRegionIndexOf } from '../../src/core/finding-image-regions.js';

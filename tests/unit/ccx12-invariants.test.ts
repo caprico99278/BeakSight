@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { artifactFileReader } from '../../src/cli/audit-run.js';
+import { artifactFileReader } from '../../src/orchestration/audit-run.js';
 import { ConfigError } from '../../src/config/config-error.js';
 import { loadConfig } from '../../src/config/load-config.js';
 import { validateScenarioDraft } from '../../src/control/approval/scenario-policy.js';

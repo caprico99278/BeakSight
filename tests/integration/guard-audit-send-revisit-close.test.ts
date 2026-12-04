@@ -19,7 +19,7 @@ import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { wait } from '../../src/core/deadline.js';
 import { AUDIT_SEND_CLOSE_SETTLE_MS, BrowserContextFactory, type AuditStageServiceRequests } from '../../src/browser/context-factory.js';
-import { ResourceCache, type ResourceDeliveryRole } from '../../src/browser/resource-delivery.js';
+import { ResourceCache, type ResourceDeliveryRole } from '../../src/safety/resource-delivery.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
 import {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { REDACTED } from '../../src/core/redaction.js';
-import { redactUrlCredentials } from '../../src/crawl/normalize-url.js';
+import { redactUrlCredentials } from '../../src/core/normalize-url.js';
 import { redactHeaders } from '../../src/safety/redact.js';
 
 describe('redactHeaders', () => {

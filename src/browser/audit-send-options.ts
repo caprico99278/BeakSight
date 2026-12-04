@@ -10,7 +10,7 @@
 // - 危険な語は既定の危険な語（`DEFAULT_EXCLUDED_URL_WORDS`。監査の段の除外と同じ一覧）に、URL の判定の足す語（SD-1 の `DESTRUCTIVE_ACTION_URL_EXTRA_WORDS`）を
 //   足したもの。数の上限はない（L10）。SD-2（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.4）: ページの送信を止めるのには使わない。
 //   使うのは、凍結の段の読み取りと token の更新から除く決まり（守り 2）と、通した WebSocket の記録の印だけ。
-import type { BrowserContextFactoryOptions } from '../browser/context-factory.js';
+import type { BrowserContextFactoryOptions } from './context-factory.js';
 import type { AuditConfig } from '../config/types.js';
 import { AUDIT_SEND_PASS_EXCEPT_DELETE, auditSendPolicyOf } from '../core/audit-send-policy.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../core/default-excluded-url-words.js';

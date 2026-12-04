@@ -12,7 +12,7 @@
 //   期待（「作った値を含む」。緩めない）は、入れる値の決まりを付けた後に、実行のたびに値が変わる文字の欄で決める（`formAnswerReadStepOf`）。
 // - 決められないときは、下書きの時点で理由（`FORM_AUTO_DRAFT_GAPS`）を返す。作れる所までは作る。
 // - 副作用の確認の 4 項目は必ず偽（`UNCONFIRMED_SIDE_EFFECTS`）。上限と期限は契約の既定。
-import { isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import { externalDeliveryKindsOf } from '../data-rules/external-delivery-words.js';
 import type { CandidateFieldType, DiscoveryCandidate } from '../../discovery/candidate-contracts.js';
 import { READ_CANDIDATE_CLASSIFICATION } from '../../discovery/candidate-contracts.js';

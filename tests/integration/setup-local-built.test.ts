@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { FAILURE_EXIT_CODE, SUCCESS_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { FAILURE_EXIT_CODE, SUCCESS_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { CONTROL_DATA_DIRECTORY_NAME, resolveControlDatabasePath } from '../../src/control/store/database-path.js';
 import { CONTROL_SCHEMA_VERSION } from '../../src/control/store/migrations.js';
 import { CONTROL_STORE_FAILURE_DESCRIPTIONS, SETUP_LOCAL_TEXT } from '../../src/presentation/messages.js';

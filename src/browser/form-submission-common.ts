@@ -6,7 +6,7 @@
 import type { Page } from 'playwright';
 import { PROGRESS_WATCH_QUIET_LIMIT_MS, watchProgress } from '../core/progress-watch.js';
 import { observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
-import { openEndedStageDeadline } from '../orchestration/stage-deadline.js';
+import { openEndedStageDeadline } from '../core/stage-deadline.js';
 import { attachPageProgressSignals } from './page-progress-signals.js';
 import { waitForPageSettled, type DataActivity } from './page-settling.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';

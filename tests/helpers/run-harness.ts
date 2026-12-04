@@ -12,7 +12,7 @@ import type { Browser } from 'playwright';
 import { expect } from 'vitest';
 import type { FixtureServerCounters } from '../../fixtures/server.js';
 import { runCli } from '../../src/cli/main.js';
-import type { CliOutput } from '../../src/cli/output-stream.js';
+import type { CliOutput } from '../../src/core/output-stream.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { RUN_ARTIFACT_FILE_NAMES } from '../../src/core/artifact-layout.js';
 import { findingsOfAuditArtifact } from '../../src/core/audit-artifact-findings.js';

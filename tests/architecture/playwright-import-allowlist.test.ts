@@ -46,7 +46,7 @@ const MIGRATING_FILES: FileExceptions = Object.freeze({
   'src/browser/playwright-errors.ts': migrating(1),
   'src/browser/write-form-submitter.ts': migrating(1),
   'src/crawl/discover-links.ts': migrating(1),
-  'src/crawl/site-metadata.ts': migrating(1),
+  'src/orchestration/site-metadata.ts': migrating(1),
   'src/discovery/cdp-session.ts': migrating(1),
   'src/discovery/discover-page.ts': migrating(1),
   'src/discovery/isolated-read.ts': migrating(1),

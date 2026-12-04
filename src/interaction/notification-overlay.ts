@@ -46,7 +46,7 @@ import {
 } from '../discovery/classification-words.js';
 import { beginNotificationPress, notificationPressNavigationsOf, pointsToExternalScheme } from '../safety/passive-request-guard.js';
 import type { NotificationPressMode } from '../safety/request-policy.js';
-import { isPageInAuditScope } from '../orchestration/audit-scope-watch.js';
+import { isPageInAuditScope } from '../safety/audit-scope-watch.js';
 import type { InteractionCandidate } from '../safety/interaction-policy.js';
 import { INTERACTION_CANDIDATE_READ_TIMEOUT_MS, INTERACTION_CANDIDATE_SELECTOR, readInteractionCandidateRows } from './discover-candidates.js';
 import { candidatePlacesOf, openedRegionShapesOf, openWindowShapeOf, type CandidateRegions, type OpenedRegionFacts, type OpenWindowFacts } from './trail-replay.js';

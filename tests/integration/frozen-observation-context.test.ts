@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
 import { wait } from '../../src/core/deadline.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { passiveRequestGuardStageOf } from '../../src/safety/passive-request-guard.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { chromiumRunsOf, launchCliChromium, launchHeadlessChromium, testContextsOf } from '../helpers/chromium.js';

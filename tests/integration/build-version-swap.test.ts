@@ -8,7 +8,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { SUCCESS_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { SUCCESS_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';
 import { buildProductVersion } from '../../tools/build/build-targets.js';
 import { snapshotDirectory } from '../helpers/temporary-build.js';

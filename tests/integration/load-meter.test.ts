@@ -13,7 +13,7 @@ import type { PageAuditOutcome } from '../../src/core/contracts.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { createLoadMeter, type LoadMeter } from '../../src/crawl/load-meter.js';
 import { createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';

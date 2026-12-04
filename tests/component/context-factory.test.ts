@@ -2,7 +2,7 @@ import { request as httpRequest, type ServerResponse } from 'node:http';
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Download, Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BrowserContextFactory, ContextConstructionError, type BrowserContextFactoryOptions } from '../../src/browser/context-factory.js';
-import { ResourceCache } from '../../src/browser/resource-delivery.js';
+import { ResourceCache } from '../../src/safety/resource-delivery.js';
 import type { AuditConfig, Viewport } from '../../src/config/types.js';
 import { wait } from '../../src/core/deadline.js';
 import type { LoadMeter } from '../../src/crawl/load-meter.js';

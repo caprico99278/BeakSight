@@ -69,7 +69,7 @@ import { hasValueLikePathSegment } from '../core/url-path-redaction.js';
 import { sortedKeysJsonOf } from '../core/sorted-keys-json.js';
 import { hasControlOrLineSeparator, hasLoneSurrogate, replaceControlOrLineSeparators, replaceLoneSurrogates } from '../core/text.js';
 import { isCompactUtcTimestamp } from '../core/utc-timestamp.js';
-import { canonicalHttpOriginOf, isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf, isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import { isMethodOverrideFieldName, type CandidateField, type CandidateFieldType, type CandidateLocation } from '../discovery/candidate-contracts.js';
 import { isApiRowKeyNameUsable, readParametersHaveDestructiveWord } from '../discovery/classify.js';
 import { SEARCH_CHECK_TEXT_VALUES, type SearchCheckCombo } from '../discovery/search-check-plan.js';
@@ -206,7 +206,7 @@ export const WORKER_TO_PARENT_MESSAGE_TYPES = Object.freeze([
 export const WORKER_MESSAGE_TYPES = Object.freeze([...PARENT_TO_WORKER_MESSAGE_TYPES, ...WORKER_TO_PARENT_MESSAGE_TYPES] as const);
 export type WorkerMessageType = (typeof WORKER_MESSAGE_TYPES)[number];
 
-/** 再開の判断の種類（`AUDIT_RUN_RESUME_DECISION_KINDS`、`src/cli/audit-run.ts` の写し）。 */
+/** 再開の判断の種類（`AUDIT_RUN_RESUME_DECISION_KINDS`、`src/orchestration/audit-run.ts` の写し）。 */
 export const WORKER_RESUME_DECISION_KINDS = Object.freeze(['NEW_RUN', 'RESUME', 'FINALIZE_ONLY'] as const);
 export type WorkerResumeDecisionKind = (typeof WORKER_RESUME_DECISION_KINDS)[number];
 
@@ -595,7 +595,7 @@ export interface WorkerLoginObservedStorageKeys {
   readonly omitted: number;
 }
 
-/** 監査の中核の結果の種類（`AUDIT_RUN_OUTCOME_KINDS`、`src/cli/audit-run.ts` の写し）。 */
+/** 監査の中核の結果の種類（`AUDIT_RUN_OUTCOME_KINDS`、`src/orchestration/audit-run.ts` の写し）。 */
 export const WORKER_OUTCOME_KINDS = Object.freeze([
   'RAN',
   'RUN_ACTIVE',
@@ -610,7 +610,7 @@ export const WORKER_RUN_STATUSES = RUN_STATUSES;
 
 /**
  * `FAILED` の理由の閉じた一覧。
- * - `CONFIG_ERROR`、`ARTIFACT_WRITE_FAILED`、`UNEXPECTED_FAILURE`: 監査の外の失敗の種類（`CLI_FAILURE_KINDS`、`src/cli/failure.ts` の写し。
+ * - `CONFIG_ERROR`、`ARTIFACT_WRITE_FAILED`、`UNEXPECTED_FAILURE`: 監査の外の失敗の種類（`CLI_FAILURE_KINDS`、`src/orchestration/run-failure.ts` の写し。
  *   `classifyCliFailure` で分ける）。
  * - `PROTOCOL_VIOLATION`: 形の違うメッセージを受けた、順の違うメッセージを受けた（2 回目の `START` など）、または自分が形の違うメッセージを
  *   作った。

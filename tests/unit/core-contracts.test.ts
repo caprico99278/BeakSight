@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { Page } from 'playwright';
@@ -84,9 +84,9 @@ import type { RunStatusInput } from '../../src/core/status.js';
 import * as CoreEvidenceValues from '../../src/core/evidence-types.js';
 import * as CoreLimits from '../../src/core/limits.js';
 import type { CrossPageViewportResult } from '../../src/audit/cross-page-rules.js';
-import type { UrlAdmission } from '../../src/crawl/admission-policy.js';
+import type { UrlAdmission } from '../../src/core/admission-policy.js';
 import { discoverLinks } from '../../src/crawl/discover-links.js';
-import type { NormalizedHttpUrl, NormalizedUrlResult } from '../../src/crawl/normalize-url.js';
+import type { NormalizedHttpUrl, NormalizedUrlResult } from '../../src/core/normalize-url.js';
 import { collectAccessibilityEvidence } from '../../src/evidence/accessibility-collector.js';
 import type { CollectorHandle } from '../../src/evidence/collector-handle.js';
 import { ConsoleCollector } from '../../src/evidence/console-collector.js';
@@ -560,9 +560,9 @@ describe('C8: evidence payload types', () => {
   // F05: src/core は src/crawl・src/safety・src/config を import できないため、定義は core に1か所だけ置く。
   // 元の owner は、core の型をそのまま自分の型の名前で公開する（型の別名）。同じ形をもう一度書かない。
   const ownerTypeAliases = [
-    ['src/crawl/normalize-url.ts', 'NormalizedHttpUrl', 'NormalizedHttpUrlEvidence'],
-    ['src/crawl/normalize-url.ts', 'NormalizedUrlResult', 'LinkNormalizationEvidence'],
-    ['src/crawl/admission-policy.ts', 'UrlAdmission', 'LinkAdmissionEvidence'],
+    ['src/core/normalize-url.ts', 'NormalizedHttpUrl', 'NormalizedHttpUrlEvidence'],
+    ['src/core/normalize-url.ts', 'NormalizedUrlResult', 'LinkNormalizationEvidence'],
+    ['src/core/admission-policy.ts', 'UrlAdmission', 'LinkAdmissionEvidence'],
     ['src/safety/interaction-policy.ts', 'InteractionHrefKind', 'InteractionHrefKindEvidence'],
     ['src/safety/interaction-policy.ts', 'InteractionBoundingBox', 'InteractionBoundingBoxEvidence'],
     ['src/safety/interaction-policy.ts', 'InteractionCandidate', 'InteractionCandidateEvidence'],
@@ -583,7 +583,8 @@ describe('C8: evidence payload types', () => {
       .map((match) => match[0]);
 
     expect(definitions).toEqual([`export type ${ownerType} = ${coreType};`]);
-    expect(source).toContain("from '../core/evidence-types.js'");
+    // Q26: src/core/ へ移したファイルは、同じフォルダの `./evidence-types.js` から読む（読む先は同じ core の型）。
+    expect(source).toContain(`from '${posix.relative(posix.dirname(path), 'src/core') || '.'}/evidence-types.js'`);
   });
 
   it('defines each shared domain type once, in src/core/evidence-types.ts', async () => {

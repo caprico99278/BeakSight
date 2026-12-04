@@ -10,9 +10,9 @@ import type { NavigationOutcomeKind, NormalizedHttpUrlEvidence } from '../core/e
 import { attachPageProgressSignals } from '../browser/page-progress-signals.js';
 import { isPositiveSafeInteger } from '../core/guards.js';
 import { PROGRESS_SIGNAL_KINDS, watchProgress } from '../core/progress-watch.js';
-import { OPEN_ENDED_STAGE_MS } from './stage-deadline.js';
-import { auditScopeLeftUrl } from './audit-scope-watch.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
+import { OPEN_ENDED_STAGE_MS } from '../core/stage-deadline.js';
+import { auditScopeLeftUrl } from '../safety/audit-scope-watch.js';
+import { normalizeUrl } from '../core/normalize-url.js';
 import { SafetyLedger } from '../safety/safety-ledger.js';
 
 export interface PageNavigationOptions {
@@ -230,4 +230,23 @@ export function navigationFailureDetail(
   }
   const code = chromiumNetErrorCode(navigation.failureDetail);
   return code === null ? navigationOutcome : `${navigationOutcome}${NAVIGATION_FAILURE_DETAIL_SEPARATOR}${code}`;
+}
+
+/**
+ * 読み込めた画面（`OK`）が、その後に範囲の外（`outsideUrl`）へ移ったときの読み込みの結果（読み込みで移ったときの `navigatePage` と同じ形。`httpStatus` は
+ * `null`、最後の URL は移った先を正規化したもの）。
+ */
+export function movedOutsideAuditScopeNavigation(
+  navigation: PageNavigationResult,
+  outsideUrl: string,
+  requestedUrl: string,
+  allowedQueryParameters: ReadonlySet<string>,
+): PageNavigationResult {
+  const normalized = normalizeUrl(outsideUrl, requestedUrl, allowedQueryParameters);
+  return Object.freeze({
+    ...navigation,
+    navigationOutcome: 'BLOCKED_EXTERNAL_REDIRECT',
+    httpStatus: null,
+    finalUrl: normalized.ok ? normalized.url : null,
+  });
 }

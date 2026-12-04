@@ -34,7 +34,7 @@ import {
 } from '../control/auth/authenticated-state.js';
 import type { WorkerLoginStageBlockedRequests, WorkerScriptLoginCounts } from '../control/worker-protocol.js';
 import type { NavigationPacer } from '../crawl/navigation-pacer.js';
-import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import { LoginStageMonitor, type GuardLoginStage } from '../safety/passive-request-guard.js';
 import { isLoginEndpointPost, LOGIN_POST_METHOD } from '../safety/request-policy.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';

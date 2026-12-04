@@ -15,7 +15,7 @@ import { artifactFilePath } from '../../src/core/artifact-layout.js';
 import type { AuditRunResult, Finding } from '../../src/core/contracts.js';
 import type { NormalizedHttpUrlEvidence, RevealCaptureEvidence, RevealTargetSpec } from '../../src/core/evidence-types.js';
 import { PRODUCTION_OBSERVATION_WINDOWS } from '../../src/core/observation-windows.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { checkScrollableRegions, revealAndCapture } from '../../src/evidence/reveal-and-capture.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';

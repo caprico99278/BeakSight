@@ -22,7 +22,7 @@ import { createProfile, getProfile } from '../../src/control/store/profile-store
 import { validateParentToWorkerMessage, type WorkerNextStageMessage, type WorkerStartMessage } from '../../src/control/worker-protocol.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 import { CHECKED_WRITE_SCREENS_SCOPE, type AuditPageScopeKind } from '../../src/core/audit-page-scope.js';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import { createNavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import { discoveryReadPagePaths, mergeDiscoveryCandidates, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';

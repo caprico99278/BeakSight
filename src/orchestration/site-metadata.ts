@@ -24,10 +24,10 @@ import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { SUCCESS_HTTP_STATUS_RANGE, isHttpStatusInRange } from '../core/http-status.js';
 import { deepFreeze } from '../core/immutable.js';
 import { PROGRESS_SIGNAL_KINDS, watchProgress } from '../core/progress-watch.js';
-import { createEvidenceRecord, type EvidenceRecordContext } from '../orchestration/evidence-builder.js';
-import { OPEN_ENDED_STAGE_MS } from '../orchestration/stage-deadline.js';
-import { IdAllocator } from '../orchestration/id-allocator.js';
-import { closePassivePageAndContext, type PassiveSessionCloseFailure } from '../orchestration/passive-session-close.js';
+import { createEvidenceRecord, type EvidenceRecordContext } from './evidence-builder.js';
+import { OPEN_ENDED_STAGE_MS } from '../core/stage-deadline.js';
+import { IdAllocator } from './id-allocator.js';
+import { closePassivePageAndContext, type PassiveSessionCloseFailure } from './passive-session-close.js';
 import {
   openPassiveContextBeforeDeadline,
   openPassivePageBeforeDeadline,
@@ -36,11 +36,11 @@ import {
   type PassiveSessionDeadlineOptions,
   type PassiveSessionOpenDeadlineError,
   type ResolvedPassiveSessionDeadlines,
-} from '../orchestration/passive-session-open.js';
+} from './passive-session-open.js';
 import type { SafetyLedger, SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
-import { classifyUrl } from './admission-policy.js';
-import { normalizeUrl } from './normalize-url.js';
-import { sitemapEvidenceFromMetadata } from './sitemap-evidence.js';
+import { classifyUrl } from '../core/admission-policy.js';
+import { normalizeUrl } from '../core/normalize-url.js';
+import { sitemapEvidenceFromMetadata } from '../crawl/sitemap-evidence.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 
 // LZ-2: 本文の長さの上限は置かない。LZ-3a: sitemap の URL の件数の上限（前は `SiteMetadataLimits.maxSitemapUrls`）も置かない。切り詰めない。

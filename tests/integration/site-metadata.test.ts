@@ -15,7 +15,7 @@ import {
   collectSiteMetadata,
   type SiteMetadataOptions,
   type SiteMetadataResult,
-} from '../../src/crawl/site-metadata.js';
+} from '../../src/orchestration/site-metadata.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PassiveContextCloseDeadlineError } from '../../src/orchestration/passive-session-close.js';
 import { PASSIVE_SESSION_OPEN_DEADLINE_MESSAGE } from '../../src/orchestration/passive-session-open.js';

@@ -10,7 +10,7 @@ import type {
   WebSocketRoute,
 } from 'playwright';
 import { isInvalidInterceptionIdFailure } from '../browser/playwright-errors.js';
-import type { ResourceDeliveryDecision, ResourceDeliveryRequestFacts } from '../browser/resource-delivery.js';
+import type { ResourceDeliveryDecision, ResourceDeliveryRequestFacts } from './resource-delivery.js';
 import { AUDIT_SEND_PASS_EXCEPT_DELETE } from '../core/audit-send-policy.js';
 import { BLOCKED_BY_CLIENT_DOCUMENT_FAILURE_TEXT } from '../core/blocked-by-client-failures.js';
 import { awaitBeforeDeadline } from '../core/deadline.js';
@@ -35,7 +35,7 @@ import { ERROR_HTTP_STATUS_RANGE, isHttpStatusInRange, REDIRECTION_HTTP_STATUS_R
 import { saturatingAdd, saturatingIncrement } from '../core/saturating-count.js';
 // T40R2-fix（Task 40 の設計書 7 章の「T40R2」の行の M-3）: 書き込みの段の送り方は、シナリオの送り方と同じ値（core の名前つきの定数）。
 import { API_SCENARIO_TRANSPORT, FORM_SCENARIO_TRANSPORT } from '../core/scenario-transport.js';
-import { isHttpProtocol } from '../crawl/normalize-url.js';
+import { isHttpProtocol } from '../core/normalize-url.js';
 import {
   LOGIN_CREDENTIAL_BLOCK_REASON,
   NO_BODY_TEXT,
@@ -266,7 +266,7 @@ const GUARD_ERROR_NORMALIZATION_FALLBACK = 'Guard error could not be safely norm
  * その役割の部品を作り、Guard の取り付けの指定で渡す（`PRIMARY` にも渡すのは DEF-031 から）。
  * Guard が尋ねるのは、段階が `PASSIVE_ACTIVE` で、許可の判定（`classifyPassiveRequest`）が ALLOW で、ナビゲーションの要求でない
  * 要求だけである。凍結の段階、閉じている段階、BLOCK の要求は、尋ねる前に Guard が止める。許可の判定は、この部品には委ねない。
- * 判断の意味の owner は `src/browser/resource-delivery.ts`（`decideResourceDelivery`）である。
+ * 判断の意味の owner は `src/safety/resource-delivery.ts`（`decideResourceDelivery`）である。
  */
 export interface GuardResourceDelivery {
   /** 届け方を決める。例外を投げない（投げた場合は、Guard が今のままネットワークに送る）。 */

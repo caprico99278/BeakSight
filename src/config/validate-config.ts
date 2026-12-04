@@ -8,7 +8,7 @@ import {
   isHttpProtocol,
   isLoopbackUrl,
   normalizeUrl,
-} from '../crawl/normalize-url.js';
+} from '../core/normalize-url.js';
 import type { AuditConfig, ConfigValidationResult, Viewport } from './types.js';
 
 type UnknownRecord = Record<string, unknown>;

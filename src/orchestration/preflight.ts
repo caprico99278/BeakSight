@@ -17,7 +17,7 @@ import { safeErrorMessage } from '../core/errors.js';
 import { isRecord } from '../core/guards.js';
 import { BROWSER_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import { validateArtifact } from '../core/schema-validator.js';
-import { classifyUrl } from '../crawl/admission-policy.js';
+import { classifyUrl } from '../core/admission-policy.js';
 import { assertPassiveRequestGuardActive } from '../safety/passive-request-guard.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';
 import { closePassivePageAndContext, type PassiveSessionCloseFailure } from './passive-session-close.js';

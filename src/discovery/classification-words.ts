@@ -71,7 +71,7 @@ export const DESTRUCTIVE_ACTION_URL_EXTRA_WORDS = Object.freeze(['sign_out', 'lo
 
 /**
  * REV-SD2 の I-2・M-5（設計者の判断 2026-11-16）: ログオフ・サインオフの英語の形（語の境界で比べる）。巡回の移る先の URL・リンクの文字・ボタンの操作の前の判定に
- * 当てる。監査の段の送信の扱いの危険な語（`DESTRUCTIVE_ACTION_URL_EXTRA_WORDS` を使う `src/orchestration/audit-send-options.ts`）には入れない（通信の層の一覧を
+ * 当てる。監査の段の送信の扱いの危険な語（`DESTRUCTIVE_ACTION_URL_EXTRA_WORDS` を使う `src/browser/audit-send-options.ts`）には入れない（通信の層の一覧を
  * 変えない）。
  */
 export const DESTRUCTIVE_ACTION_LOGOFF_WORDS = Object.freeze([

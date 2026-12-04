@@ -32,7 +32,7 @@ import { renameWithRetry } from '../../core/rename-retry.js';
 import { isTemporaryFileName, temporaryPathFor } from '../../core/temporary-file-name.js';
 import { hasLoneSurrogate } from '../../core/text.js';
 import { formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
-import { canonicalHttpOriginOf } from '../../crawl/normalize-url.js';
+import { canonicalHttpOriginOf } from '../../core/normalize-url.js';
 import { PROFILE_ID_PATTERN } from '../contracts.js';
 import { validateControlDocument } from '../control-schema-validator.js';
 import { CREDENTIAL_PLATFORM } from './credential-platform.js';

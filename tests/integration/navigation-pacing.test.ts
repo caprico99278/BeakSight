@@ -24,8 +24,8 @@ import type { EvidenceRecord, EvidenceRecordFor, EvidenceType, PageAuditOutcome,
 import { wait } from '../../src/core/deadline.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
-import { collectSiteMetadata } from '../../src/crawl/site-metadata.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
+import { collectSiteMetadata } from '../../src/orchestration/site-metadata.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';

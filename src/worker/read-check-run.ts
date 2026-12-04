@@ -67,7 +67,7 @@
 import { resolve } from 'node:path';
 import type { Page } from 'playwright';
 import type { BrowserContextFactory } from '../browser/context-factory.js';
-import { EXIT_CODES } from '../cli/exit-codes.js';
+import { EXIT_CODES } from '../core/exit-codes.js';
 import type { AuditConfig } from '../config/types.js';
 import { isUsableRecordId } from '../control/actions/action-outcome.js';
 import { readCheckPagePathRejectionsOf, type ReadCheckPageContext } from '../control/read-check-page-path.js';
@@ -147,7 +147,7 @@ import {
 } from '../orchestration/audit-stage-run.js';
 import { DiscoveryLaneSeries } from './discovery-lane-series.js';
 import { FIRST_LANE_AUTH_SERIES, LANE_LOGIN_AUTH_SERIES } from './chain-stage.js';
-import { auditSendOptionsOf } from '../orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../browser/audit-send-options.js';
 import { createPageId } from '../core/ids.js';
 import { PageWorkHalt } from '../orchestration/page-work-halt.js';
 import {

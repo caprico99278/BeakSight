@@ -70,7 +70,7 @@ import {
   RUN_UNAVAILABLE_EXIT_CODE,
   RUN_UNAVAILABLE_OUTCOME,
   exitCodeForRunStatus,
-} from './exit-codes.js';
+} from '../core/exit-codes.js';
 
 /** 使い方の表示で使う、プログラムの名前（`package.json` の `bin`）。 */
 const PROGRAM_NAME = 'beaksight';
@@ -97,9 +97,6 @@ const CONTROL_CHARACTER_REPLACEMENT = ' ';
 /** 不明な値（例外、文字列）を、1行の技術的な詳細にする（上限付き。制御文字と改行は空白にする）。 */
 export const technicalDetailText = (value: unknown): string =>
   normalizeWhitespace(replaceControlCharacters(safeErrorMessage(value), CONTROL_CHARACTER_REPLACEMENT));
-
-/** 行の一覧を、LF で終わる1つの文字列にする。 */
-export const joinLines = (lines: readonly string[]): string => `${lines.join('\n')}\n`;
 
 const heading = (text: string): string => `${text}${HEADING_SUFFIX}`;
 

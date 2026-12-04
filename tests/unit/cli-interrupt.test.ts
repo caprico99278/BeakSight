@@ -4,10 +4,10 @@
 // 本物の `process` には登録しない（テストのプロセスの振る舞いを変えないため）。偽の `EventEmitter` に登録して、`emit` で確かめる。
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { INTERRUPTED_EXIT_CODE } from '../../src/cli/exit-codes.js';
-import { INTERRUPT_SIGNALS, createInterruptHandler, registerInterruptHandlers } from '../../src/cli/interrupt.js';
-import { joinLines } from '../../src/cli/output.js';
-import type { CliOutput } from '../../src/cli/output-stream.js';
+import { INTERRUPTED_EXIT_CODE } from '../../src/core/exit-codes.js';
+import { INTERRUPT_SIGNALS, createInterruptHandler, registerInterruptHandlers } from '../../src/orchestration/interrupt.js';
+import { joinLines } from '../../src/core/output-stream.js';
+import type { CliOutput } from '../../src/core/output-stream.js';
 import { CLI_TEXT } from '../../src/presentation/messages.js';
 import { createDeferred, type Deferred } from '../helpers/deferred.js';
 

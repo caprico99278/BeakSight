@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from 'playwright';
-import type { ResourceDeliveryRole } from '../browser/resource-delivery.js';
+import type { ResourceDeliveryRole } from '../safety/resource-delivery.js';
 import type { Viewport } from '../config/types.js';
 import type { PassiveStressSession, PassiveStressSessionFactory } from '../evidence/layout-collector.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';

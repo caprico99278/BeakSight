@@ -7,7 +7,7 @@
 //   発見の流れの例外（成果物を書けない）は、監査と同じく `FAILED` の理由に分ける。
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import {type AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import {

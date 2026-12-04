@@ -19,13 +19,13 @@ import {
   RESOURCE_CACHE_FULL_RANGE_STATUS,
   RESOURCE_CACHE_STORABLE_STATUS,
   ResourceCache,
-} from '../../src/browser/resource-delivery.js';
+} from '../../src/safety/resource-delivery.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import type { EvidenceRecord, EvidenceRecordFor, EvidenceType, PageAuditOutcome, ViewportProfile } from '../../src/core/contracts.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { createLoadMeter, type LoadMeter } from '../../src/crawl/load-meter.js';
 import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';

@@ -18,10 +18,11 @@ import { loadConfig } from '../config/load-config.js';
 import type { DebugTimingSwitch } from '../core/debug-timing.js';
 import { CLI_TEXT } from '../presentation/messages.js';
 import { parseCliArguments } from './arguments.js';
-import { CONFIG_ERROR_OUTCOME, FAILURE_EXIT_CODE, SUCCESS_EXIT_CODE } from './exit-codes.js';
-import { classifyCliFailure } from './failure.js';
-import { configErrorLines, failureLines, joinLines, usageLines, validConfigLines } from './output.js';
-import type { CliOutput } from './output-stream.js';
+import { CONFIG_ERROR_OUTCOME, FAILURE_EXIT_CODE, SUCCESS_EXIT_CODE } from '../core/exit-codes.js';
+import { classifyCliFailure } from '../orchestration/run-failure.js';
+import { joinLines } from '../core/output-stream.js';
+import { configErrorLines, failureLines, usageLines, validConfigLines } from './output.js';
+import type { CliOutput } from '../core/output-stream.js';
 import type { RunCommandDependencies } from './run-command.js';
 
 /** CLI の出力先。 */

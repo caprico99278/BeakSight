@@ -13,7 +13,7 @@ import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { type EvidenceRecord, type PageAuditOutcome, type ViewportProfile } from '../../src/core/contracts.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectAccessibilityEvidence } from '../../src/evidence/accessibility-collector.js';
 import { collectDomEvidence } from '../../src/evidence/dom-collector.js';
 import { collectLayoutEvidence } from '../../src/evidence/layout-collector.js';

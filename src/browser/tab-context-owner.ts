@@ -1,6 +1,6 @@
 import type { Viewport } from '../config/types.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';
-import type { ResourceDeliveryRole } from './resource-delivery.js';
+import type { ResourceDeliveryRole } from '../safety/resource-delivery.js';
 
 /** 自分のタブの閉じ方の結果（`BrowserContextFactory.closeOwnTab`）。`QUARANTINED` は離れられずに閉じなかった（Guard は付いたまま）。 */
 export type OwnTabCloseOutcome = 'CLOSED' | 'QUARANTINED';

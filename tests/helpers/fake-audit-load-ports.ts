@@ -29,7 +29,7 @@ import type {
 } from '../../src/orchestration/page-auditor.js';
 import type { PageNavigationResult } from '../../src/orchestration/page-navigation.js';
 import type { TabAuditPageKit, TabAuditViewBinding } from '../../src/orchestration/tab-audit-load-ports.js';
-import type { ResourceDeliveryRole } from '../../src/browser/resource-delivery.js';
+import type { ResourceDeliveryRole } from '../../src/safety/resource-delivery.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import type { LayoutEvidence, StressLayoutEvidence } from '../../src/core/evidence-types.js';
 import { createTestConfig, type TestConfigOverrides } from './test-config.js';

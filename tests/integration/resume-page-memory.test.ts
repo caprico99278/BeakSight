@@ -196,7 +196,7 @@ const measureWrite = (pageCount: number): WriteChildMeasure => {
     '--input-type=module',
     '-e',
     WRITE_CHILD_SCRIPT,
-    moduleUrl('../../src/cli/audit-run.ts'),
+    moduleUrl('../../src/orchestration/audit-run.ts'),
     moduleUrl('../../src/core/run-page-store.ts'),
     moduleUrl('../helpers/audit-run-fixture.ts'),
     moduleUrl('../../src/core/ids.ts'),

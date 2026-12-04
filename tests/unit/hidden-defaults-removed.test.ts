@@ -13,7 +13,7 @@ import { effectiveConfigInputOf, startUrlProblemOf, targetConfigDocumentOf } fro
 import { validateConfig } from '../../src/config/validate-config.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { breakpointSideWidthsOf } from '../../src/evidence/media-query-widths.js';
 import { CrawlFrontier } from '../../src/orchestration/crawl-frontier.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';

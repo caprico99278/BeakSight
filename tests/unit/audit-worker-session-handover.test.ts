@@ -5,8 +5,8 @@
 // - `START.resumeRunId` を中核の指定にそのまま渡す。
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AuditRunDependencies, AuditRunOptions, AuditRunOutcome } from '../../src/cli/audit-run.js';
-import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import type { AuditRunDependencies, AuditRunOptions, AuditRunOutcome } from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import type { AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import {

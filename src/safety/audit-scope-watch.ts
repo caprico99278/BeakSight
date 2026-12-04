@@ -8,8 +8,7 @@
  * http(s) でない URL（読み込む前の `about:blank`・誤りの画面・閉じる前に離れた先）は判定しない（範囲の外にしない）。
  * Page Auditor（Desktop・Mobile・幅の走査の各幅・Interaction の Context）と、ワーカーの 1 画面の読み込み（操作さがし・READ の確かめ・入口の確かめ・書き込みの前の確かめ）が使う。
  */
-import { normalizeUrl, withRequestedQueryOnSamePath } from '../crawl/normalize-url.js';
-import type { PageNavigationResult } from './page-navigation.js';
+import { withRequestedQueryOnSamePath } from '../core/normalize-url.js';
 
 /** 範囲の判定（呼ぶ側が Run の範囲で作る。真なら範囲の外）。 */
 export type AuditScopeJudge = (url: string) => boolean;
@@ -90,24 +89,5 @@ function startWatch(page: AuditScopeWatchedPage, isOutside: AuditScopeJudge, req
       watching = false;
       page.off('framenavigated', listener);
     },
-  });
-}
-
-/**
- * 読み込めた画面（`OK`）が、その後に範囲の外（`outsideUrl`）へ移ったときの読み込みの結果（読み込みで移ったときの `navigatePage` と同じ形。`httpStatus` は
- * `null`、最後の URL は移った先を正規化したもの）。
- */
-export function movedOutsideAuditScopeNavigation(
-  navigation: PageNavigationResult,
-  outsideUrl: string,
-  requestedUrl: string,
-  allowedQueryParameters: ReadonlySet<string>,
-): PageNavigationResult {
-  const normalized = normalizeUrl(outsideUrl, requestedUrl, allowedQueryParameters);
-  return Object.freeze({
-    ...navigation,
-    navigationOutcome: 'BLOCKED_EXTERNAL_REDIRECT',
-    httpStatus: null,
-    finalUrl: normalized.ok ? normalized.url : null,
   });
 }

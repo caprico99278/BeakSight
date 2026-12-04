@@ -36,7 +36,7 @@ import {
 import { saveProfileAndAuthSetup } from '../../../../src/control/store/profile-auth-setup-store.js';
 import type { ProfileStatus } from '../../../../src/control/store/profile-records.js';
 import { getProfile, type ProfileStoreRejectionReason } from '../../../../src/control/store/profile-store.js';
-import { usesAuthSetup } from '../display/labels';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import { auditStartCheckOf, type AuditStartBlocker } from './audit-start-check';
 import { authSetupErrorViewsOf, type AuthSetupErrorView } from './auth-setup-errors';
 import { localUiStore } from './control-store';
@@ -166,7 +166,7 @@ export const getAuthSetupFn = createServerFn({ method: 'GET' })
         approvedTestOrigins: [...profile.approvedTestOrigins],
         approvedServiceOrigins: [...(profile.approvedServiceOrigins ?? [])],
       },
-      eligible: usesAuthSetup(profile.mode, profile.auth),
+      eligible: isProfileOperationAllowed('AUTH_SETUP', profile.mode, profile.auth),
       stored: setup === null ? null : storedViewOf(setup),
       startUrlPath: startUrl === undefined ? null : (startUrlPathOf(startUrl) ?? null),
       auditStartBlocker: auditStartCheckOf(reading.checkInput).blocker,

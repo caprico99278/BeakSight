@@ -35,7 +35,7 @@ import { deepFreeze } from '../core/immutable.js';
 import { isInternalTroubleCode } from '../core/safety-violation-dispositions.js';
 import { saturatingAdd, saturatingIncrement } from '../core/saturating-count.js';
 import { redactValueLikePathSegments } from '../core/url-path-redaction.js';
-import { canonicalHttpOriginOf, redactUrlCredentials } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf, redactUrlCredentials } from '../core/normalize-url.js';
 
 /**
  * 不変条件の違反の1件（CC-015）。形の owner は core の `SafetyInvariantViolationSummary`（`src/core/contracts.ts`）で、

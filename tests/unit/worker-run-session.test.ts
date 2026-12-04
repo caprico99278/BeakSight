@@ -9,7 +9,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { RUN_UNAVAILABLE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { RUN_UNAVAILABLE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { listRunDirectories } from '../../src/core/artifact-layout.js';
 import { acquireRunExclusion, type RunExclusion } from '../../src/core/run-exclusion.js';
 import { endWorkerRun, startWorkerRun } from '../../src/worker/worker-run-session.js';

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import type { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { MainFrameLoadObservation } from '../../src/browser/main-frame-load.js';
 import { createPageId } from '../../src/core/ids.js';
-import { collectSiteMetadata } from '../../src/crawl/site-metadata.js';
+import { collectSiteMetadata } from '../../src/orchestration/site-metadata.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { createTestConfig } from '../helpers/test-config.js';

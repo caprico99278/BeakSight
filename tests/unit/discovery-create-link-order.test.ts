@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LinkEvidence, NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { CrawlQueue } from '../../src/crawl/crawl-queue.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { DISCOVERY_CREATE_PAGE_LINK_WORDS, DISCOVERY_CREATE_WORDS } from '../../src/discovery/classification-words.js';
 import { isCreatePageLink } from '../../src/discovery/classify.js';
 import { CrawlFrontier } from '../../src/orchestration/crawl-frontier.js';

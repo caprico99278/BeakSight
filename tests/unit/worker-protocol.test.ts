@@ -12,8 +12,8 @@ import { describe, expect, it } from 'vitest';
 import {
   AUDIT_RUN_OUTCOME_KINDS,
   AUDIT_RUN_RESUME_DECISION_KINDS,
-} from '../../src/cli/audit-run.js';
-import { CLI_FAILURE_KINDS } from '../../src/cli/failure.js';
+} from '../../src/orchestration/audit-run.js';
+import { CLI_FAILURE_KINDS } from '../../src/orchestration/run-failure.js';
 import { MAX_ADDITIONAL_NAVIGATION_WAIT_MS } from '../../src/crawl/navigation-pacer.js';
 import {
   MAX_WORKER_EXIT_CODE,

@@ -83,7 +83,7 @@ import { waitForPageSettled, type DataActivity } from '../browser/page-settling.
 import { observationWindowsOrProduction } from '../core/observation-windows.js';
 import { isPlaywrightTimeoutError } from '../browser/playwright-errors.js';
 import { watchProgress, type ProgressSignals } from '../core/progress-watch.js';
-import { openReadDeadline } from '../orchestration/stage-deadline.js';
+import { openReadDeadline } from '../core/stage-deadline.js';
 import { composeInPage, type LayoutLandmarkCriteria, type StandardReaders } from '../browser/in-page-readers.js';
 import {
   CANDIDATE_FIELD_TYPES,

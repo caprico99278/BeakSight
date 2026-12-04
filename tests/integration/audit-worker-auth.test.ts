@@ -13,8 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { executeAuditRun, type AuditRunDependencies } from '../../src/cli/audit-run.js';
-import { CONFIG_ERROR_EXIT_CODE, EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { executeAuditRun, type AuditRunDependencies } from '../../src/orchestration/audit-run.js';
+import { CONFIG_ERROR_EXIT_CODE, EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { loadConfig } from '../../src/config/load-config.js';
 import {
   AUTH_SETUP_SCHEMA_VERSION_3,

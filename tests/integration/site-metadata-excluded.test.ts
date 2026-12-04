@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { collectSiteMetadata, type SiteMetadataOptions, type SiteMetadataResult } from '../../src/crawl/site-metadata.js';
+import { collectSiteMetadata, type SiteMetadataOptions, type SiteMetadataResult } from '../../src/orchestration/site-metadata.js';
 import { sitemapEvidenceFromMetadata } from '../../src/crawl/sitemap-evidence.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { skippedPageResult } from '../../src/orchestration/skipped-page.js';

@@ -33,7 +33,7 @@ import {
   type AuditRunResumeDecision,
   type AuditRunStart,
   type AuditRunStartNotice,
-} from './audit-run.js';
+} from '../orchestration/audit-run.js';
 import type { CliStreams } from './main.js';
 import {
   checkpointFinishFailedLines,
@@ -41,7 +41,6 @@ import {
   differentVersionRunLines,
   finalizingRunLines,
   finishedCheckpointCleanupFailedLines,
-  joinLines,
   resumingRunLines,
   runDirectoryUnavailableLines,
   runNoticeLines,
@@ -51,10 +50,10 @@ import {
   runSummaryLines,
   unreadableCheckpointLines,
 } from './output.js';
-import type { CliOutput } from './output-stream.js';
+import { joinLines, type CliOutput } from '../core/output-stream.js';
 import { runActiveInOutputDirectoryText } from '../presentation/messages.js';
 
-export { PRODUCTION_RUN_DEPENDENCIES } from './audit-run.js';
+export { PRODUCTION_RUN_DEPENDENCIES } from '../orchestration/audit-run.js';
 
 /** `run` に注入するもの（本番の既定値は `PRODUCTION_RUN_DEPENDENCIES`）。監査の中核の依存と同じものである。 */
 export type RunCommandDependencies = AuditRunDependencies;

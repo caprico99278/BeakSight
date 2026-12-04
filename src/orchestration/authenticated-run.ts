@@ -46,7 +46,7 @@ import { isRecord, isStringArray } from '../core/guards.js';
 import { createSha256Fingerprint } from '../core/ids.js';
 import { saturatingIncrement } from '../core/saturating-count.js';
 import { sortedKeysJsonOf } from '../core/sorted-keys-json.js';
-import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import { crawlUrlHasDestructiveWord } from '../discovery/destructive-action.js';
 import { loginObservedQueryOf, newStorageKeyShapesOf } from '../discovery/login-observation.js';
 import { recordedRequestPathOf } from '../safety/login-stage-blocked-requests.js';

@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
-import { EXIT_CODES, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, exitCodeForRunStatus } from '../../src/core/exit-codes.js';
 import { runAuditCommand, type RunCommandDependencies } from '../../src/cli/run-command.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import {

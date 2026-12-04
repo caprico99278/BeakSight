@@ -31,7 +31,7 @@ import {
 } from '../../interaction/isolated-auditor.js';
 import { readCandidatePlaces, readModalCandidateOrdinals } from '../../interaction/notification-overlay.js';
 import { observeSessionLossNavigation } from '../../orchestration/authenticated-run.js';
-import { watchAuditScope, type AuditScopeJudge } from '../../orchestration/audit-scope-watch.js';
+import { watchAuditScope, type AuditScopeJudge } from '../../safety/audit-scope-watch.js';
 import type {
   AuditInteractionOutcome,
   AuditLoadPorts,

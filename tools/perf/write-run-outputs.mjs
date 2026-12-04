@@ -29,7 +29,7 @@ if (!built) {
   await import(pathToFileURL(join(root, 'tools/build/resolve-ts-sources.mjs')).href);
 }
 const { ArtifactWriter } = await import(moduleUrl('report/artifact-writer'));
-const { writeAuditRunOutputs } = await import(moduleUrl('cli/audit-run'));
+const { writeAuditRunOutputs } = await import(moduleUrl('orchestration/audit-run'));
 const { createRunPageStore } = await import(moduleUrl('core/run-page-store'));
 const { recordedRequestUrlRedactionMaterialOf } = await import(moduleUrl('safety/redact'));
 

@@ -82,7 +82,7 @@ import {
 import { composeInPage, type StandardReaders } from './in-page-readers.js';
 import { attachPageProgressSignals } from './page-progress-signals.js';
 import { waitForPageSettled } from './page-settling.js';
-import { openEndedStageDeadline } from '../orchestration/stage-deadline.js';
+import { openEndedStageDeadline } from '../core/stage-deadline.js';
 import { watchProgress } from '../core/progress-watch.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 

@@ -36,7 +36,7 @@ import { isRecordIdLikePathSegment, lastRecordIdLikePathSegmentIndexOf } from '.
 import { createSha256Fingerprint } from '../core/ids.js';
 import { PATH_TEMPLATE_ID_SEGMENT } from '../core/record-id-path-pattern.js';
 import { compareCodeUnits } from '../core/text.js';
-import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import {
   FIELD_CONSTRAINT_NAMES,
   type CandidateDigests,

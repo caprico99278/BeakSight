@@ -7,7 +7,7 @@ import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { AUDIT_SEND_PASS_EXCEPT_DELETE } from '../../src/core/audit-send-policy.js';
 import { NAVIGATED_SAME_SITE_CHANGED_FIELD, POPUP_SAME_SITE_CHANGED_FIELD } from '../../src/evidence/interaction-collector.js';
 import { auditInteraction } from '../../src/interaction/isolated-auditor.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { useHeadlessChromium, withoutBrowserFaviconRequestLines } from '../helpers/chromium.js';
 import { discoverInteractionCandidate } from '../helpers/gate-harness.js';

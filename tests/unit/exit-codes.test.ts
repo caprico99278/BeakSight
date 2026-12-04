@@ -1,4 +1,4 @@
-// U17a（Task 14〜17 の設計書 第7章、UI追補設計書 第4章）: 終了コードの表は、`src/cli/exit-codes.ts` の1つだけである。
+// U17a（Task 14〜17 の設計書 第7章、UI追補設計書 第4章）: 終了コードの表は、`src/core/exit-codes.ts` の1つだけである。
 // R5a（中断した Run の再開の設計書 4.7.1）: 終了コード 4 に、Run を始められない結果（`RUN_UNAVAILABLE`）を加えた。値は、設定のエラーと
 // 同じ 4 である（設計書のとおり。2つの結果が同じ値を持つのは、この組だけで、テストの中で明示する）。
 // R5b（設計書 4.7、4.7.1）: 終了コード 5 に、中断の結果（`INTERRUPTED`。2回目のシグナルで、最後の処理をせずにすぐに終えた）を加えた。
@@ -17,7 +17,7 @@ import {
   SUCCESS_EXIT_CODE,
   exitCodeForRunStatus,
   type ExitOutcome,
-} from '../../src/cli/exit-codes.js';
+} from '../../src/core/exit-codes.js';
 import { RUN_STATUSES } from '../../src/core/contracts.js';
 
 /**

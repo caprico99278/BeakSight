@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { REDACTED } from '../../src/core/redaction.js';
 import { asHttpSchemeUrl, redactServiceOriginUrl } from '../../src/core/url-redaction.js';
-import { canonicalizeAllowedOrigins } from '../../src/crawl/normalize-url.js';
+import { canonicalizeAllowedOrigins } from '../../src/core/normalize-url.js';
 import { absoluteUrlPattern, redactUrlSecrets, redactUrlSecretsInText, redactUrlSecretsInValue } from '../../src/safety/redact.js';
 import { hasAllowedOrigin } from '../../src/safety/request-policy.js';
 
