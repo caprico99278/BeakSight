@@ -109,7 +109,8 @@ import {
   SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR,
 } from '../../src/orchestration/site-availability.js';
 import { safetyEventsEvidenceFromSnapshot, SafetyLedger, summarizePageSafety } from '../../src/safety/safety-ledger.js';
-import { runPageCountOf } from '../../src/core/run-page-store.js';
+import { runPageCountOf, type RunPages } from '../../src/core/run-page-store.js';
+import { isRecordedRequestUrlRedactionMaterial } from '../../src/safety/redact.js';
 import {
   countInteractionOutcomes,
   countPagesByIncompleteReason,
@@ -117,7 +118,7 @@ import {
   countPartialViewports,
   countViewportPages,
 } from '../../src/orchestration/run-aggregation.js';
-import { earlierAttemptEvidenceIds } from '../../src/report/artifact-writer.js';
+import { ArtifactWriter, earlierAttemptEvidenceIds } from '../../src/report/artifact-writer.js';
 import { interactionReuseKeyOf } from '../../src/orchestration/run-audit-memory.js';
 import { auditRunArrayOf, dom, interaction } from '../helpers/audit-run-fixture.js';
 import { EMPTY_STRESS_LAYOUT, NO_RULES, createFakeAuditLoadPorts } from '../helpers/fake-audit-load-ports.js';
@@ -1341,13 +1342,15 @@ describe('RunCoordinator: PREFLIGHT and Run Status inputs (design 5.6.6)', () =>
     expect(result.run.runStatus).toBe('COMPLETE');
   });
 
+  // Q51b（DEF-427）: ページのスキーマは、書く中身で ArtifactWriter が確かめる（Run の終わりに全ページを戻して確かめ直さない）。書いた Run で確かめる。
   it('adds REQUIRED_ARTIFACT_INVALID and is not COMPLETE when a page does not match the page schema', async () => {
     const site: FakeSite = { [START_PATH]: { links: ['/invalid.html'] }, '/invalid.html': { schemaInvalid: true } };
-    const result = await createHarness({ site }).coordinator.run();
+    const harness = createHarness({ site });
+    const { result: written } = await new ArtifactWriter().writeRun(await harness.coordinator.run(), { outputDirectory: harness.outputDirectory });
 
-    expect(result.run.runStatus).not.toBe('COMPLETE');
-    expect(result.run.runStatus).toBe('PARTIAL');
-    expect(result.run.incompleteReasons).toEqual([
+    expect(written.run.runStatus).not.toBe('COMPLETE');
+    expect(written.run.runStatus).toBe('PARTIAL');
+    expect(written.run.incompleteReasons).toEqual([
       { code: 'REQUIRED_ARTIFACT_INVALID', detail: expect.stringMatching(/^page:PAGE-000002:/u) },
     ]);
   });
@@ -2003,10 +2006,11 @@ describe('RunCoordinator: the Run Status input kept on the confirmed Run (design
 
   it('records a false requiredArtifactsValid when a page does not match the page schema', async () => {
     const site: FakeSite = { [START_PATH]: { links: ['/invalid.html'] }, '/invalid.html': { schemaInvalid: true } };
-    const result = await createHarness({ site }).coordinator.run();
+    const harness = createHarness({ site });
+    const { result: written } = await new ArtifactWriter().writeRun(await harness.coordinator.run(), { outputDirectory: harness.outputDirectory });
 
-    expect(result.statusInput.requiredArtifactsValid).toBe(false);
-    expect(deriveRunStatus(result.statusInput)).toBe(result.run.runStatus);
+    expect(written.statusInput.requiredArtifactsValid).toBe(false);
+    expect(deriveRunStatus(written.statusInput)).toBe(written.run.runStatus);
   });
 
   it('keeps the input of a failed PREFLIGHT too', async () => {
@@ -7747,5 +7751,34 @@ describe('RunCoordinator: the handover at a page boundary (SWAP-2 B1)', () => {
       expect(() => checkpointHarness({ site: SITE, handover: invalid as unknown as RunCoordinatorDependencies['handover'] }), String(invalid)).toThrow(TypeError);
     }
     expect(() => createHarness({ site: SITE, handover })).toThrow(TypeError);
+  });
+});
+
+// Q51b（DEF-427）: Run のページの置き場所は、どの経路で入れたページにも、伏せ字の表の材料（注記）を持つ（新しい Run と再開。再試行の前の試行の Evidence・
+// metadata の Evidence・SKIPPED・発見の順への並べ直し）。Run の終わりの writeRun は、全ページを戻さずに表を作る。
+describe('Q51b: the redaction material of every page in the Run page store', () => {
+  const site: FakeSite = {
+    [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'], attempts: [{ outcome: 'TIMEOUT', detail: 'TIMEOUT' }] },
+    '/a.html': {},
+    '/b.html': { attempts: [{ outcome: 'TIMEOUT', detail: 'TIMEOUT' }] },
+    '/c.html': {},
+  };
+  const options = { site, config: { crawl: { maxPages: 3 } } };
+  const materialsOf = (pages: RunPages): readonly boolean[] => {
+    if (Array.isArray(pages)) {
+      throw new Error('the Run Coordinator returns the page store');
+    }
+    const store = pages as Exclude<RunPages, readonly PageAuditResult[]>;
+    return Array.from({ length: store.length }, (_unused, index) => isRecordedRequestUrlRedactionMaterial(store.annotation(index)));
+  };
+
+  it('keeps it for each page of a new Run and of a resumed Run', async () => {
+    const fresh = await checkpointHarness(options).harness.coordinator.storedRun();
+    const uninterrupted = await recordedRun(options);
+    const resumed = await resumedHarness(options, resumeInputAfter(uninterrupted, 1)).harness.coordinator.storedRun();
+
+    expect(materialsOf(fresh.pages)).toEqual([true, true, true, true]);
+    expect(materialsOf(resumed.pages)).toEqual([true, true, true, true]);
+    expect((await auditRunArrayOf(fresh)).pages.map(({ status }) => status)).toEqual(['AUDITED', 'AUDITED', 'AUDITED', 'SKIPPED']);
   });
 });

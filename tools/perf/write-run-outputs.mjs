@@ -4,9 +4,11 @@
  * - 入力の JSONL: 1 行目は、ページの一覧を空にした確定した Run（`{ ...result, pages: [] }`）、2 行目からは、ページの結果（伏せ字の前）を 1 行に 1 つ。
  * - リポジトリの根を渡せば `src/` の部品を型の除去でそのまま読み、組み立てた版の `dist`（`builds/<buildId>/dist`）を渡せば、その `.js` を読む（前の版と今の版を
  *   渡せば、同じ入力で前と後を比べられる）。
- * - ページは、本番と同じく置き場所（`createRunPageStore`）に入れて渡す。
+ * - ページは、本番と同じく置き場所（`createRunPageStore`）に入れて渡す。Q51b: 版が伏せ字の表の材料（`recordedRequestUrlRedactionMaterialOf`）を持てば、Run
+ *   Coordinator と同じく、ページを入れるときに材料を注記に作る（入れるのにかかった時間は `storeMs`。止めた後の処理の外）。
  * - `writeRun` だけを指定の回数（既定は 1）流して、それぞれの時間（ミリ秒）を出し、最後に `writeAuditRunOutputs`（writeRun・表示用モデル・HTML・バンドル）を
  *   1 回流して、出力のディレクトリの全部のファイルの sha256 を出す。最後の行は、測った値と、プロセスの RSS の最大（`maxRSS`。worker を含む）の JSON。
+ * - Q51b: `writeAuditRunOutputs` の段ごとの時間（`stagesMs`。測りの記録の口の `RUN_FINISH` の行の段ごと）も出す。
  */
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
@@ -29,13 +31,16 @@ if (!built) {
 const { ArtifactWriter } = await import(moduleUrl('report/artifact-writer'));
 const { writeAuditRunOutputs } = await import(moduleUrl('cli/audit-run'));
 const { createRunPageStore } = await import(moduleUrl('core/run-page-store'));
+const { recordedRequestUrlRedactionMaterialOf } = await import(moduleUrl('safety/redact'));
 
 const lines = readFileSync(inputPath, 'utf8').split('\n').filter((line) => line.length > 0);
 const runPart = JSON.parse(lines[0]);
-const store = createRunPageStore();
+const store = createRunPageStore(recordedRequestUrlRedactionMaterialOf === undefined ? {} : { annotate: recordedRequestUrlRedactionMaterialOf });
+const storeStarted = performance.now();
 for (const line of lines.slice(1)) {
   await store.add(JSON.parse(line), null);
 }
+const storeMs = Math.round(performance.now() - storeStarted);
 const result = { ...runPart, pages: store };
 
 const listFiles = async (directory) => {
@@ -54,10 +59,25 @@ for (let round = 0; round < Number(repeatText); round += 1) {
 await rm(output, { recursive: true, force: true });
 await mkdir(output, { recursive: true });
 const started = performance.now();
-await writeAuditRunOutputs(result, output);
+// Q51b: 段ごとの時間（測りの記録の口の `RUN_FINISH` の行の `part` ごと）。
+const stagesMs = {};
+const stageLog = {
+  enabled: true,
+  measure: async (_point, scope, work) => {
+    const stageStarted = performance.now();
+    try {
+      return await work();
+    } finally {
+      stagesMs[scope().part] = Math.round(performance.now() - stageStarted);
+    }
+  },
+  record: () => undefined,
+  flush: async () => undefined,
+};
+await writeAuditRunOutputs(result, output, undefined, undefined, undefined, undefined, stageLog);
 const outputsMs = Math.round(performance.now() - started);
 for (const path of await listFiles(output)) {
   const hash = createHash('sha256').update(await readFile(path)).digest('hex');
   console.log(`${hash}  ${relative(output, path).replaceAll('\\', '/')}`);
 }
-console.log(JSON.stringify({ pages: store.length, writeRunMs, outputsMs, maxRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));
+console.log(JSON.stringify({ pages: store.length, storeMs, writeRunMs, outputsMs, stagesMs, maxRssMb: Math.round(process.resourceUsage().maxRSS / 1024) }));

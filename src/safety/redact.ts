@@ -675,22 +675,78 @@ export function recordedRequestUrlRedactionTableOf(
   return builder.table();
 }
 
+/** 材料の印（型だけ）。 */
+declare const RECORDED_REQUEST_URL_REDACTION_MATERIAL: unique symbol;
+
+/**
+ * Q51b（DEF-427）: 1 つの部分（たとえば 1 ページ）から集めた、表の材料（名前で伏せる段が覚えた値。中身は呼び出し側に見せない）。部分の外の値を見ずに決まるので、
+ * 部分を確定したとき（ページの確定）に作っておき、表を作るときに部分の順に足せる（`addMaterial`）。
+ */
+export interface RecordedRequestUrlRedactionMaterial {
+  readonly [RECORDED_REQUEST_URL_REDACTION_MATERIAL]: true;
+}
+
+/** 材料ごとの、覚えた値（この表に入っている値だけが材料）。 */
+const MATERIAL_REDACTIONS = new WeakMap<object, RecordedUrlRedactions>();
+
+/** Q51b: 部分の表の材料（`redactStructurally` が部分から覚える値。名前で伏せた写しは捨てる）。入力は変えない。 */
+export function recordedRequestUrlRedactionMaterialOf(part: unknown): RecordedRequestUrlRedactionMaterial {
+  const redactions = recordedUrlRedactionsOf({});
+  redactStructurally(part, redactions);
+  const material = Object.freeze({}) as RecordedRequestUrlRedactionMaterial;
+  MATERIAL_REDACTIONS.set(material, redactions);
+  return material;
+}
+
+/** Q51b: 値が、`recordedRequestUrlRedactionMaterialOf` の作った材料か。 */
+export const isRecordedRequestUrlRedactionMaterial = (value: unknown): value is RecordedRequestUrlRedactionMaterial =>
+  typeof value === 'object' && value !== null && MATERIAL_REDACTIONS.has(value);
+
+/**
+ * 材料を、覚えた値の入れ物に足す（覚えた順を保つ。部分を順に足すと、木の全体を 1 つの入れ物で歩いたときと同じ中身になる。伏せた後の値は、伏せる前の値だけで
+ * 決まる）。
+ */
+const addRedactions = (into: RecordedUrlRedactions, material: RecordedRequestUrlRedactionMaterial): void => {
+  const redactions = MATERIAL_REDACTIONS.get(material);
+  if (redactions === undefined) {
+    throw new TypeError('the redaction material must come from recordedRequestUrlRedactionMaterialOf');
+  }
+  for (const [before, redacted] of redactions.pairs) {
+    into.pairs.set(before, redacted);
+  }
+  for (const [target, source] of [
+    [into.blocked, redactions.blocked],
+    [into.pageIdentities, redactions.pageIdentities],
+    [into.loadedDocuments, redactions.loadedDocuments],
+  ] as const) {
+    for (const value of source) {
+      target.add(value);
+    }
+  }
+};
+
 /**
  * MEM-3d（DEF-266）: `recordedRequestUrlRedactionTableOf` と同じ表を、部分を 1 つずつ足して作るもの（部分を非同期に 1 つずつ取り出す呼び出し側のため）。
- * 足した部分の写しは持たない。`table` は、足し終えた後に 1 回だけ呼ぶ。
+ * 足した部分の写しは持たない。`table` は、足し終えた後に 1 回だけ呼ぶ。Q51b: 部分の代わりに、先に作った部分の材料（`addMaterial`）を足してもよい
+ * （`add(part)` は `addMaterial(recordedRequestUrlRedactionMaterialOf(part))` と同じ）。
  */
 export function createRecordedRequestUrlRedactionTableBuilder(options: RecordedRequestUrlRedactionOptions = {}): {
   readonly add: (part: unknown) => void;
+  readonly addMaterial: (material: RecordedRequestUrlRedactionMaterial) => void;
   readonly table: () => RecordedRequestUrlRedactionTable;
 } {
   if (options.matchValues === false) {
-    return { add: () => undefined, table: () => Object.freeze({ match: null }) };
+    return { add: () => undefined, addMaterial: () => undefined, table: () => Object.freeze({ match: null }) };
   }
   const redactions = recordedUrlRedactionsOf(options);
+  const addMaterial = (material: RecordedRequestUrlRedactionMaterial): void => {
+    addRedactions(redactions, material);
+  };
   return {
     add: (part) => {
-      redactStructurally(part, redactions);
+      addMaterial(recordedRequestUrlRedactionMaterialOf(part));
     },
+    addMaterial,
     table: () => Object.freeze({ match: matchTableOf(redactions) }),
   };
 }

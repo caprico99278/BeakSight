@@ -2454,6 +2454,38 @@ export async function buildPublishedReportViewModel(
   await forEachRunPage(result.pages, (page) => {
     assembly.addPage(page);
   });
+  return finishPublished(assembly, artifactFileExists, facts);
+}
+
+/** AUD-1c: 参照先があるかを確かめてから、組み立てを仕上げる（`buildPublishedReportViewModel` と、ページを先に足した組み立ての共通の終わり）。 */
+async function finishPublished(
+  assembly: ReturnType<typeof createReportViewModelAssembly>,
+  artifactFileExists: ArtifactFileExists,
+  facts: ReportRunFacts,
+): Promise<ReportViewModel> {
   const missingArtifactPaths = await missingArtifactReferencePaths(assembly.artifactReferencePaths(), artifactFileExists);
   return assembly.finish({ ...facts, missingArtifactPaths });
+}
+
+/** Q51b: `createPublishedReportViewModelAssembly` の組み立て。 */
+export interface PublishedReportViewModelAssembly {
+  readonly addPage: (page: PageAuditResult) => void;
+  readonly finish: (final: AuditRunResult<RunPages>, artifactFileExists: ArtifactFileExists, facts?: ReportRunFacts) => Promise<ReportViewModel>;
+}
+
+/**
+ * Q51b（DEF-427）: 伏せたページを書く回（`ArtifactWriter.writeRun` の `pageVisitor`）で、ページを 1 つずつ足しておく、発表の表示用モデルの組み立て。
+ * `run` は、`pageVisitor` が受けた伏せた Run（ページの一覧は空）。`finish` は、`writeRun` の戻り値の Run（`final`）から、
+ * `buildPublishedReportViewModel(final, ...)` と同じモデルを返す。足したページは、`final.pages` をなめたときと同じ値でなければならない（`pageVisitor` の決まり）。
+ * `final` の Run か Finding が、足したときのものと違えば（書く中身がスキーマに合わず、Run Status を導き直したとき）、足したページを使わず、`final` から
+ * 組み立て直す。
+ */
+export function createPublishedReportViewModelAssembly(run: Pick<AuditRunResult, 'run' | 'findings'>): PublishedReportViewModelAssembly {
+  const assembly = createReportViewModelAssembly(run.run, run.findings);
+  return {
+    addPage: assembly.addPage,
+    finish: async (final, artifactFileExists, facts = {}) => (final.run === run.run && final.findings === run.findings
+      ? finishPublished(assembly, artifactFileExists, facts)
+      : buildPublishedReportViewModel(final, artifactFileExists, facts)),
+  };
 }

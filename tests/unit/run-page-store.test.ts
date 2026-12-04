@@ -108,3 +108,44 @@ describe('MEM-3a: the run page store keeps the pages compressed and gives them b
     expect(store.storedByteLength()).toBeLessThan(JSON.stringify(value).length / 4);
   });
 });
+
+// Q51b（DEF-427）: 作るときに渡した `annotate` で、ページを入れるたびに、入れた本体を戻した値から注記を作って持つ（Run の終わりの材料をページの確定のときに作る）。
+// 並べ直しは注記も運び、入れ替えは作り直し、圧縮した本体だけの入れ替えは注記を消す（古い本体の注記を残さない）。ページの ID も持つ。
+describe('Q51b: the annotation of each page, made from the stored body', () => {
+  it('keeps the annotation of the current body through add, replace, ordered and replaceEncoded', async () => {
+    const [first, second] = samplePages();
+    if (first === undefined || second === undefined) {
+      throw new Error('the sample needs two pages');
+    }
+    const annotate = (value: PageAuditResult): string => `${value.pageId}:${String(value.evidence.length)}:${String(value.incompleteReasons.length)}`;
+    const store = createRunPageStore<null>({ annotate });
+    await store.add(first, null);
+    await store.add(second, null);
+    const replaced = { ...first, incompleteReasons: [] };
+    await store.replace(0, replaced);
+    const ordered = store.ordered([1, 0]);
+
+    expect([ordered.annotation(0), ordered.annotation(1)]).toEqual([annotate(second), annotate(replaced)]);
+    expect([ordered.pageId(0), ordered.pageId(1)]).toEqual([second.pageId, first.pageId]);
+    ordered.replaceEncoded(0, await ZLIB_RUN_PAGE_CODEC.encode(first));
+    expect(ordered.annotation(0)).toBeUndefined();
+    expect(store.annotation(1)).toBe(annotate(second));
+    expect(() => store.annotation(2)).toThrow(RangeError);
+    const plain = await storeOf([first]);
+    expect(plain.annotation(0)).toBeUndefined();
+  });
+
+  it('annotates the value given back by the store, not the value given to it', async () => {
+    const [first] = samplePages();
+    if (first === undefined) {
+      throw new Error('the sample needs a page');
+    }
+    const seen: PageAuditResult[] = [];
+    const store = createRunPageStore<null>({ annotate: (value) => seen.push(value) });
+    // JSON にならない値（undefined の欄）は、戻した値にない（書き出しが戻して見る値と同じ）。
+    await store.add({ ...first, unexpected: undefined } as PageAuditResult, null);
+
+    expect(seen).toEqual([first]);
+    expect(Object.keys(seen[0] ?? {})).not.toContain('unexpected');
+  });
+});

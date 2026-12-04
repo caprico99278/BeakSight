@@ -51,7 +51,7 @@ import type { ObservationWindows } from '../core/observation-windows.js';
 import {
   createDebugTimingLog, DEBUG_TIMING_OFF, measureRunFinish, watchEventLoopDelay, type DebugTimingLog, type DebugTimingSwitch,
 } from '../core/debug-timing.js';
-import { createRunPageStore, forEachRunPage, type RunPages, type RunPageStore } from '../core/run-page-store.js';
+import { createRunPageStore, type RunPages, type RunPageStore } from '../core/run-page-store.js';
 import { BROWSER_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import { lastRunExecutionOf } from '../core/run-executions.js';
 import { validateArtifact } from '../core/schema-validator.js';
@@ -76,7 +76,7 @@ import {
 import { normalizeUrl } from '../crawl/normalize-url.js';
 import { collectSiteMetadata as collectSiteMetadataDefault, type SiteMetadataResult } from '../crawl/site-metadata.js';
 import { sitemapEvidenceFromMetadata } from '../crawl/sitemap-evidence.js';
-import { redactUrlSecrets } from '../safety/redact.js';
+import { recordedRequestUrlRedactionMaterialOf, redactUrlSecrets } from '../safety/redact.js';
 import type { SafetyLedger, SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
 import {
   assertNoSecretAllowedQueryParameters,
@@ -260,6 +260,13 @@ type SamenessCheckCondition = (typeof SAMENESS_CHECK_CONDITIONS)[number];
 const RESTORED_RUN_PAGES_KIND = 'RESTORED_RUN_PAGES';
 
 /**
+ * Q51b（DEF-427）: Run のページの置き場所の作り方（新しい Run と再開で同じ）。ページを入れるたび（ページの確定・再開の保存を読むとき・metadata の Evidence や
+ * 再試行の前の Evidence を加えたとき・SKIPPED の結果・読み直しや確かめ直しの入れ替え）に、入れた本体から伏せ字の表の材料を作って持つ（Run の終わりの
+ * `ArtifactWriter.writeRun` が、全ページを戻さずに表を作るため）。
+ */
+const RUN_PAGE_STORE_OPTIONS = Object.freeze({ annotate: recordedRequestUrlRedactionMaterialOf });
+
+/**
  * MEM-3c（DEF-266）: 再開の入力の、終わったページ（保存を読みながら、1 ページずつ置き場所に入れたもの）。
  * - `results`・`pages`: Run の途中と同じ（`storeRunPage`。要約と、再試行の前の試行の Evidence を加えた本体を圧縮したもの）。
  * - `safety`: ページの保存の Safety Ledger の snapshot を、終わった順に足し込んだもの（D7。snapshot そのものは持たない）。
@@ -324,7 +331,7 @@ export function restoredRunPagesCollector(): {
       const restored: RestoredRunPages = {
         kind: RESTORED_RUN_PAGES_KIND,
         results: new Map(),
-        pages: createRunPageStore<RunPageSummary>(),
+        pages: createRunPageStore<RunPageSummary>(RUN_PAGE_STORE_OPTIONS),
         safety: new RunSafetyTotals(),
         revisits: new Map(),
         interactionReuses: new Map(),
@@ -3263,10 +3270,12 @@ export class RunCoordinator {
       }
     }
 
-    // 9. スキーマの検証。
+    // 9. スキーマの検証。Q51b（DEF-427。総合監査 C-08）: ページは、ここで戻して確かめない。ページのスキーマの確かめは、書く中身（伏せてディスクの形にした
+    // page.json）で `ArtifactWriter.writeRun` が行い、合わなければ `requiredArtifactsValid` を偽にして Run Status を導き直す（`requiredArtifactsValid` は
+    // 書く中身で決める）。ここでは、ページを戻さずに確かめられる Finding だけを確かめる。
     let requiredArtifactsValid = true;
     try {
-      const invalid = await invalidArtifactReasons(pages, findings);
+      const invalid = await invalidFindingReasons(findings);
       requiredArtifactsValid = invalid.length === 0;
       progress.reasons.push(...invalid);
     } catch (error) {
@@ -3609,7 +3618,7 @@ async function restoredRunProgress(resume: RunCoordinatorResumeInput | undefined
       stoppedBySafetyViolation: false,
       unhandledFailures: 0,
       results: new Map(),
-      pages: createRunPageStore<RunPageSummary>(),
+      pages: createRunPageStore<RunPageSummary>(RUN_PAGE_STORE_OPTIONS),
       retryEvidence: new Map(),
       revisits: new Map(),
       interactionReuses: new Map(),
@@ -4080,26 +4089,17 @@ function sitemapOf(metadata: RunSiteMetadata | null): SitemapEvidence | null {
 }
 
 /**
- * スキーマに合わないページと Finding の理由（`REQUIRED_ARTIFACT_INVALID`。`detail` は `<スキーマ>:<ID>:<最初の誤り>`）。
+ * スキーマに合わない Finding の理由（`REQUIRED_ARTIFACT_INVALID`。`detail` は `finding:<ID>:<最初の誤り>`）。
  * 理由の組み立ては `requiredArtifactInvalidReason` だけで行う（CC-022。`ArtifactWriter` と同じ理由になり、重複を除ける）。
+ * Q51b（DEF-427）: ページのスキーマは、書く中身で `ArtifactWriter.writeRun` が確かめる（ここでは全ページを戻さない）。
  */
-async function invalidArtifactReasons(
-  pages: RunPages,
-  findings: readonly Finding[],
-): Promise<IncompleteReason[]> {
+async function invalidFindingReasons(findings: readonly Finding[]): Promise<IncompleteReason[]> {
   const reasons: IncompleteReason[] = [];
-  const check = async (schema: 'page' | 'finding', id: PageId | string, value: unknown): Promise<void> => {
-    const validation = await validateArtifact(schema, value);
-    if (!validation.ok) {
-      reasons.push(requiredArtifactInvalidReason(schema, id, validation.errors));
-    }
-  };
-  // MEM-3b: ページは、置き場所から 1 つずつ戻して確かめる。
-  await forEachRunPage(pages, async (page) => {
-    await check('page', page.pageId, page);
-  });
   for (const finding of findings) {
-    await check('finding', finding.findingId, finding);
+    const validation = await validateArtifact('finding', finding);
+    if (!validation.ok) {
+      reasons.push(requiredArtifactInvalidReason('finding', finding.findingId, validation.errors));
+    }
   }
   return reasons;
 }

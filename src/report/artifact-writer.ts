@@ -85,7 +85,7 @@ import { isPageId, isRunId } from '../core/ids.js';
 import { deepFreeze } from '../core/immutable.js';
 import { jsonPointerOf } from '../core/json-pointer.js';
 import { renameWithRetry } from '../core/rename-retry.js';
-import { forEachRunPage, isRunPageStoreValue, ZLIB_RUN_PAGE_CODEC, type RunPages } from '../core/run-page-store.js';
+import { forEachRunPage, isRunPageStoreValue, ZLIB_RUN_PAGE_CODEC, type RunPages, type RunPageStore } from '../core/run-page-store.js';
 import {
   schemaValidationResultAt,
   validateArtifact,
@@ -99,9 +99,12 @@ import { compareCodeUnits } from '../core/text.js';
 import {
   createRecordedRequestUrlRedactionTableBuilder,
   createRepeatedUrlSecretRedaction,
+  isRecordedRequestUrlRedactionMaterial,
+  recordedRequestUrlRedactionMaterialOf,
   redactRecordedRequestUrlsByTable,
   redactRecordedRequestUrlsInValue,
   redactUrlSecretsInValue,
+  type RecordedRequestUrlRedactionMaterial,
   type RecordedRequestUrlRedactionOptions,
   type RecordedRequestUrlRedactionTable,
 } from '../safety/redact.js';
@@ -224,6 +227,12 @@ export async function preparePageArtifact(input: PageAuditResult, context: PageA
 export interface WriteRunOptions {
   /** 出力先の根のディレクトリ（`RunCoordinator` の `outputDirectory` と同じ）。Run のディレクトリは、この下の `<runId>`。 */
   readonly outputDirectory: string;
+  /**
+   * Q51b（DEF-427）: 伏せたページを、書いた順に 1 つずつ受ける関数を作るもの（省略は渡さない）。伏せた Run（ページの一覧は空）を受けて、ページを受ける関数を
+   * 返す。ページは、戻り値の `result.pages` を `forEachRunPage` でなめたときと同じ値（置き場所なら、入れた本体を戻した値）を、同じ順に渡す（表示用モデルを、
+   * この回で組み立てるため）。
+   */
+  readonly pageVisitor?: ((run: AuditRunResult) => (page: PageAuditResult) => void) | undefined;
 }
 
 /** スキーマに合わなかった artifact。 */
@@ -881,10 +890,9 @@ function assertWritableRun(result: AuditRunResult<RunPages>, options: WriteRunOp
 
 /**
  * ページの ID が、パスに使える形（`isPageId` と、安全なパスの区切り）で、ほかのページ（`pageIds`。見たページの ID を足していく）と重ならないことを確かめる
- * （MEM-3d: `writeRun` の 1 回目に、ページを 1 つずつ確かめる。書く前に例外を投げる）。
+ * （MEM-3d: `writeRun` の 1 回目に、ページを 1 つずつ確かめる。書く前に例外を投げる。Q51b: 置き場所のページは、置き場所が持つ ID を確かめる）。
  */
-function assertWritablePageId(page: unknown, pageIds: Set<string>): void {
-  const pageId: unknown = isRecord(page) ? page['pageId'] : undefined;
+function assertWritablePageId(pageId: unknown, pageIds: Set<string>): void {
   if (!isPageId(pageId) || !isPortableArtifactPathSegment(pageId)) {
     throw new RangeError(`page ID does not have the shape of a page ID: ${JSON.stringify(pageId)}`);
   }
@@ -892,6 +900,15 @@ function assertWritablePageId(page: unknown, pageIds: Set<string>): void {
     throw new RangeError(`page ID is used by more than one page: ${pageId}`);
   }
   pageIds.add(pageId);
+}
+
+/**
+ * Q51b（DEF-427）: 置き場所の `index` 番目のページの、伏せ字の表の材料。置き場所が注記に材料を持てば、それ（ページの確定のときに、入れた本体を戻した値から
+ * 作ったもの）を使い、持たなければ本体を戻して作る（どちらも、戻した本体から作った材料で同じ）。
+ */
+async function redactionMaterialOfStoredPage(pages: RunPageStore<unknown>, index: number): Promise<RecordedRequestUrlRedactionMaterial> {
+  const annotation = pages.annotation(index);
+  return isRecordedRequestUrlRedactionMaterial(annotation) ? annotation : recordedRequestUrlRedactionMaterialOf(await pages.decode(index));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1011,10 +1028,13 @@ export class ArtifactWriter {
    *
    * MEM-1（DEF-266）: Run 全体を 1 つの文字列や写しにせず、ページごとに伏せて、確かめて、書く。
    * 1. 伏せ字の 1 回目: ページの一覧を空にした Run と、各ページを順に見て、Run 全体の照らす表を作る（`recordedRequestUrlRedactionTableOf`。部分の写しは捨てる）。
+   *    Q51b（DEF-427）: 置き場所のページは、置き場所の注記（ページの確定のときに作った材料。`recordedRequestUrlRedactionMaterialOf`）を足し、本体を戻さない。
+   *    注記のないページだけ、本体を戻して材料を作る（どちらも同じ材料）。
    * 2. ページごとに、表で伏せ、page.json を `validateArtifact` で確かめ（`preparePageArtifact`）、ページのファイル（page.json、visible-text.txt）を書く。
    *    visible-text.txt を書かないページで、前の回（中断した Run の、途中で止めた回）の visible-text.txt が残っていれば消す（中断した Run の再開の
    *    設計書 4.5）。伏せたページは、戻り値の Run のために持つ（1 つの写し）。Q51a（DEF-427）: 既定の書式の置き場所の Run は、ページの処理を worker に
    *    分け（`forEachPageArtifactInWorkers`。本数は `pageArtifactWorkerCountOf`）、ファイルはページの順にこのスレッドで書く。書くバイト列は同じ。
+   *    Q51b（DEF-427）: `options.pageVisitor` があれば、伏せたページを書いた順に渡す（worker が先のページを処理する間に、表示用モデルを組み立てるため）。
    * 3. run.json と、audit.json の最上位の Finding を確かめる。audit.json の誤りは、Finding の誤りを audit.json の中の位置に置いたもの
    *    （`schemaValidationResultAt`。まるごと確かめた誤りと同じ）。REC-2: audit.json は目録なので、run とページの誤りは run.json と page.json の誤りだけ。
    * 4. どれかがスキーマに合わない場合は、`statusInput.requiredArtifactsValid` を偽にし、Run の理由に `REQUIRED_ARTIFACT_INVALID`
@@ -1022,8 +1042,8 @@ export class ArtifactWriter {
    * 5. run.json を書き、audit.json（目録: run.json のパス・ページの page.json のパス・Run だけの Finding）を断片に分けて書き足す（`auditArtifactChunks`。
    *    バイト列は 1 つの文字列の形と同じ）。スキーマに合わない JSON も書く。どのファイルも、一時ファイルと rename で書く。
    *
-   * MEM-3d（DEF-266）: ページは、配列でも置き場所（`RunPageStore`）でもよい。`forEachRunPage` で 2 回だけなめる（1 回目は表とページの ID の確かめ、2 回目は
-   * 伏せて書く）。戻り値の `pages` は、入力と同じ形（置き場所は、
+   * MEM-3d（DEF-266）: ページは、配列でも置き場所（`RunPageStore`）でもよい。`forEachRunPage` で 2 回までなめる（1 回目は表とページの ID の確かめ、2 回目は
+   * 伏せて書く。Q51b: 置き場所のページが注記を持てば、1 回目は戻さない）。戻り値の `pages` は、入力と同じ形（置き場所は、
    * 入力を写した置き場所に伏せた本体を入れたもの。要約は入力のまま）。全ページの写しを同時に持たない（配列の入力では、今どおり伏せたページの配列）。
    *
    * 入力は変えない（伏せ字の段が写しを作る。入力の Run は Run Coordinator が深く凍結した値）。戻り値の `result` は深く凍結する。入出力の失敗は
@@ -1036,10 +1056,19 @@ export class ArtifactWriter {
     const tableBuilder = createRecordedRequestUrlRedactionTableBuilder();
     tableBuilder.add(withoutPages);
     const pageIds = new Set<string>();
-    await forEachRunPage(result.pages, (page) => {
-      assertWritablePageId(page, pageIds);
-      tableBuilder.add(page);
-    });
+    const inputPages: RunPages = result.pages;
+    if (isRunPageStoreValue(inputPages)) {
+      // Q51b（DEF-427）: 置き場所のページは、ページの確定のときに作った材料（注記）を足す（本体を戻さない）。注記のないページだけ、戻して作る。
+      for (let index = 0; index < inputPages.length; index += 1) {
+        assertWritablePageId(inputPages.pageId(index), pageIds);
+        tableBuilder.addMaterial(await redactionMaterialOfStoredPage(inputPages, index));
+      }
+    } else {
+      for (const page of inputPages) {
+        assertWritablePageId(isRecord(page) ? page['pageId'] : undefined, pageIds);
+        tableBuilder.add(page);
+      }
+    }
     const redaction: RunPartRedaction = { table: tableBuilder.table(), urlSecretRedaction: this.#urlSecretRedaction, serviceOrigins: this.#serviceOrigins };
     const source: AuditRunResult = redactRunPart(withoutPages, redaction);
     const runDirectory = runArtifactDirectory(options.outputDirectory, source.run.runId);
@@ -1062,6 +1091,13 @@ export class ArtifactWriter {
     const writtenPagePaths: string[] = [];
     const pageFindingIds = new Set<string>();
     const pageChecks: CheckedArtifact[] = [];
+    // Q51b（DEF-427）: 伏せたページを受ける関数（戻り値の `result.pages` をなめたときと同じ値を渡す。置き場所は、入れた本体を戻す）。
+    const visitPage = options.pageVisitor?.(source) ?? null;
+    const visitStoredPage = async (index: number): Promise<void> => {
+      if (visitPage !== null && storedPages !== null) {
+        visitPage(await storedPages.decode(index));
+      }
+    };
     // ファイルは、ページの順に、このスレッドで書く（書いた順・誤りの伝え方・途中の失敗で後のページを書かないことは、worker で作っても同じ）。
     const writePage = async ({ pageId, pageJson, visibleText, errors, findingIds }: WrittenPageArtifact): Promise<void> => {
       const pagePath = pageArtifactRelativePath(pageId, 'page');
@@ -1087,6 +1123,7 @@ export class ArtifactWriter {
       await forEachPageArtifactInWorkers(storedPages, context, workerCount, async (prepared, index) => {
         await writePage(prepared);
         storedPages.replaceEncoded(index, prepared.body);
+        await visitStoredPage(index);
       });
     } else {
       await forEachRunPage(result.pages, async (input, index) => {
@@ -1095,8 +1132,11 @@ export class ArtifactWriter {
         await writePage({ ...prepared, pageId: page.pageId, findingIds: page.findings.map(({ findingId }) => findingId) });
         if (storedPages === null) {
           pages.push(page);
+          visitPage?.(page);
         } else {
-          await storedPages.replace(index, page);
+          // 伏せた本体は注記を持たない（注記は、入力の置き場所の材料。Q51b）。
+          storedPages.replaceEncoded(index, await storedPages.codec.encode(page));
+          await visitStoredPage(index);
         }
       });
     }

@@ -88,7 +88,7 @@ import type { ArtifactFileExists, BundleArtifactFiles } from '../report/artifact
 import { prepareChatGptBundleParts, type PreparedChatGptBundle, type ReadArtifactFile } from '../report/chatgpt-bundle.js';
 import { renderHtmlReportChunks } from '../report/html-report.js';
 import { reportSummaryDocumentOf } from '../report/report-summary.js';
-import { buildPublishedReportViewModel, type RunSummaryView } from '../report/view-model.js';
+import { createPublishedReportViewModelAssembly, type PublishedReportViewModelAssembly, type RunSummaryView } from '../report/view-model.js';
 import { createAuditRunSafetyLedger } from '../safety/safety-ledger.js';
 import { RUN_UNAVAILABLE_EXIT_CODE, exitCodeForRunStatus } from './exit-codes.js';
 import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
@@ -903,10 +903,12 @@ export interface AuditRunOutputs {
 /**
  * 確定した Run（`AuditRunResult`）を書き出し、表示用モデルの要約と終了コードを返す（設計書 第7章、R17 の指摘2）。表示はしない。
  * Run Coordinator の実行とは分ける。MEM-3d（DEF-266）: ページは配列でも置き場所でもよい（Run Coordinator の置き場所を、全ページを戻さずにそのまま渡す。
- * 本体を戻すのは、writeRun の 2 回と表示用モデルの 1 回）。書き出しの順（設計書 6.1.8）:
- * 1. `ArtifactWriter.writeRun`（スキーマに合わない場合は、ここで Run Status が導き直される）
- * 2. `buildPublishedReportViewModel(written.result, artifactFileExistence(...))`（AUD-1c: 参照先があるかを確かめてから `buildReportViewModel` で組み立てる。
- *    MEM-1: 確かめは読まずに `stat` で行う）
+ * Q51b（DEF-427）: 本体を戻すのは、writeRun の 2 回目と、伏せた本体を表示用モデルに足す 1 回。Run Coordinator の置き場所は、writeRun の 1 回目の材料を
+ * 注記に持つ）。書き出しの順（設計書 6.1.8）:
+ * 1. `ArtifactWriter.writeRun`（スキーマに合わない場合は、ここで Run Status が導き直される）。Q51b: 伏せたページを書く回で、表示用モデルの組み立て
+ *    （`createPublishedReportViewModelAssembly`）にページを足す（`pageVisitor`）。
+ * 2. 表示用モデルを仕上げる（`buildPublishedReportViewModel(written.result, artifactFileExistence(...))` と同じモデル。AUD-1c: 参照先があるかを確かめてから
+ *    組み立てる。MEM-1: 確かめは読まずに `stat` で行う。Run Status を導き直したときは、導き直した Run から組み立て直す）
  * 3. `renderHtmlReportChunks(viewModel)`（MEM-4: 断片を順に描き、5. で受け取るたびに書く）
  * 4. `prepareChatGptBundleParts(viewModel, written.result, artifactBundleFiles(...))`（AUD-1d: 部に分けたバンドル。MEM-2: 部の割り当てと manifest を先に決める）
  * 5. `ArtifactWriter.writePresentation(written, { reportHtml, reportSummary, bundle: { bytes: 部を 1 つずつ渡すもの, lastExecutionFinishedAt, profileName } })`（PL-R: 報告の小さなまとめ
@@ -931,9 +933,18 @@ export async function writeAuditRunOutputs(
   isOutsideReadScope: ((url: string) => boolean) | undefined = undefined,
   debugTiming: DebugTimingLog = DEBUG_TIMING_OFF,
 ): Promise<AuditRunOutputs> {
-  const written = await measureRunFinish(debugTiming, 'WRITE_RUN', () => writer.writeRun(result, { outputDirectory }), () => ({ pages: result.pages.length }));
+  // Q51b（DEF-427）: 表示用モデルのページは、writeRun が伏せたページを書く回で足す（worker が先のページを処理する間に組み立てる。全ページを戻し直さない）。
+  const assemblies: PublishedReportViewModelAssembly[] = [];
+  const written = await measureRunFinish(debugTiming, 'WRITE_RUN', () => writer.writeRun(result, {
+    outputDirectory,
+    pageVisitor: (redacted) => {
+      const assembly = createPublishedReportViewModelAssembly(redacted);
+      assemblies.push(assembly);
+      return assembly.addPage;
+    },
+  }), () => ({ pages: result.pages.length }));
   // AUD-1c: 発表の前に、参照先のファイルがあるかを確かめてから表示用モデルを作る（HTML とバンドルが同じ欠けの数を示す）。
-  const viewModel = await measureRunFinish(debugTiming, 'VIEW_MODEL', () => buildPublishedReportViewModel(
+  const viewModel = await measureRunFinish(debugTiming, 'VIEW_MODEL', () => assembledViewModelOf(assemblies).finish(
     written.result,
     artifactFileExistence(written.runDirectory),
     {
@@ -966,6 +977,15 @@ export async function writeAuditRunOutputs(
     summary: viewModel.summary,
     bundlePartCount: prepared.partCount,
   };
+}
+
+/** Q51b: writeRun が 1 回だけ渡した、表示用モデルの組み立て（`pageVisitor` の決まり。ほかの数は、作りの誤り）。 */
+function assembledViewModelOf(assemblies: readonly PublishedReportViewModelAssembly[]): PublishedReportViewModelAssembly {
+  const [assembly] = assemblies;
+  if (assemblies.length !== 1 || assembly === undefined) {
+    throw new Error(`writeRun must give the pages to one view model assembly, not ${String(assemblies.length)}`);
+  }
+  return assembly;
 }
 
 /** 用意したバンドルの部の ZIP を、順に 1 つずつ作って渡す（`writePresentation` が受け取るたびに書く）。 */

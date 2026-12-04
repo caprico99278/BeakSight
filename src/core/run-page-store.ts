@@ -6,7 +6,10 @@
  * - 取り出しは、`forEachRunPage` で 1 ページずつ（前のページの処理を終えてから、次のページを戻す。同時に戻すのは 1 ページだけ）。ページごとに event loop を
  *   返す（Run の終わりの心拍を止めないため。DEF-143）。
  * - 配列（テストと、今の呼び出し側）も、同じ口（`RunPages`・`forEachRunPage`・`runPageCountOf`）でなめられる。
- * - ページの結果の中身の owner は、今の owner のまま（Page Auditor・Rule・ArtifactWriter）。ここでは中身を見ない（JSON の値として写すだけ）。
+ * - ページの結果の中身の owner は、今の owner のまま（Page Auditor・Rule・ArtifactWriter）。ここでは中身を見ない（JSON の値として写すだけ）。ページの ID
+ *   だけは、ページごとに持つ（Q51b: `ArtifactWriter.writeRun` が、本体を戻さずに確かめるため）。
+ * - Q51b（DEF-427）: 作るときに `annotate` を渡すと、ページを入れるたびに、入れた本体を戻した値（`forEachRunPage` が渡す値と同じ）から注記を作って持つ
+ *   （ページの確定のときに、Run の終わりの処理の材料を作っておくため。中身の意味は、`annotate` を渡す側が決める）。
  */
 import { promisify } from 'node:util';
 import { deflateRaw, inflateRaw } from 'node:zlib';
@@ -61,6 +64,21 @@ export interface RunPageStore<TSummary> {
   storedByteLength(): number;
   /** `index` 番目のページの本体を戻す（`forEachRunPage` だけが使う）。 */
   decode(index: number): Promise<PageAuditResult>;
+  /** Q51b: `index` 番目のページの ID（入れたページの `pageId`）。範囲の外は `RangeError`。 */
+  pageId(index: number): PageAuditResult['pageId'];
+  /**
+   * Q51b: `index` 番目のページの注記（作るときの `annotate` が、今の本体を戻した値から作ったもの）。`annotate` のない置き場所と、`replaceEncoded` で
+   * 入れ替えたページは `undefined`。範囲の外は `RangeError`。
+   */
+  annotation(index: number): unknown;
+}
+
+/** 置き場所を作るときの指定。 */
+export interface RunPageStoreOptions {
+  /** 本体の圧縮と戻し（省略は `ZLIB_RUN_PAGE_CODEC`）。 */
+  readonly codec?: RunPageCodec;
+  /** Q51b: ページの注記を作る関数（入れた本体を戻した値を受ける。省略は注記を持たない）。 */
+  readonly annotate?: (page: PageAuditResult) => unknown;
 }
 
 /** ページの結果の並び（配列か、置き場所）。読む側は、`forEachRunPage` と `runPageCountOf` でなめる。 */
@@ -72,13 +90,30 @@ const isRunPageStore = (pages: RunPages): pages is RunPageStore<unknown> => !Arr
 export const isRunPageStoreValue = (value: unknown): value is RunPageStore<unknown> =>
   typeof value === 'object' && value !== null && (value as { readonly kind?: unknown }).kind === RUN_PAGE_STORE_KIND;
 
-/** ページの結果の置き場所を作る。`codec` は省略すると `ZLIB_RUN_PAGE_CODEC`。 */
-export function createRunPageStore<TSummary>(options: { readonly codec?: RunPageCodec } = {}): RunPageStore<TSummary> {
-  return runPageStoreOf<TSummary>(options.codec ?? ZLIB_RUN_PAGE_CODEC, [], []);
+/** ページの結果の置き場所を作る。 */
+export function createRunPageStore<TSummary>(options: RunPageStoreOptions = {}): RunPageStore<TSummary> {
+  return runPageStoreOf<TSummary>(options.codec ?? ZLIB_RUN_PAGE_CODEC, options.annotate ?? null, { bodies: [], summaries: [], pageIds: [], annotations: [] });
 }
 
-/** 圧縮した本体と要約の並び（この置き場所が持つ。呼び出し側は写しを渡す）からの置き場所。 */
-function runPageStoreOf<TSummary>(codec: RunPageCodec, bodies: Uint8Array[], summaries: TSummary[]): RunPageStore<TSummary> {
+/** 置き場所が持つ、ページごとの並び（同じ添字が同じページ）。 */
+interface StoredPages<TSummary> {
+  readonly bodies: Uint8Array[];
+  readonly summaries: TSummary[];
+  readonly pageIds: PageAuditResult['pageId'][];
+  readonly annotations: unknown[];
+}
+
+/** ページごとの並び（この置き場所が持つ。呼び出し側は写しを渡す）からの置き場所。 */
+function runPageStoreOf<TSummary>(
+  codec: RunPageCodec,
+  annotate: ((page: PageAuditResult) => unknown) | null,
+  { bodies, summaries, pageIds, annotations }: StoredPages<TSummary>,
+): RunPageStore<TSummary> {
+  /** 圧縮した本体と、その注記（注記は、本体を戻した値から作る）。 */
+  const stored = async (page: PageAuditResult): Promise<{ readonly body: Uint8Array; readonly annotation: unknown }> => {
+    const body = await codec.encode(page);
+    return { body, annotation: annotate === null ? undefined : annotate(await codec.decode(body)) };
+  };
   const assertIndex = (index: number): void => {
     if (!Number.isSafeInteger(index) || index < 0 || index >= bodies.length) {
       throw new RangeError(`no page at ${String(index)} in the run page store of ${String(bodies.length)} pages`);
@@ -91,14 +126,18 @@ function runPageStoreOf<TSummary>(codec: RunPageCodec, bodies: Uint8Array[], sum
       return bodies.length;
     },
     add: async (page, summary) => {
-      const body = await codec.encode(page);
+      const { body, annotation } = await stored(page);
       bodies.push(body);
       summaries.push(summary);
+      pageIds.push(page.pageId);
+      annotations.push(annotation);
     },
     replace: async (index, page, ...summary) => {
       assertIndex(index);
-      const body = await codec.encode(page);
+      const { body, annotation } = await stored(page);
       bodies[index] = body;
+      pageIds[index] = page.pageId;
+      annotations[index] = annotation;
       if (summary.length > 0) {
         summaries[index] = summary[0] as TSummary;
       }
@@ -110,6 +149,7 @@ function runPageStoreOf<TSummary>(codec: RunPageCodec, bodies: Uint8Array[], sum
     replaceEncoded: (index, body) => {
       assertIndex(index);
       bodies[index] = body;
+      annotations[index] = undefined;
     },
     ordered: (order) => {
       if (new Set(order).size !== order.length) {
@@ -118,13 +158,26 @@ function runPageStoreOf<TSummary>(codec: RunPageCodec, bodies: Uint8Array[], sum
       for (const index of order) {
         assertIndex(index);
       }
-      return runPageStoreOf(codec, order.map((index) => bodies[index] as Uint8Array), order.map((index) => summaries[index] as TSummary));
+      return runPageStoreOf(codec, annotate, {
+        bodies: order.map((index) => bodies[index] as Uint8Array),
+        summaries: order.map((index) => summaries[index] as TSummary),
+        pageIds: order.map((index) => pageIds[index] as PageAuditResult['pageId']),
+        annotations: order.map((index) => annotations[index]),
+      });
     },
     summaries: () => [...summaries],
     storedByteLength: () => bodies.reduce((sum, body) => sum + body.byteLength, 0),
     decode: async (index) => {
       assertIndex(index);
       return codec.decode(bodies[index] as Uint8Array);
+    },
+    pageId: (index) => {
+      assertIndex(index);
+      return pageIds[index] as PageAuditResult['pageId'];
+    },
+    annotation: (index) => {
+      assertIndex(index);
+      return annotations[index];
     },
   };
 }
