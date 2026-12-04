@@ -8,10 +8,10 @@
  * - 中継の URL の origin は、いつも `http://127.0.0.1:<port>`（Host は守りの部品で確かめ済み）。
  * - 待ち受けの前に、ビルドした画面のサーバの入口（`dist/server/launcher-bridge.js`）を通して管理データを準備する。失敗したら、
  *   `npm run setup:local` と同じ説明を出し、待ち受けずに 0 でない終了コードで止まる。終わるとき（SIGINT、SIGTERM）は閉じる。
- * - 管理データの準備の後、待ち受けの前に、監査のジョブの管理を作り、前の画面のサーバで終わっていなかったジョブを中断に直す（Task 24 の
- *   設計書 4.4。T24f）。終わるとき（SIGINT、SIGTERM）は、2 段の扱い（`shutdown.ts`）で、動いているジョブを止めてから閉じる（1 回目は
- *   名前つきの時間だけ待つ。2 回目は待たずに終える）。
- * - 待ち受けの前に、資格情報のフォルダに残った一時のファイルを消し、暗号化が使えるかを 1 回確かめる（Task 26 の設計書 4.1。T26e。使えなくても
+ * - 管理データの準備の後に待ち受け、待ち受けた後に、監査のジョブの管理を作り、前の画面のサーバで終わっていなかったジョブを中断に直す（Task 24 の
+ *   設計書 4.4。T24f。Q24（D-07）: port の使用中で止まるとき、管理のロックとジョブの行を書き換えない）。終わるとき（SIGINT、SIGTERM）は、2 段の扱い
+ *   （`shutdown.ts`）で、動いているジョブを止めてから閉じる（1 回目は名前つきの時間だけ待つ。2 回目は待たずに終える）。
+ * - token の URL を出す前に、資格情報のフォルダに残った一時のファイルを消し、暗号化が使えるかを 1 回確かめる（Task 26 の設計書 4.1。T26e。使えなくても
  *   起動は止めない）。
  * - 利用者に見せる文言（拒否の応答、コンソール）は `src/presentation/messages.ts` のもの（同じ入口から受け取る。起動の部品は Node の型の
  *   除去で動き、`src/` の TypeScript を直接読めないため）。
@@ -374,6 +374,104 @@ function reportStartFailure(bridge: Bridge, failure: LocalUiStartFailure): void 
   process.exitCode = START_FAILED_EXIT_CODE;
 }
 
+/**
+ * 管理データを準備した後の起動。Q24（D-07）: 先に待ち受ける。待ち受けで止まれば（port の使用中など）、ジョブの管理を作らず（管理のロックを取り直さず、
+ * 前のジョブの行を中断に直さず）、管理データを閉じて止まる。待ち受けた後に準備が止まれば、待ち受けを閉じてから止まる。token の URL を出すのは、
+ * 準備がすべて済んだ後（それまでの要求は、要求の守りが拒む）。
+ */
+async function serveWithPreparedStore(ready: Bridge, port: number, argv: readonly string[]): Promise<void> {
+  // UI-close: 管理画面のブラウザが閉じられ、動いているジョブがなければ、Ctrl+C と同じ止め方（1 回目）で止める。
+  let stopWhenClosed: ((cause: PresenceIdleCause) => void) | undefined;
+  const presence = createPresenceMonitor({
+    closedGraceMs: durationArgument(argv, '--ui-close-grace-ms', UI_PRESENCE_CLOSED_GRACE_MS),
+    silenceLimitMs: durationArgument(argv, '--ui-silence-limit-ms', UI_PRESENCE_SILENCE_LIMIT_MS),
+    runningJobCount: ready.runningLocalUiAuditJobCount,
+    onIdle: (cause) => {
+      console.log(ready.LOCAL_UI_CONSOLE_TEXT.closedByUi);
+      stopWhenClosed?.(cause);
+    },
+  });
+  let server: LocalUiServer;
+  try {
+    server = await startLocalUiServer(ready, port, presence);
+  } catch (error: unknown) {
+    ready.closeLocalUiStore();
+    reportStartFailure(ready, listenFailureOf(error, port));
+    return;
+  }
+  let recovered: number;
+  try {
+    // 監査のジョブの管理を作り（画面のサーバを 1 つだけにする管理のロックを取ってから。DEF-061。T24h-4）、前の画面のサーバで終わっていなかったジョブを
+    // 中断に直す（T24f）。ほかの画面のサーバが動いていれば、何も書き換えずに、待ち受けを閉じて止まる。
+    const jobs = ready.prepareLocalUiAuditJobs(port);
+    if (!jobs.ok) {
+      for (const line of jobs.lines) {
+        console.error(line);
+      }
+      await server.close();
+      ready.closeLocalUiStore();
+      process.exitCode = START_FAILED_EXIT_CODE;
+      return;
+    }
+    recovered = jobs.recovered;
+  } catch (error: unknown) {
+    await server.close();
+    ready.closeLocalUiStore();
+    reportStartFailure(ready, { kind: 'START_FAILED', detail: errorMessageOrString(error) });
+    return;
+  }
+  try {
+    // T26e（Task 26 の設計書 4.1 の「起動のとき」）: 資格情報のフォルダに残った一時のファイルを消し、暗号化が使えるかを 1 回確かめる
+    // （結果は環境の状態の画面に出す。使えなくても起動は止めない。例外を投げない）。
+    await ready.prepareLocalUiCredentials();
+    // MI-F3 項目 6: 使えないプロファイル（自動ログインで認証の設定がない。MI より前に作られた形）を、起動のときに 1 回だけ自動で取り消し、取り消した
+    // プロファイルの ID と理由をログに 1 行ずつ残す（画面には何も足さない。判定は `src/control/unusable-profile.ts`）。
+    for (const line of await ready.retireUnusableLocalUiProfiles()) {
+      console.log(line);
+    }
+    // MI-F5（再レビュー MI-R2 の Minor M-2）: 中断に直したジョブの案内（「前回の続きから再開する」）は、取り消したプロファイルのジョブを数えない（取り消しの
+    // 後に数える）。
+    const resumable = recovered > 0 ? ready.resumableRecoveredLocalUiJobCount() : 0;
+    // OP-P（P3）: 起動の行を書く（前の起動の行の後に終わりの記録がなければ、そのことを先に 1 行書く。理由のコードと時刻だけ）。
+    ready.recordLocalUiServerStart();
+    if (resumable > 0) {
+      console.log(ready.LOCAL_UI_JOB_CONSOLE_TEXT.recoveredJobs(ready.formatCount(resumable)));
+    }
+    console.log(ready.LOCAL_UI_CONSOLE_TEXT.tokenUrl(server.tokenUrl));
+    console.log(ready.LOCAL_UI_CONSOLE_TEXT.tokenNotice);
+    const stop = createTwoStepShutdown<UiServerEndReason>({
+      runningJobCount: ready.runningLocalUiAuditJobCount,
+      text: {
+        jobsStopping: ready.LOCAL_UI_JOB_CONSOLE_TEXT.jobsStopping(ready.formatDuration(ready.AUDIT_JOB_SHUTDOWN_WAIT_MS)),
+        exitingNow: ready.LOCAL_UI_JOB_CONSOLE_TEXT.exitingNow,
+      },
+      log: (line) => console.log(line),
+      shutdownJobs: () => ready.shutdownLocalUiAuditJobs(),
+      closeServer: () => server.close(),
+      closeStore: ready.closeLocalUiStore,
+      exit: (code) => process.exit(code),
+      // OP-P（P3）: 止める決まりを受けたこと（終わり方と、動いていたジョブの数）を、終わりの処理の前に書く。
+      recordRequest: (reason, runningJobs) => ready.recordLocalUiServerStopRequest(reason ?? 'OTHER', runningJobs),
+      // DEF-146: 止める決まりの終わり（終わり方と、動いていたジョブの数）を、終わりの記録のファイルに書く。
+      recordEnd: (reason, immediate, runningJobs) => ready.recordLocalUiServerShutdown(reason ?? 'OTHER', immediate, runningJobs),
+    });
+    process.on('SIGINT', () => stop('CTRL_C'));
+    process.on('SIGTERM', () => stop('SIGTERM'));
+    // OP-P（P3）: Windows でコンソールの窓を閉じたとき（SIGHUP。数秒の後に OS が終わらせる）と Ctrl+Break（SIGBREAK）も、同じ止め方にする（受け手が
+    // なければ、Node は記録を書かずに終わる）。
+    process.on('SIGHUP', () => stop('CONSOLE_CLOSED'));
+    process.on('SIGBREAK', () => stop('CTRL_BREAK'));
+    // OP-P（P3）: 閉じた知らせの後か、知らせの途絶えの後かを、終わり方に分ける。
+    stopWhenClosed = (cause) => stop(cause === 'SILENT' ? 'UI_SILENT' : 'UI_CLOSED');
+    setInterval(() => presence.check(), durationArgument(argv, '--ui-presence-check-ms', UI_PRESENCE_CHECK_INTERVAL_MS)).unref();
+  } catch (error: unknown) {
+    await ready.shutdownLocalUiAuditJobs(0);
+    await server.close();
+    ready.closeLocalUiStore();
+    reportStartFailure(ready, listenFailureOf(error, port));
+  }
+}
+
 const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
 
 /**
@@ -411,88 +509,7 @@ export async function runLocalUiLauncher(argv: readonly string[]): Promise<void>
         }
         process.exitCode = PREPARATION_FAILED_EXIT_CODE;
       } else {
-        const ready = bridge;
-        let recovered: number | undefined;
-        try {
-          // 待ち受けの前に、監査のジョブの管理を作り（画面のサーバを 1 つだけにする管理のロックを取ってから。DEF-061。T24h-4）、前の画面の
-          // サーバで終わっていなかったジョブを中断に直す（T24f）。ほかの画面のサーバが動いていれば、何も書き換えずに、待ち受けずに止まる。
-          const jobs = ready.prepareLocalUiAuditJobs(portArgument.port);
-          if (jobs.ok) {
-            recovered = jobs.recovered;
-          } else {
-            for (const line of jobs.lines) {
-              console.error(line);
-            }
-            ready.closeLocalUiStore();
-            process.exitCode = START_FAILED_EXIT_CODE;
-          }
-        } catch (error: unknown) {
-          ready.closeLocalUiStore();
-          reportStartFailure(ready, { kind: 'START_FAILED', detail: errorMessageOrString(error) });
-        }
-        if (recovered !== undefined) {
-          try {
-            // T26e（Task 26 の設計書 4.1 の「起動のとき」）: 資格情報のフォルダに残った一時のファイルを消し、暗号化が使えるかを 1 回確かめる
-            // （結果は環境の状態の画面に出す。使えなくても起動は止めない。例外を投げない）。
-            await ready.prepareLocalUiCredentials();
-            // MI-F3 項目 6: 使えないプロファイル（自動ログインで認証の設定がない。MI より前に作られた形）を、起動のときに 1 回だけ自動で取り消し、取り消した
-            // プロファイルの ID と理由をログに 1 行ずつ残す（画面には何も足さない。判定は `src/control/unusable-profile.ts`）。
-            for (const line of await ready.retireUnusableLocalUiProfiles()) {
-              console.log(line);
-            }
-            // MI-F5（再レビュー MI-R2 の Minor M-2）: 中断に直したジョブの案内（「前回の続きから再開する」）は、取り消したプロファイルのジョブを数えない（取り消しの
-            // 後に数える）。
-            const resumable = recovered > 0 ? ready.resumableRecoveredLocalUiJobCount() : 0;
-            // UI-close: 管理画面のブラウザが閉じられ、動いているジョブがなければ、Ctrl+C と同じ止め方（1 回目）で止める。
-            let stopWhenClosed: ((cause: PresenceIdleCause) => void) | undefined;
-            const presence = createPresenceMonitor({
-              closedGraceMs: durationArgument(argv, '--ui-close-grace-ms', UI_PRESENCE_CLOSED_GRACE_MS),
-              silenceLimitMs: durationArgument(argv, '--ui-silence-limit-ms', UI_PRESENCE_SILENCE_LIMIT_MS),
-              runningJobCount: ready.runningLocalUiAuditJobCount,
-              onIdle: (cause) => {
-                console.log(ready.LOCAL_UI_CONSOLE_TEXT.closedByUi);
-                stopWhenClosed?.(cause);
-              },
-            });
-            const server = await startLocalUiServer(ready, portArgument.port, presence);
-            // OP-P（P3）: 起動の行を書く（前の起動の行の後に終わりの記録がなければ、そのことを先に 1 行書く。理由のコードと時刻だけ）。
-            ready.recordLocalUiServerStart();
-            if (resumable > 0) {
-              console.log(ready.LOCAL_UI_JOB_CONSOLE_TEXT.recoveredJobs(ready.formatCount(resumable)));
-            }
-            console.log(ready.LOCAL_UI_CONSOLE_TEXT.tokenUrl(server.tokenUrl));
-            console.log(ready.LOCAL_UI_CONSOLE_TEXT.tokenNotice);
-            const stop = createTwoStepShutdown<UiServerEndReason>({
-              runningJobCount: ready.runningLocalUiAuditJobCount,
-              text: {
-                jobsStopping: ready.LOCAL_UI_JOB_CONSOLE_TEXT.jobsStopping(ready.formatDuration(ready.AUDIT_JOB_SHUTDOWN_WAIT_MS)),
-                exitingNow: ready.LOCAL_UI_JOB_CONSOLE_TEXT.exitingNow,
-              },
-              log: (line) => console.log(line),
-              shutdownJobs: () => ready.shutdownLocalUiAuditJobs(),
-              closeServer: () => server.close(),
-              closeStore: ready.closeLocalUiStore,
-              exit: (code) => process.exit(code),
-              // OP-P（P3）: 止める決まりを受けたこと（終わり方と、動いていたジョブの数）を、終わりの処理の前に書く。
-              recordRequest: (reason, runningJobs) => ready.recordLocalUiServerStopRequest(reason ?? 'OTHER', runningJobs),
-              // DEF-146: 止める決まりの終わり（終わり方と、動いていたジョブの数）を、終わりの記録のファイルに書く。
-              recordEnd: (reason, immediate, runningJobs) => ready.recordLocalUiServerShutdown(reason ?? 'OTHER', immediate, runningJobs),
-            });
-            process.on('SIGINT', () => stop('CTRL_C'));
-            process.on('SIGTERM', () => stop('SIGTERM'));
-            // OP-P（P3）: Windows でコンソールの窓を閉じたとき（SIGHUP。数秒の後に OS が終わらせる）と Ctrl+Break（SIGBREAK）も、同じ止め方にする（受け手が
-            // なければ、Node は記録を書かずに終わる）。
-            process.on('SIGHUP', () => stop('CONSOLE_CLOSED'));
-            process.on('SIGBREAK', () => stop('CTRL_BREAK'));
-            // OP-P（P3）: 閉じた知らせの後か、知らせの途絶えの後かを、終わり方に分ける。
-            stopWhenClosed = (cause) => stop(cause === 'SILENT' ? 'UI_SILENT' : 'UI_CLOSED');
-            setInterval(() => presence.check(), durationArgument(argv, '--ui-presence-check-ms', UI_PRESENCE_CHECK_INTERVAL_MS)).unref();
-          } catch (error: unknown) {
-            await ready.shutdownLocalUiAuditJobs(0);
-            ready.closeLocalUiStore();
-            reportStartFailure(ready, listenFailureOf(error, portArgument.port));
-          }
-        }
+        await serveWithPreparedStore(bridge, portArgument.port, argv);
       }
     }
   }

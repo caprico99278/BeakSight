@@ -12,10 +12,11 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { wait as pause } from '../../src/core/deadline.js';
 import { EXIT_CODES, INTERRUPTED_EXIT_CODE } from '../../src/cli/exit-codes.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
@@ -36,6 +37,7 @@ import { createProfile, retireProfile, saveProfileDisplaySettings } from '../../
 import { WORKER_HEARTBEAT_INTERVAL_MS, WORKER_PROTOCOL_VERSION, targetConfigDigestOf } from '../../src/control/worker-protocol.js';
 import { isProcessRunning } from '../../src/core/process-lock.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
+import { workerPresenceAddressOf } from '../../src/core/worker-presence.js';
 import { writeFakeWorker, type FakeWorker, type FakeWorkerMode } from '../helpers/fake-audit-worker.js';
 import { blockingAfterStartFork, createCountingFork } from '../helpers/worker-fork.js';
 import {
@@ -146,6 +148,13 @@ const deadProcessId = (): number => {
   expect(isProcessRunning(processId)).toBe(false);
   return processId;
 };
+
+/** Q24（D-08）: process の ID（`processId`）のワーカーの、偽の生存の印を持つ（閉じるまで）。 */
+const holdPresenceMarkOf = (processId: number): Promise<Server> => new Promise((resolveListen, rejectListen) => {
+  const server = createServer((socket) => socket.destroy());
+  server.once('error', rejectListen);
+  server.listen(workerPresenceAddressOf(processId), () => resolveListen(server));
+});
 
 async function startedJob(jobManager: AuditJobManager): Promise<AuditJobView> {
   const result = await jobManager.startAuditJob(START_REQUEST);
@@ -996,18 +1005,30 @@ describe('audit jobs: stopping', () => {
 describe('audit jobs: the start and the end of the UI server', () => {
   // T24h-6（再レビュー T24R2 の m1）: ほかの管理のジョブのワーカーがまだ動いている（process が動いていて、合図の記録が新しい）なら、中断に直さず、
   // 新しい開始を拒む。process が終わっているか、合図の記録が名前つきの時間より古い（process の ID の使い回しを含む）なら、中断に直す。
+  // Q24（D-08）: 合図を記録する画面のサーバが落ちた後も、ワーカーが生存の印（`worker-presence.ts`）を持つ間は、記録が古くても動いているとみなす。
   it.each([
-    ['a running worker with a fresh heartbeat', (): number => process.pid, 0, 'RUNNING'],
-    ['a running process with a stale heartbeat (a reused process id)', (): number => process.pid, CONTROL_JOB_TEST_TIMING.unownedWorkerStaleAfterMs * 4, 'INTERRUPTED'],
-    ['a dead worker with a fresh heartbeat', (): number => deadProcessId(), 0, 'INTERRUPTED'],
-  ] as const)('handles a job of another manager with %s', async (_name, pidOf, ageMs, expectedState) => {
+    ['a running worker with a fresh heartbeat', (): number => process.pid, 0, false, 'RUNNING'],
+    ['a running process with a stale heartbeat (a reused process id)', (): number => process.pid, CONTROL_JOB_TEST_TIMING.unownedWorkerStaleAfterMs * 4, false, 'INTERRUPTED'],
+    ['a running worker with its presence mark and a stale heartbeat (the UI server went down)', (): number => process.pid, CONTROL_JOB_TEST_TIMING.unownedWorkerStaleAfterMs * 4, true, 'RUNNING'],
+    ['a dead worker with a fresh heartbeat', (): number => deadProcessId(), 0, false, 'INTERRUPTED'],
+  ] as const)('handles a job of another manager with %s', async (_name, pidOf, ageMs, presenceMark, expectedState) => {
     const heartbeatAt = formatCompactUtcTimestamp(new Date(Date.now() - ageMs), 'test heartbeat');
+    const workerPid = pidOf();
     const raw = new DatabaseSync(resolveControlDatabasePath(workDirectory));
     // T26c: 版 4 のジョブの表は、種類（`job_kind`）を必ず書く。
     raw.prepare("INSERT INTO jobs (job_id, profile_id, profile_revision, state, start_new, created_at, worker_pid, last_heartbeat_at, job_kind) VALUES ('other-job', ?, ?, 'RUNNING', 0, ?, ?, ?, 'AUDIT')")
-      .run(PROFILE_ID, MIN_PROFILE_REVISION, heartbeatAt, pidOf(), heartbeatAt);
+      .run(PROFILE_ID, MIN_PROFILE_REVISION, heartbeatAt, workerPid, heartbeatAt);
     raw.close();
     const jobManager = managerWith(fakeWorker('hold'));
+    // 偽の生存の印（ワーカーの process の ID の名前の排他）を、この process が持つ。
+    const mark = presenceMark ? await holdPresenceMarkOf(workerPid) : null;
+    onTestFinished(() => new Promise<void>((resolveClose) => {
+      if (mark === null) {
+        resolveClose();
+      } else {
+        mark.close(() => resolveClose());
+      }
+    }));
 
     jobManager.recoverInterruptedJobs();
     expect(jobManager.getAuditJob('other-job')?.state).toBe(expectedState);

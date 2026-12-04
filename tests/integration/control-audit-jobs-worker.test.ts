@@ -34,6 +34,7 @@ import { DEFAULT_CONFIG } from '../../src/config/defaults.js';
 import { AUDIT_SEND_READ_ONLY } from '../../src/core/audit-send-policy.js';
 import { RUN_ARTIFACT_FILE_NAMES, artifactFilePath, isBundleFileName } from '../../src/core/artifact-layout.js';
 import { VIEWPORT_PROFILES, type RunSummary } from '../../src/core/contracts.js';
+import { isWorkerPresent } from '../../src/core/worker-presence.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { isJobEnded, waitForJob, type JobViewSource } from '../helpers/job-test-support.js';
 import { descendantsOf, listProcesses, waitUntilExited, type ProcessIdentity } from '../helpers/process-tree.js';
@@ -341,10 +342,14 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     const job = await startJob(jobManager, 'job-killed');
     await waitForJob(databaseJobs, job.jobId, hasProgress, WAIT_OPTIONS);
     const tree = await lastWorkerTree();
+    // Q24（D-08）: 動いているワーカーは生存の印を持ち、強制終了の後は OS が放す。
+    const workerPid = workers.at(-1)?.pid ?? 0;
+    expect(isWorkerPresent(workerPid)).toBe(true);
 
     workers.at(-1)?.kill();
     expect(await waitForJob(databaseJobs, job.jobId, isJobEnded, WAIT_OPTIONS)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED' });
     await expectNoProcessLeft(tree);
+    expect(isWorkerPresent(workerPid)).toBe(false);
   }, SUITE_TIMEOUT_MS);
 
   // T24h-1 の M3: 開始の直前の検証の後、ワーカーが読む前に設定が変わったら、監査を始めない（サーバに要求を送らない）。

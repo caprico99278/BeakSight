@@ -34,6 +34,7 @@ import { loadConfig } from '../config/load-config.js';
 import { loginOriginOf } from '../control/auth/automated-login-results.js';
 import { createCredentialStore, type CredentialStore } from '../control/credentials/credential-store.js';
 import { observationWindowsOf, type ObservationWindowsOverrides } from '../core/observation-windows.js';
+import { holdWorkerPresence } from '../core/worker-presence.js';
 import { debugSettingsPathOf, debugTimingSwitchOf, type DebugTimingSwitch } from '../core/debug-timing.js';
 import type { WorkerToParentMessage } from '../control/worker-protocol.js';
 import { LOGIN_BROWSER_HEADLESS, runLoginStage, type LoginStageDependencies } from './authenticated-login.js';
@@ -192,6 +193,8 @@ export function runAuditWorkerProcess(target: NodeJS.Process, options: AuditWork
   }
   ignoreOutputErrors(target.stdout);
   ignoreOutputErrors(target.stderr);
+  // Q24（D-08）: 生存の印を、この process が終わるまで持つ（画面のサーバが落ちた後も、次の画面のサーバが、動いているワーカーを終わったと見なさない）。
+  holdWorkerPresence();
   const loginStage: LoginStageDependencies = { ...PRODUCTION_LOGIN_STAGE_DEPENDENCIES, ...options.loginStage };
   const automatedLoginStage: AutomatedLoginStageDependencies = { ...PRODUCTION_AUTOMATED_LOGIN_STAGE_DEPENDENCIES, ...options.automatedLoginStage };
   const openCredentialStore = options.openCredentialStore ?? createCredentialStore;

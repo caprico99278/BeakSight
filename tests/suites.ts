@@ -203,6 +203,8 @@ export const SLOW_UI_SERVER_TEST_FILES: readonly string[] = Object.freeze([
   'apps/local-ui/tests/server-guards.test.ts',
   // 束 S2（UI-2）: 開発のサーバ（同時に 1 つと、起動の失敗の場面）。
   'apps/local-ui/tests/dev-server.test.ts',
+  // Q24（D-07）: port の使用中で止まる起動の部品が、管理データを書き換えない。
+  'apps/local-ui/tests/launcher-port-in-use.test.ts',
   // 束 S3（UI-3）: サイトの一覧・作成・詳細・設定の画面。
   'apps/local-ui/tests/site-screens-ui.test.ts',
   // 束 S4（UI-4）: 作業の画面と、行から開く画面。
