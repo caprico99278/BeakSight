@@ -36,6 +36,8 @@ const RUN_PAGE_STORE_KIND = 'RUN_PAGE_STORE';
 /** ページの結果の置き場所。ページの順は、入れた順。 */
 export interface RunPageStore<TSummary> {
   readonly kind: typeof RUN_PAGE_STORE_KIND;
+  /** 本体の圧縮と戻し（Q51a: `ArtifactWriter.writeRun` は、既定の書式の置き場所だけ、本体を worker で戻して圧縮する）。 */
+  readonly codec: RunPageCodec;
   /** ページの数。 */
   readonly length: number;
   /** ページを、最後に加える（本体は、ここで圧縮する。要約は生のまま持つ）。 */
@@ -44,6 +46,10 @@ export interface RunPageStore<TSummary> {
    * `index` 番目（0 から）のページの本体を入れ替える。`summary` を渡したときは要約も入れ替える（省略は今の要約のまま）。範囲の外は `RangeError`。
    */
   replace(index: number, page: PageAuditResult, ...summary: [] | [TSummary]): Promise<void>;
+  /** Q51a: `index` 番目のページの圧縮した本体（写さない。呼び出し側は変えない）。範囲の外は `RangeError`。 */
+  encoded(index: number): Uint8Array;
+  /** Q51a: `index` 番目のページの本体を、`codec.encode` で圧縮したもの（`body`）に入れ替える（圧縮し直さない。要約は今のまま）。範囲の外は `RangeError`。 */
+  replaceEncoded(index: number, body: Uint8Array): void;
   /**
    * MEM-3b: `order`（今の添字の並び。どの添字も 1 回まで）のページを、その順に並べた新しい置き場所（圧縮した本体を共有し、圧縮し直さない。今の置き場所は
    * 変えない。並びにない添字のページは入れない）。Run の終わりに、終わった順を発見の順にするために使う。範囲の外か、2 回ある添字は `RangeError`。
@@ -80,6 +86,7 @@ function runPageStoreOf<TSummary>(codec: RunPageCodec, bodies: Uint8Array[], sum
   };
   return {
     kind: RUN_PAGE_STORE_KIND,
+    codec,
     get length(): number {
       return bodies.length;
     },
@@ -95,6 +102,14 @@ function runPageStoreOf<TSummary>(codec: RunPageCodec, bodies: Uint8Array[], sum
       if (summary.length > 0) {
         summaries[index] = summary[0] as TSummary;
       }
+    },
+    encoded: (index) => {
+      assertIndex(index);
+      return bodies[index] as Uint8Array;
+    },
+    replaceEncoded: (index, body) => {
+      assertIndex(index);
+      bodies[index] = body;
     },
     ordered: (order) => {
       if (new Set(order).size !== order.length) {
