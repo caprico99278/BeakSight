@@ -43,7 +43,7 @@
     { "file": "tests/integration/discovery-lane-login.test.ts", "count": 5, "limitMs": 400000, "reason": "PERF-06 の L7: 点検 → 操作のさがし → READ のまとめて実行を場面ごとに 1〜3 回（ファイル 725〜800 秒（既定と CLI の Chromium）。3 回の場面の上限）" },
     { "file": "tests/integration/same-family-pages.test.ts", "count": 2, "limitMs": 120000, "reason": "DEF-403: 4 画面の Run を P=1 と P=2 で 1 回ずつ（場面ごとに 1 回）。測り ファイル 62 秒（既定の Chromium）に混雑の揺れの分を足した" },
     { "file": "tests/integration/read-check-parallel.test.ts", "count": 2, "limitMs": 120000, "reason": "PERF-07 R4: 見るだけの確かめを P=1・P=2 で 2 回ずつ。ファイル 68〜86 秒（既定と CLI の Chromium。発見 1 回を含む）に混雑の揺れの分を足した" },
-    { "file": "tests/integration/auth-tab-parallel.test.ts", "count": 4, "limitMs": 300000, "reason": "PERF-AUTH T9: 点検の段だけのジョブ 4 回の場面と、直接の Run 1 回の場面 2 つ。ファイル 188〜209 秒（既定と CLI の Chromium）に混雑の揺れの分を足した" },
+    { "file": "tests/integration/auth-tab-parallel.test.ts", "count": 4, "limitMs": 300000, "reason": "PERF-AUTH T9: 点検の段だけのジョブ 4 回の場面（P=1 の 3 型は場面の間で使い回す。Q27）と、直接の Run 1 回の場面 2 つ。Q27 の測り（2026-12-04。1 ファイル・1 ワーカー。流し方: 既定）: ファイル 255 秒、最大の場面 118 秒（前は 277 秒・106 秒）。上限は緩めない" },
     { "file": "tests/integration/discovery-parallel.test.ts", "count": 1, "limitMs": 300000, "reason": "PERF-06 の D8: 公開の画面の組の操作のさがしを P=1・P=2・P=2 の止めと再開で 4 回。測り 165〜173 秒（既定と CLI の Chromium）に混雑の揺れの分を足した" },
     { "file": "tests/integration/audit-run.test.ts", "count": 3, "limitMs": 215000, "reason": "Q04 の測り（2026-12-03〜04。1 ファイル・1 ワーカー。流し方: 既定）: 場面 3、5 秒を超えた場面 3、1.7 秒を超えた場面 3、最大 71 秒（上限は最大の 3 倍を 5 秒単位で切り上げ、最小 15 秒）" },
     { "file": "tests/integration/audit-send-token-refresh.test.ts", "count": 1, "limitMs": 85000, "reason": "Q04 の測り（2026-12-03〜04。1 ファイル・1 ワーカー。流し方: 既定）: 場面 1、5 秒を超えた場面 1、1.7 秒を超えた場面 1、最大 28 秒（上限は最大の 3 倍を 5 秒単位で切り上げ、最小 15 秒）" },
