@@ -885,8 +885,11 @@ const bodyShapeOf = (
   });
 };
 
-/** 正しい JSON の文字列の、`start`（`"`）からの表記の終わり（閉じる `"` の次の位置。閉じなければ -1）。 */
-const endOfJsonStringAt = (text: string, start: number): number => {
+/**
+ * 正しい JSON の文字列の、`start`（`"`）からの表記の終わり（閉じる `"` の次の位置。閉じなければ -1）。型の記録と、書き込みの段の照合
+ * （`src/safety/api-write-payload-policy.ts`）が共用する唯一の文字列の走査（A-11）。
+ */
+export const endOfJsonStringAt = (text: string, start: number): number => {
   let index = start + 1;
   while (index < text.length) {
     const char = text[index];

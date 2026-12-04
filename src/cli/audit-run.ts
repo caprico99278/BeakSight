@@ -50,7 +50,7 @@ import { createSha256FingerprintOfChunks, isRunId } from '../core/ids.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
 import { PRODUCTION_RUN_LANES, type RunLanes } from '../core/run-lane-governor.js';
 import type { RunStageCarry } from '../orchestration/audit-stage-run.js';
-import { authenticatedRunConfig, runCheckpointAuthenticationOf, type RunAuthentication } from '../orchestration/authenticated-run.js';
+import { effectiveRunConfigOf, runCheckpointAuthenticationOf, type RunAuthentication } from '../orchestration/authenticated-run.js';
 import { readPlaywrightVersion, readToolVersion } from '../orchestration/environment.js';
 import type { BrowserLauncher, BrowserLease } from '../orchestration/preflight.js';
 import {
@@ -130,7 +130,7 @@ export interface AuditRunDependencies {
   /**
    * 認証つきの Run の指定（Task 25 の設計書 4.4 と、変更履歴の 2026-10-10 の T25d の Blocker の行の (1)。T25d）。ワーカーが、ログインの段の後に
    * 渡す（秘密はメモリだけ）。Run Coordinator に、そのまま渡す。渡したときは、再開の比べ（設定の違い）に、認証つきの Run の有効な設定
-   * （`authenticatedRunConfig`。`audit.interactions` が false）を使う（Run Coordinator が保存する有効な設定と同じ形にして、止まった Run を
+   * （`effectiveRunConfigOf`。`audit.interactions` が false）を使う（Run Coordinator が保存する有効な設定と同じ形にして、止まった Run を
    * 再開できるようにする）。省略すると、今と完全に同じ（CLI は渡さない）。
    * T25f: Run のディレクトリの書き出し（`ArtifactWriter`。保存、最後の出力）は、URL の秘密を伏せる書き手（`urlSecretRedaction: true`。
    * Task 25 の設計書 4.6）にする。T44g: 渡さないとき（公開監査）も同じ書き手にする。
@@ -502,8 +502,8 @@ async function startAndRunAudit(input: {
   const { config, dependencies, options, observer, outputDirectory, writer, lockFailure } = input;
 
   // 1. 途中の Run を選ぶ（`startNew` のときは探さない）。
-  // T25d: 認証つきの Run は、Run Coordinator が保存する有効な設定（`authenticatedRunConfig`）と同じ形で比べる。
-  const resumeComparisonConfig = dependencies.authentication === undefined ? config : authenticatedRunConfig(config);
+  // T25d: 認証つきの Run は、Run Coordinator が保存する有効な設定と同じ口（`effectiveRunConfigOf`）で比べる。
+  const resumeComparisonConfig = effectiveRunConfigOf(config, dependencies.authentication);
   // T25g-2: Run の種類（認証つきかどうかと、認証の設定を区別する値）も比べる（認証つきの Run と公開監査の Run は、互いに再開しない）。
   const resumeComparisonKind = dependencies.authentication === undefined
     ? null

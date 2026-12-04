@@ -3,7 +3,7 @@ import type { AuditConfig, Viewport } from '../config/types.js';
 import { awaitBeforeDeadline, wait } from '../core/deadline.js';
 import { safeErrorMessage } from '../core/errors.js';
 import type { BlockedInteractionRequestEvent } from '../core/evidence-types.js';
-import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
+import { isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord, isStringArray } from '../core/guards.js';
 import {
   AUTHENTICATED_STATE_SAME_SITE_VALUES,
   type AuthenticatedIndexedDBDatabase,
@@ -1126,10 +1126,6 @@ function viewportSnapshot(viewport: Viewport): Viewport {
   return Object.freeze({ width: viewport.width, height: viewport.height });
 }
 
-/** 文字列の配列か。 */
-const isStringArray = (value: unknown): value is readonly string[] =>
-  Array.isArray(value) && value.every((item) => typeof item === 'string');
-
 
 /**
  * 監査の段の口の形か（T35c。`assertRunAuthentication` と factory の `isAuthenticatedContextOptions` が使う唯一の確かめ）: 承認したサービスの Origin が
@@ -1211,10 +1207,6 @@ function isGuardLoginStage(value: unknown): value is GuardLoginStage {
     && (value.monitor === undefined || value.monitor instanceof LoginStageMonitor)
     && value.loginPostEndpoints.every((endpoint: unknown) => isRecord(endpoint) && isStringArray([endpoint['origin'], endpoint['path']]));
 }
-
-/** 0 以上の安全な整数か。 */
-const isNonNegativeSafeInteger = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 
 /**
  * スクリプトで送るログインの指定の形か（T34b）: token の送信先が `{ origin, path, requiredQuery: { name, value }[] }`（どれも文字列）、ログインに伴う

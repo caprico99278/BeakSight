@@ -25,6 +25,7 @@ import { composeInPage, type StandardReaders } from '../browser/in-page-readers.
 import type { ProgressSignals } from '../core/progress-watch.js';
 import { watchCollection, type CollectorWatchOptions } from '../browser/collector-watch.js';
 import { readAccessibilityAxFacts } from './accessibility-ax.js';
+import { isRecord } from '../core/guards.js';
 
 // L2（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 期限を指定されなかったときの axe の実行の期限（前は 30 秒）は撤廃した（期限を
 // 受けないときは、進みの見張り `watchCollection` で待つ）。LZ-2: 文の長さの上限（前の `ACCESSIBILITY_LIMITS` の `maxHtmlSnippetLength`・
@@ -94,9 +95,6 @@ const CONTRAST_AXE_RULE_IDS: ReadonlySet<string> = new Set(['color-contrast', 'c
 
 const CHECK_GROUPS: readonly AccessibilityCheckGroup[] = ACCESSIBILITY_CHECK_GROUPS;
 
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /** 確かめ 1 つ（許可した data の欄だけ）。 */
 function checkEvidence(
   check: unknown,
@@ -104,14 +102,14 @@ function checkEvidence(
   result: AccessibilityCheckResult,
   allowed: readonly string[],
 ): AccessibilityCheckEvidence | null {
-  if (!isPlainRecord(check) || typeof check['id'] !== 'string') {
+  if (!isRecord(check) || typeof check['id'] !== 'string') {
     return null;
   }
   const rawData = check['data'];
-  const rawMessageKey = isPlainRecord(rawData) ? rawData['messageKey'] : undefined;
+  const rawMessageKey = isRecord(rawData) ? rawData['messageKey'] : undefined;
   const messageKey = typeof rawMessageKey === 'string' ? rawMessageKey : null;
   const data: Record<string, AccessibilityCheckDataValue> = {};
-  if (isPlainRecord(rawData)) {
+  if (isRecord(rawData)) {
     for (const field of allowed) {
       const value = rawData[field];
       if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean' || value === null) {
@@ -136,7 +134,7 @@ function checkEvidence(
  */
 const relatedNodeTargetsOf = (raw: unknown): readonly { readonly targetSelectors: readonly AccessibilityTargetSelector[] }[] =>
   Object.freeze((Array.isArray(raw) ? raw : []).flatMap((node: unknown) => {
-    const target = isPlainRecord(node) ? node['target'] : undefined;
+    const target = isRecord(node) ? node['target'] : undefined;
     const valid = Array.isArray(target) && target.length > 0
       && target.every((step: unknown) => typeof step === 'string' || (Array.isArray(step) && step.every((part: unknown) => typeof part === 'string')));
     return valid ? [Object.freeze({ targetSelectors: targetSelectorsOf(target as readonly (string | readonly string[])[]) })] : [];
@@ -265,7 +263,7 @@ interface RawDisabledFacts {
 const isPlace = (value: unknown): value is AccessibilityDisabledPlace | null => value === null || value === 'SELF' || value === 'ANCESTOR';
 
 const isRawDisabledFacts = (value: unknown): value is RawDisabledFacts =>
-  isPlainRecord(value)
+  isRecord(value)
   && typeof value['matchesDisabled'] === 'boolean'
   && isPlace(value['disabledAttribute'])
   && isPlace(value['ariaDisabled'])

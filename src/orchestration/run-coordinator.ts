@@ -82,8 +82,8 @@ import {
   assertRunAuthentication,
   AUTH_SESSION_LOST_SKIP_REASON,
   authenticatedContextOptions,
-  authenticatedRunConfig,
   authSessionLostReason,
+  effectiveRunConfigOf,
   isExcludedCrawlCandidate,
   isOutsideRunAuditScope,
   runCheckpointAuthenticationOf,
@@ -1282,7 +1282,7 @@ export class RunCoordinator {
       : readablePageScope(config, this.#authentication, normalizedPageScope(config, dependencies.pageScope));
     this.#checkpointAuthentication = authentication === undefined ? null : runCheckpointAuthenticationOf(authentication);
     // T25c: 認証つきの Run では、Interaction を行わないことを、有効な設定で記録する（Task 25 の設計書 4.7）。公開監査は、設定のまま。
-    this.#config = authentication === undefined ? config : authenticatedRunConfig(config);
+    this.#config = effectiveRunConfigOf(config, authentication);
     this.#launchBrowser = launchBrowser;
     this.#browserLease = dependencies.browserLease;
     this.#createSafetyLedger = createSafetyLedger;

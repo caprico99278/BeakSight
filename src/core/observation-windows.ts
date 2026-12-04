@@ -7,6 +7,7 @@
  *   テストの口からも変えられない。
  */
 import { deepFreeze } from './immutable.js';
+import { isRecord } from './guards.js';
 
 /** 観察の窓の一式（ms。どれも正の安全な整数）。 */
 export interface ObservationWindows {
@@ -69,8 +70,6 @@ export const PRODUCTION_OBSERVATION_WINDOWS: ObservationWindows = deepFreeze<Obs
 /** 部品が受けた一式（なければ本番の一式）。受け口の既定の 1 か所。 */
 export const observationWindowsOrProduction = (injected: ObservationWindows | undefined): ObservationWindows =>
   injected ?? PRODUCTION_OBSERVATION_WINDOWS;
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /**
  * 差し込まれた一式を、本番の値に重ねる（なければ本番の一式そのもの）。一式にない組や値の名前、正の安全な整数でない値は `RangeError`（書き誤りで本番の値の

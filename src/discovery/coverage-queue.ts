@@ -30,7 +30,7 @@
 //     伏せる名前も使って場所の鍵を求め直す。押下から生まれた状態は、元の状態の作り直しで押下を押し直して URL を埋める（`pressTrailsAwaitingFrom`）。
 // 純粋な部品（`tests/architecture/discovery-boundary.test.ts`）。
 import type { UrlRejectionReason } from '../core/evidence-types.js';
-import { isNonNegativeSafeInteger } from '../core/guards.js';
+import { isNonNegativeSafeInteger, isRecord } from '../core/guards.js';
 import { createSha256Fingerprint, isSha256Fingerprint } from '../core/ids.js';
 import { deepFreeze } from '../core/immutable.js';
 import { compareCodeUnits } from '../core/text.js';
@@ -389,8 +389,6 @@ const isOneOf = <T extends string>(list: readonly T[], value: unknown): value is
 
 const isInPageEdge = (edge: CoverageEdgeInput): edge is CoverageInPageEdgeInput => isOneOf(COVERAGE_IN_PAGE_EDGE_KINDS, edge.kind);
 
-const isRecordValue = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const isNullableString = (value: unknown): value is string | null => value === null || typeof value === 'string';
 
 /** 場所の形（query の値だけが違う場所を同じとみなす。続きの辺の見分けに使う）。 */
@@ -463,7 +461,7 @@ const replayStepsOf = (value: unknown): readonly CoverageReplayStep[] | null => 
     return null;
   }
   return Object.freeze(value.map((step: unknown) => {
-    if (!isRecordValue(step) || !isNonNegativeSafeInteger(step['index']) || !isNonNegativeSafeInteger(step['ordinal'])
+    if (!isRecord(step) || !isNonNegativeSafeInteger(step['index']) || !isNonNegativeSafeInteger(step['ordinal'])
       || typeof step['matchKey'] !== 'string' || step['matchKey'].length === 0) {
       throw new RangeError('coverage press trail step has the wrong shape');
     }
@@ -668,7 +666,7 @@ export class CoverageQueue {
    * 壊れた値（形、版の印、場所の鍵と URL の食い違い、ID の食い違い、待ちの一覧と状態の食い違い、重なり）は `Error`・`RangeError`。
    */
   static restore(stored: unknown): CoverageQueue {
-    if (!isRecordValue(stored) || stored['format'] !== COVERAGE_QUEUE_SNAPSHOT_FORMAT) {
+    if (!isRecord(stored) || stored['format'] !== COVERAGE_QUEUE_SNAPSHOT_FORMAT) {
       throw new Error('coverage queue snapshot has an unsupported format');
     }
     const { states, pending, pressed, closedChains } = stored;
@@ -718,7 +716,7 @@ export class CoverageQueue {
     queue.#pending.push(...reading, ...pendingIds);
     queue.#preferredCount = reading.length + preferredPending;
     for (const value of pressed) {
-      if (!isRecordValue(value)) {
+      if (!isRecord(value)) {
         throw new Error('coverage queue snapshot press entry is not an object');
       }
       const key = { structureKey: value['structureKey'], candidateIdentityDigest: value['candidateIdentityDigest'], ordinal: value['ordinal'] } as CoveragePressKey;
@@ -911,7 +909,7 @@ const restoreTrail = (value: unknown, states: ReadonlyMap<string, MutableState>)
   if (value === null) {
     return null;
   }
-  if (!isRecordValue(value) || typeof value['baseStateId'] !== 'string' || !Array.isArray(value['presses']) || value['presses'].length === 0) {
+  if (!isRecord(value) || typeof value['baseStateId'] !== 'string' || !Array.isArray(value['presses']) || value['presses'].length === 0) {
     throw new RangeError('trail has the wrong shape');
   }
   const base = states.get(value['baseStateId']);
@@ -919,7 +917,7 @@ const restoreTrail = (value: unknown, states: ReadonlyMap<string, MutableState>)
     throw new RangeError('trail base is not an earlier navigation state');
   }
   const presses = value['presses'].map((step: unknown) => {
-    if (!isRecordValue(step)) {
+    if (!isRecord(step)) {
       throw new RangeError('trail step is not an object');
     }
     const restored = { candidateIdentityDigest: step['candidateIdentityDigest'], ordinal: step['ordinal'] } as CoveragePressStep;
@@ -932,7 +930,7 @@ const restoreTrail = (value: unknown, states: ReadonlyMap<string, MutableState>)
 /** 書き出しの 1 つの状態を確かめて作り直す（場所の鍵と状態の ID は、伏せた URL と印から求め直して比べる）。 */
 const restoreState = (value: unknown, index: number, earlier: ReadonlyMap<string, MutableState>): MutableState => {
   const invalid = (problem: string): RangeError => new RangeError(`coverage queue snapshot state ${index}: ${problem}`);
-  if (!isRecordValue(value)) {
+  if (!isRecord(value)) {
     throw invalid('not an object');
   }
   const { stateId, locationKey, kind, url, redacted, frame, openedRegion, depth, chainLength, preferred, status, structureKey, observedStructureKey, parentStateId } = value;
@@ -1018,7 +1016,7 @@ const frozenReadOf = (value: unknown, invalid: (problem: string) => RangeError):
 
 /** 書き出しの 1 つの閉じた鎖を確かめる（閉じたところは読み終えた状態）。 */
 const restoreClosure = (value: unknown, states: ReadonlyMap<string, MutableState>): CoverageChainClosure => {
-  if (!isRecordValue(value)) {
+  if (!isRecord(value)) {
     throw new Error('coverage queue snapshot chain closure is not an object');
   }
   const { stateId, kind, reason, droppedEdgeCount } = value;

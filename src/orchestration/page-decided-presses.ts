@@ -137,11 +137,6 @@ export function pressedElementsIn(
 /** DEF-398: 場所を読めなかった候補の、場所の種類（測りの記録の語）。 */
 export const UNREAD_PLACE_KIND = 'UNREAD';
 
-/**
- * DEF-398: 同じ識別の決まった確かめと比べた結果の閉じた一覧（違った部品は `:` で結ぶ）。`UNREAD`・`CONTENT_UNKNOWN` は、この候補の鍵がない（省けない）わけ。
- */
-export const PAGE_KEY_DECISIONS = Object.freeze(['UNREAD', 'CONTENT_UNKNOWN', 'NOT_DECIDED_YET', 'DECIDED_BUT_PRESSED', 'FACTS', 'PLACE_KIND', 'PLACE_DIGEST'] as const);
-
 /** DEF-398: 鍵の同じ確かめが決まっていたのに押した枝（主の画面・groupOnce・直前に押した要素・決まった数を使い切った）。 */
 export const PAGE_KEY_PRESS_BRANCHES = Object.freeze(['MAIN', 'GROUP_ONCE', 'PRESSED_ELEMENT', 'COUNT_USED'] as const);
 export type PageKeyPressBranch = (typeof PAGE_KEY_PRESS_BRANCHES)[number];

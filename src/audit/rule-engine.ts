@@ -10,7 +10,7 @@ import {
 } from '../core/contracts.js';
 import { safeErrorMessage } from '../core/errors.js';
 import type { NormalizedHttpUrlEvidence } from '../core/evidence-types.js';
-import { isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord } from '../core/guards.js';
+import { isNonEmptyString, isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import {
   createFindingFingerprint,
   createFindingId,
@@ -228,8 +228,6 @@ export const toRuleEvaluationFailure = (ruleId: string, error: unknown): RuleEva
  */
 export const compareRuleEvaluationFailures = (left: RuleEvaluationFailure, right: RuleEvaluationFailure): number =>
   compareCodeUnits(left.ruleId, right.ruleId);
-
-const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
 const includes = <T extends string>(values: readonly T[], value: unknown): value is T =>
   typeof value === 'string' && (values as readonly string[]).includes(value);

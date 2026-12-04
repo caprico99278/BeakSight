@@ -13,7 +13,7 @@ import familyNamesData from './family-names.json' with { type: 'json' };
 import givenNamesData from './given-names.json' with { type: 'json' };
 import productNamesData from './product-names.json' with { type: 'json' };
 import remarkPhrasesData from './remark-phrases.json' with { type: 'json' };
-import { isRecord } from '../../../core/guards.js';
+import { isNonEmptyString, isRecord } from '../../../core/guards.js';
 
 /** 姓か名と、そのフリガナ（カタカナ）。 */
 export interface NameEntry {
@@ -28,8 +28,6 @@ export const DICTIONARY_SIZE_LIMITS = Object.freeze({
 });
 
 type SizeLimit = (typeof DICTIONARY_SIZE_LIMITS)[keyof typeof DICTIONARY_SIZE_LIMITS];
-
-const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
 const checkedSize = <T>(label: string, items: readonly T[], limit: SizeLimit): readonly T[] => {
   if (items.length < limit.min || items.length > limit.max) {

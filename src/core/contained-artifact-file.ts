@@ -15,8 +15,8 @@
  * - 符号化（パーセント符号化など）は、ここでは decode しない。呼び出し側が decode した後の値を渡す。
  * - 入れ替えの見分けは、できる限りのものである（確かめと開くの間に、同じファイルを指すように戻された場合は見分けない。その場合も、読む
  *   のは確かめたファイルそのものである）。O_NOFOLLOW がある環境では、開くときにも最後の区切りのリンクをたどらない。
- * - `inspectRealArtifactEntry` は、`ArtifactWriter` の非公開の `listRealDirectory`・`isRealEntry`（`hasRealDirectorySegments`）と同じ
- *   意味の判定である（共用できる形。`ArtifactWriter` はこの Task では変えない）。
+ * - `inspectRealArtifactEntry` と `isInsideDirectory` は、書く側（`ArtifactWriter` の `listRealDirectory`・`isRealEntry`・消す前の確かめ）も使う
+ *   唯一の判定である（A-10。読む側と書く側で守りをずらさない）。
  */
 import { constants, type BigIntStats } from 'node:fs';
 import { lstat, open, realpath, stat, type FileHandle } from 'node:fs/promises';

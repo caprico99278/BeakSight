@@ -6,6 +6,7 @@
 //   通して確かめた更新の本文の形（鍵の名前の並び）と同じで、値は今の鍵（BeakSight が渡した状態か、Guard が通した更新の応答）の同じ道の文字列だけ。
 // - `sessionKeyValueRebuiltFrom`（DEF-251）: 次の画面へ渡す鍵の値を、押す前の値の構造に、凍結の段に通した最後の更新の応答の値を同じ道で当てはめて作る
 //   （ページが閉じる前に書いた値は使わない。C-3・N-3・I-1 の守りを、比べでなく作り方で保つ）。
+import { isRecord } from './guards.js';
 
 /** 文字列の値を取り出す深さの上限（読んだ JSON の入れ子がこれより深い所は見ない）。 */
 const MAX_JSON_DEPTH = 8;
@@ -19,10 +20,6 @@ const parsedJsonOf = (text: string): unknown => {
   }
 };
 
-/** 素の object か（配列と null でない）。 */
-const isPlainObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /** 文字列の中の文字列の値（JSON として読めれば、入れ子の中のすべての文字列。読めなければ、文字列そのもの 1 つ）。投げない。 */
 export function stringLeavesOf(text: string): readonly string[] {
   const parsed = parsedJsonOf(text);
@@ -35,7 +32,7 @@ export function stringLeavesOf(text: string): readonly string[] {
       leaves.push(value);
     } else if (depth < MAX_JSON_DEPTH && Array.isArray(value)) {
       value.forEach((item) => walk(item, depth + 1));
-    } else if (depth < MAX_JSON_DEPTH && isPlainObject(value)) {
+    } else if (depth < MAX_JSON_DEPTH && isRecord(value)) {
       Object.values(value).forEach((item) => walk(item, depth + 1));
     }
   };
@@ -49,7 +46,7 @@ export function stringLeavesOf(text: string): readonly string[] {
  */
 export function refreshBodyShapeOf(text: string): readonly string[] | null {
   const parsed = parsedJsonOf(text);
-  if (!isPlainObject(parsed)) {
+  if (!isRecord(parsed)) {
     return null;
   }
   const entries = Object.entries(parsed);
@@ -60,7 +57,7 @@ export function refreshBodyShapeOf(text: string): readonly string[] | null {
 export function topLevelStringsOf(text: string): ReadonlyMap<string, string> {
   const parsed = parsedJsonOf(text);
   const strings = new Map<string, string>();
-  if (isPlainObject(parsed)) {
+  if (isRecord(parsed)) {
     for (const [name, value] of Object.entries(parsed)) {
       if (typeof value === 'string') strings.set(name, value);
     }
@@ -119,7 +116,7 @@ export function issuedSessionValuesOf(texts: readonly string[]): IssuedSessionVa
     if (path.length > MAX_JSON_DEPTH) return;
     if (Array.isArray(value)) {
       value.forEach((item, index) => walk(item, [...path, index]));
-    } else if (isPlainObject(value)) {
+    } else if (isRecord(value)) {
       for (const [name, item] of Object.entries(value)) walk(item, [...path, name]);
     } else {
       add(path, value);
@@ -142,7 +139,7 @@ export function issuedSessionValuesOf(texts: readonly string[]): IssuedSessionVa
  */
 export function sessionKeyValueRebuiltFrom(before: string, issued: IssuedSessionValues): string | null {
   const parsed = parsedJsonOf(before);
-  if (!isPlainObject(parsed) && !Array.isArray(parsed)) {
+  if (!isRecord(parsed) && !Array.isArray(parsed)) {
     return null;
   }
   let changedStrings = 0;
@@ -153,7 +150,7 @@ export function sessionKeyValueRebuiltFrom(before: string, issued: IssuedSession
     if (Array.isArray(value)) {
       return value.map((item, index) => rebuild(item, [...path, index]));
     }
-    if (isPlainObject(value)) {
+    if (isRecord(value)) {
       return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, rebuild(item, [...path, name])]));
     }
     const values = issued.byPath.get(pathKeyOf(path)) ?? [];

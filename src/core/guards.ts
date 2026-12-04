@@ -17,3 +17,10 @@ export const isPositiveSafeInteger = (value: unknown): value is number =>
 /** 0以上の有限の数か。 */
 export const isNonNegativeFiniteNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+/** 1 文字以上の文字列か。 */
+export const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+
+/** 要素がすべて文字列の配列か。 */
+export const isStringArray = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string');
