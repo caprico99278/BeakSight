@@ -934,7 +934,7 @@ describe('automated-login-setup-ui: the one screen of the automated login (FM2e,
       expect(await automatedLoginOffered()).toBe(false);
       const stale = await valueOf<{ stored: { setup: Record<string, unknown>; freshness: string } | null }>('getAuthSetupFn', 'GET', { profileId: FLOW_PROFILE_ID });
       expect(stale.stored?.freshness).toBe('STALE');
-      expect(await valueOf('saveAuthSetupFn', 'POST', { setup: { ...stale.stored?.setup, profileRevision: back, automatedLogin: null } }))
+      expect(await valueOf('saveAuthSetupFn', 'POST', { setup: { ...stale.stored?.setup, profileRevision: back, automatedLogin: null }, expectedSetup: stale.stored?.setup ?? null }))
         .toMatchObject({ ok: true });
       expect(await automatedLoginOffered()).toBe(true);
       // 手動のログインの監査が通る。自動の登録は、足す送信がないので「足すものなし」（MI-G の拒否にならない）。

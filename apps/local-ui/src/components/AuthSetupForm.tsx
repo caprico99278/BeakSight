@@ -628,7 +628,8 @@ export function AuthSetupForm({
           <p data-testid="auth-setup-rejection" data-reason={rejection.view.reason}>{rejectionText.description}</p>
           {rejection.formErrors.map((error) => <p key={error}>{error}</p>)}
           <p>{rejectionText.action}</p>
-          {rejection.view.reason === 'PROFILE_REVISION_CONFLICT' ? (
+          {/* N06: 別の保存で設定が変わったときも、読み込み直して今の内容から直せるようにする。 */}
+          {rejection.view.reason === 'PROFILE_REVISION_CONFLICT' || rejection.view.reason === 'AUTH_SETUP_CHANGED' ? (
             <div className="button-row">
               <button type="button" className="button" onClick={onReload}>{LOCAL_UI_TEXT.reload}</button>
             </div>

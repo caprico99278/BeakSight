@@ -11,10 +11,13 @@
 // - MI-F5（設計書 4.7.1 の 6・7）: 画面の口（認証の設定の画面の、行から開いた下書きの保存）は、選択肢 `observedDestinationsOnly` を渡す。書き込みのトランザクション
 //   の中で、保存してあった改訂と今保存してある設定から、口が受ける送信先の案（行の観察を足した設定）を求め、今の設定か案と同じ送信先だけを受ける（方式によらない。
 //   違えば `AUTH_SETUP` の `CREDENTIAL_DESTINATION_OBSERVED_ONLY`）。観察の口（表の行の「登録する」）と切り替えは渡さない。
+// - N06: 画面の口は、画面が読んだ時点の設定（`expectedStored`）も渡す。書き込みのトランザクションの中で、送信先の判定の前に今保存してある設定と比べ、違えば
+//   `AUTH_SETUP` の `AUTH_SETUP_CHANGED` で、どちらも書かない（判定は `authSetupChangedRejectionIn`）。
 import { deepFreeze } from '../../core/immutable.js';
 import type { AuthSetup, AuthSetupValidationError } from '../auth/auth-setup-contracts.js';
 import type { ProfileValidationError, SiteProfile } from '../contracts.js';
 import {
+  authSetupChangedRejectionIn,
   credentialDestinationRejectionIn,
   validateAuthSetupForProfile,
   writeAuthSetupRow,
@@ -57,11 +60,15 @@ export type ProfileAndAuthSetupSaveResult =
 
 type AuthSetupRejection = Extract<AuthSetupStoreResult, { ok: false }>;
 
-/** まとめて保存の選択肢（MI-F5: 画面の口の、送信先の案。`baselinesOf` は、トランザクションの中で読んだ、保存してあった改訂と今保存してある設定で呼ぶ）。 */
+/**
+ * まとめて保存の選択肢（MI-F5: 画面の口の、送信先の案。`baselinesOf` は、トランザクションの中で読んだ、保存してあった改訂と今保存してある設定で呼ぶ。N06: 画面が
+ * 読んだ時点の設定 `expectedStored`。意味は `AuthSetupWriteOptions` と同じ）。
+ */
 export interface ProfileAndAuthSetupWriteOptions extends ProfileWriteOptions {
   readonly observedDestinationsOnly?: {
     readonly baselinesOf: (previous: SiteProfile, stored: AuthSetup | null) => readonly AuthSetup[];
   };
+  readonly expectedStored?: object | null;
 }
 
 /**
@@ -73,7 +80,7 @@ export const saveProfileAndAuthSetup = (
   request: ProfileAndAuthSetupSaveRequest,
   options: ProfileAndAuthSetupWriteOptions,
 ): ProfileAndAuthSetupSaveResult => {
-  const observed = options.observedDestinationsOnly;
+  const { observedDestinationsOnly: observed, expectedStored } = options;
   const result = updateProfileWithFollowingWrite<AuthSetup, AuthSetupRejection, StoredAuthSetup>(
     database,
     { profile: request.profile, expectedRevision: request.expectedRevision },
@@ -91,9 +98,11 @@ export const saveProfileAndAuthSetup = (
       // MI-F1（設計書 4.7.1 の 3・4）: 書き込みのトランザクションの中で、保存してあった改訂の方式と次の改訂の方式で、今保存してある設定と比べる（プロファイルの
       // 項目の送信先は、プロファイルの更新の部品が同じトランザクションで確かめる）。手動から自動への切り替え（`setUpAutomatedLogin`）は当たらない。
       // MI-F5（6・7）: 画面の口の選択肢があれば、同じトランザクションの中で、口の案（保存してあった改訂と今の設定から求める）とも比べる。
-      check: (connection, previous, next, setup) => credentialDestinationRejectionIn(connection, previous.auth, next.auth, setup, observed === undefined
-        ? undefined
-        : { baselinesOf: (stored) => observed.baselinesOf(previous, stored) }),
+      // N06: 送信先の判定の前に、画面が読んだ後に別の保存が設定を変えていないかを比べる。
+      check: (connection, previous, next, setup) => (expectedStored === undefined ? null : authSetupChangedRejectionIn(connection, setup.profileId, expectedStored))
+        ?? credentialDestinationRejectionIn(connection, previous.auth, next.auth, setup, observed === undefined
+          ? undefined
+          : { baselinesOf: (stored) => observed.baselinesOf(previous, stored) }),
       write: (connection, setup) => {
         const written = writeAuthSetupRow(connection, setup, options.now);
         if (!written.ok) {

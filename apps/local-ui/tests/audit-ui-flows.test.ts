@@ -586,4 +586,46 @@ describe('local UI: a start request that ends with an error on the start screen'
     expect(await jobCount()).toBe(jobsBefore);
     expect((await valueOf<StoredView>('getAuthSetupFn', 'GET', { profileId: EXCLUDED_FAILURE_PROFILE })).stored?.setup.excludedPaths).toEqual([]);
   }, SCENARIO_TIMEOUT_MS);
+
+  // N06: 読まないパスの保存が通った後に開始の要求が届かなかったとき、読み込み直さずにもう一度押すと、自分が保存した読まないパスを「ほかの保存で変わった」と
+  // 拒まずに、開始の要求を送る（保存してある読まないパスは、自分が保存した値のまま）。
+  it('sends the start again without rejecting its own saved excluded paths when the start request failed after the save', async () => {
+    type StoredView = { stored: { setup: Record<string, unknown> & { excludedPaths: readonly string[] } } | null };
+    const retried = '/excluded-home/n06-retry';
+    const jobsBefore = await jobCount();
+    const { page, submit } = await openStartPage(EXCLUDED_FAILURE_PROFILE, 'STAGE_CHAIN');
+    try {
+      await openAdvancedSettings(page, 'start-advanced-settings', UI_TIMEOUT_MS);
+      const field = page.getByTestId('start-excluded-paths');
+      expect(await field.inputValue()).toBe('');
+      await field.fill(retried);
+      let startRequests = 0;
+      // テストだけの操作: 開始の要求を、通信の誤りで終える（ジョブを作らない）。
+      await page.route(isAnyStartRequest, async (route) => {
+        startRequests += 1;
+        await abortRequest(route);
+      });
+      await submit.click();
+      await expectStartRequestFailed(page, submit, EXCLUDED_FAILURE_PROFILE, 'first start');
+      expect(startRequests).toBe(1);
+      expect((await valueOf<StoredView>('getAuthSetupFn', 'GET', { profileId: EXCLUDED_FAILURE_PROFILE })).stored?.setup.excludedPaths).toEqual([retried]);
+      // 読み込み直さずに、もう一度押す。
+      const notSaved = page.getByTestId('start-excluded-paths-not-saved');
+      await submit.click();
+      await expect.poll(async () => startRequests + await notSaved.count(), { timeout: UI_TIMEOUT_MS }).toBeGreaterThan(1);
+      expect(await notSaved.count()).toBe(0);
+      expect(startRequests).toBe(2);
+      await expectStartRequestFailed(page, submit, EXCLUDED_FAILURE_PROFILE, 'second start');
+      await page.close();
+      expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+      expect(await jobCount()).toBe(jobsBefore);
+      expect((await valueOf<StoredView>('getAuthSetupFn', 'GET', { profileId: EXCLUDED_FAILURE_PROFILE })).stored?.setup.excludedPaths).toEqual([retried]);
+    } finally {
+      // 後の場面のために、読まないパスを空に戻す（テストの準備と同じ保存の部品で）。
+      const stored = (await valueOf<StoredView>('getAuthSetupFn', 'GET', { profileId: EXCLUDED_FAILURE_PROFILE })).stored;
+      if (stored !== null && stored.setup.excludedPaths.length > 0) {
+        expect(await saveAuthSetupRequestInStore(root, { setup: { ...stored.setup, excludedPaths: [] } })).toMatchObject({ ok: true });
+      }
+    }
+  }, SCENARIO_TIMEOUT_MS);
 });

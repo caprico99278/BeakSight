@@ -1,10 +1,11 @@
 {
   "$id": "urn:beaksight:schema:control:ui-auth-setup-save:1",
-  "description": "Local UI Server Function input: save the auth setup of one TEST_AUTH_PASSIVE or TEST_APPROVED_WRITE profile (Task 25 design 4.5; Task 28 design 4.5). The auth setup document itself is validated by saveAuthSetup (validateAuthSetup).",
+  "description": "Local UI Server Function input: save the auth setup of one TEST_AUTH_PASSIVE or TEST_APPROVED_WRITE profile (Task 25 design 4.5; Task 28 design 4.5). The auth setup document itself is validated by saveAuthSetup (validateAuthSetup). expectedSetup is the stored auth setup the screen read (null when none); saveAuthSetup compares it with the stored auth setup in the write transaction and rejects the save with AUTH_SETUP_CHANGED when they differ (N06: another save is not put back silently).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["setup"],
+  "required": ["setup", "expectedSetup"],
   "properties": {
-    "setup": { "type": "object" }
+    "setup": { "type": "object" },
+    "expectedSetup": { "type": ["object", "null"] }
   }
 }
