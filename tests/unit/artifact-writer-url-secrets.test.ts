@@ -34,6 +34,7 @@ import {
   auditRun,
   dom,
   finding,
+  fixtureUrl,
   network,
   networkFailure,
   page,
@@ -233,6 +234,27 @@ describe('ArtifactWriter: the URL secrets of an authenticated Run (Task 25 desig
 
   // T44R3 の M-2 と Q01（総合監査 C-03）: 同じ書き手で保存のページを続けて書くとき、巡回が知っている URL（`keptUrls`）は毎回その回の値で照らさない。前の回の
   // 値が残らない（減った回に、外れた URL の値を照らす）。毎回、新しい書き手で書いた結果と同じ。
+  it('writes the same checkpoint state on every save of one writer as a fresh writer does (Q15)', async () => {
+    const grown = (): RunCheckpoint => {
+      const checkpoint = secretCheckpoint();
+      return { ...checkpoint, progress: { ...checkpoint.progress, retries: [...checkpoint.progress.retries, retry(fixtureUrl(`/x?code=${SECRETS.code}`), 1, [])] } };
+    };
+    for (const options of [{}, { serviceOrigins: [FIXTURE_ORIGIN] }]) {
+      const writtenText = async (writer: ArtifactWriter, state: RunCheckpoint): Promise<string> => {
+        const runDirectory = runArtifactDirectory(await outputDirectory(), RUN_ID);
+        await writer.writeCheckpointState(runDirectory, state);
+        return readFile(artifactFilePath(runDirectory, checkpointArtifactRelativePath('state')), 'utf8');
+      };
+      const writer = new ArtifactWriter({ urlSecretRedaction: true, ...options });
+
+      for (const state of [secretCheckpoint(), grown(), grown(), secretCheckpoint()]) {
+        const text = await writtenText(writer, state);
+        expect(text).toBe(await writtenText(new ArtifactWriter({ urlSecretRedaction: true, ...options }), state));
+        expect(leakedSecrets(text)).toEqual([]);
+      }
+    }
+  });
+
   it('uses the kept crawl URLs of each save when the same writer saves checkpoint pages with growing and shrinking kept URLs', async () => {
     const kept = `${FIXTURE_ORIGIN}/news?id=11`;
     const other = `${FIXTURE_ORIGIN}/news?id=12`;
