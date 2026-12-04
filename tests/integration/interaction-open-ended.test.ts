@@ -17,7 +17,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 300_000;
 /** 押してからデータが届くまでの長さ（前の操作の期限 3 秒より長い）。 */
 const SLOW_DATA_MS = 4_000;
 
@@ -105,5 +104,5 @@ describe('L5: the interaction waits for the page to settle instead of a fixed ti
     ]);
     // Mobile: Desktop と同じ部品（詳しく）は確かめ直さず、Mobile にだけある部品（メニュー）だけを確かめる。
     expect(interactions('mobile').map(({ status }) => status)).toEqual(['VERIFIED']);
-  }, TEST_TIMEOUT_MS);
+  });
 });

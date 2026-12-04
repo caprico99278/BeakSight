@@ -16,7 +16,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 /** 前の候補の上限（500）より多いボタンの数（部分に分けて読む数を、2 つより多くする）。 */
 const MANY_BUTTONS = 1_201;
 /** 前の要素の上限（100,000）より多い、form の前に置く要素の数。 */
@@ -79,13 +78,13 @@ describe('COV-6b-1: the discovery reads every candidate in parts (the default te
     const record = await discover('/many-buttons');
     expect(record.candidates.filter((candidate) => candidate.kind === 'BUTTON')).toHaveLength(MANY_BUTTONS);
     expect(record.incompleteReasons).not.toContain('INCOMPLETE_LIMIT_REACHED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it(`records the form after ${String(MANY_ELEMENTS)} elements (more than the former limit of 100,000 elements)`, async () => {
     const record = await discover('/many-elements');
     expect(record.candidates.filter((candidate) => candidate.kind === 'FORM')).toHaveLength(1);
     expect(record.incompleteReasons).not.toContain('INCOMPLETE_LIMIT_REACHED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records every field, option and query name of a form, with the long names (L13: more than the former limits)', async () => {
     const record = await discover('/many-fields');
@@ -96,5 +95,5 @@ describe('COV-6b-1: the discovery reads every candidate in parts (the default te
     expect(form?.action?.queryNames).toHaveLength(MANY_QUERY_NAMES + 1);
     expect(form?.action?.queryNames.at(-1)).toBe(LONG_NAME);
     expect(record.incompleteReasons).not.toContain('INCOMPLETE_LIMIT_REACHED');
-  }, TEST_TIMEOUT_MS);
+  });
 });

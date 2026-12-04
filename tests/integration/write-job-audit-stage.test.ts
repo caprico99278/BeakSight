@@ -215,7 +215,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37a fix round 1: the write job stops
     expect(run.document).toMatchObject(NOT_SENT);
     expect(run.reports).toEqual([NOT_SENT]);
     expect(run.posts).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // PL-6a（設計書 `2026-10-26-beaksight-plain-ui-design.md` 8.1 の「事前の確かめ」）: 送る前に答え合わせの READ を読み、判定できなければ送らない
   // （`VERIFICATION_READ_UNAVAILABLE`）。送る回の比べは、読める照合の READ の定義（`verified`）で行う。この回は、鍵の消失の回の比べ（鍵あり）も兼ねる。
@@ -226,7 +226,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37a fix round 1: the write job stops
     const run = await runWrite(authenticationFor(() => true), true);
     expect(run.document).toMatchObject({ submission: 'SENT', result: 'VERIFIED', readVerification: { result: 'MATCHED' } });
     expect(run.posts).toBe(1);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T37R-fix-B2（設計書 8 章の最後の行）: 許可 Origin（同じ Origin）への fetch・xhr の止めた要求は、数えて残すだけで判定に使わない。そのため M-3 の
   // 決まりの確かめは、判定に使う事実（止めたサービスの Origin への読み取りでない要求）で行う。
@@ -240,7 +240,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37a fix round 1: the write job stops
     });
     expect(run.reports).toEqual([NOT_SENT]);
     expect(run.posts).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T37R-fix-B2: 今の振る舞いの固定。一覧の画面の同じ Origin の fetch の POST を Guard が止めても、照合の READ は判定できないことにはならず、照らした
   // 結果のまま（この画面はサーバが行を描くため `MATCHED`）。
@@ -249,5 +249,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37a fix round 1: the write job stops
     const run = await runWrite(authenticationFor(() => true), true);
     expect(run.document).toMatchObject({ submission: 'SENT', result: 'VERIFIED', readVerification: { result: 'MATCHED' } });
     expect(run.posts).toBe(1);
-  }, TEST_TIMEOUT_MS);
+  });
 });

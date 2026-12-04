@@ -20,7 +20,6 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 const START_PATH = '/admin';
 const FROZEN_PATH = '/admin/frozen';
 const NORMAL_PATH = '/admin/normal';
@@ -95,5 +94,5 @@ describe('L4: the READ check stage ends the read of a page that stops responding
     ]);
     expect(read.endReason).toBe('COMPLETED');
     expect(requests.filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

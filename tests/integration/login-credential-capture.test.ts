@@ -15,7 +15,6 @@ import { AUTH_SITE_LOGIN_FIELDS, AUTH_SITE_PATHS, startAuthenticatedSite } from 
 import { SPA_APP_PATHS, SPA_BACKEND_PATHS, SPA_LOGIN_FIELDS, startSpaAuthSite } from '../helpers/spa-auth-site-fixture.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 const UI_TIMEOUT_MS = 15_000;
 const LOGIN_STAGE_TIMEOUT_MS = 30_000;
 const LOGIN_STAGE_POLL_MS = 100;
@@ -114,7 +113,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('OP-1 D2: the manual login stage receives
     expect(result.kind === 'AUTHENTICATED' ? result.capturedCredential?.carriedBy : null).toEqual({ origin: site.originA, path: AUTH_SITE_PATHS.login });
     expect(seen.pageSeesBinding).toBe('undefined');
     expectNoValuesInRecords(typed, result);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('SPA login (the token request goes to another origin): receives the values carried by the observed token request', async () => {
     const site = await startSpaAuthSite({ preLoginRpc: 'required' });
@@ -139,7 +138,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('OP-1 D2: the manual login stage receives
     expect(result.kind === 'AUTHENTICATED' ? result.capturedCredential?.carriedBy : null).toEqual({ origin: site.tokenOrigin, path: SPA_BACKEND_PATHS.token });
     expect(seen.pageSeesBinding).toBe('undefined');
     expectNoValuesInRecords(typed, result);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not receive the values when the caller does not ask (the default)', async () => {
     const site = await startAuthenticatedSite({ loginForm: true });
@@ -161,5 +160,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('OP-1 D2: the manual login stage receives
     expect(result.kind === 'AUTHENTICATED' ? result.capturedCredential : 'not authenticated').toBeUndefined();
     expectNoValuesInRecords(typed, result);
     expect(CAPTURE_WORLD_NAME.length).toBeGreaterThan(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });

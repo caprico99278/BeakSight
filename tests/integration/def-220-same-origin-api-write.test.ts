@@ -45,7 +45,6 @@ import {
 
 const LOGINS: readonly SpaRunLogin[] = ['SCRIPT_LOGIN', 'NO_LOGIN'];
 const SUITE_TIMEOUT_MS = 300_000;
-const TEST_TIMEOUT_MS = 120_000;
 const SHA256_HEX_LENGTH = 64;
 const EXISTING_NAME = '既存 会員';
 const nowText = (): string => formatCompactUtcTimestamp(new Date(), 'test time');
@@ -162,7 +161,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-220: the approved writes to the A
       // シナリオの API の送り先は、テスト用のサイト自身の Origin（番号を承認したテストの Origin の一覧で解いた値）。
       expect(createFor(0).api.request).toMatchObject({ method: 'POST', origin: site.appOrigin, pathShape: SPA_BACKEND_PATHS.members });
       expect(updateFor(0).api.request).toMatchObject({ method: 'PATCH', origin: site.appOrigin, pathShape: SPA_BACKEND_PATHS.members });
-    }, TEST_TIMEOUT_MS);
+    });
 
     it(`sends the approved create once to the same Origin API and verifies it (${login}, ${label})`, async () => {
       const since = site.requests.length;
@@ -173,7 +172,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-220: the approved writes to the A
       expect(site.memberCount).toBe(membersBefore + 1);
       expect(memberRequests(since, 'POST')).toBe(1);
       expect(nonReads() - nonReadsBefore).toBe(expectedNonReads);
-    }, TEST_TIMEOUT_MS);
+    });
 
     it(`sends the approved update once to the same Origin API and verifies it (${login}, ${label})`, async () => {
       const since = site.requests.length;
@@ -183,7 +182,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-220: the approved writes to the A
       expect(site.memberOf(targetId)?.name).toBe(nameFor(caseNumber));
       expect(memberRequests(since, 'PATCH')).toBe(1);
       expect(nonReads() - nonReadsBefore).toBe(expectedNonReads);
-    }, TEST_TIMEOUT_MS);
+    });
 
     it.each<readonly [string, SpaHostileMemberSave, 'CREATE' | 'UPDATE']>([
       ['sends a DELETE instead', 'deleteOnSave', 'CREATE'],
@@ -200,6 +199,6 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-220: the approved writes to the A
       } finally {
         site.setHostileMemberSave(null);
       }
-    }, TEST_TIMEOUT_MS);
+    });
   });
 });

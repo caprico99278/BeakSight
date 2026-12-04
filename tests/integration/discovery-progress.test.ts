@@ -9,7 +9,6 @@ import { WORKER_PROTOCOL_VERSION, validateWorkerToParentMessage } from '../../sr
 import { launchHeadlessChromium } from '../helpers/chromium.js';
 import { runDiscoveryOnPlainSite } from '../helpers/plain-discovery-site-run.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 const MAX_PAGES = 10;
 const PAGES = ['/p/home', '/p/list', '/p/detail'] as const;
 
@@ -49,5 +48,5 @@ describe('DEF-195: the progress of the discovery job', () => {
       expect((time?.pacingWaitMs ?? 0) + (time?.loadMs ?? 0) + (time?.settleMs ?? 0) + (time?.afterPressWindowMs ?? 0) + (time?.pressReadinessMs ?? 0)
         + (time?.inputChecksMs ?? 0) + (time?.stageEndMs ?? 0) + (time?.otherMs ?? 0)).toBe(time?.totalMs);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });

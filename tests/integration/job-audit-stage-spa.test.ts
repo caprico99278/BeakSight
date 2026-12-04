@@ -43,7 +43,6 @@ import {
   type SpaAuthSiteOptions,
 } from '../helpers/spa-auth-site-fixture.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 /** 各ジョブの後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
 const MAX_PAGES = 6;
@@ -207,7 +206,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T37a: the audit stage of the discovery, 
     expect(readPaths(withoutCalls)).not.toContain(editPath);
     await settleLateDeliveries(LATE_REQUEST_WAIT_MS, unregistered);
     expect(nonReads(unregistered)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('passes the registered calls in the READ check', async () => {
     const site = await startSite({ preLoginRpc: 'required', rpcReads: true });
@@ -217,7 +216,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T37a: the audit stage of the discovery, 
     const allowed = new Set(REGISTERED_READS.map((path) => `backend POST ${path}`));
     expect(nonReads(site).length).toBeGreaterThan(0);
     expect(nonReads(site).filter((request) => !allowed.has(request))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('passes no registered call in the write job (NOT_SENT, no POST at the server)', async () => {
     const site = await startSite({ preLoginRpc: 'required', rpcReads: true });
@@ -258,7 +257,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T37a: the audit stage of the discovery, 
     // 画面は読んだ（アプリの読み込みがあった）が、登録した呼び出しを含めて、読み取りでない要求は届いていない。
     expect(site.requests.filter((request) => request.origin === 'app' && request.path === SPA_APP_PATHS.admin).length).toBeGreaterThan(0);
     expect(nonReads(site)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37a: the audit stage of the discovery, READ check and write jobs on the SPA fixture with %s', (_label, launch) => {
@@ -276,7 +275,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37a: the audit stage of the discover
     expect(evidence.endReasonDetail).toBe('session-key');
     expect(evidence.runStatus).toBe('PARTIAL');
     expect(evidence.checks.map((check) => check.state)).toEqual(['NOT_EXECUTED', 'NOT_EXECUTED']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-233（設計書 `2026-11-09-beaksight-discovery-token-refresh-design.md` 2.3）: 401 で描けなかった画面は、セッションの切れ（`SERVICE_UNAUTHORIZED`）にする
   // （その画面の結果は採らない。DEF-200 のログインし直しへ回す）。401 の数は今のとおり成果物に残す。
@@ -294,7 +293,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37a: the audit stage of the discover
     expect(evidence.endReasonDetail).toBe('SERVICE_UNAUTHORIZED');
     // 401 のあった画面では、消えたとも一致したとも言わない（確かめずに止める）。
     expect(evidence.checks.every((check) => check.state !== 'EXECUTED' || check.result === 'UNDETERMINED')).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-233 fix round 1（設計書 2.3 の 4）: 手動のログインのプロファイル（自動でログインし直せない）では止めず、今のとおり、401 のあった画面に
   // `SERVICE_READ_REFUSED` を付けて続ける。
@@ -312,5 +311,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37a: the audit stage of the discover
     expect(evidence.endReasonDetail).toBeUndefined();
     // 候補が見つからなくても、401 のあった画面では消えたと言わない（`READ_CANDIDATE_DRIFTED` でなく `UNDETERMINED`）。
     expect(evidence.checks.map((check) => (check.state === 'EXECUTED' ? check.result : check.state))).toEqual(['UNDETERMINED', 'UNDETERMINED']);
-  }, TEST_TIMEOUT_MS);
+  });
 });

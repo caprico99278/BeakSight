@@ -289,7 +289,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T40b-1: the API create write flow wit
     expect(posted?.bearerValid).toBe(true);
     expect(posted?.bodyKeys).toEqual([...run.write.api.keyFields.map(({ key }) => key), ...run.write.api.pageKeys.map(({ key }) => key)].sort());
     expect(run.outcome).toMatchObject({ runStatus: 'COMPLETE', result: 'VERIFIED' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-11: 照合の READ の結果と応答の状態からの判定（一致しない画面・503）は単体（`write-create-run-api`・`action-outcome`）と `write-run-loop`（成功でない応答は
   // 照合しない）が、`{id}` の画面の事前の判定（危険な語・除外の path）は単体 `read-check-page-path`（`recordPageReadTargetOf`）が確かめる。
@@ -351,7 +351,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T40b-1: the API create write flow wit
     // RB-4b: 承認していない Origin の外のスクリプトの読み取りは、止めない（止めた一覧に出ない）。
     expect(blocked.filter((request) => request['pathShape'] === SPA_AUTO_REQUEST_PATHS.widget)).toEqual([]);
     expectNoValuesInEvidence(run);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SLIM W-3: プロファイルが読み取りだけ（`READ_ONLY`）のときに値を入れる前の自動の通信も止める（今のまま）場面は外した。READ_ONLY の書き込みの段の止め方は
   // `write-stage-after-press-sends.test.ts` と `guard-api-write-stage.test.ts` が確かめる。
@@ -379,7 +379,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T40b-1: the API create write flow wit
       submission: 'SENT', responseJudgement: 'SUCCESS', readVerification: { result: 'UNDETERMINED' }, result: 'PARTIAL', reason: 'READ_VERIFICATION_UNDETERMINED',
     });
     expect(backendRequests(run.since, 'POST', SPA_BACKEND_PATHS.rpcGetMember)).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-11: ページが要求を取り消して応答をページに返せなかったとき（画面から ID を取る形）の段の輪の反応は `write-run-loop`、取り消しの観察は
   // guard-write-stage（223）が確かめる。

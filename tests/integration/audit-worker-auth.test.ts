@@ -49,7 +49,6 @@ const LONG_LOGIN_TIMEOUT_MS = 60_000;
 /** ML-a: 手動のログインの段で、上限を超えたログインの POST の後に時間切れを待つ時間（ms。3 回の送信に足りる長さ）。 */
 const MANUAL_ATTEMPTS_LOGIN_TIMEOUT_MS = 20_000;
 const POLL_INTERVAL_MS = 100;
-const TEST_TIMEOUT_MS = 180_000;
 const MAX_PAGES = 4;
 const MAX_LOGIN_ATTEMPTS = 2;
 /** 期限切れまでの管理画面の数（1 ページ目の Desktop、幅 1 つ、Mobile の 3 回）。 */
@@ -275,7 +274,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25d: the authenticated worker flow i
     expect(adminRequests.filter(({ authenticated: signedIn, method }) => signedIn && !READ_METHODS.has(method))).toEqual([]);
     expectNoSecrets(run, started);
     expect(browsers.every((browser) => !browser.isConnected())).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T34c（T34d の申し送り）: 画面が新しく保存する、認証の設定の版 3 のフォームの送信（`FORM_NAVIGATION`）でも、手動のログインの段と監査が今どおり
   // 動く（スクリプトで送るログインの数は送らない）。
@@ -304,7 +303,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25d: the authenticated worker flow i
     expect(started.successfulLogins).toBe(1);
     expect(postsOf(started)).toEqual([`POST ${AUTH_SITE_PATHS.login}`]);
     expectNoSecrets(run, started);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('ends with LOGIN_TIMEOUT when the success condition is not met in time, without starting the audit', async () => {
     const started = await startSite();
@@ -319,7 +318,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25d: the authenticated worker flow i
     expect(typesOf(run)).not.toContain('RUN_STARTED');
     expect(postsOf(started)).toEqual([]);
     expect(browsers.every((browser) => !browser.isConnected())).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // ML-a（意図して直した期待）: 前は、手動のログインの段でも、ログインの POST を回数の上限で止めて `LOGIN_ATTEMPTS_EXCEEDED` で終えた。今は、回数の上限は自動ログインの
   // 段だけに当てる（自動ログインの段は、人が見ていないので厳しさを変えない）。手動のログインの段は、上限を超えた POST も通し、成功しなければ時間切れで終える。
@@ -357,7 +356,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25d: the authenticated worker flow i
     expect(ended?.type === 'AUTH_STATE' ? ended.passedRequests?.requests.map(({ path, reason, count }) => `${path} ${reason} ${count}`) : undefined)
       .toEqual([`${AUTH_SITE_PATHS.login} NON_READ_METHOD 1`]);
     expectNoSecrets(run, started);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each([
     ['the login Context is closed', 'AUTH_SETUP_REQUIRED', {}, () => async (page: Page) => {
@@ -385,7 +384,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25d: the authenticated worker flow i
     expect(typesOf(run)).not.toContain('RUN_STARTED');
     expect(postsOf(started)).toEqual([]);
     expect(browsers.every((browser) => !browser.isConnected())).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('ends with AUTH_SETUP_CHANGED when the digest differs from the setup, without launching the login Browser', async () => {
     const started = await startSite();
@@ -405,7 +404,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25d: the authenticated worker flow i
     expect(authStatesOf(run)).toEqual([]);
     expect(browsers).toHaveLength(0);
     expect(started.requests).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops while waiting for the login (STOP) with exit code 5, closing the login Browser', async () => {
     const started = await startSite();
@@ -419,7 +418,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25d: the authenticated worker flow i
     expect(typesOf(run)).not.toContain('FAILED');
     expect(typesOf(run)).not.toContain('RUN_STARTED');
     expect(browsers.every((browser) => !browser.isConnected())).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('sends SESSION_LOST with the lost page on an expiring server (Run: AUTH_SESSION_LOST), and logs in again to resume', async () => {
     // ログインの後の管理画面の表示（成功の条件）も、セッションの管理画面の数に入る（1 回）。
@@ -447,5 +446,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25d: the authenticated worker flow i
     expect(postsOf(started)).toEqual([`POST ${AUTH_SITE_PATHS.login}`, `POST ${AUTH_SITE_PATHS.login}`]);
     expectNoSecrets(resumed, started);
     expect(browsers.every((browser) => !browser.isConnected())).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 });

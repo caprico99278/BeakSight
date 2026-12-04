@@ -99,7 +99,7 @@ describe.each(EDIT_MOVE_CASES)('DEF-190: the edit page that the edit button of t
     // 更新の候補は、編集の画面の保存だけ。
     expect(candidates.filter((candidate) => candidate.submissionProbe?.result === 'API_UPDATE').map((candidate) => candidate.page.path)).toEqual([editPath]);
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the create candidate of the create page and the update candidate of the edit page apart (same save button)', async () => {
     const since = site.requests.length;
@@ -115,7 +115,7 @@ describe.each(EDIT_MOVE_CASES)('DEF-190: the edit page that the edit button of t
     // 2 つの画面の保存は、別の候補（識別の digest が違うか、画面の path で分かれる）。
     expect(saves).toHaveLength(2);
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /** 上限と条件の場面の、移り先の番号（ハッシュのような値）。 */

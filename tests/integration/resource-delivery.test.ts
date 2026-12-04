@@ -36,7 +36,6 @@ import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { createRunLauncher, expectOnlyReadRequests, runWithCoordinator } from '../helpers/run-harness.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
 
-const AUDIT_TEST_TIMEOUT_MS = 180_000;
 /** 許可 Origin の画像とスクリプト、2つ目の Origin の画像とスクリプトを読み、Interaction の候補を1つ持つページ。 */
 const RESOURCE_PAGE = '/resource-delivery.html';
 /** クリックの後に、`RESOURCE_PAGE` が読む画像（`ALLOWED_IMAGE`）を読もうとするページ。読み込みのときには読まない。 */
@@ -241,7 +240,7 @@ describe('the Run cache and resource delivery through the Page Auditor (L5b)', (
       }
       expect(payload.failures, viewport).toEqual([]);
     }
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   // L10 の後の安全の側の設計の変更（設計者の判断）: Isolated Interaction Context でも、凍結の後の読み取り（`isFrozenReadAdmissible` に当たる GET）を、監査の段と同じ
   // 判定にかけて通す。前は、クリックの後の画像の要求を凍結で止め（`INTERACTION_FROZEN`）、`BLOCKED_BY_SAFETY` にしていた。今は通し、凍結の記録に残さない。
@@ -275,7 +274,7 @@ describe('the Run cache and resource delivery through the Page Auditor (L5b)', (
     expect(other.getRequestObservations()).toHaveLength(otherRequestsBefore);
     expectOnlyReadRequests(allowed.getCounters(), allowed.getRequestObservations());
     expect(outcome.safety.invariantViolationCount).toBe(0);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   // L10 の後の安全の側の設計の変更: 凍結の後の読み取りを通しても、同じ押下の書き込み（POST）は、今どおり凍結で止まり、サーバに届かない。
   it('still blocks a POST sent with the same click after the freeze at INTERACTION_FROZEN, while the read of the same click passes', async () => {
@@ -303,7 +302,7 @@ describe('the Run cache and resource delivery through the Page Auditor (L5b)', (
     expect(cached.meter.snapshot().withheldOtherOrigins).toBe(before.withheldOtherOrigins);
     expect(other.getRequestObservations()).toHaveLength(otherRequestsBefore);
     expect(outcome.safety.invariantViolationCount).toBe(0);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('the Run cache and resource delivery in the Contexts of the factory (L5b)', () => {
@@ -400,7 +399,7 @@ describe('the Run cache through the Run Coordinator (L5b)', () => {
     } finally {
       expect(await launcher.closeAll(), 'Browsers left connected after the Run').toBe(0);
     }
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -430,7 +429,6 @@ const PRIMARY_CACHE_IMAGE_WIDTHS = Object.freeze({ allowed: 8, other: 4 } as con
 const PRIMARY_CACHE_COLORS = Object.freeze({ allowed: 'rgb(1, 2, 3)', other: 'rgb(4, 5, 6)' } as const);
 /** キャッシュとサーバの記録が落ち着くのを待つ上限（ms）。 */
 const PRIMARY_CACHE_POLL_TIMEOUT_MS = 10_000;
-const PRIMARY_CACHE_TEST_TIMEOUT_MS = 60_000;
 
 type ResourceServerLabel = keyof typeof PRIMARY_CACHE_IMAGE_WIDTHS;
 
@@ -692,5 +690,5 @@ describe('Passive (PRIMARY) loads use the Run cache (DEF-031)', () => {
       await closePassiveResources({ factory, context: second, page: secondPage });
     }
     expect(testContextsOf(targetBrowser), 'Contexts left in the browser after the test').toHaveLength(0);
-  }, PRIMARY_CACHE_TEST_TIMEOUT_MS);
+  });
 });

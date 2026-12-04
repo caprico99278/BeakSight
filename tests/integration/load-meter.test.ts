@@ -23,7 +23,6 @@ import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
 import { createRunLauncher, expectOnlyReadRequests, runWithCoordinator } from '../helpers/run-harness.js';
 
-const AUDIT_TEST_TIMEOUT_MS = 180_000;
 /** Interaction の候補が1つ（aria-expanded を切り替えるボタン）のページ。クリックの後に要求を送らない。 */
 const INTERACTION_TOGGLE_PAGE = '/page-auditor-interaction-toggle.html';
 /** 画像を1つ読むページ（文書と画像の2件の要求）。 */
@@ -120,7 +119,7 @@ describe('LoadMeter through the BrowserContextFactory and the Page Auditor (L4)'
       servedFromCache: 0,
       withheldOtherOrigins: 0,
     });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   it('counts the subresources as well (the document and its image on every load)', async () => {
     const server = await startServer();
@@ -131,7 +130,7 @@ describe('LoadMeter through the BrowserContextFactory and the Page Auditor (L4)'
     expect(received.filter(({ pathname }) => pathname === '/unsized-image.svg').length).toBe(pacer.snapshot().navigationCount);
     expect(meter.snapshot().allowedOrigins.count).toBe(received.length);
     expect(meter.snapshot().otherOrigins.count).toBe(0);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   it('does not count the requests the Guard blocked (they never reach the server)', async () => {
     const server = await startServer();
@@ -143,7 +142,7 @@ describe('LoadMeter through the BrowserContextFactory and the Page Auditor (L4)'
     expect(received.every(({ pathname }) => pathname === NON_READ_REQUESTS_PAGE)).toBe(true);
     expect(meter.snapshot().allowedOrigins.count).toBe(received.length);
     expect(meter.snapshot().otherOrigins.count).toBe(0);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 /** 長く使える（`Cache-Control: max-age`）画像を返す、この試験だけのサーバ（ループバック）。受け取った要求のパスを記録する。 */
@@ -248,5 +247,5 @@ describe('the load record of a Run through the Run Coordinator (L4)', () => {
     } finally {
       expect(await launcher.closeAll(), 'Browsers left connected after the Run').toBe(0);
     }
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });

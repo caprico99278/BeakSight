@@ -35,7 +35,6 @@ const INTERVAL_MS = 600_000;
 const ACTIVITY_SETTLE_MS = 400;
 /** Run の後に、遅れて届く要求を待つ時間（数え直す）。 */
 const LATE_REQUEST_WAIT_MS = 1_500;
-const RUN_TIMEOUT_MS = 240_000;
 
 /** テストの包みが記録する、pacer の呼び出し。 */
 type PacerCall =
@@ -246,5 +245,5 @@ describe.each(LAUNCHERS)('DEF-236: the audit waits for the next load with the pr
     // 待ちの間の DELETE は止めた記録に残らず、Finding にもならない。
     expect(paced.pages.flatMap((page) => page.blockedDeletes)).toEqual([]);
     expect(paced.pages.flatMap((page) => page.findings).filter((finding) => finding.startsWith('SAFETY_'))).toEqual([]);
-  }, RUN_TIMEOUT_MS);
+  });
 });

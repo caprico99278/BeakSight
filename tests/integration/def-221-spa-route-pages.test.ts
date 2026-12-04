@@ -198,7 +198,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-221: the pages that the SPA moved
     // 移った先の画面で、保存を押して型が取れた。
     expect(probeOf(document, editPath, '保存')).toMatchObject(SAVE_SHAPE);
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not read beyond the page limit (the moved-to page counts as a found page)', async () => {
     const since = seen.length;
@@ -207,7 +207,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-221: the pages that the SPA moved
     expect(document.pages.find((page) => pathOf(page.url) === '/app/push/edit')).toMatchObject({ state: 'NOT_READ', reason: 'MAX_PAGES_REACHED' });
     expect(seen.slice(since).filter(({ path }) => path === '/app/push/edit')).toEqual([]);
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not read the moves to an excluded path, to a dangerous word, or only of the hash', async () => {
     const since = seen.length;
@@ -222,7 +222,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-221: the pages that the SPA moved
     expect(document.pages.filter((page) => targets.includes(pathOf(page.url)))).toEqual([]);
     expect(seen.slice(since).filter(({ path }) => targets.includes(path))).toEqual([]);
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records the moved-to page that the server cannot open directly as a page not read with the reason', async () => {
     const since = seen.length;
@@ -231,7 +231,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-221: the pages that the SPA moved
     expect(document.pages.find((page) => pathOf(page.url) === '/app/gone/edit')).toMatchObject({ state: 'NOT_READ', reason: 'HTTP_ERROR_STATUS' });
     expect(seen.slice(since).filter(({ path }) => path === '/app/gone/edit').map(({ method }) => method)).toEqual(['GET']);
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('presses the confirm button that appeared in a section (not a dialog) in the re-read after the press', async () => {
     const since = seen.length;
@@ -240,7 +240,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-221: the pages that the SPA moved
     expect(probeOf(document, '/app/inline', '変更')).toMatchObject({ result: 'NO_REQUEST' });
     expect(probeOf(document, '/app/inline', '保存')).toMatchObject(SAVE_SHAPE);
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the moved-to page in the saved state and reads it in the continuation', async () => {
     const since = seen.length;
@@ -262,7 +262,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-221: the pages that the SPA moved
     const frozenParentLoads = 2;
     expect(seen.slice(since).filter(({ path }) => path === '/app/resume')).toHaveLength(1 + listReloads + frozenParentLoads);
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('DEF-221: the conditions of the page that the SPA moved to (spaRoutePageOf)', () => {

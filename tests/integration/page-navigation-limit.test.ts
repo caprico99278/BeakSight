@@ -32,7 +32,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer, forwardingNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createQuietLimitedRunCoordinator, fastRunConfig, readRunAudit } from '../helpers/run-harness.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 /**
  * TS-c: 落ち着きの待ちの上限（ms）。この画面たちの多くは落ち着かない（読み込み直し・移動・要求を出し続ける）ので、どの段も上限まで待つ。入口の確かめ・
  * 発見・画面の READ には、本番の上限（`DISCOVERY_SETTLE_TIMEOUT_MS`。5 秒）の代わりに、この上限の指定（`SETTLE_POLICY`）を注入し、監査の段には、
@@ -196,7 +195,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-129: the main frame loads started
     expect(own).toBe(1);
     expect(reached).toBe(DOCUMENTS_UNTIL_REPEATED_RELOAD);
     expect(document.endReason).toBe('READ_FAILED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('passes the first reload of a page and stops the repeated reload in the discovery, and marks the page as not read in full (L10)', async () => {
     const { document, reached } = await discover(PATHS.reload);
@@ -205,7 +204,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-129: the main frame loads started
     expect(page?.state).toBe('READ');
     expect(page?.state === 'READ' ? page.record.incompleteReasons : []).toContain('INCOMPLETE_PAGE_NAVIGATION_LIMIT');
     expect(document.runStatus).toBe('PARTIAL');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('passes the first reload of a page and stops the repeated reload for each load of BeakSight in the audit (L10)', async () => {
     const config = configOf(PATHS.reload);
@@ -232,7 +231,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-129: the main frame loads started
     const desktop = page?.viewports.desktop ?? { incompleteReasons: [], status: null };
     expect(desktop.incompleteReasons.map(({ code }) => code)).toContain('PAGE_NAVIGATION_LIMIT_REACHED');
     expect(desktop.status).toBe('PARTIAL');
-  }, TEST_TIMEOUT_MS);
+  });
 
   /** 画面の path の READ の確かめ（期待は、画面にない文字）。 */
   const pageReadCheck = async (
@@ -269,13 +268,13 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-129: the main frame loads started
     const [check] = document.checks;
     expect(check?.state === 'EXECUTED' ? [check.result, check.expectations[0]?.undeterminedReason] : null)
       .toEqual(['UNDETERMINED', 'PAGE_NOT_SETTLED']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('judges the page READ after one JS forward as before', async () => {
     const { document } = await pageReadCheck(PATHS.jsRedirect, 'SETTLING');
     const [check] = document.checks;
     expect(check?.state === 'EXECUTED' ? check.result : null).toBe('NOT_MATCHED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SLIM-GROUP: 1 回の転送の形は JS の 1 つ（meta の転送の 1 回は、単体 `tests/unit/page-navigation-loop.test.ts` の数え方と同じ）。
   it.each([PATHS.jsRedirect])('still reads the page after one forward (%s)', async (path) => {
@@ -286,7 +285,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-129: the main frame loads started
     const [page] = document.pages;
     expect(page?.state === 'READ' ? [page.record.location?.path, page.record.incompleteReasons] : null).toEqual([PATHS.landing, []]);
     expect(document.runStatus).toBe('COMPLETE');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T37R2-fix（T37R2 の I-1。設計書 8 章の最後の行）: 子の frame の、ページが始めた文書の読み込みも、frame ごとに上限（2 回）まで。数え方は main frame と
   // 同じ（各 frame の最初の文書の後から数える。転送の続きは数えない。判定が通した後だけ数える）。超えたら Guard が止めて記録し、その画面を読み切れない
@@ -347,7 +346,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-129: the main frame loads started
     expect(await documentsSince(audited.start, frame)).toBeLessThanOrEqual(audited.own * DOCUMENTS_UNTIL_REPEATED_RELOAD);
     const desktop = audited.page.viewports.desktop;
     expect(desktop.incompleteReasons.map(({ code }) => code)).toContain('PAGE_NAVIGATION_LIMIT_REACHED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SPEC-1: 親が子の frame を毎回違う URL へ移し続ける画面（前の上限を超える移動）の場面は消した。撤廃の確かめは単体
   // （`tests/unit/page-navigation-loop.test.ts`）の 1 つにした。
@@ -361,7 +360,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-129: the main frame loads started
     const read = await pageReadCheck(PATHS.iframeForward, 'SETTLING');
     const [check] = read.document.checks;
     expect(check?.state === 'EXECUTED' ? check.result : null).toBe('NOT_MATCHED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SPEC-1: 文書でない要求の数の上限（DEF-130-fix。L10 で撤廃）の場面（前の上限を超える要求・要求を出し続ける画面・少しの要求の数）は消した。
   // 撤廃の確かめは単体（`tests/unit/guard-request-verdict.test.ts`）の 1 つにした。要求の数は成果物に書かない。

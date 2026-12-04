@@ -21,7 +21,6 @@ import { publicProfile, resolveTestContext } from './control-profile-fixtures.js
 /** 同時の作成をくり返す回数。 */
 const CONCURRENT_START_ROUNDS = 3;
 const PROFILE_ID = 'example-shared-job';
-const PROCESS_TEST_TIMEOUT_MS = 180_000;
 /** 1 回ごとに、作れたジョブを終わりにする時刻（次の回で、また 1 つだけ作れるように）。 */
 const FINISHED_AT = '20261009000100';
 
@@ -77,5 +76,5 @@ describe('audit job rows from two processes (Task 24 design 4.4)', () => {
         raw.close();
       }
     }
-  }, PROCESS_TEST_TIMEOUT_MS);
+  });
 });

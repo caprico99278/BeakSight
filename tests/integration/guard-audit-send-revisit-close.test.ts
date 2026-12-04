@@ -32,7 +32,6 @@ import { settleLateDeliveries, startLoopbackHttpServer, type LoopbackHttpServer 
 import { fastRunConfig } from '../helpers/run-harness.js';
 import { TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 const PAGE_TIMEOUT_MS = 30_000;
 /** ページの要求の後に、遅れて届く要求を待つ時間（ms。閉じた後は `settleLateDeliveries` の上限）。 */
 const LATE_REQUEST_WAIT_MS = 1_500;
@@ -263,7 +262,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
     const start = records.length;
     await settleLateDeliveries(LATE_REQUEST_WAIT_MS, app, service);
     expect(serviceArrivals(start)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AUTH-B1（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 1）: 隔離 Context は、サービスの Origin へ読み取りだけを送る（前は何も送らなかった）。
   it('AUTH-B1: lets the Isolated Interaction Context only read the service origin even with PASS_EXCEPT_DELETE', async () => {
@@ -286,7 +285,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
         await factory.close();
       }
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   /**
    * P1-2: Passive の Context（役割 `role`）で閉じるページを開き、すぐに持ち主が閉じる。認証つきの factory（localStorage を受け継ぐ）で、読み込みの間隔の部品
@@ -368,7 +367,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
     await settleLateDeliveries(AFTER_CLOSE_SEND_DELAY_MS, app, service);
     expect(records.slice(start).filter(({ method }) => method !== 'GET')).toEqual([]);
     expect(records.filter(({ path }) => path === '/api/after-close-beacon')).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SD-2（設計書 2.4）: ページを離れる手順は、ページの送信を通す全部の Context に広げた（幅の走査、印のない PRIMARY）。
   it.each<readonly [string, ResourceDeliveryRole, boolean]>([
@@ -381,7 +380,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
       expect([...result.arrived].sort()).toEqual(LEAVING_SENDS);
       expect(result.blockedRequests).toEqual([]);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('P1-2: closes the default (READ_ONLY) PRIMARY without the wait or leaving the page, and nothing of the page arrives', async () => {
     for (let round = 0; round < ROUNDS; round += 1) {
@@ -394,7 +393,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
     const start = records.length;
     await settleLateDeliveries(AFTER_CLOSE_SEND_DELAY_MS, app, service);
     expect(records.slice(start).filter(({ method }) => method !== 'GET')).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   /** T44R の I-1: `PASS_EXCEPT_DELETE` のページの監査の読み込みでページを開いて閉じる。届いた要求、記録、ページの読み込みの事実を返す。 */
   const openAndCloseLeavePage = async (path: string, beforeClose?: (page: import('playwright').Page) => Promise<void>) => {
@@ -446,5 +445,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
     const start = records.length;
     await settleLateDeliveries(LATE_REQUEST_WAIT_MS, app, service);
     expect(records.slice(start).filter(({ path }) => path === RETURN_PAGE_PATH || path.startsWith('/api/return-'))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

@@ -87,7 +87,6 @@ import {
   VERIFICATION_SPEC,
 } from './execution-grant-fixtures.js';
 
-const TEST_TIMEOUT_MS = 60_000;
 /** 偽のワーカーが書き込みの指定を受けたかを確かめる間隔（ms）。 */
 const GATE_POLL_MS = 20;
 /** 登録の段と更新の段の Run の ID。 */
@@ -394,7 +393,7 @@ describe('write stages of the inspection (T30e): the preparation', () => {
     // ジョブの管理を作り直した後の回復は、締めた結果を変えない（二重に締めない）。
     expect((await managerWith(fakeWorker('after', writeOf()))).recoverInterruptedJobs()).toBe(0);
     expect(readWriteResult(database, jobId)?.result).toBe('VERIFIED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T31f: 生成の履歴は、同じ台帳の UPDATE で送った値を含む。前の UPDATE が、CREATE の規則の唯一の値（`試験一郎`）をレコードに送ったので、CREATE の生成は
   // その値を使った値として扱い、値を作れない（`WRITE_DATA_NOT_GENERATED`）。その段は送らず、予約を返し、更新の段も試さずに、試せなかった理由で終える。
@@ -409,7 +408,7 @@ describe('write stages of the inspection (T30e): the preparation', () => {
     const result = readWriteResult(database, run.writeJobs[0]?.jobId ?? '');
     expect(result).toMatchObject({ submission: 'NOT_SENT', result: 'BLOCKED', reservationState: 'RELEASED' });
     expect(readExecutionGrant(database, result?.grantId ?? '')).toMatchObject({ consumedAt: expect.any(String), reservation: { state: 'RELEASED' } });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T37d（設計者の判断 5）: 書き込みの照合の READ に、画面の path の定義は使わない。定義の行を、版を変えずに画面の path の定義に書き換えた（テスト
   // だけの操作。承認と許可の確かめは定義の ID と版だけを見るので、照合の READ の確かめまで進む）とき、送らずに止め、予約を返す。
@@ -426,7 +425,7 @@ describe('write stages of the inspection (T30e): the preparation', () => {
     expect(run.stages).toEqual([]);
     expect(run.writeJobs.map(({ state, failureReason }) => [state, failureReason])).toEqual([['FAILED', 'WRITE_GRANT_REJECTED']]);
     expect(readWriteResult(database, run.writeJobs[0]?.jobId ?? '')).toMatchObject({ submission: 'NOT_SENT', result: 'BLOCKED', reservationState: 'RELEASED' });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('write stages of the inspection (T30e): the recheck', () => {
@@ -454,7 +453,7 @@ describe('write stages of the inspection (T30e): the recheck', () => {
     expect(ended.run.received.some((message) => message['type'] === 'STOP')).toBe(true);
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ submission: 'NOT_SENT', result: 'BLOCKED', reservationState: 'RELEASED' });
     expect(reservationOf(ended.grantId)).toBe('RELEASED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('rejects a second recheck request with RECHECK_REPEATED and STOP', async () => {
     const ended = await runCreateStage('double', writeOf({ recheck: 2 }));
@@ -463,7 +462,7 @@ describe('write stages of the inspection (T30e): the recheck', () => {
     expect(results).toContainEqual({ protocol: WORKER_PROTOCOL_VERSION, type: 'WRITE_RECHECK_RESULT', allowed: false, reason: 'RECHECK_REPEATED' });
     expect(ended.run.received.some((message) => message['type'] === 'STOP')).toBe(true);
     expect(readWriteResult(database, ended.jobId)?.reservationState).not.toBeNull();
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // OP-F（安全のレビュー OP-REV の M-1）: 「やめる」を押したのが、親が書き込みの段を準備している間（最後の読み取りの段の後、`NEXT_STAGE` の前）でも、書き込みの段を
@@ -516,7 +515,7 @@ describe('write stages of the inspection (OP-F M-1): the stop while the parent p
     const exhausted = await runInspection('values-used-up', writeOf());
     expect(exhausted.chain).toMatchObject({ state: 'STOPPED', stopReason: 'WRITE_NOT_TRIED', writeStageJobIds: [] });
     expect(exhausted.stages).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // T32g（Task 32 の設計書 4.1 の「親の確かめと画面の配布」「報告の確かめの記録」）: 書き込みのジョブを締めるときに、親が報告（2 つの JSON、HTML、
@@ -568,18 +567,18 @@ describe('write jobs (T32g): the report check at the end of the job', () => {
     expect(ended).toMatchObject({ state: 'FINISHED', failureReason: null, writeReportCheck: check });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ result: 'VERIFIED', reservationState: 'COMMITTED' });
     expect(reservationOf(ended.grantId)).toBe('COMMITTED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records RESULT_INVALID when the action-run.json cannot be used (the job is WRITE_RESULT_INVALID)', async () => {
     const ended = await runCreateStage('report-result-invalid', writeOf({ actionRunText: '{"schemaVersion":', report: reportOf() }));
     expect(ended).toMatchObject({ state: 'FAILED', failureReason: 'WRITE_RESULT_INVALID', writeReportCheck: 'RESULT_INVALID' });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ result: 'UNKNOWN' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records no report check for a worker that ended before the result', async () => {
     const ended = await runCreateStage('report-crash', writeOf({ end: 'crash', report: reportOf() }));
     expect(ended).toMatchObject({ state: 'INTERRUPTED', writeReportCheck: null });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // T32R M-5・T32R2 M-2: 親の確かめは、ディスクの 4 つのファイルから書き込みのバンドルを同じ手順で組み立て直し、ディスクの ZIP とバイト列で照らす。
@@ -746,19 +745,19 @@ describe('write jobs (T30e): the settlement at the end of the job', () => {
     expect(ended).toMatchObject(job);
     expect(readWriteResult(database, ended.jobId)).toMatchObject(settled);
     expect(reservationOf(ended.grantId)).toBe(settled['reservationState']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not trust an action-run.json with another seed record (T30f; settles from the reports)', async () => {
     const ended = await runCreateStage('other-seed', writeOf({ actionRunText: JSON.stringify(actionRunOf({ seedRecord: fixedSeedRecordOf('grant-other') })) }));
     expect(ended).toMatchObject({ state: 'FAILED', failureReason: 'WRITE_RESULT_INVALID' });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ submission: 'UNKNOWN', result: 'UNKNOWN' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not trust an action-run.json of another job (settles from the reports)', async () => {
     const ended = await runCreateStage('other-job', writeOf({ actionRunText: JSON.stringify(actionRunOf({ jobId: 'job-other' })) }));
     expect(ended).toMatchObject({ state: 'FAILED', failureReason: 'WRITE_RESULT_INVALID' });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ submission: 'UNKNOWN', result: 'UNKNOWN' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('closes a consumed write without a job through the job manager after a server restart (UNKNOWN), once', async () => {
     const { grantId, jobId } = issue(1);
@@ -773,7 +772,7 @@ describe('write jobs (T30e): the settlement at the end of the job', () => {
     expect(readWriteResult(database, jobId)).toMatchObject({ submission: 'UNKNOWN', result: 'UNKNOWN', reservationState: 'UNKNOWN' });
     expect(jobs.recoverInterruptedJobs()).toBe(0);
     expect(reservationOf(grantId)).toBe('UNKNOWN');
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // ===============================================================================================================
@@ -940,7 +939,7 @@ describe('update write stages of the inspection (T31f): the preparation', () => 
       result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED', reservationState: 'COMMITTED', updateEvidence: updateEvidenceOf(),
     });
     expect(reservationOf(grantId)).toBe('COMMITTED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not send an update whose value was already sent by an update of the same ledger (WRITE_DATA_NOT_GENERATED), releasing the grant', async () => {
     // 前の UPDATE（登録 42 へ）が、更新の規則の唯一の値を送った。同じ点検の登録（43）の更新の生成も、台帳の送った値として扱う。
@@ -954,7 +953,7 @@ describe('update write stages of the inspection (T31f): the preparation', () => 
     const result = readWriteResult(database, update?.jobId ?? '');
     expect(result).toMatchObject({ writeKind: 'UPDATE', submission: 'NOT_SENT', result: 'BLOCKED', reservationState: 'RELEASED' });
     expect(readExecutionGrant(database, result?.grantId ?? '')).toMatchObject({ consumedAt: expect.any(String), reservation: { state: 'RELEASED' } });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('update write stages of the inspection (T31f): the settlement at the end of the stage', () => {
@@ -976,7 +975,7 @@ describe('update write stages of the inspection (T31f): the settlement at the en
     expect(ended).toMatchObject({ jobKind: 'WRITE_UPDATE', state: 'FINISHED', failureReason: null });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ writeKind: 'UPDATE', targetRecordId: UPDATE_TARGET, submission: 'SENT', ...settled });
     expect(reservationOf(ended.grantId)).toBe(settled['reservationState']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each<readonly [string, () => string | null, NonNullable<NonNullable<FakeWorkerValues['write']>['updateStage']>,
     Record<string, unknown>, Record<string, unknown>]>([
@@ -1001,7 +1000,7 @@ describe('update write stages of the inspection (T31f): the settlement at the en
     expect(ended).toMatchObject({ jobKind: 'WRITE_UPDATE', ...job });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ writeKind: 'UPDATE', targetRecordId: UPDATE_TARGET, ...settled });
     expect(reservationOf(ended.grantId)).toBe(settled['reservationState']);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not trust a create action-run.json with an update block (settles from the reports)', async () => {
     const ended = await runCreateStage('create-with-update', writeOf({ actionRunText: JSON.stringify(actionRunOf({
@@ -1009,7 +1008,7 @@ describe('update write stages of the inspection (T31f): the settlement at the en
     })) }), { candidates: CREATE_AND_UPDATE });
     expect(ended).toMatchObject({ jobKind: 'WRITE_CREATE', state: 'FAILED', failureReason: 'WRITE_RESULT_INVALID' });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ writeKind: 'CREATE', submission: 'UNKNOWN', result: 'UNKNOWN' });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // T40c（Task 40 の設計書 3.4。設計者の判断「順の入れ替え」）: FORM の書き込みのジョブの回帰。記録と報告は版 1.1（送り方 `FORM`、API の要約なし）で、締めは
@@ -1022,14 +1021,14 @@ describe('write jobs (T40c): the FORM records of the version 1.1, and no record 
     const ended = await runCreateStage('form-v11', writeOf({ actionRunText: JSON.stringify(run) }));
     expect(ended).toMatchObject({ jobKind: 'WRITE_CREATE', state: 'FINISHED', failureReason: null });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ result: 'VERIFIED', reservationState: 'COMMITTED', transport: 'FORM', api: null });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not use a FORM record of the previous version 1.0 (no transport, no API summary; settles from the reports)', async () => {
     const { transport: _transport, api: _api, ...run } = actionRunOf();
     const ended = await runCreateStage('form-v10', writeOf({ actionRunText: JSON.stringify({ ...run, schemaVersion: 'action-run-schema/1.0' }) }));
     expect(ended).toMatchObject({ jobKind: 'WRITE_CREATE', state: 'FAILED', failureReason: 'WRITE_RESULT_INVALID' });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ submission: 'UNKNOWN', result: 'UNKNOWN', transport: 'FORM', api: null });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not use an API record for a FORM job (settles from the reports)', async () => {
     const ended = await runCreateStage('form-with-api', writeOf({ actionRunText: JSON.stringify(actionRunOf({
@@ -1037,5 +1036,5 @@ describe('write jobs (T40c): the FORM records of the version 1.1, and no record 
     })) }));
     expect(ended).toMatchObject({ jobKind: 'WRITE_CREATE', state: 'FAILED', failureReason: 'WRITE_RESULT_INVALID' });
     expect(readWriteResult(database, ended.jobId)).toMatchObject({ submission: 'UNKNOWN', result: 'UNKNOWN', transport: 'FORM', api: null });
-  }, TEST_TIMEOUT_MS);
+  });
 });

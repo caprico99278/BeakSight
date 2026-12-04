@@ -41,7 +41,6 @@ import { TEST_ORIGIN, TEST_TARGET_PATH, resolveTestContext, testAuthProfile } fr
 const RUN_IDS = Object.freeze(['RUN-20261027000000', 'RUN-20261027000100', 'RUN-20261027000200']);
 const PROFILE_ID = 'example-login-registration';
 const OUTPUT_DIRECTORY = 'login-registration-output';
-const TEST_TIMEOUT_MS = 60_000;
 const WAIT_LIMIT_MS = 20_000;
 const WAIT_POLL_MS = 20;
 const LOGIN_FIELDS = Object.freeze({ username: '#user', password: '#pass', submit: '#go' });
@@ -243,7 +242,7 @@ describe('OP-1: the registration and the switch right after the manual login (jo
     expect(jobs.map((job) => job?.profileRevision)).toEqual([MIN_PROFILE_REVISION, MIN_PROFILE_REVISION + 1]);
     expect(jobManager.getAuditJob(chainId)?.loginStage?.autoRegistration).toMatchObject({ result: 'SAVED', profileRevision: MIN_PROFILE_REVISION + 1, automatedLogin: 'SWITCHED' });
     await expectWorkersExited(children);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not allow the worker to write when the three selectors are not all known, saves the registration only and keeps the manual login', async () => {
     createManualProfile();
@@ -258,7 +257,7 @@ describe('OP-1: the registration and the switch right after the manual login (jo
     // OP-K（K3）: 使えない理由を、閉じた理由のコードで残す（欄の場所がそろわない。下調べの案もない）。
     expect(jobManager.getAuditJob(chainId)?.loginStage?.autoRegistration)
       .toMatchObject({ result: 'SAVED', automatedLogin: 'NOT_AVAILABLE', automatedLoginReason: 'LOGIN_FIELDS_MISSING' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // OP-K（K3）: 手でのログインの観察に欄の場所がなくても、最後の下調べ（入口の確かめ）の案に 3 つそろっていれば、それで切り替える（照らし `carriedBy` は今のまま）。
   it('switches with the selectors of the last entry check when the manual login observation has no login fields (OP-K K3)', async () => {
@@ -320,7 +319,7 @@ describe('OP-1: the registration and the switch right after the manual login (jo
       usernameSelector: LOGIN_FIELDS.username, passwordSelector: LOGIN_FIELDS.password, submitSelector: LOGIN_FIELDS.submit,
     });
     await expectWorkersExited(children);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the manual login when the worker could not write the credential', async () => {
     createManualProfile();
@@ -336,7 +335,7 @@ describe('OP-1: the registration and the switch right after the manual login (jo
     expect(jobManager.getAuditJob(chainId)?.loginStage?.autoRegistration).toMatchObject({ automatedLoginSaveFailure: 'CREDENTIAL_STORAGE_UNSAFE' });
     expect(getProfile(database, PROFILE_ID)?.profile).toMatchObject({ auth: 'MANUAL_SESSION', revision: MIN_PROFILE_REVISION + 1 });
     expect(readRecentCredentialEvents(database, PROFILE_ID)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not ask to receive when a credential file is already there, or when the profile logs in by hand every time', async () => {
     createManualProfile('MANUAL_EVERY_TIME');
@@ -347,7 +346,7 @@ describe('OP-1: the registration and the switch right after the manual login (jo
     expect((start?.['authentication'] as { readonly loginRegistration?: unknown } | undefined)?.loginRegistration).toEqual({ credentialRoot: null });
     expect(typesOf(worker)).not.toContain('CREDENTIAL_SAVE_ALLOWED');
     expect(getProfile(database, PROFILE_ID)?.profile.auth).toBe('MANUAL_SESSION');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not ask to receive when a credential file already exists', async () => {
     createManualProfile();
@@ -358,7 +357,7 @@ describe('OP-1: the registration and the switch right after the manual login (jo
     const start = worker.received().find((message) => message['type'] === 'START');
     expect((start?.['authentication'] as { readonly loginRegistration?: unknown } | undefined)?.loginRegistration).toEqual({ credentialRoot: null });
     expect(getProfile(database, PROFILE_ID)?.profile.auth).toBe('MANUAL_SESSION');
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // OP-J（J2。設計書 4.1.6）: 登録の設定がすでにそろっている（足すものがない）プロファイルでも、受け取った値があり 4.1.3 の条件がそろえば、自動ログインへ切り替える。
@@ -401,7 +400,7 @@ describe('OP-J (J2): the switch when the registration has nothing to add', () =>
     expect(second?.loginRegistration).toBeUndefined();
     expect(second?.automatedLogin).toBeDefined();
     await expectWorkersExited(children);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // OP-F（安全のレビュー OP-REV の I-1・M-2）: 許しの後の終わり方と、受け取った値の送り先。
@@ -428,7 +427,7 @@ describe('OP-F: the credential file after the allowance, and where the received 
     expect(starts.length).toBe(2);
     expect(receiptOf(starts[1])).toEqual({ credentialRoot: workDirectory });
     await expectWorkersExited(children);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('I-1: stops the worker and removes the file when CREDENTIAL_SAVED does not come within the limit (a late one is not used)', async () => {
     createManualProfile();
@@ -445,7 +444,7 @@ describe('OP-F: the credential file after the allowance, and where the received 
     expect(getProfile(database, PROFILE_ID)?.profile.auth).toBe('MANUAL_SESSION');
     expect(readRecentCredentialEvents(database, PROFILE_ID)).toEqual([]);
     await expectWorkersExited(children);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('M-2: does not switch when the received value went to a place that is not the login destination after the switch', async () => {
     createManualProfile();
@@ -459,7 +458,7 @@ describe('OP-F: the credential file after the allowance, and where the received 
     // OP-K（K3）: 送り先が合わない理由を残す。
     expect(jobManager.getAuditJob(chainId)?.loginStage?.autoRegistration)
       .toMatchObject({ automatedLogin: 'NOT_AVAILABLE', automatedLoginReason: 'DESTINATION_MISMATCH' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('M-2: switches when the received value went to the form destination (the same origin and path)', async () => {
     createManualProfile();
@@ -467,7 +466,7 @@ describe('OP-F: the credential file after the allowance, and where the received 
     const jobManager = managerWith(worker);
     await waitForChainEnd(jobManager, await startChain(jobManager));
     expect(getProfile(database, PROFILE_ID)?.profile.auth).toBe('AUTOMATED_LOGIN');
-  }, TEST_TIMEOUT_MS);
+  });
 
   // OP-F（OP-REV2 の m-3）: 消すのは、このジョブの許しの後に書かれた形（改訂 1、作った日時が許しの後）のファイルだけ。資格情報の画面がほかの時に書いたファイルは消さない。
   it.each([
@@ -482,5 +481,5 @@ describe('OP-F: the credential file after the allowance, and where the received 
     expect(typesOf(worker)).toContain('CREDENTIAL_SAVE_ALLOWED');
     expect(existsSync(marker())).toBe(true);
     expect(getProfile(database, PROFILE_ID)?.profile.auth).toBe('MANUAL_SESSION');
-  }, TEST_TIMEOUT_MS);
+  });
 });

@@ -84,7 +84,7 @@ import { isServerFunctionUrlOf, readServerFunctionIds } from './helpers/server-f
 const IS_WINDOWS = process.platform === 'win32';
 const AUTOMATED_SKIP_REASON = 'the automated login saves the credential with the real DPAPI, which exists only on Windows';
 
-/** 1 つの場面の上限（ms）。 */
+/** 束の準備（`beforeAll`）を待つ上限（ms）。場面の上限は、表（`tests/test-time-limits.json`）で決める。 */
 const SCENARIO_TIMEOUT_MS = 900_000;
 /** 一時の root の検索で読まないフォルダ（リポジトリの `node_modules` への junction）。 */
 const SKIPPED_DIRECTORY_NAMES = Object.freeze(['node_modules']);
@@ -684,7 +684,7 @@ describe('T27g and T28f: no secret marker anywhere and no write request in the d
       label: LOCAL_UI_DISCOVERY_TEXT.submit,
       site: siteOf(manualSite),
     });
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // 書き込みの手順が 0 件で、発見の結果もない一覧は、「書き込みの手順を作る」で操作さがしを始める（同じ開始のボタン）。
   it('shows the request error on the empty scenario list when the discovery start request fails to reach the screen server', async () => {
@@ -695,14 +695,14 @@ describe('T27g and T28f: no secret marker anywhere and no write request in the d
       label: LOCAL_UI_WRITE_STAGE_TEXT.discovery.createDrafts,
       site: siteOf(manualSite),
     });
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('with the manual login: discovers, defines and runs READ checks, checks and unchecks the screen on the list, and no secret marker is anywhere', async () => {
     const site = siteOf(manualSite);
     await runScene(MANUAL_PROFILE, site, false, SEND_VALUE_MANUAL, REJECTED_VALUE_MANUAL, async () => {
       flow.relayOf().provide(await credentialsOf(site));
     });
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // 手動のログインの場面の後（定義があり、ジョブは終わっている。開始できる）に、READ の確かめの開始の要求を止める。止めた要求は届かないので、後の場面と
   // ジョブの窓の確かめは変わらない。
@@ -714,7 +714,7 @@ describe('T27g and T28f: no secret marker anywhere and no write request in the d
       label: readText.submit,
       site: siteOf(manualSite),
     });
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it.skipIf(!IS_WINDOWS)(`with the automated login: registers on the screen, discovers, defines and runs READ checks, checks and unchecks the screen on the list, and no secret marker is anywhere${IS_WINDOWS ? '' : ` [skipped: ${AUTOMATED_SKIP_REASON}]`}`, async () => {
     const site = siteOf(autoSite);
@@ -723,7 +723,7 @@ describe('T27g and T28f: no secret marker anywhere and no write request in the d
     await runScene(AUTO_PROFILE, site, true, SEND_VALUE_AUTO, REJECTED_VALUE_AUTO, async () => undefined);
     // 自動ログインは、手動のログインの段（受け渡しのサーバ）を使わない。
     expect(flow.relayOf().requested()).toBe(relayRequestsBefore);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('sent only reads besides one login POST per job, with no request to the excluded paths and nothing outside the jobs (no write request)', () => {
     expect(windows.map(({ label }) => label)).toEqual([
@@ -792,5 +792,5 @@ describe('T27g and T28f: no secret marker anywhere and no write request in the d
       // SPEC-4: 一覧のチェックの保存の応答と、一覧の値も検索した（行の鍵が見つかる）。
       expect(found(record.rowKey).some((place) => place.startsWith('function:writeScreensFn:'))).toBe(true);
     }
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });

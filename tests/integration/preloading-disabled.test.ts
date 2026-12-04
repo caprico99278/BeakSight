@@ -55,7 +55,6 @@ const LINK_PREFETCH_TARGET = '/preloading/link-prefetch-target.html';
 const PRELOADING_SETTLE_MS = 3_000;
 /** BN-R0 の C-1: 全部の後に、遅れて届く要求を待つ上限（ms。`settleLateDeliveries`）と、1 つの場面の期限（ms）。 */
 const LATE_SETTLE_MS = 1_500;
-const SPECULATION_TEST_TIMEOUT_MS = 60_000;
 
 let browser: Browser;
 let server: FixtureServer;
@@ -356,7 +355,7 @@ describe.each(chromiumRunsOf([
       await tested.close();
       await site.close();
     }
-  }, SPECULATION_TEST_TIMEOUT_MS);
+  });
 });
 
 /** DEF-211: 報告の宛先の path の頭。ページもほかの要求も、この path を使わないので、ここに届いたら、報告の送信と分かる。 */
@@ -511,7 +510,7 @@ describe.each(chromiumRunsOf([
     } finally {
       await site.close();
     }
-  }, SPECULATION_TEST_TIMEOUT_MS);
+  });
 
   it('fetches nothing for FedCM, Payment Request and Protected Audience', async () => {
     const received: string[] = [];
@@ -563,5 +562,5 @@ describe.each(chromiumRunsOf([
     } finally {
       await site.close();
     }
-  }, SPECULATION_TEST_TIMEOUT_MS);
+  });
 });

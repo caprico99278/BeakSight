@@ -40,7 +40,6 @@ import { BOTH_CHROMIUM_LAUNCHERS, closeTestContexts, ONCE_CHROMIUM_LABEL } from 
  */
 const DEFAULT_LABEL = ONCE_CHROMIUM_LABEL;
 const TEST_TIMEOUT_MS = 60_000;
-const SWAP_TEST_TIMEOUT_MS = 180_000;
 const READ_TIMEOUT_MS = 10_000;
 /**
  * LU-SFIX2-A: 入れ替えの画面で押す回の数。SLIM BD-3（INV-BUDGET の 5-2）: 前は LU-SREV2 の再現と同じ 25 回。1 回の中で本物が見えるまで押し直す
@@ -321,7 +320,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('LU-3: finding the created row in a list 
       // 押した回は、どれも本物を押した。
       expect(opened, JSON.stringify(summary)).toBe(results.filter((result) => result === 'PRESSED').length);
       expect(results.every((result) => ['PRESSED', 'PAGE_UNREADABLE', 'OPENER_NOT_FOUND'].includes(result)), JSON.stringify(summary)).toBe(true);
-    }, SWAP_TEST_TIMEOUT_MS);
+    });
 
     it(`never presses the same opener while its name is rewritten away (${String(REWRITE_PRESS_TRIALS)} presses per scene, LU-SFIX3-A)`, async () => {
       const purges = (): number => site.records.filter(({ method, path }) => method === 'POST' && path === LIST_ROW_PRESS_PATHS.purge).length;
@@ -354,6 +353,6 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('LU-3: finding the created row in a list 
       expect(all.filter((result) => result === 'PAGE_UNREADABLE').length, JSON.stringify(summary)).toBeGreaterThan(0);
       // 押した回は、どれも名前のあるときを押した。
       expect(opened, JSON.stringify(summary)).toBe(all.filter((result) => result === 'PRESSED').length);
-    }, SWAP_TEST_TIMEOUT_MS);
+    });
   });
 });

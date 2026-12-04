@@ -30,7 +30,6 @@ import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 /** 各流れの後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_500;
 /** 1 回の読み込みで、ページがサービスの Origin へ送る GET の数（前の小さな上限 2 より多い）。 */
@@ -210,5 +209,5 @@ fetch('${service.origin}${READ_RPC_PATH}', { method: 'POST', body: '{}' }).catch
     expect(notices.filter((notice) => notice.kind === 'SERVICE_REQUEST_PACING_WAIT')).toEqual([]);
     expect(clock.sleeps.filter((ms) => ms >= LOAD_PEAK_WINDOW_MS / 2)).toEqual([]);
     expect(result.summaryAuthentication).toEqual(result.authentication);
-  }, TEST_TIMEOUT_MS);
+  });
 });

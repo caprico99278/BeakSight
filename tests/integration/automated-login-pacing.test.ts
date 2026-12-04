@@ -41,9 +41,6 @@ const PROFILE_ID = 'pacing-auth';
  * 次の Browser と Context を作るまでは、ループバックの fixture では、これより十分に短いので、pacer は間隔のちょうどまで待つ。
  */
 const NAVIGATION_INTERVAL_MS = 2_000;
-const TEST_TIMEOUT_MS = 60_000;
-/** 監査の Run の test の時間の上限（ms。robots.txt、sitemap.xml、Desktop と Mobile の 4 回を、間隔ごとに読む）。 */
-const RUN_TEST_TIMEOUT_MS = 120_000;
 const p = AUTOMATED_LOGIN_FIXTURE_PATHS;
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stage goes through the navigation pacing (%s)', (_name, launch) => {
@@ -156,7 +153,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stag
 
     expect.soft(postArrival - formArrival, 'interval from the login page to the login POST').toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
     expect.soft(nextArrival - lastLoginArrival, 'interval from the login stage to the first load after it').toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('starts the audit Run at least the interval after the login stage when the Run Coordinator receives the same pacer (CCX-22)', async () => {
     const { pacer, loads } = recordingLoadsWithInterval(NAVIGATION_INTERVAL_MS);
@@ -206,5 +203,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stag
     expect(result.run.load.navigationCount).toBe(runRequests.length);
     expect(pacer.snapshot().navigationCount).toBe(loginNavigations + runRequests.length);
     expect(result.pages.summaries().map((page) => page.status)).toEqual(['AUDITED']);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });

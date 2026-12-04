@@ -18,7 +18,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 3 * 60_000;
 
 const RESOURCES: Readonly<Record<string, { readonly type: string; readonly body: string }>> = Object.freeze({
   '/responsive': {
@@ -105,9 +104,9 @@ describe('L14: the stress sweep adds the widths on both sides of a media query b
   it('sweeps both sides of the boundaries of a style element and a linked stylesheet', async () => {
     // SWR: 広い順に回す。
     expect(await sweptWidthsOf('/responsive')).toEqual([1101, 1100, 700, 699]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('adds no width to a page without media queries', async () => {
     expect(await sweptWidthsOf('/plain')).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

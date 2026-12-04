@@ -36,7 +36,6 @@ import {
 } from '../helpers/spa-auth-site-fixture.js';
 import { createForkTestProfile } from '../helpers/worker-fork-support.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 const UI_TIMEOUT_MS = 15_000;
 const LOGIN_TIMEOUT_MS = 30_000;
 const RESULT_TIMEOUT_MS = 10_000;
@@ -166,7 +165,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T43R-fix C-1: the login observation keep
     });
     expect(result.kind).toBe('AUTHENTICATED');
     await expectNoUserName(spa, result.loginObservation);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps no user name after the automated login', async () => {
     const spa = await startSpaAuthSite({ hostileObservation: true });
@@ -197,5 +196,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T43R-fix C-1: the login observation keep
     expect(result.loginObservation?.credentialDiscarded).toBeUndefined();
     await expectNoUserName(spa, result.loginObservation);
     expect(spa.secretValues().filter((marker) => JSON.stringify(result.loginObservation).includes(marker))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

@@ -99,7 +99,7 @@ const SKIP_REASON = 'the credential screen saves with the real DPAPI, which exis
 const UI_TIMEOUT_MS = 20_000;
 /** ログインの確かめのジョブの終わりを待つ上限（ミリ秒。ワーカーの起動、Chromium、結果を待つ時間を含む）。 */
 const JOB_TIMEOUT_MS = 150_000;
-/** 1 つの場面の上限（ミリ秒）。 */
+/** 束の準備（`beforeAll`）を待つ上限（ミリ秒）。場面の上限は、表（`tests/test-time-limits.json`）で決める。 */
 const SCENARIO_TIMEOUT_MS = 300_000;
 /** process が消えるのを待つ上限（ミリ秒）。 */
 const PROCESS_EXIT_LIMIT_MS = 60_000;
@@ -429,7 +429,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
       expect(await row.getByRole('link', { name: LOCAL_UI_AUTH_TEXT.start.openLoginCheck }).count(), profileId).toBe(0);
       expect(await row.locator('a[href*="/login-check/"]').count(), profileId).toBe(0);
     }
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('saves the automated login fields of the auth setup, shows the fixed number of attempts, and puts an ambiguity error on its field', async () => {
     const page = await openPage(`/auth-setup/${MAIN_PROFILE}`);
@@ -517,7 +517,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
         },
       },
     });
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows the not-held summary on the login check screen, and CREDENTIAL_MISSING with the automated guidance on the start screen, without a start button', async () => {
     // PL-3（3 章の 1、6 章の最後）: 止めていないときの要点と、主のボタン「点検を始める」（開始の画面へ）。ログインだけを試すボタンはない。
@@ -538,7 +538,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect(await start.getByTestId('start-open-credentials').count()).toBe(1);
     expect(await start.getByRole('button', { name: LOCAL_UI_AUDIT_TEXT.start.submit }).count()).toBe(0);
     await screenshot(start, '04-start-automated');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('registers the credential with the keyboard only, after rejecting a mismatched password, and never shows the values', async () => {
     const profile = await openPage(`/profiles/${MAIN_PROFILE}`);
@@ -619,7 +619,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect(await page.locator(`main a[href="/login-check/${MAIN_PROFILE}"]`).count()).toBe(0);
     await snapshot(page);
     await screenshot(page, '07-credentials-registered');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // 登録の要求が届かない（Server Function の呼び出しが例外で終わる）ときは、何も出さずにボタンだけ戻さず、失敗の 1 行を出し、入れた値を残す
   // （拒否の後に欄を空にする今の決まりは、上の登録の場面で確かめる）。わざと起こす誤りは、テストだけの操作（`page.route`）で起こす。
@@ -632,7 +632,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     await screenshot(page, '07a-credentials-request-failed');
     await takeLoadFailures(page, 'communication');
     expect((await credentialFactsOf(REQUEST_FAILED_PROFILE)).kind).toBeNull();
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows the request failure on the register form and keeps the typed values when the server rejects the input (400)', async () => {
     const page = await openRegisterFormWithUnsavedValues();
@@ -645,7 +645,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     await expectRegisterRequestFailed(page, 'input check');
     await takeLoadFailures(page, 'input check');
     expect((await credentialFactsOf(REQUEST_FAILED_PROFILE)).kind).toBeNull();
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows the request failure on the register form and keeps the typed values when the server refuses a cross-site request (403)', async () => {
     const page = await openRegisterFormWithUnsavedValues();
@@ -658,7 +658,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     await expectRegisterRequestFailed(page, 'cross-site');
     await takeLoadFailures(page, 'cross-site');
     expect((await credentialFactsOf(REQUEST_FAILED_PROFILE)).kind).toBeNull();
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('checks the login (LOGIN_CHECK): the success result, the job kind, then AUTO_LOGIN_RATE_LIMITED with the next allowed time', async () => {
     // PL-1（判断 1。前は一覧の行の「ログインを確かめる」から開いた）: 一覧の行は「続ける」だけで、ログインの確かめの画面へは行かない。画面は、止めた自動ログインを
@@ -710,7 +710,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     );
     expect(rejected).toMatchObject({ ok: false, reason: 'AUTO_LOGIN_RATE_LIMITED' });
     expect(rejected.nextAllowedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('shows a failed login check with what the person should do, holds the automated login, and clears the hold together with a change', async () => {
     expect(await valueOf('registerCredentialFn', 'POST', {
@@ -766,7 +766,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     // 解いても、自動ログインどうしの最小の間隔は守る（PL-3: 理由は開始の画面の要点に出る）。
     const afterStart = await openPage(`/start/${INVALID_PROFILE}`);
     expect(await afterStart.getByTestId('start-reason').getAttribute('data-reason')).toBe('AUTO_LOGIN_RATE_LIMITED');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('refuses to change or delete the credential while a job of the profile runs (CREDENTIAL_IN_USE), then clears the hold with the dialog', async () => {
     expect(await valueOf('registerCredentialFn', 'POST', {
@@ -839,7 +839,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect(await primaryButtonLabelsInMain(check)).toEqual([LOCAL_UI_AUDIT_TEXT.start.submit]);
     await snapshot(check);
     await screenshot(check, '16-login-check-hold-cleared');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('asks to replace both values when the login origin changed, replaces them, and deletes the credential after the dialog', async () => {
     // MI-F1（設計書 4.7.1 の 3）: 自動ログインのプロファイルのままでは、ログインの画面の URL（ログインの Origin）を変えられない（画面の保存は拒む）。手動の
@@ -890,7 +890,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     // PL-3: 始められない理由は、開始の画面の要点に出る（ログインの確かめの画面には出さない）。
     const start = await openPage(`/start/${MAIN_PROFILE}`);
     expect(await start.getByTestId('start-reason').getAttribute('data-reason')).toBe('CREDENTIAL_MISSING');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // 削除の確かめのダイアログで「削除する」を押した後に要求が届かないときは、ダイアログを閉じて失敗の 1 行を出し、もう一度押せる（資格情報は残る）。
   it('closes the remove dialog and shows the request failure when the remove request is aborted, keeping the credential', async () => {
@@ -916,7 +916,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     await screenshot(page, '19a-credentials-remove-request-failed');
     await takeLoadFailures(page, 'remove');
     expect((await credentialFactsOf(REMOVE_REQUEST_FAILED_PROFILE)).kind).toBe('CREATED');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // MI-C2 項目 19（MI-1 の発見事項 1 と同じ形）: ルータは根の生の search も子へ渡すので、閉じた一覧にない値では知らせの枠を出さない（認証の設定の画面の
   // `saved`、資格情報の画面の `done`、ログインの確かめの画面の `hold`）。一覧の値なら出す。
@@ -933,7 +933,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
       const shown = await openPage(`${path}?${known}`);
       await shown.getByTestId(testId).first().waitFor({ timeout: UI_TIMEOUT_MS });
     }
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('does not show the credential screen for a manual login profile, and rejects its direct requests', async () => {
     const page = await openPage(`/credentials/${MANUAL_PROFILE}`);
@@ -965,7 +965,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect(await primaryButtonLabelsInMain(check)).toEqual([]);
     expect(await valueOf('startLoginCheckFn', 'POST', { profileId: MANUAL_PROFILE, expectedRevision: FIRST_REVISION }))
       .toMatchObject({ ok: false, reason: 'AUTH_STRATEGY_NOT_EXECUTABLE' });
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // T26g-2（T26R の I1）: プロファイルの取り消しで、保存した資格情報を消す。ジョブが動いていて消せないときは、取り消しは成功のまま、
   // 資格情報の画面から消すよう案内する。
@@ -1031,7 +1031,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     await running.locator('[data-testid="credential-done"][data-notice="removed"]').waitFor({ timeout: UI_TIMEOUT_MS });
     await snapshot(running);
     expect(existsSync(credentialPath(RETIRE_RUNNING_PROFILE))).toBe(false);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // T26g-2 round 1（設計者の判断 (3)）: 自動ログインでなくなったプロファイルに残った資格情報は、資格情報の画面で削除の操作だけを出し、消せる。
   it('T26g-2: shows only the removal for a credential left on a profile that is no longer an automated login profile, and removes it', async () => {
@@ -1072,7 +1072,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect(await page.getByTestId('credential-remove').count()).toBe(0);
     await snapshot(page);
     expect(existsSync(credentialPath)).toBe(false);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // T26g-3（T26g-2 の発見 2）: 認証の方式が自動ログインでなくても、資格情報のファイルが残っていれば、プロファイルの詳細の画面に資格情報の画面への
   // リンクを出す（判定はサーバ）。残っていなければ出さない。
@@ -1103,7 +1103,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     await page.waitForURL(new RegExp(`/credentials/${LEFTOVER_LINK_PROFILE}$`, 'u'), { timeout: UI_TIMEOUT_MS });
     await page.getByTestId('credential-leftover').waitFor({ timeout: UI_TIMEOUT_MS });
     await snapshot(page);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('never shows the values: the pages, the responses, the server output, the control data and the credential files', () => {
     expect(htmlSnapshots.length).toBeGreaterThan(10);
@@ -1134,7 +1134,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     await expectRegisterRequestFailed(page, 'server gone');
     await screenshot(page, '25-credentials-server-gone');
     await takeLoadFailures(page, 'server gone');
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });
 
 // SLIM-GROUP UI-7: 前の「Windows でないとき（2 つ目の画面のサーバで `process.platform` を差し替える）と、起動のときの一時のファイルの片付け」の場面は、

@@ -91,7 +91,6 @@ const SEND_POLICY = 'PASS_EXCEPT_DELETE';
 type Launch = () => Promise<Browser>;
 /** 1 回だけ流す場面の Chromium（組の先頭の回。`chromiumRunsOf` の決まり）。 */
 const [ONCE_LABEL, launchOnce] = BOTH_CHROMIUM_LAUNCHERS[0] ?? ['', () => Promise.reject(new Error('no Chromium run'))];
-const TEST_TIMEOUT_MS = 240_000;
 /** 各ジョブの後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
 /** 敵対的な保存のテストで、押した後に静まるまで待つ時間（ms。本番の既定 2 秒より短い、テストの値。fixture はすぐに送る）。 */
@@ -396,7 +395,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T37c: the submission probe sends nothing
     const views = submissionProbesOfDiscoveryDocument(document, create.identityDigest);
     expect(views.map(({ result }) => result)).toEqual(['API_CREATE']);
     expectNoValues(site, JSON.stringify(views));
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('presses only the save button in the frozen Context: the Guard blocks the PATCH (recorded after the freeze), the delete button is never pressed', async () => {
     const site = await startSite({ memberScreenLayout: 'formless' });
@@ -421,7 +420,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T37c: the submission probe sends nothing
     expect(JSON.stringify(probed).includes(MARKER_PREFIX)).toBe(false);
     expect(JSON.stringify(snapshot).includes(MARKER_PREFIX)).toBe(false);
     expect(site.memberOf(1)?.name).toBe(EXISTING_NAME);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // ---------- 1 回だけの場面（組の先頭の回） ----------
@@ -460,7 +459,7 @@ describe(`T37c: the discovery job scenes of the submission probe (${ONCE_LABEL})
     expect(withoutMarkers(keyFieldsOf(update)).filter((entry) => !entry.startsWith('deleted:'))).toEqual(MEMBER_KEY_FIELDS);
     expect(await reachedNonReads(site)).toEqual([]);
     expectNoValues(site, text);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-13: DEF-144（外部スキームへ移る押下の後に保存を押す）と DEF-145（押下で開いた窓の中の保存）の押す順は、偽の口の単体
   // （`tests/unit/submission-probe-loop.test.ts`）へ移した。DEF-147 の分類と下書きは単体（api-shape-classification・scenario-api-draft）にある。
@@ -544,7 +543,7 @@ describe(`T37c: the press part of the submission probe with the real factory and
     expect(await reachedNonReads(site)).toEqual([]);
     expect(site.memberCount).toBe(1);
     expect(site.memberOf(1)?.name).toBe(EXISTING_NAME);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-13: DEF-142（保存を先に押し、見えないボタンは押さない）と T44c・COV-1（見えるボタンは全部押す）の押す順は、偽の口の単体
   // （`tests/unit/submission-probe-loop.test.ts`）へ移した。
@@ -577,7 +576,7 @@ describe(`T37c: the press part of the submission probe with the real factory and
     expect(ledger().blockedInteractionRequests.filter(({ method }) => method === 'PATCH')).toHaveLength(2);
     expect(JSON.stringify(probed).includes(MARKER_PREFIX)).toBe(false);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('never presses outside the frozen stage (PRESS_FAILED, no blocked write in the Context)', async () => {
     const site = await startPressSite({ memberScreenLayout: 'formless' });
@@ -595,7 +594,7 @@ describe(`T37c: the press part of the submission probe with the real factory and
     expect(snapshot.blockedInteractionRequests).toEqual([]);
     expect(Object.keys(snapshot.blockedRequestsByMethod).filter((method) => method !== 'GET')).toEqual([]);
     expect(snapshot.invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /** LU-4: 形ごとの、窓の中の保存の型の path（A_PATH は path の最後の番号が `{id}` の型）。 */
@@ -654,7 +653,7 @@ describe(`DEF-186 and LU-4: the row editors of a list screen with the real facto
     expect(snapshot.blockedInteractionRequests.some(({ method }) => method === 'DELETE')).toBe(false);
     expect(snapshot.invariantViolations).toEqual([]);
     expect(JSON.stringify(probed).includes(MARKER_PREFIX)).toBe(false);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each(LIST_ROW_UPDATE_SHAPES)('LU-4: presses one row editor of %s, records the opener on the save as API_UPDATE, and sends nothing', async (shape) => {
     const update = await startListRowUpdateSite();
@@ -685,7 +684,7 @@ describe(`DEF-186 and LU-4: the row editors of a list screen with the real facto
     expect(snapshot.blockedInteractionRequests.some(({ method }) => method === 'DELETE')).toBe(false);
     expect(snapshot.invariantViolations).toEqual([]);
     expect(JSON.stringify(probed).includes(MARKER_PREFIX)).toBe(false);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // LU-SFIX1（LU-SREV1 の Minor-3・Minor-4）: 窓が続けて開く形で、開き手の事実は「編集」の後の「保存」だけに付く。開いた窓の中の iframe は、窓の中の候補の
   // 理由に出る。
@@ -708,5 +707,5 @@ describe(`DEF-186 and LU-4: the row editors of a list screen with the real facto
     expect(save?.incompleteReasons).toContain('INCOMPLETE_FRAME_OR_CLOSED_SHADOW');
     expect(save?.submissionProbe).toMatchObject({ result: 'API_UPDATE', shape: { method: 'PATCH', pathShape: `${LIST_ROW_UPDATE_PATHS.items}/{id}` } });
     expect(reachedNonReadsOfList(update)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

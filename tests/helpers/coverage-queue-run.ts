@@ -15,7 +15,6 @@ import { executeDiscoveryRun, type DiscoveryCheckpointOptions, type DiscoveryRun
 import { createTestConfig } from './test-config.js';
 import { probeQuietWindowsOf } from './test-waits.js';
 
-export const COVERAGE_QUEUE_TEST_TIMEOUT_MS = 480_000;
 /** 押した後に静まるまで待つ時間（ms。テストの値）。 */
 const QUIET_WAIT_MS = 300;
 /** 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。 */

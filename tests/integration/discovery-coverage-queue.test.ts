@@ -15,7 +15,6 @@ import { wait } from '../../src/core/deadline.js';
 import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
 import {
   COVERAGE_QUEUE_LATE_DELIVERY_SETTLE_MS as LATE_DELIVERY_SETTLE_MS,
-  COVERAGE_QUEUE_TEST_TIMEOUT_MS as TEST_TIMEOUT_MS,
   coveragePathOf as pathOf,
   coveragePressed as pressed,
   coverageReadOf as readOf,
@@ -105,5 +104,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('COV-2: the discovery widens the cover
       await server.close();
       await rm(directory, { recursive: true, force: true });
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
