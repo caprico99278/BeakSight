@@ -6,7 +6,6 @@ import { WORKER_AUDIT_JOB_KIND, WORKER_ENTRY_CHECK_JOB_KIND } from '../../../../
 import { formatCount, formatPlainDateTime } from '../../../../../src/presentation/format.js';
 import {
   AUDIT_JOB_START_REJECTION_DESCRIPTIONS,
-  LOCAL_UI_AUDIT_TEXT,
   LOCAL_UI_AUTH_SETUP_PROPOSAL_TEXT,
   LOCAL_UI_CREDENTIAL_TEXT,
   LOCAL_UI_DISCOVERY_TEXT,
@@ -39,7 +38,7 @@ import {
   usesReadCheck,
   usesScenarios,
 } from '../../display/labels';
-import { bundlePartLabelOf } from '../../display/bundle-part-label';
+import { SummaryBundleDownloads } from '../../components/SummaryBundleDownloads';
 import { finishedJobResultTextOf, profileStageAfterAuditArrivalOf, type ProfileAction, type ProfileStageKind } from '../../display/next-steps';
 import {
   getProfileFn,
@@ -435,14 +434,8 @@ function ProfilePage() {
           </div>
         )}
         {/* DEF-202: ボタンの列（主のボタンと二次のボタンだけ）の下の、独立した 1 行のふつうのリンク（作業の画面の「できたファイル」と同じ文言）。 */}
-        {/* AUD-1d: まとめファイルを分けたときは、全部の部のリンク（全部の数と番号を添える）。 */}
-        {summaryBundles.map((bundle) => (
-          <p key={bundle.href}>
-            <a href={bundle.href} download data-testid="profile-bundle-download">
-              {bundle.part === undefined ? LOCAL_UI_AUDIT_TEXT.job.downloadBundle : bundlePartLabelOf(bundle.part)}
-            </a>
-          </p>
-        ))}
+        {/* AUD-1d: まとめファイルを分けたときは、全部の部のリンク（全部の数と番号を添える）。DLALL-2: 2 つ以上のときは、上に「まとめてダウンロードする」。 */}
+        <SummaryBundleDownloads bundles={summaryBundles} />
       </section>
 
       {/* OP-2（D7'）: 「登録・更新を試せる画面」の一覧（チェックの欄。変えたら、その場で保存する）。 */}
