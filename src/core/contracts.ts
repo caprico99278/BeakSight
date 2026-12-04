@@ -20,6 +20,8 @@ import type {
   SessionLossEvidence,
 } from './evidence-types.js';
 import type { InternalTroubleCode } from './safety-violation-dispositions.js';
+// A-06: 実行の終わり方は、ジョブの終わり方の語彙からの読み替え（型だけの import。`job-end-reasons.ts` はこのファイルの値を使う）。
+import type { JobEndReason } from './job-end-reasons.js';
 // 型だけの import（実行時の依存はない。`status.ts` は、このファイルの型と値を使う）。
 import type { RunStatusInput } from './status.js';
 import type { RunPages } from './run-page-store.js';
@@ -1232,18 +1234,21 @@ export type RunCheckpointState = (typeof RUN_CHECKPOINT_STATES)[number];
  * - `STOPPED_BY_SERVICE_REQUEST_LIMIT`: スクリプトで送るログインの監査の Run で、承認したサービスの Origin への要求の上限（理由
  *   `SERVICE_REQUEST_LIMIT_REACHED`）に届いて止まった（Task 35 の設計書 3.4。T35c。サイトの不調で止めた前例と同じ形）。再開できる（再開の実行は、
  *   新しい上限で数える）。既存の値の表示の順を変えないよう、一覧の最後に加えた。
+ * A-06: 意味はジョブの終わり方の語彙（`src/core/job-end-reasons.ts` の `JOB_END_REASONS`）の語と同じ。成果物の文字列は版を上げずに残すので、語彙からの
+ * 読み替えの表（`RUN_EXECUTION_END_REASON_OF`。表の順が一覧の順）で持つ。
  */
-export const RUN_EXECUTION_END_REASONS = Object.freeze([
-  'COMPLETED',
-  'STOPPED_BY_RUNTIME_LIMIT',
-  'STOPPED_BY_SIGNAL',
-  'STOPPED_BY_SAFETY_VIOLATION',
-  'STOPPED_BY_SITE_UNAVAILABLE',
-  'INTERRUPTED_ABNORMALLY',
-  'STOPPED_BY_AUTH_SESSION_LOST',
-  'STOPPED_BY_SERVICE_REQUEST_LIMIT',
-] as const);
-export type RunExecutionEndReason = (typeof RUN_EXECUTION_END_REASONS)[number];
+const RUN_EXECUTION_END_REASON_OF = Object.freeze({
+  COMPLETED: 'COMPLETED',
+  MAX_RUNTIME_REACHED: 'STOPPED_BY_RUNTIME_LIMIT',
+  STOPPED: 'STOPPED_BY_SIGNAL',
+  SAFETY_VIOLATION: 'STOPPED_BY_SAFETY_VIOLATION',
+  SITE_UNAVAILABLE: 'STOPPED_BY_SITE_UNAVAILABLE',
+  INTERRUPTED_ABNORMALLY: 'INTERRUPTED_ABNORMALLY',
+  AUTH_SESSION_LOST: 'STOPPED_BY_AUTH_SESSION_LOST',
+  SERVICE_REQUEST_LIMIT_REACHED: 'STOPPED_BY_SERVICE_REQUEST_LIMIT',
+} as const satisfies { readonly [Reason in JobEndReason]?: string });
+export type RunExecutionEndReason = (typeof RUN_EXECUTION_END_REASON_OF)[keyof typeof RUN_EXECUTION_END_REASON_OF];
+export const RUN_EXECUTION_END_REASONS: readonly RunExecutionEndReason[] = Object.freeze(Object.values(RUN_EXECUTION_END_REASON_OF));
 
 /**
  * `run.json` の、終えた1回の実行（起動）の記録（中断した Run の再開の設計書 4.8。R4b2。`RunSummary.executions` の項目）。

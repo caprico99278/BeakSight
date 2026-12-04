@@ -114,13 +114,14 @@ export const SAFETY_RECORD_DISPOSITIONS = Object.freeze({
   GUARD_EGRESS_ADMISSION_FAILED: 'RECORD_AND_CONTINUE',
   // 方針で通した token の更新の知らせが失敗した。送信は方針の内。
   GUARD_TOKEN_REFRESH_NOTICE_FAILED: 'RECORD_AND_CONTINUE',
-  // 文書を送った時刻の記録が失敗した。記録の欠けだけ。
+  // 読み込みの間隔の口（文書を送った時刻の記録・レーンの許可を結ぶ口・決着させる口）が失敗した。要求は Guard が判定済みで、次の読み込みの間隔が
+  // 欠けうるだけ（3 つとも同じ間隔の部品の口で、扱いも同じなのでコードは分けない）。
   GUARD_DOCUMENT_SENT_RECORD_FAILED: 'RECORD_AND_CONTINUE',
   // 閉じるときに見張りを外せない。見張りが残るだけで送信は通さない。
   GUARD_LISTENER_CLEANUP_FAILED: 'RECORD_AND_CONTINUE',
   // 同じ Context に 2 度取り付けようとした。前の Guard が守り続け、取り付けは投げる。
   GUARD_REPEAT_INSTALLATION: 'RECORD_AND_CONTINUE',
-  // テストの後片付けの page の close が失敗した。page は Guard の下のまま、Context は閉じる。
+  // page を 1 つだけ閉じる口（自分のタブを閉じる `closeOwnTab` とテストの後片付け）の close が失敗した。page は Guard の下のまま、Context は閉じる。
   GUARDED_PAGE_CLOSE_FAILED: 'RECORD_AND_CONTINUE',
   // 外部スキームの移動の検出が失敗した。移動はブラウザが止める（SAFE-2）。記録の欠けだけ。
   EXTERNAL_SCHEME_DETECTION_FAILED: 'RECORD_AND_CONTINUE',

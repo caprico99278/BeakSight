@@ -1521,6 +1521,11 @@ export class BrowserContextFactory {
    */
   readonly #activeContexts = new Set<BrowserContext>();
   /**
+   * B-07: 所有する Context の、CDP の Browser の Context の ID（`Target.TargetInfo.browserContextId`）。Worker の自己検査が、見えた Worker の Context
+   * だけに違反を書くために使う。Context を作る前と後の ID の一覧の差がちょうど 1 つのときだけ持つ（`#newBrowserContextIdOf`）。
+   */
+  readonly #browserContextIds = new WeakMap<BrowserContext, string>();
+  /**
    * factory が自分で始めた、Context の閉じる処理（`#beginFactoryClose`）。Worker の自己検査（Shared Worker は DEF-044、Service Worker は
    * DEF-049）と、Context の出口の中継の失敗（DEF-085。B-06 から Interaction の Context も）が始める。持ち主の閉じる処理（`closePassiveContext`）は、これに合流する。
    */
@@ -1797,12 +1802,12 @@ export class BrowserContextFactory {
     try {
       session.on('Target.targetCreated', ({ targetInfo }): void => {
         if (targetInfo.type === SHARED_WORKER_TARGET_TYPE) {
-          this.#onWorkerObserved(SHARED_WORKER_OBSERVED);
+          this.#onWorkerObserved(SHARED_WORKER_OBSERVED, targetInfo.browserContextId);
         }
       });
       session.on('Target.attachedToTarget', ({ targetInfo }): void => {
         if (targetInfo.type === SERVICE_WORKER_TARGET_TYPE) {
-          this.#onWorkerObserved(SERVICE_WORKER_OBSERVED);
+          this.#onWorkerObserved(SERVICE_WORKER_OBSERVED, targetInfo.browserContextId);
         }
       });
       await session.send('Target.setDiscoverTargets', { discover: true });
@@ -1815,18 +1820,46 @@ export class BrowserContextFactory {
   }
 
   /**
-   * 無効にしたはずの Worker の target を見た（DEF-044 の Shared Worker、DEF-049 の Service Worker）。その時点で factory が所有するすべての
-   * Context の Ledger に、違反 `violation` を記録し、その Context を直ちに閉じる（fail-closed。Run は `ABORTED_BY_SAFETY` になる）。target と
-   * Context の対応づけ（`browserContextId`）はしない（同時に動く Context は 1 つなので、すべてを閉じる側に倒す）。閉じる処理は持ち主の閉じる
-   * 処理と同じ（`closePassiveContext`）で、持ち主の閉じる処理は、これに合流する。すでに閉じ始めた Context には、違反だけを記録する。
-   * 閉じる処理の失敗は、ここでは投げない（違反は記録済み）。
+   * 無効にしたはずの Worker の target を見た（DEF-044 の Shared Worker、DEF-049 の Service Worker）。その Worker の Context の Ledger に、違反
+   * `violation` を記録し、その Context を直ちに閉じる（fail-closed。Run は `ABORTED_BY_SAFETY` になる）。B-07: Context は、target の
+   * `browserContextId` と、所有する Context の ID（`#browserContextIds`）で対応づける（並べた点検で、関係のない Context に書かない）。対応づけられない
+   * とき（target が ID を持たない、所有するどの Context の ID とも合わない。ID を読めなかった Context のものかもしれない）は、安全の
+   * 側に倒して、所有するすべての Context に記録して閉じる。閉じる処理は持ち主の閉じる処理と同じ（`closePassiveContext`）で、持ち主の閉じる処理は、
+   * これに合流する。すでに閉じ始めた Context には、違反だけを記録する。閉じる処理の失敗は、ここでは投げない（違反は記録済み）。
    */
-  #onWorkerObserved(violation: WorkerSelfCheckViolation): void {
-    for (const context of [...this.#activeContexts]) {
+  #onWorkerObserved(violation: WorkerSelfCheckViolation, browserContextId: string | undefined): void {
+    const owned = [...this.#activeContexts];
+    const related = browserContextId === undefined ? [] : owned.filter((context) => this.#browserContextIds.get(context) === browserContextId);
+    for (const context of related.length > 0 ? related : owned) {
       this.getSafetyLedger(context).recordInvariantViolation({ code: violation.code, message: violation.message });
       this.#beginFactoryClose(context);
     }
   }
+
+  /**
+   * B-07: 今ある CDP の Browser の Context の ID の一覧（Worker の自己検査の Browser の session の `Target.getBrowserContexts`。page に session を付けない。
+   * page に付けた session は、ポップアップの守りを崩すことを確かめた）。読めなければ `null`（対応づけない側、つまり所有するすべての Context に記録する側に倒す）。
+   */
+  async #browserContextIdsNow(): Promise<ReadonlySet<string> | null> {
+    try {
+      const session = await this.#workerWatch;
+      const { browserContextIds } = await session.send('Target.getBrowserContexts');
+      return new Set(browserContextIds);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * B-07: 作った Context の ID（作る前の一覧 `before` に無く、今の一覧にある ID がちょうど 1 つのとき）。同じ Browser で同時に別の Context が作られた・読めない
+   * ときは `null`（対応づけない。安全の側）。
+   */
+  async #newBrowserContextIdOf(before: ReadonlySet<string> | null): Promise<string | null> {
+    const after = before === null ? null : await this.#browserContextIdsNow();
+    const created = after === null ? [] : [...after].filter((id) => before?.has(id) !== true);
+    return created.length === 1 ? created[0] ?? null : null;
+  }
+
 
   /**
    * factory が自分で Context を閉じ始める（Worker の自己検査の DEF-044・DEF-049 と、Context の出口の中継の失敗の DEF-085・B-06）。すでに
@@ -2337,6 +2370,8 @@ export class BrowserContextFactory {
       guardAuditStage = this.#guardAuditStageOf(ledger, role, stage, auditSend, interactionServiceReads);
       // T25c: 認証の指定があれば、受け継ぐ状態（世代の最も新しいもの）を、メモリのまま `storageState` で渡す（ファイルに書かない）。PERF-06 L1: 同じ系列の中だけ。
       storageState = await this.#inheritedAuthenticatedState(authSeries);
+      // B-07: Worker の自己検査の対応づけのために、作る前の Context の ID の一覧を読む（Browser の session だけ。page には付かない）。
+      const idsBefore = await this.#browserContextIdsNow();
       context = await this.#browser.newContext({
         locale: this.#locale,
         timezoneId: this.#timezone,
@@ -2347,6 +2382,10 @@ export class BrowserContextFactory {
         ...(storageState === undefined ? {} : { storageState: playwrightStorageState(storageState) }),
         proxy: { server: egress.server },
       });
+      const learnedId = await this.#newBrowserContextIdOf(idsBefore);
+      if (learnedId !== null) {
+        this.#browserContextIds.set(context, learnedId);
+      }
     } catch (error) {
       this.#releaseAuthSeries(authSeries, 'CREATING');
       throw error;

@@ -24,7 +24,7 @@ import type { AuditSendPolicyName } from '../core/audit-send-policy.js';
 import type { JobSafetyViolation, RunAuthenticationSummary, RunStatus } from '../core/contracts.js';
 import type { SessionLossEvidence } from '../core/evidence-types.js';
 import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
-import { deriveRunStatus } from '../core/status.js';
+import { jobEndReasonsOf, jobRunStatusOf } from '../core/job-end-reasons.js';
 import { normalizeWhitespace, replaceLoneSurrogates } from '../core/text.js';
 import { READ_CANDIDATE_CLASSIFICATION, type CandidateLocation, type DiscoveryCandidate } from './candidate-contracts.js';
 import { readParametersHaveDestructiveWord } from './classify.js';
@@ -71,7 +71,7 @@ export type ReadEvidenceArtifactSchemaVersion = (typeof READ_EVIDENCE_ARTIFACT_R
  * - `SAFETY_VIOLATION`: Safety Ledger に不変条件の違反が記録された（Run Status は `ABORTED_BY_SAFETY`）。
  * - `PREFLIGHT_FAILED`: Run の前の確認が失敗し、どの定義も確かめなかった。
  */
-export const READ_CHECK_END_REASONS = Object.freeze([
+export const READ_CHECK_END_REASONS = jobEndReasonsOf([
   'COMPLETED',
   'MAX_RUNTIME_REACHED',
   'STOPPED',
@@ -80,7 +80,7 @@ export const READ_CHECK_END_REASONS = Object.freeze([
   'SITE_UNAVAILABLE',
   'SAFETY_VIOLATION',
   'PREFLIGHT_FAILED',
-] as const);
+]);
 export type ReadCheckEndReason = (typeof READ_CHECK_END_REASONS)[number];
 
 /** 確かめなかった定義の理由（`COMPLETED` を除く、ジョブの終わり方）。 */
@@ -853,29 +853,17 @@ export const readEvidenceSummaryOf = (
 });
 
 /**
- * READ の確かめの Run Status（成果物の `runStatus`。ワーカーの終了コードと、ジョブの行の Run の状態になる）。判定は、Run Status の唯一の owner
- * `deriveRunStatus` に任せ、ここでは事実を、その入力に写すだけにする（GATE-ARCH05）。
- * - 違反（終わり方 `SAFETY_VIOLATION`）→ 違反の件数。PREFLIGHT の失敗 → `preflightFailed`。実行の時間の上限 → `crawlLimitReached`。
- * - 止める要求とセッションの切れ（すべてを確かめる前に止まった）→ `executionComplete` が偽。
- * - 確かめなかった定義 → `skippedRequiredWork`、判定できなかった定義（`UNDETERMINED`）→ `notVerifiedRequiredWork`。
+ * READ の確かめの Run Status（成果物の `runStatus`。ワーカーの終了コードと、ジョブの行の Run の状態になる）。終わり方の写しは、ジョブの終わり方の owner
+ * `jobRunStatusOf`（`src/core/job-end-reasons.ts`。判定は `deriveRunStatus`）に任せ、ここでは数だけを渡す（A-06）。
+ * - 確かめなかった定義と組 → `skipped`、判定できなかった定義と組（`UNDETERMINED`）→ `notVerified`。
  * 結果: 違反は `ABORTED_BY_SAFETY`、PREFLIGHT の失敗は `FAILED`、すべてを確かめて `UNDETERMINED` がなければ `COMPLETE`（`NOT_MATCHED` などの
  * 結果は、確かめた結果として `COMPLETE` のまま）、ほかは `PARTIAL`。
  */
-export const readEvidenceRunStatusOf = (input: Pick<ReadEvidenceDocument, 'endReason' | 'checks' | 'searchChecks'>): RunStatus => deriveRunStatus({
-  preflightFailed: input.endReason === 'PREFLIGHT_FAILED',
-  safetyInvariantViolations: input.endReason === 'SAFETY_VIOLATION' ? 1 : 0,
-  safetyLedgerTruncated: false,
-  incompleteReasons: [],
-  unhandledFailures: 0,
-  crawlLimitReached: input.endReason === 'MAX_RUNTIME_REACHED',
-  requiredArtifactsValid: true,
-  executionComplete: input.endReason === 'COMPLETED' || input.endReason === 'MAX_RUNTIME_REACHED',
+export const readEvidenceRunStatusOf = (input: Pick<ReadEvidenceDocument, 'endReason' | 'checks' | 'searchChecks'>): RunStatus => {
   // RCA-5: 検索の確かめの組も、確かめなかった組と判定できなかった組を数える（誤りの組は確かめた結果として COMPLETE のまま）。
-  skippedRequiredWork: [...input.checks, ...input.searchChecks].filter(({ state }) => state === 'NOT_EXECUTED').length,
-  blockedRequiredWork: 0,
-  timedOutRequiredWork: 0,
-  notObservedRequiredWork: 0,
-  notVerifiedRequiredWork: [...input.checks, ...input.searchChecks].filter((check) => check.state === 'EXECUTED' && check.result === 'UNDETERMINED').length,
-  failedRequiredWork: 0,
-  incompleteCollectorCount: 0,
-});
+  const all = [...input.checks, ...input.searchChecks];
+  return jobRunStatusOf(input.endReason, {
+    skipped: all.filter(({ state }) => state === 'NOT_EXECUTED').length,
+    notVerified: all.filter((check) => check.state === 'EXECUTED' && check.result === 'UNDETERMINED').length,
+  });
+};

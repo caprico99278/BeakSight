@@ -769,13 +769,19 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
       "src/worker/worker-run-session.ts: runStatus: 'FAILED'",
       '発見と READ の確かめのジョブの、Run のディレクトリを作れなかった結果（監査の RUN_DIRECTORY_UNAVAILABLE と同じ FAILED）。監査の Run の Run Status は決めない',
     ],
+    // A-06: 操作さがし・READ の確かめ・入口の確かめの終わり方の Run Status への写しは、ジョブの終わり方の owner `src/core/job-end-reasons.ts` の
+    // `jobRunStatusOf` の 1 か所（終わり方の種類と、ジョブが渡す数を Run Status の入力に写す）。
     [
-      'src/discovery/discovery-result.ts: deriveRunStatus(',
-      '発見の Run Status は、発見の事実を Run Status の入力に写して、唯一の判定 `deriveRunStatus` に任せる（判定を書き写さない）',
+      'src/core/job-end-reasons.ts: deriveRunStatus(',
+      'ジョブの Run Status は、終わり方の種類とジョブの数を Run Status の入力に写して、唯一の判定 `deriveRunStatus` に任せる（判定を書き写さない）',
+    ],
+    [
+      'src/core/job-end-reasons.ts: ): RunStatus =>',
+      '`jobRunStatusOf` は、`deriveRunStatus` の結果をそのまま返す（入力を写すだけ。判定はしない）',
     ],
     [
       'src/discovery/discovery-result.ts: ): RunStatus =>',
-      '`discoveryRunStatusOf` は、`deriveRunStatus` の結果をそのまま返す（入力を写すだけ。判定はしない）',
+      '`discoveryRunStatusOf` は、`jobRunStatusOf`（`deriveRunStatus` に任せる）の結果をそのまま返す（数を渡すだけ。判定はしない）',
     ],
     [
       'src/worker/discovery-run.ts: runStatus: discoveryRunStatusOf(crawled',
@@ -784,12 +790,8 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     // T27e（Task 27 の設計書 4.5）: READ の確かめのジョブも監査の Run（`run.json`）を作らない。READ の確かめの Run Status の owner は
     // `src/discovery/read-check-evaluation.ts` の `readEvidenceRunStatusOf`（事実を `deriveRunStatus` の入力に写すだけ）。
     [
-      'src/discovery/read-check-evaluation.ts: deriveRunStatus(',
-      'READ の確かめの Run Status は、事実を Run Status の入力に写して、唯一の判定 `deriveRunStatus` に任せる（判定を書き写さない）',
-    ],
-    [
       'src/discovery/read-check-evaluation.ts: ): RunStatus =>',
-      '`readEvidenceRunStatusOf` は、`deriveRunStatus` の結果をそのまま返す（入力を写すだけ。判定はしない）',
+      '`readEvidenceRunStatusOf` は、`jobRunStatusOf`（`deriveRunStatus` に任せる）の結果をそのまま返す（数を渡すだけ。判定はしない）',
     ],
     // T30f（Task 30 の設計書 3 章の「記録」）: 書き込みのジョブも監査の Run（`run.json`）を作らない。書き込みの Run Status は、書き込みの流れの
     // `writeRunStatusOf`（事実を `deriveRunStatus` の入力に写すだけ）。
@@ -804,12 +806,8 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     // T43c（Task 43 の設計書 4.3）: 入口の確かめのジョブも監査の Run（`run.json`）を作らない。入口の確かめの Run Status の owner は
     // `src/control/entry-check.ts` の `entryCheckRunStatusOf`（終わり方を `deriveRunStatus` の入力に写すだけ）。
     [
-      'src/control/entry-check.ts: deriveRunStatus(',
-      '入口の確かめの Run Status は、終わり方を Run Status の入力に写して、唯一の判定 `deriveRunStatus` に任せる（判定を書き写さない）',
-    ],
-    [
       'src/control/entry-check.ts: ): RunStatus =>',
-      '`entryCheckRunStatusOf` は、`deriveRunStatus` の結果をそのまま返す（入力を写すだけ。判定はしない）',
+      '`entryCheckRunStatusOf` は、`jobRunStatusOf`（`deriveRunStatus` に任せる）の結果をそのまま返す（数を渡すだけ。判定はしない）',
     ],
     [
       'src/worker/entry-check-run.ts: runStatus = entryCheckRunStatusOf(visit.endReason',

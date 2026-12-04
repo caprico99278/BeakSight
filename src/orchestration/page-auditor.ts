@@ -3887,7 +3887,7 @@ export class PageAuditor {
       if (early.length > 0) {
         noting?.('OPENED_COVERED');
         const onReached = ({ candidate }: UnpressableCandidate): void => { reachedAtPress.add(candidate); };
-        for (const { candidate } of await view.readCoveredCandidates(early, after, this.#openEndedAtMs(), { keepPosition: true, onReached, onFallback }).catch(() => [])) {
+        for (const { candidate } of await view.readCoveredCandidates(early, after, this.#openEndedAtMs(), { keepPosition: true, onReached, onFallback, ledger: view.ledger() }).catch(() => [])) {
           coveredAtPress.add(candidate);
         }
       }
@@ -4032,7 +4032,7 @@ export class PageAuditor {
       let read: readonly CoveredCandidate[] = [];
       notePhase?.('OPENED_COVERED');
       await this.#watchOnPage(view, async () => {
-        read = await view.readCoveredCandidates(ask, after, this.#openEndedAtMs(), { appeared: appearedParts, onFallback });
+        read = await view.readCoveredCandidates(ask, after, this.#openEndedAtMs(), { appeared: appearedParts, onFallback, ledger: view.ledger() });
       });
       notePhase?.('OTHER');
       unchanged = unchanged.map((item) => {
@@ -4059,7 +4059,7 @@ export class PageAuditor {
       let same: readonly InteractionCandidate[] = [];
       notePhase?.('OPENED_COVERED');
       await this.#watchOnPage(view, async () => {
-        same = await view.readSameCoverCandidates(askSame, after, this.#openEndedAtMs());
+        same = await view.readSameCoverCandidates(askSame, after, this.#openEndedAtMs(), view.ledger());
       });
       notePhase?.('OTHER');
       for (const candidate of same) {

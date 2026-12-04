@@ -326,9 +326,9 @@ export async function readCoveredCandidates(
   candidates: readonly UnpressableCandidate[],
   pressed: InteractionCandidate | null,
   deadlineAtMs: number,
-  options: CoveredReadOptions = {},
+  options: CoveredReadOptions,
 ): Promise<readonly CoveredCandidate[]> {
-  const { keepPosition = false, appeared = null, onReached, onFallback } = options;
+  const { keepPosition = false, appeared = null, onReached, onFallback, ledger } = options;
   const asked = await askedOrdinalsOf(page, candidates, pressed, deadlineAtMs);
   if (asked === null || asked.order.length === 0) {
     return [];
@@ -342,7 +342,7 @@ export async function readCoveredCandidates(
         await readCoverBatch(page, { selector: '', ordinals: [], place: false, appeared: null, scroll: 'BACK' }, deadlineAtMs).catch(() => null);
       }
       onFallback?.();
-      return await readCoveredCandidatesEach(page, candidates, pressed, deadlineAtMs, { keepPosition, appeared, onReached });
+      return await readCoveredCandidatesEach(page, candidates, pressed, deadlineAtMs, { keepPosition, appeared, onReached, ledger });
     }
     return coveredOf(candidates, asked.ordinals, reads, onReached);
   } finally {
@@ -415,7 +415,7 @@ export async function readCoveredCandidatesEach(
   candidates: readonly UnpressableCandidate[],
   pressed: InteractionCandidate | null,
   deadlineAtMs: number,
-  { keepPosition = false, appeared = null, onReached }: CoveredReadOptions = {},
+  { keepPosition = false, appeared = null, onReached, ledger }: CoveredReadOptions,
 ): Promise<readonly CoveredCandidate[]> {
   const asked = await askedOrdinalsOf(page, candidates, pressed, deadlineAtMs);
   if (asked === null) {
@@ -423,7 +423,7 @@ export async function readCoveredCandidatesEach(
   }
   const reads = new Map<number, CandidateReach | null>();
   for (const ordinal of asked.order) {
-    reads.set(ordinal, await readCandidateReach(page, ordinal, deadlineAtMs, keepPosition, appeared));
+    reads.set(ordinal, await readCandidateReach(page, ordinal, deadlineAtMs, keepPosition, appeared, ledger));
   }
   return coveredOf(candidates, asked.ordinals, reads, onReached);
 }
@@ -483,6 +483,8 @@ export interface CoveredReadOptions {
   readonly onReached?: ((asked: UnpressableCandidate) => void) | undefined;
   /** DEF-422: まとめた読みを捨てて、1 件ずつの今の道で読み直したときに呼ぶ口（測りの記録）。 */
   readonly onFallback?: (() => void) | undefined;
+  /** B-05: 読む page の Context の Ledger（handle を放せなかったことを記録する）。 */
+  readonly ledger: SafetyLedger;
 }
 
 /** DEF-421: 覆われていると読めた候補（`coverAppeared` は、覆いが押下で現れた部分の中にあり、動いていないと読めた）。 */
@@ -497,6 +499,7 @@ async function readCandidateReach(
   deadlineAtMs: number,
   keepPosition: boolean,
   appeared: readonly string[] | null,
+  ledger: SafetyLedger,
 ): Promise<CandidateReach | null> {
   const resolution = await resolveInteractionCandidateHandle(page, ordinal, undefined, deadlineAtMs);
   if (resolution.status !== 'FOUND') {
@@ -509,7 +512,7 @@ async function readCandidateReach(
         .then((work) => work.status === 'SETTLED' && work.value, () => false);
     return { hit, coverAppeared };
   } finally {
-    await releaseHandle(resolution.reference.handle, null);
+    await releaseHandle(resolution.reference.handle, ledger);
   }
 }
 
@@ -522,12 +525,14 @@ export interface CoverSighting {
 /**
  * DEF-408: 開いた状態の page の候補のうち、記録と同じ位置（ページの座標）で、同じ固定の物に今も覆われていると読めたもの（`sameCoverAt`。scroll を記録の位置に
  * 置く）。見つからない・読めない・違うものは入れない。押した物の事実が押した後の記録と違えば、何も入れない（`readCoveredCandidates` と同じ）。
+ * B-05: handle を放せなかったことは、読む page の Context の Ledger `ledger` に記録する。
  */
 export async function readSameCoverCandidates(
   page: Page,
   sightings: readonly CoverSighting[],
   pressed: InteractionCandidate | null,
   deadlineAtMs: number,
+  ledger: SafetyLedger,
 ): Promise<readonly InteractionCandidate[]> {
   const covered: InteractionCandidate[] = [];
   const found = sightings.length === 0 || pressed === null ? [] : (await discoverInteractionCandidates(page, undefined, deadlineAtMs)).candidates;
@@ -539,7 +544,7 @@ export async function readSameCoverCandidates(
     const resolution = match.status === 'FOUND' ? await resolveInteractionCandidateHandle(page, match.candidate.ordinal, undefined, deadlineAtMs) : null;
     if (resolution?.status === 'FOUND') {
       const work = await awaitBrowserWork(() => sameCoverAt(page, resolution.reference.backendNodeId, mark), deadlineAtMs).catch(() => null);
-      await releaseHandle(resolution.reference.handle, null);
+      await releaseHandle(resolution.reference.handle, ledger);
       if (work?.status === 'SETTLED' && work.value) {
         covered.push(candidate);
       }
@@ -1158,15 +1163,12 @@ function recordHandleDisposeFailure(ledger: SafetyLedger, error: unknown): void 
   });
 }
 
-/**
- * B-05: 要素の handle を放す部品（放す所はどこもこれを使う）。放せなければ `ledger` に記録する（`null` は、Ledger を持たない読み取りの口。session を閉じれば
- * 消えるので、記録しない）。投げない。
- */
-async function releaseHandle(handle: { dispose(): Promise<void> }, ledger: SafetyLedger | null): Promise<void> {
+/** B-05: 要素の handle を放す部品（放す所はどこもこれを使う）。放せなければ、その page の Context の `ledger` に記録する。投げない。 */
+async function releaseHandle(handle: { dispose(): Promise<void> }, ledger: SafetyLedger): Promise<void> {
   try {
     await handle.dispose();
   } catch (error) {
-    if (ledger !== null) recordHandleDisposeFailure(ledger, error);
+    recordHandleDisposeFailure(ledger, error);
   }
 }
 
