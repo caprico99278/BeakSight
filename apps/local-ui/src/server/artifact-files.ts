@@ -31,7 +31,7 @@ import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
 import type { WriteReportCheck } from '../../../../src/control/job/job-records.js';
-import { readAllJobs, type AuditJobView } from '../../../../src/control/job/job-store.js';
+import { readProfileJobs, type AuditJobView } from '../../../../src/control/job/job-store.js';
 import { FINISHED_AUDIT_JOB_STATE, WORKER_AUDIT_JOB_KIND } from '../../../../src/core/audit-job-values.js';
 import { readAuditStageLinks } from '../../../../src/core/audit-stage-links.js';
 import { getProfile } from '../../../../src/control/store/profile-store.js';
@@ -213,8 +213,8 @@ const runDirectoryOf = async (job: AuditJobView): Promise<string | null> => {
  * 自動の下書きが、登録の画面の 1 つ上の一覧の画面を、点検の段のリンクから選ぶために使う。
  */
 export const readLatestAuditStageLinkUrls = createServerOnlyFn(async (profileId: string, notAfter: string | null): Promise<readonly string[]> => {
-  const job = readAllJobs(localUiStore()).find((candidate) => candidate.profileId === profileId && candidate.jobKind === WORKER_AUDIT_JOB_KIND
-    && candidate.state === FINISHED_AUDIT_JOB_STATE && candidate.runDirectory !== null && (notAfter === null || candidate.createdAt <= notAfter));
+  const job = readProfileJobs(localUiStore(), { profileId, jobKind: WORKER_AUDIT_JOB_KIND, state: FINISHED_AUDIT_JOB_STATE })
+    .find((candidate) => candidate.runDirectory !== null && (notAfter === null || candidate.createdAt <= notAfter));
   if (job === undefined) {
     return [];
   }

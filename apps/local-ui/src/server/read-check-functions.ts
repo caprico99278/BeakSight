@@ -41,6 +41,7 @@ import {
 } from '../../../../src/control/discovery-view.js';
 // PRE42-CC 組 3（N4-8b）: 終わったジョブの状態は、owner の `job-records.ts` の名前つきの定数から読む。
 import { FINISHED_AUDIT_JOB_STATE } from '../../../../src/control/job/job-records.js';
+import { readProfileJobs } from '../../../../src/control/job/job-store.js';
 import {
   cancelReadCheck,
   createReadCheck,
@@ -272,8 +273,8 @@ const MAX_UNRECORDED_READ_CHECK_JOBS = 5;
  * `MAX_UNRECORDED_READ_CHECK_JOBS`）。`read-evidence.json` を読めたものだけを、止まった理由と確かめなかった定義つきで並べる。
  */
 const unrecordedJobsViewOf = async (profileId: string, recordedJobIds: ReadonlySet<string>): Promise<readonly ReadCheckJobResultsView[]> => {
-  const jobs = localUiAuditJobs().listAuditJobs()
-    .filter((job) => job.profileId === profileId && job.jobKind === WORKER_READ_CHECK_JOB_KIND && job.state === FINISHED_AUDIT_JOB_STATE && !recordedJobIds.has(job.jobId))
+  const jobs = readProfileJobs(localUiStore(), { profileId, jobKind: WORKER_READ_CHECK_JOB_KIND, state: FINISHED_AUDIT_JOB_STATE })
+    .filter((job) => !recordedJobIds.has(job.jobId))
     .slice(0, MAX_UNRECORDED_READ_CHECK_JOBS);
   const views: ReadCheckJobResultsView[] = [];
   for (const job of jobs) {

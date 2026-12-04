@@ -16,7 +16,7 @@ import type { EntryCheckDocument } from '../../../../src/control/entry-check.js'
 import { FINISHED_AUDIT_JOB_STATE } from '../../../../src/control/job/job-records.js';
 // T44g（Task 44 の設計書 P4-8 の CC-105）: ジョブの種類の値は、IPC の契約の名前つきの定数から読む（画面のサーバに同じ定数を置かない）。
 import { WORKER_ENTRY_CHECK_JOB_KIND } from '../../../../src/control/worker-protocol.js';
-import { lastFinishedEntryCheckJobOf, type AuditJobView } from '../../../../src/control/job/job-store.js';
+import { readLastFinishedEntryCheckJob, readProfileJobs, type AuditJobView } from '../../../../src/control/job/job-store.js';
 import type { RunStatus } from '../../../../src/core/contracts.js';
 import { startUrlPathOf } from '../../../../src/config/target-config-draft.js';
 import {
@@ -123,16 +123,15 @@ export const entryCheckAuthSetupStateOf = createServerOnlyFn(async (
  * サーバだけで使う。
  */
 export const lastFinishedEntryCheckOf = createServerOnlyFn(async (profileId: string): Promise<EntryCheckResultView | null> => {
-  // OP-K（共通化）: 選び方は、ジョブの管理と同じ 1 か所（`lastFinishedEntryCheckJobOf`）。
-  const job = lastFinishedEntryCheckJobOf(localUiAuditJobs().listAuditJobs(), profileId);
+  // OP-K（共通化）: 選び方は、ジョブの管理と同じ 1 か所（`readLastFinishedEntryCheckJob`）。
+  const job = readLastFinishedEntryCheckJob(localUiStore(), profileId);
   return job === null ? null : entryCheckResultOfJob(job);
 });
 
-/** 最後の成功した入口の確かめ（なければ `null`）。ジョブの一覧は新しい順。 */
+/** 最後の成功した入口の確かめ（なければ `null`）。ジョブは新しい順。 */
 const latestEntryCheckOf = async (profileId: string): Promise<EntryCheckLatestView | null> => {
-  const job = localUiAuditJobs().listAuditJobs().find((candidate) =>
-    candidate.profileId === profileId && candidate.jobKind === WORKER_ENTRY_CHECK_JOB_KIND && candidate.state === FINISHED_AUDIT_JOB_STATE
-    && candidate.resultRunStatus === COMPLETE_RUN_STATUS);
+  const job = readProfileJobs(localUiStore(), { profileId, jobKind: WORKER_ENTRY_CHECK_JOB_KIND, state: FINISHED_AUDIT_JOB_STATE })
+    .find((candidate) => candidate.resultRunStatus === COMPLETE_RUN_STATUS);
   return job === undefined
     ? null
     : { jobId: job.jobId, finishedAt: isoTimestampOrNull(job.finishedAt), result: await entryCheckResultOfJob(job) };

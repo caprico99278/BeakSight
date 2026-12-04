@@ -129,7 +129,7 @@ export interface AuditJobView {
    */
   readonly loginStage: AuditJobLoginStageSummary | null;
   /**
-   * Q07: 今の版の IPC の確かめに合わず、`null` にした項目の名前（読めた順。前の版が書いた行）。一覧の読み取り（`readAllJobs`）だけが入れる。1 件の
+   * Q07: 今の版の IPC の確かめに合わず、`null` にした項目の名前（読めた順。前の版が書いた行）。一覧の読み取り（`readAllJobs`・`readProfileJobs`）だけが入れる。1 件の
    * 読み取り（`readJob`・`readJobIn`）は、そういう行をデータベースの誤りで止めるので、いつも空。値が `null` で名前がなければ「ない」、名前があれば「不明」。
    */
   readonly unreadableFields: readonly AuditJobUnreadableField[];
@@ -366,6 +366,11 @@ const ATTEMPT_COLUMNS = [
 const SELECT_JOBS_FROM = `SELECT ${JOB_COLUMNS}, ${ATTEMPT_COLUMNS} FROM jobs LEFT JOIN auto_login_attempts AS attempts ON attempts.job_id = jobs.job_id`;
 const SELECT_JOB_SQL = `${SELECT_JOBS_FROM} WHERE jobs.job_id = ?`;
 const SELECT_ALL_JOBS_SQL = `${SELECT_JOBS_FROM} ORDER BY jobs.created_at DESC, jobs.job_id DESC`;
+/** Q23（D-05）: 1 つのプロファイルのジョブ（種類・状態は null で問わない。件数の上限は負で問わない。順は `SELECT_ALL_JOBS_SQL` と同じ）。 */
+const SELECT_PROFILE_JOBS_SQL = `${SELECT_JOBS_FROM} WHERE jobs.profile_id = ?1 AND (?2 IS NULL OR jobs.job_kind = ?2)
+  AND (?3 IS NULL OR jobs.state = ?3) ORDER BY jobs.created_at DESC, jobs.job_id DESC LIMIT ?4`;
+/** SQLite の `LIMIT` に渡す、上限なしの値。 */
+const NO_ROW_LIMIT = -1;
 /** プロファイルの終わっていないジョブの数（T26d-2。資格情報の変更の確かめ。PAR-b: 自分のジョブを除ける。除かないときは `?` に null）。 */
 const COUNT_ACTIVE_PROFILE_JOBS_SQL =
   'SELECT count(*) AS active FROM jobs WHERE profile_id = ? AND state IN (SELECT value FROM json_each(?)) AND job_id IS NOT ?';
@@ -608,7 +613,7 @@ const storedSessionLostUrlOf = (row: JobRow): StoredValueRead<string | null> =>
 
 /**
  * Q07: 今の版の IPC の確かめに合わない保存の値の扱い。1 件の読み取り（`readJob`・`readJobIn`）は、今どおりデータベースの誤りで止める（LG-3）。
- * 一覧の読み取り（`readAllJobs`）は、行を捨てずに値を `null` にし、項目の名前を `unreadableFields` に入れる（一覧の全体を落とさない）。
+ * 一覧の読み取り（`readAllJobs`・`readProfileJobs`）は、行を捨てずに値を `null` にし、項目の名前を `unreadableFields` に入れる（一覧の全体を落とさない）。
  */
 type StoredValueReading = 'STOP_AT_UNREADABLE' | 'MARK_UNREADABLE';
 
@@ -972,13 +977,30 @@ export const readJobIn = (connection: SqliteConnection, jobId: string): AuditJob
   return row === undefined ? null : viewOf(row, 'STOP_AT_UNREADABLE');
 };
 
+/** Q23（D-05）: 1 つのプロファイルのジョブを読む条件。種類・状態は、省けば問わない。`limit` は新しい順の先頭からの件数（省けば全部）。 */
+export interface ProfileJobQuery {
+  readonly profileId: string;
+  readonly jobKind?: AuditJobKind;
+  readonly state?: AuditJobState;
+  readonly limit?: number;
+}
+
+/**
+ * Q23（D-05）: 1 つのプロファイルのジョブ（新しい順。条件は `ProfileJobQuery`）。値の読み方は一覧の読み取り（`readAllJobs`）と同じ（前の版が書いた
+ * 値は、行を捨てずに `null` にし、項目の名前を `unreadableFields` に入れる）。画面のサーバは、全部の行を読んでから絞らず、これで読む。
+ */
+export const readProfileJobs = (database: ControlDatabase, query: ProfileJobQuery): readonly AuditJobView[] =>
+  withReadTransaction(database, (connection) =>
+    Object.freeze((connection.prepare(SELECT_PROFILE_JOBS_SQL)
+      .all(query.profileId, query.jobKind ?? null, query.state ?? null, query.limit ?? NO_ROW_LIMIT) as unknown as JobRow[])
+      .map((row) => viewOf(row, 'MARK_UNREADABLE'))));
+
 /**
  * OP-K（共通化。画面のサーバの `lastFinishedEntryCheckOf` と、ジョブの管理の自動ログインへの切り替えのセレクタの 2 か所が使う 1 か所）: プロファイルの最後の、終わった
- * （`FINISHED`）入口の確かめ（下調べ）のジョブ（Run の状態を問わない）。`jobs` は新しい順（`readAllJobs` の順）。なければ `null`。
+ * （`FINISHED`）入口の確かめ（下調べ）のジョブ（Run の状態を問わない）。なければ `null`。
  */
-export const lastFinishedEntryCheckJobOf = (jobs: readonly AuditJobView[], profileId: string): AuditJobView | null =>
-  jobs.find((candidate) =>
-    candidate.profileId === profileId && candidate.jobKind === WORKER_ENTRY_CHECK_JOB_KIND && candidate.state === FINISHED_AUDIT_JOB_STATE) ?? null;
+export const readLastFinishedEntryCheckJob = (database: ControlDatabase, profileId: string): AuditJobView | null =>
+  readProfileJobs(database, { profileId, jobKind: WORKER_ENTRY_CHECK_JOB_KIND, state: FINISHED_AUDIT_JOB_STATE, limit: 1 })[0] ?? null;
 
 /**
  * すべてのジョブ（新しい順）。Q07: 前の版が書いた行で、今の版の IPC の確かめに合わない値は、行を捨てずに `null` にし、その項目の名前を

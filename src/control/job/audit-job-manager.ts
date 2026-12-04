@@ -338,8 +338,8 @@ import {
   createStartingJob,
   hasActiveJobForProfile,
   interruptActiveJobs,
-  lastFinishedEntryCheckJobOf,
   readAllJobs,
+  readLastFinishedEntryCheckJob,
   readJob,
   recordEnded,
   recordFinished,
@@ -684,6 +684,12 @@ export interface AuditJobManager {
   close(): Promise<void>;
 }
 
+/**
+ * Q23（D-09）: 残ったワーカーの判定の時間（`unownedWorkerStaleAfterMs`）の中に、合図を管理データに記録する回数（記録の最短の間隔は、その時間の
+ * この分の 1）。
+ */
+const HEARTBEAT_RECORDS_PER_STALE_LIMIT = 2;
+
 /** ジョブの段（親から見たワーカーとのやりとり）。 */
 type WorkerPhase = 'FORKED' | 'STARTED' | 'RUN' | 'DONE';
 
@@ -1020,6 +1026,8 @@ interface TrackedJob extends WorkerLaunch {
    */
   finalizing: boolean;
   lastHeartbeatMs: number;
+  /** Q23（D-09）: 最後に合図を管理データに記録した時刻（ジョブの管理の時計の ms。まだ記録していなければ負の無限）。 */
+  lastHeartbeatRecordMs: number;
   lastProgressWriteMs: number;
   pendingProgress: Extract<WorkerToParentMessage, { readonly type: 'PROGRESS' }>['report'] | null;
   /** DPROG (b): このワーカーの実行から最初に受けた進み（見積もりの基準。メモリの中だけ。まだ受けていなければ `null`）。 */
@@ -2187,6 +2195,7 @@ class JobManager implements AuditJobManager {
       finalizing: false,
       lastHeartbeatMs: performance.now(),
       lastProgressWriteMs: Number.NEGATIVE_INFINITY,
+      lastHeartbeatRecordMs: Number.NEGATIVE_INFINITY,
       pendingProgress: null,
       progressBaseline: null,
       readyTimer: undefined,
@@ -2881,8 +2890,18 @@ class JobManager implements AuditJobManager {
     }
   }
 
+  /**
+   * 見張りは毎回メモリの中の時刻で数える。Q23（D-09）: 管理データへの記録（読むのは、次の起動の残ったワーカーの判定だけ）は、その判定の時間の
+   * `HEARTBEAT_RECORDS_PER_STALE_LIMIT` 分の 1 の間隔に間引く（合図が届いている間の記録は、判定の時間より古くならない）。
+   */
   #heartbeat(job: TrackedJob): void {
     job.lastHeartbeatMs = performance.now();
+    const nowMs = this.#now().getTime();
+    const sinceRecordMs = nowMs - job.lastHeartbeatRecordMs;
+    if (sinceRecordMs >= 0 && sinceRecordMs < this.#timing.unownedWorkerStaleAfterMs / HEARTBEAT_RECORDS_PER_STALE_LIMIT) {
+      return;
+    }
+    job.lastHeartbeatRecordMs = nowMs;
     recordHeartbeat(this.#database, job.jobId, this.#timestamp());
   }
 
@@ -3507,6 +3526,7 @@ class JobManager implements AuditJobManager {
       finalizing: false,
       lastHeartbeatMs: performance.now(),
       lastProgressWriteMs: Number.NEGATIVE_INFINITY,
+      lastHeartbeatRecordMs: Number.NEGATIVE_INFINITY,
       pendingProgress: null,
       progressBaseline: null,
       readyTimer: undefined,
@@ -3629,6 +3649,7 @@ class JobManager implements AuditJobManager {
       finalizing: false,
       lastHeartbeatMs: performance.now(),
       lastProgressWriteMs: Number.NEGATIVE_INFINITY,
+      lastHeartbeatRecordMs: Number.NEGATIVE_INFINITY,
       pendingProgress: null,
       progressBaseline: null,
       readyTimer: undefined,
@@ -3831,6 +3852,7 @@ class JobManager implements AuditJobManager {
       finalizing: false,
       lastHeartbeatMs: performance.now(),
       lastProgressWriteMs: Number.NEGATIVE_INFINITY,
+      lastHeartbeatRecordMs: Number.NEGATIVE_INFINITY,
       pendingProgress: null,
       progressBaseline: null,
       readyTimer: undefined,
@@ -4346,7 +4368,7 @@ class JobManager implements AuditJobManager {
     if (observed !== null) {
       return observed;
     }
-    const entryCheck = lastFinishedEntryCheckJobOf(readAllJobs(this.#database), job.profileId);
+    const entryCheck = readLastFinishedEntryCheckJob(this.#database, job.profileId);
     if (entryCheck === null || entryCheck.runDirectory === null) {
       return null;
     }
