@@ -6,7 +6,7 @@ import { dirname, join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readCurrentBuild, readCurrentBuildId } from '../../src/core/build-versions.js';
-import { buildInputPathsOf, buildInputsDigestOf, type BuildTarget } from '../../tools/build/build-inputs.js';
+import { buildInputPathsOf, buildInputsDigestOf, sourceArchivePathsOf, type BuildTarget } from '../../tools/build/build-inputs.js';
 import { buildProductVersion, buildUiVersion, parseBuildArguments } from '../../tools/build/build-targets.js';
 import { publishBuild } from '../../tools/build/version-store.js';
 import { findImportSpecifiers } from '../architecture/source-scan.js';
@@ -243,5 +243,19 @@ describe('the inputs of the build', () => {
       expect(missing).toEqual([]);
       expect(references).toBeGreaterThan(100);
     }
+  });
+});
+
+// F-06: ソースの ZIP（`tools/archive_beaksight.ps1`）の一覧は、組み立ての入力から作る。展開して依存を入れれば、組み立てと起動ができる。
+describe('the source archive', () => {
+  it('holds the inputs of both builds, the launchers and the example settings, and nothing installed', () => {
+    const launchers = ['BeakSight.cmd', 'beaksight.sh', 'tools/launcher/start.mjs'];
+    for (const path of launchers) {
+      writeUnder(path, path);
+    }
+    rmSync(join(root, 'node_modules'), { recursive: true, force: true });
+    expect([...sourceArchivePathsOf(root)].sort()).toEqual(
+      [...PRODUCT_INPUTS.filter((path) => !path.startsWith('node_modules/')), ...UI_INPUTS, 'config/j.json', ...launchers].sort(),
+    );
   });
 });

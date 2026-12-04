@@ -1,20 +1,7 @@
 // 組み立ての入口（SWAP-1。`npm run build` は `product`、`npm run build:ui` は `ui`。`npm run ui` は、両方を `--if-changed` で流す）。中身は `build-targets.ts`。
-// TypeScript のソース（`.js` の指定子で書く）を、Node の型の除去でそのまま読むため、解決できない相対の `.js` を、同じ名前の `.ts` に読み替える。
-import { registerHooks } from 'node:module';
+// TypeScript のソースは、`resolve-ts-sources.mjs` の差し込みで、Node の型の除去でそのまま読む。
+import './resolve-ts-sources.mjs';
 import { fileURLToPath } from 'node:url';
-
-registerHooks({
-  resolve(specifier, context, next) {
-    try {
-      return next(specifier, context);
-    } catch (error) {
-      if (/^\.{1,2}\//u.test(specifier) && specifier.endsWith('.js')) {
-        return next(`${specifier.slice(0, -'.js'.length)}.ts`, context);
-      }
-      throw error;
-    }
-  },
-});
 
 const { buildProductVersion, buildUiVersion, parseBuildArguments } = await import('./build-targets.ts');
 const builders = { product: buildProductVersion, ui: buildUiVersion };

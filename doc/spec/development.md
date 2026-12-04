@@ -205,7 +205,12 @@ secret-terms: Git に載せない語です。一般の形（登録の画面、/r
 ## アーカイブのスクリプト
 
 `tools/archive_beaksight.ps1` は、本番用のソースだけの ZIP を作ります。
+入れるのは、本体と管理画面の組み立ての入力（`src`・`schemas`・`apps/local-ui`・`tools/build`・`package.json`・`package-lock.json`・`tsconfig*.json`）と、起動の道具（`BeakSight.cmd`・`beaksight.sh`・`tools/launcher`）と、設定の例（`config`）です。
+展開して `npm ci` をすれば、`npm run build`・`npm run build:ui`・`npm run ui` が動きます。
+一覧は `tools/build/build-inputs.ts` の `sourceArchivePathsOf` が組み立ての入力から作るので、入力が増えれば ZIP にも入ります。
+一覧を求めるのに Node.js を使います。
 依存パッケージ、生成物、テスト、fixture、ドキュメント、リポジトリのメタデータ、エージェントの作業ファイルは、含めません。
+スクリプトのテストは `npm run test:archive` です（Windows の PowerShell）。
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/archive_beaksight.ps1

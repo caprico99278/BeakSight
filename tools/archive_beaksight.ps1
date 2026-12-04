@@ -1,6 +1,8 @@
 # BeakSight 本番用ソースアーカイブスクリプト。
 # 依存関係、生成物、テスト、フィクスチャ、ドキュメント、リポジトリのメタデータ、
 # エージェント作業ファイルを除外し、ソースのみを含むZIPを作成する。
+# 展開して npm ci をすれば、組み立て（npm run build・npm run build:ui）と起動（npm run ui）ができる。
+# 一覧を求めるのに Node.js（node）を使う（テスト: tools/tests/archive_beaksight.tests.ps1。npm run test:archive）。
 # 使い方: powershell -ExecutionPolicy Bypass -File tools/archive_beaksight.ps1
 #        [-OutputDirectory path]
 #
@@ -150,44 +152,32 @@ if ($outputDirectoryPath -eq $fileSystemRoot -or
     throw "Unsafe output directory: $outputDirectoryPath"
 }
 
-$includeDirectories = @(
-    "src",
-    "config",
-    "schemas"
-)
-$includeFiles = @(
-    "package.json",
-    "package-lock.json",
-    "tsconfig.json",
-    "tsconfig.build.json"
-)
-
-$items = @()
-foreach ($directoryName in $includeDirectories) {
-    $directoryPath = Join-Path $repoRoot $directoryName
-    if (-not (Test-Path -LiteralPath $directoryPath -PathType Container)) {
-        throw "Required production directory is missing: $directoryPath"
-    }
-
-    $directoryRootItem = Get-Item -LiteralPath $directoryPath -Force
-    if (($directoryRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        throw "Production inputs must not contain reparse points: $($directoryRootItem.FullName)"
-    }
-
-    $directoryItems = @(Get-ChildItem -LiteralPath $directoryPath -Recurse -Force)
-    $reparseItem = $directoryItems | Where-Object {
-        ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0
-    } | Select-Object -First 1
-    if ($null -ne $reparseItem) {
-        throw "Production inputs must not contain reparse points: $($reparseItem.FullName)"
-    }
-
-    $items += $directoryItems | Where-Object { -not $_.PSIsContainer }
+# 入れるファイルの一覧は、組み立ての入力から作る（owner は tools/build/build-inputs.ts の sourceArchivePathsOf）。
+# 本体と画面の組み立ての入力・起動の道具・設定の例。展開して npm ci をすれば、npm run build・npm run build:ui・npm run ui が動く。
+if ($null -eq (Get-Command node -CommandType Application -ErrorAction SilentlyContinue)) {
+    throw "Node.js (node) is required to list the production files."
 }
 
-foreach ($fileName in $includeFiles) {
-    $filePath = Join-Path $repoRoot $fileName
-    if (-not (Test-Path -LiteralPath $filePath -PathType Leaf)) {
+$listScriptPath = Join-Path $repoRoot "tools\build\list-source-archive.mjs"
+$relativePaths = @(& node $listScriptPath)
+if ($LASTEXITCODE -ne 0) {
+    throw "Cannot list the production files (exit code $LASTEXITCODE)."
+}
+
+if ($relativePaths.Count -eq 0) {
+    throw "No production files found to archive."
+}
+
+# 一覧のファイルと、その上のフォルダ（リポジトリの root まで）は、リポジトリの中の実体であること（reparse point を通して外を入れない）。
+$checkedDirectories = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$items = @()
+foreach ($relativePath in $relativePaths) {
+    $filePath = [IO.Path]::GetFullPath((Join-Path $repoRoot $relativePath))
+    if (-not $filePath.StartsWith($repoRootWithSeparator, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Production file is outside the repository: $filePath"
+    }
+
+    if (-not (Test-Path -LiteralPath $filePath)) {
         throw "Required production file is missing: $filePath"
     }
 
@@ -196,11 +186,21 @@ foreach ($fileName in $includeFiles) {
         throw "Production inputs must not contain reparse points: $($fileItem.FullName)"
     }
 
-    $items += $fileItem
-}
+    if ($fileItem.PSIsContainer) {
+        throw "Production file is a directory: $($fileItem.FullName)"
+    }
 
-if ($items.Count -eq 0) {
-    throw "No production files found to archive."
+    $directoryPath = Split-Path -Parent $filePath
+    while ($directoryPath.Length -gt $repoRoot.Length -and $checkedDirectories.Add($directoryPath)) {
+        $directoryItem = Get-Item -LiteralPath $directoryPath -Force
+        if (($directoryItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Production inputs must not contain reparse points: $($directoryItem.FullName)"
+        }
+
+        $directoryPath = Split-Path -Parent $directoryPath
+    }
+
+    $items += $fileItem
 }
 
 if (Test-Path -LiteralPath $outputDirectoryPath) {
@@ -220,8 +220,7 @@ $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
 $archivePath = Join-Path $outputDirectoryPath "BeakSight-$timestamp.zip"
 
 Write-Host "Creating archive: $archivePath"
-Write-Host "Included directories: $($includeDirectories -join ', ')"
-Write-Host "Included root files: $($includeFiles -join ', ')"
+Write-Host "Included: the build inputs of the product and the admin UI, the launchers and the example settings"
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem

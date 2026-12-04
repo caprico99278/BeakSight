@@ -19,6 +19,7 @@
     "test:heavy": "vitest run --project heavy",
     "test:safety": "node tests/run-suite.mjs safety",
     "test:full": "node tests/run-suite.mjs full",
+    "test:archive": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/tests/archive_beaksight.tests.ps1",
     "verify": "npm run typecheck && npm run build && npm run build:ui && npm run typecheck:ui && npm run test:full",
     "build:ui": "node tools/build/build.mjs ui",
     "typecheck:ui": "tsc -p apps/local-ui/tsconfig.json --noEmit && tsc -p apps/local-ui/tsconfig.config.json --noEmit",
