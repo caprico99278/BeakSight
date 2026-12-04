@@ -1,4 +1,4 @@
-import type { LinkAdmissionEvidence } from '../core/evidence-types.js';
+import type { LinkAdmissionEvidence } from './evidence-types.js';
 import {
   canonicalizeAllowedOrigins,
   CREDENTIALS_NOT_ALLOWED,

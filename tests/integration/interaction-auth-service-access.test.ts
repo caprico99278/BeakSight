@@ -7,7 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Browser, Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
-import { ResourceCache } from '../../src/browser/resource-delivery.js';
+import { ResourceCache } from '../../src/safety/resource-delivery.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';

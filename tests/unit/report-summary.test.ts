@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { writeAuditRunOutputs } from '../../src/cli/audit-run.js';
+import { writeAuditRunOutputs } from '../../src/orchestration/audit-run.js';
 import { REPORT_SUMMARY_ARTIFACT_FILE_NAME, RUN_ARTIFACT_FILE_NAMES, bundleFileName, runArtifactDirectory } from '../../src/core/artifact-layout.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { REPORT_SUMMARY_SCHEMA_VERSION, reportSummaryBytesOf, reportSummaryDocumentOf } from '../../src/report/report-summary.js';

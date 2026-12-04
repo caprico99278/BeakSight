@@ -76,11 +76,11 @@ import type {
   AuditRunOutcomeKind,
   AuditRunResumeDecision,
   AuditRunResumeDecisionKind,
-} from '../cli/audit-run.js';
-import { CONFIG_ERROR_EXIT_CODE, EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../cli/exit-codes.js';
-import { classifyCliFailure, type CliFailureKind } from '../cli/failure.js';
-import { createInterruptHandler, type InterruptHandler } from '../cli/interrupt.js';
-import type { CliOutput } from '../cli/output-stream.js';
+} from '../orchestration/audit-run.js';
+import { CONFIG_ERROR_EXIT_CODE, EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../core/exit-codes.js';
+import { classifyCliFailure, type CliFailureKind } from '../orchestration/run-failure.js';
+import { createInterruptHandler, type InterruptHandler } from '../orchestration/interrupt.js';
+import type { CliOutput } from '../core/output-stream.js';
 import { HEADED_CONFIG_OVERRIDES, HEADLESS_CONFIG_OVERRIDES, withAuditSendPolicyOverride } from '../config/config-overrides.js';
 import type { AuditConfig, AuditConfigOverrides } from '../config/types.js';
 import type { AuthSetup } from '../control/auth/auth-setup-contracts.js';

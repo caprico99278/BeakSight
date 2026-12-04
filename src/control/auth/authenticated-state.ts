@@ -23,7 +23,7 @@
 // - 入力を変えない。知っている項目だけを写した、凍結した写しを返す。形の正しくない項目は、投げずに除く。
 // - 秘密（Cookie と localStorage の値、IndexedDB の中身）を含むので、値をログや誤りの文に入れない（この部品はログを書かず、例外を投げない）。
 // - DEF-139（設計書 2.1）: 同じ決まりで、状態の名前の記録（`authenticatedStateNameRecordOf`。名前の形と、引き継いだか外したか。値を持たない）も作る。
-// - Origin の判定は、URL の意味の owner（`src/crawl/normalize-url.ts`）の部品を呼ぶだけにする（GATE-ARCH04）。
+// - Origin の判定は、URL の意味の owner（`src/core/normalize-url.ts`）の部品を呼ぶだけにする（GATE-ARCH04）。
 import {
   AUTHENTICATED_STATE_SAME_SITE_VALUES,
   type AuthenticatedIndexedDBDatabase,
@@ -37,7 +37,7 @@ import { isRecord } from '../../core/guards.js';
 import { deepFreeze } from '../../core/immutable.js';
 import { hasControlOrLineSeparator, hasLoneSurrogate } from '../../core/text.js';
 import { REDACTED_PATH_SEGMENT, redactValueLikePathSegments } from '../../core/url-path-redaction.js';
-import { canonicalHttpOriginOf, isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
+import { canonicalHttpOriginOf, isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import { storageKeyShapeOf, type LoginObservedStorageKeyShape } from '../../discovery/login-observation.js';
 
 // 形の型と `SameSite` の値の一覧は core の 1 か所（`src/core/authenticated-storage-state.ts`。CC-060 の B）。Origin の項目（localStorage と、DEF-139 の

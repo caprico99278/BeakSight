@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { wait } from '../../src/core/deadline.js';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import { loadConfig } from '../../src/config/load-config.js';
 import { WORKER_PROTOCOL_VERSION, targetConfigDigestOf, type WorkerToParentMessage } from '../../src/control/worker-protocol.js';
 import { startAuditWorker, type AuditWorker } from '../../src/worker/audit-worker-session.js';

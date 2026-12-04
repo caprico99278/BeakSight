@@ -19,7 +19,7 @@ import {
 } from '../discovery/destructive-action.js';
 import { hasRenderOrderIdPart, maskRenderOrderIdParts } from '../discovery/entry-check-selectors.js';
 import type { InteractionIdentityOccurrence, UnpressableReason } from '../core/evidence-types.js';
-import { isHttpProtocol } from '../crawl/normalize-url.js';
+import { isHttpProtocol } from '../core/normalize-url.js';
 import { CLASS_ATTRIBUTE_NAME } from '../evidence/interaction-collector.js';
 import {
   freezeInteractionCandidate,

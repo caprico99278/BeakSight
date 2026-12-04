@@ -17,7 +17,7 @@ import type { CollectedDomEvidence, DomEvidence, FormFieldEvidence, LayoutEviden
 import { createSha256Fingerprint } from '../core/ids.js';
 import { compareCodeUnits, foldNfkcCase, normalizeWhitespace } from '../core/text.js';
 import { crawlableLinkUrlsOf } from '../crawl/internal-navigable-links.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
+import { normalizeUrl } from '../core/normalize-url.js';
 import { dataFreePathOf, dataFreeQueryItemsOf } from '../discovery/fingerprint.js';
 import { STATE_WORDS, digitTemplateOf, stateStructureKeyOf, type StateLandmarkRole } from '../discovery/state-keys.js';
 import { styleSourceItemsOf, type StyleSources } from '../evidence/style-sources.js';

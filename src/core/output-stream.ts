@@ -45,3 +45,6 @@ export const streamOutput = (stream: CallbackWritable): CliOutput => ({
       }
     }),
 });
+
+/** 行の一覧を、LF で終わる1つの文字列にする。 */
+export const joinLines = (lines: readonly string[]): string => `${lines.join('\n')}\n`;

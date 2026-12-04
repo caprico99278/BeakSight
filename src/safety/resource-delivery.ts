@@ -11,7 +11,7 @@
  *   この部品の型の名前には `ResourceDelivery` を付ける。
  */
 import { isPositiveSafeInteger } from '../core/guards.js';
-import { hasAllowedOrigin, isReadMethod } from '../safety/request-policy.js';
+import { hasAllowedOrigin, isReadMethod } from './request-policy.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // キャッシュの条件と上限（設計書 4.6、4.10.3）

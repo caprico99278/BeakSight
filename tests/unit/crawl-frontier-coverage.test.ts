@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { IncompleteReasonCode } from '../../src/core/contracts.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { createPageId, createSha256Fingerprint } from '../../src/core/ids.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { CrawlFrontier, type CrawlPageEdge, type StoredCrawlFrontierSnapshot } from '../../src/orchestration/crawl-frontier.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { samenessAnswersAmong } from '../../src/orchestration/page-audit-plan.js';

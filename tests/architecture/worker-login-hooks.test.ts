@@ -61,7 +61,7 @@ const PROCESS_ASSEMBLY_PATH = 'src/worker/audit-worker-process.ts';
 const OBSERVATION_WINDOWS_HOOK_NAME = 'observationWindows';
 const OBSERVATION_WINDOWS_USERS: readonly string[] = [
   PROCESS_ASSEMBLY_PATH,
-  'src/cli/audit-run.ts',
+  'src/orchestration/audit-run.ts',
   'src/orchestration/run-coordinator.ts',
   'src/orchestration/page-auditor.ts',
   'src/browser/context-factory.ts',
@@ -236,7 +236,7 @@ describe('Worker login hooks (T25d) and the single form input owner (T26d-1)', (
     const windowsUsers = [...SOURCE_FILES, ...loadLocalUiSourceFiles()]
       .filter(({ bare }) => countIdentifier(bare, OBSERVATION_WINDOWS_HOOK_NAME) > 0).map(({ path }) => path).sort();
     expect(windowsUsers).toEqual([...OBSERVATION_WINDOWS_USERS].sort());
-    const runCore = SOURCE_FILES.find(({ path }) => path === 'src/cli/audit-run.ts')?.bare ?? '';
+    const runCore = SOURCE_FILES.find(({ path }) => path === 'src/orchestration/audit-run.ts')?.bare ?? '';
     const productionRunDependencies = /\bPRODUCTION_RUN_DEPENDENCIES\b[^=]*=[^;]*;/u.exec(runCore)?.[0] ?? '';
     expect(productionRunDependencies).toContain('launchBrowser');
     expect(countIdentifier(productionRunDependencies, OBSERVATION_WINDOWS_HOOK_NAME)).toBe(0);

@@ -19,8 +19,8 @@ import {
   type AuditRunDependencies,
   type AuditRunObserver,
   type AuditRunOutcome,
-} from '../../src/cli/audit-run.js';
-import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
+} from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE, exitCodeForRunStatus } from '../../src/core/exit-codes.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import {
   CHECKPOINT_PAGES_ARTIFACT_DIRECTORY,

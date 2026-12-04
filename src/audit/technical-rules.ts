@@ -14,7 +14,7 @@ import type {
 import { isGuardBlockedPageError } from '../core/guard-page-exceptions.js';
 import type { FindingFingerprintIdentityField } from '../core/ids.js';
 import { compareCodeUnits, normalizeWhitespace } from '../core/text.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
+import { normalizeUrl } from '../core/normalize-url.js';
 import { DUPLICATE_ELEMENT_ID_TEXT, listText } from '../presentation/messages.js';
 import { findingClassKeyOf } from './finding-grouping-keys.js';
 import { classifiedHttpErrorsOf, errorDisplayOfRecords } from './http-error-classes.js';

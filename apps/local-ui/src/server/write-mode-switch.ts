@@ -9,7 +9,7 @@
  *   認証の設定が古い（`STALE`）になるため。資格情報（同じプロファイルの資格情報のファイル）・承認したサービスの Origin・設定のファイル・環境の証跡の参照は
  *   変えない（同じプロファイルのまま）。表示の設定（ジョブのブラウザ、監査の段の送信の扱い）は改訂の外なので、そのまま。
  * - 対象（`offersWriteMode`）: 有効で、書き込みのモードでなく、テスト用のサイトで（NL-3 から `usesDiscovery`。前は `usesAuthSetup`）、書き込みのモードで同じ方式のシナリオを使える
- *   （`usesScenarios`）プロファイル。判定は `execution-policy.ts` の行（`labels.ts` の部品）だけで、モードの値の文字列を比べない。公開のプロファイル、
+ *   （`usesScenarios`）プロファイル。判定は `execution-policy.ts` の行（`isProfileOperationAllowed`）だけで、モードの値の文字列を比べない。公開のプロファイル、
  *   すでに書き込みのモードのプロファイル、取り消したプロファイルは `NOT_OFFERED`。認証の設定がない・古いプロファイルは `AUTH_SETUP_NOT_CURRENT`。
  * - 書き込みのモードから戻す操作は作らない（詳しい設定の編集で戻せる。設計書 4.5）。
  * - NL-3（設計書 `2026-11-06-beaksight-no-login-test-site-design.md` 3.3 の 3）: ログインのないテスト用のサイト（`auth: NONE`。認証の設定が要らない
@@ -23,8 +23,7 @@ import type { ControlDatabase } from '../../../../src/control/store/control-data
 import { saveProfileAndAuthSetup, type ProfileAndAuthSetupSaveResult } from '../../../../src/control/store/profile-auth-setup-store.js';
 import { ACTIVE_PROFILE_STATUS } from '../../../../src/control/store/profile-records.js';
 import { getProfile, updateProfile, type GatedProfileStoreResult, type StoredProfile } from '../../../../src/control/store/profile-store.js';
-import { requiresAuthSetup } from '../../../../src/control/execution-policy.js';
-import { usesDiscovery, usesScenarios } from '../display/labels';
+import { isProfileOperationAllowed, requiresAuthSetup } from '../../../../src/control/execution-policy.js';
 import { localUiStore } from './control-store';
 import { approvedScenarioCountOf } from './scenario-facts';
 import type { AuthSetupErrorView } from './auth-setup-errors';
@@ -119,7 +118,7 @@ const rejection = (reason: WriteModeSwitchRejectionReason, authSetupErrors: read
  */
 const offersWriteMode = (stored: StoredProfile): boolean => {
   const { mode, auth } = stored.profile;
-  return stored.status === ACTIVE_PROFILE_STATUS && mode !== WRITE_AUDIT_MODE && usesDiscovery(mode, auth) && usesScenarios(WRITE_AUDIT_MODE, auth);
+  return stored.status === ACTIVE_PROFILE_STATUS && mode !== WRITE_AUDIT_MODE && isProfileOperationAllowed('DISCOVERY', mode, auth) && isProfileOperationAllowed('SCENARIO', WRITE_AUDIT_MODE, auth);
 };
 
 /** 確認のダイアログに出す値（対象でない、プロファイルがない、認証の設定がないなら `null`）。 */

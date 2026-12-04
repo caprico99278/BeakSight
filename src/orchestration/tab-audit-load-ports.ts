@@ -1,5 +1,5 @@
 import { ContextConstructionError } from '../browser/context-factory.js';
-import type { ResourceDeliveryRole } from '../browser/resource-delivery.js';
+import type { ResourceDeliveryRole } from '../safety/resource-delivery.js';
 import type { OwnedTab, TabOwnerWork } from '../browser/tab-context-owner.js';
 import type { Viewport } from '../config/types.js';
 import { awaitBeforeDeadline } from '../core/deadline.js';

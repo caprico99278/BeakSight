@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { URL_REJECTION_REASONS } from '../../src/core/evidence-types.js';
-import { classifyUrl } from '../../src/crawl/admission-policy.js';
+import { classifyUrl } from '../../src/core/admission-policy.js';
 import {
   LOOPBACK_HOSTNAMES,
   canonicalHttpOriginOf,
@@ -11,7 +11,7 @@ import {
   isOriginInAllowedOrigins,
   normalizeUrl,
   redactUrlCredentials,
-} from '../../src/crawl/normalize-url.js';
+} from '../../src/core/normalize-url.js';
 
 describe('normalizeUrl', () => {
   it('drops tracking parameters and fragments', () => {

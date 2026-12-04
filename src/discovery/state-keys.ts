@@ -1,6 +1,6 @@
 // COV-0（設計書 `2026-11-09-beaksight-coverage-by-state-design.md` 3.1）: 状態の鍵の唯一の部品（SSOT）。見るだけの点検と操作さがしが共用する。
 // - 場所の鍵（`stateLocationKeyOf`）: 正規化した URL（path の全体と、query の名前と値）と、frame・開いた枠の印の digest。同じ場所の鍵は 1 回だけ読む。
-//   - 正規化は `src/crawl/normalize-url.ts` の `normalizeUrl` に任せる。今の正規化と違うのは、query の値を捨てずに、URL にある名前をすべて残すこと
+//   - 正規化は `src/core/normalize-url.ts` の `normalizeUrl` に任せる。今の正規化と違うのは、query の値を捨てずに、URL にある名前をすべて残すこと
 //     （残す名前の集合に、その URL の名前をすべて渡す）。追跡用の名前（`utm_*`・`gclid`・`fbclid`）は今の正規化どおり捨てる。fragment も捨てる。
 //   - query の組の並びは `normalizeUrl` の決まり（名前の UTF-16 のコード単位の順。同じ名前の値は書かれた順のまま）。名前の並びの違いは同じ鍵、
 //     同じ名前の値の並びの違い（`a=2&a=1` と `a=1&a=2`）は、値の並びに意味のあるサイトがあるので違う鍵にする（URL の組み立て直しは
@@ -21,7 +21,7 @@ import { createSha256Fingerprint, isSha256Fingerprint } from '../core/ids.js';
 import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
 import { compareCodeUnits } from '../core/text.js';
 import { redactUrlQueryValues } from '../core/url-redaction.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
+import { normalizeUrl } from '../core/normalize-url.js';
 import { DISCOVERY_STATE_WORDS } from './classification-words.js';
 import { pageTemplatePathOf } from './fingerprint.js';
 

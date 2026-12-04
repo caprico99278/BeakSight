@@ -13,7 +13,7 @@ import type { Viewport } from '../../src/config/types.js';
 import type { PageAuditOutcome } from '../../src/core/contracts.js';
 import { createPageId } from '../../src/core/ids.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectDomEvidence, recordedDomEvidenceOf } from '../../src/evidence/dom-collector.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';

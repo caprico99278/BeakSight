@@ -196,7 +196,7 @@ import {
   type WriteFormSpec,
   type WriteUpdateFormSpec,
 } from '../browser/write-form-submitter.js';
-import { EXIT_CODES } from '../cli/exit-codes.js';
+import { EXIT_CODES } from '../core/exit-codes.js';
 import type { AuditConfig } from '../config/types.js';
 import { actionApiSummaryOf } from '../control/actions/action-api-summary.js';
 import {
@@ -313,7 +313,7 @@ import {
   type AuditStageRunState,
   type RunStageCarry,
 } from '../orchestration/audit-stage-run.js';
-import { auditSendOptionsOf } from '../orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../browser/audit-send-options.js';
 import { sessionLostUrlOf, type RunAuthentication } from '../orchestration/authenticated-run.js';
 import { navigatePage } from '../orchestration/page-navigation.js';
 import { siteUnavailabilityOf } from '../orchestration/site-availability.js';

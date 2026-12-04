@@ -24,7 +24,7 @@ import { REDACTED } from '../core/redaction.js';
 import type { ArtifactValidationResult } from '../core/schema-validator.js';
 import { compareCodeUnits } from '../core/text.js';
 import type { NavigationPacerSnapshot } from '../crawl/navigation-pacer.js';
-import type { SiteMetadataResult } from '../crawl/site-metadata.js';
+import type { SiteMetadataResult } from './site-metadata.js';
 import type { SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
 import { CrawlFrontier, type CrawlFrontierSnapshot, type CrawlUrlEntry } from './crawl-frontier.js';
 import { IdAllocator, type IdAllocatorSnapshot } from './id-allocator.js';

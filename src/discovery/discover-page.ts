@@ -51,7 +51,7 @@ import { isOpenerOnlySubmitter, submissionProbeOpenerOf } from './submission-pro
 import {
   InFlightRequestCounter, waitForDiscoverySettled, waitForDiscoverySettledWatched, type DiscoverySettlePolicy, DISCOVERY_SETTLE_POLICY,
 } from './settle.js';
-import { openReadDeadline } from '../orchestration/stage-deadline.js';
+import { openReadDeadline } from '../core/stage-deadline.js';
 import { screenWatchOf, screenWatchQuietLimitOf, timedOnScreen, trackOnScreen } from './screen-watch.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 

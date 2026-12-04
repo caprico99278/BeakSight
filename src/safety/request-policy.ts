@@ -14,7 +14,7 @@ import { LOGIN_CREDENTIAL_BLOCK_REASON, type RequestBodyText } from './login-cre
 import { isReferencedRefreshBody, type FrozenRefreshReference } from '../core/session-key-values.js';
 import type { BLOCKED_AUDIT_EXCLUSION_REASONS, BLOCKED_REQUEST_REASONS } from '../core/evidence-types.js';
 import { foldNfkcCase } from '../core/text.js';
-import { canonicalizeAllowedOrigins, hasUrlCredentials } from '../crawl/normalize-url.js';
+import { canonicalizeAllowedOrigins, hasUrlCredentials } from '../core/normalize-url.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../core/default-excluded-url-words.js';
 import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
 import { urlHasDestructiveWord } from '../discovery/destructive-action.js';

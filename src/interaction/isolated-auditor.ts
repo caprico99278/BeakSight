@@ -45,8 +45,8 @@ import {
   removeLoneSurrogates,
   replaceControlCharacters,
 } from '../core/text.js';
-import { isHttpProtocol } from '../crawl/normalize-url.js';
-import { auditScopeLeftUrl, type AuditScopeJudge } from '../orchestration/audit-scope-watch.js';
+import { isHttpProtocol } from '../core/normalize-url.js';
+import { auditScopeLeftUrl, type AuditScopeJudge } from '../safety/audit-scope-watch.js';
 import {
   collectInteractionChangeEvidence,
   collectDisconnectedInteractionEvidence,

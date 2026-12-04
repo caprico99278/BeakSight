@@ -22,10 +22,10 @@ import type {
   MethodOverride,
 } from '../../../../src/control/discovery-view.js';
 import { discoverySummaryOf } from '../../../../src/control/discovery-view.js';
-import { usesDiscovery } from '../display/labels';
 import type { DiscoveryIndexDrift } from '../../../../src/control/job/discovery-index-store.js';
 // T44g（Task 44 の設計書 P4-8 の CC-105）: ジョブの種類の値は、IPC の契約の名前つきの定数から読む（画面のサーバに同じ定数を置かない）。
 import { WORKER_DISCOVERY_JOB_KIND } from '../../../../src/control/worker-protocol.js';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import type { RunStatus } from '../../../../src/core/contracts.js';
 import type { AuditJobStartView, AuditStartCheckView } from './audit-job-functions';
 import { auditStartCheckOf, startRejectionViewOf } from './audit-start-check';
@@ -201,7 +201,7 @@ export const discoveryPageFn = createServerFn({ method: 'GET' })
     }
     return {
       profile: discoveryProfileViewOf(stored),
-      eligible: usesDiscovery(stored.profile.mode, stored.profile.auth),
+      eligible: isProfileOperationAllowed('DISCOVERY', stored.profile.mode, stored.profile.auth),
       start: { blocker: check.blocker, errorCodes: check.errorCodes, authSetupErrors: check.authSetupErrors, nextAllowedAt: check.nextAllowedAt },
       configError: reading.configError,
       showOrigins: showsOriginsOf(stored),

@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { generatePerf200Site, PERF200_START_PATH } from '../../fixtures/perf200-site.js';
 import { startFixtureServer } from '../../fixtures/server.js';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
 import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { createRunLauncher } from '../helpers/run-harness.js';

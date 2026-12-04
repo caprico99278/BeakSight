@@ -1,5 +1,5 @@
-import { isNonNegativeFiniteNumber } from '../core/guards.js';
-import { SYSTEM_CLOCK } from '../core/clock.js';
+import { isNonNegativeFiniteNumber } from './guards.js';
+import { SYSTEM_CLOCK } from './clock.js';
 
 /**
  * L1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6 の L1）: 期限を撤廃した段で、期限の数を必ず受け取る部品（Playwright の `timeout`、collector の

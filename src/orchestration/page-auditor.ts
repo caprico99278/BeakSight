@@ -218,10 +218,10 @@ import {
 } from './authenticated-run.js';
 import { createEvidenceRecord } from './evidence-builder.js';
 import type { IdAllocator } from './id-allocator.js';
-import { navigatePage, navigationFailureDetail, type PageNavigationResult } from './page-navigation.js';
+import { movedOutsideAuditScopeNavigation, navigatePage, navigationFailureDetail, type PageNavigationResult } from './page-navigation.js';
 import {
-  auditScopeLeftUrl, movedOutsideAuditScopeNavigation, type AuditScopeJudge, type AuditScopeWatch,
-} from './audit-scope-watch.js';
+  auditScopeLeftUrl, type AuditScopeJudge, type AuditScopeWatch,
+} from '../safety/audit-scope-watch.js';
 import {
   PassiveContextCloseDeadlineError,
   type PassiveSessionCloseFailure,
@@ -242,7 +242,7 @@ import {
 } from './site-availability.js';
 import { skippedPageResult } from './skipped-page.js';
 import { withoutPacingWaitEvents, type PacingWaitOptions, type PacingWaitWindow } from './visible-pacing-wait.js';
-import { OPEN_ENDED_STAGE_MS, openEndedStageDeadline } from './stage-deadline.js';
+import { OPEN_ENDED_STAGE_MS, openEndedStageDeadline } from '../core/stage-deadline.js';
 import {
   sameStressLayoutFacts,
   stressWidthIncompleteReasonOf,

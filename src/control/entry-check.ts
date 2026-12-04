@@ -12,7 +12,7 @@
 import type { RunStatus } from '../core/contracts.js';
 import { jobEndReasonsOf, jobRunStatusOf } from '../core/job-end-reasons.js';
 import { hasRedactedPathSegment, redactValueLikePathSegments } from '../core/url-path-redaction.js';
-import { canonicalHttpOriginOf, isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf, isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import {
   FORM_NAVIGATION_TRANSPORT,
   LOGIN_TRANSPORTS,

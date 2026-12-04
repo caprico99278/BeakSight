@@ -39,13 +39,13 @@ import { earlierAttemptEvidenceIds, retryRecordsOf, visibleTextSourceOf } from '
 
 /**
  * 書き出し済みのファイルを、Run のディレクトリからの相対パス（区切りは `/`）で読む関数。ファイルがなければ `null` を返す。
- * CLI が、`artifactFilePath(runDirectory, relativePath)` と `readFile` で作って渡す（`src/cli/audit-run.ts` の `artifactFileReader`）。
+ * CLI が、`artifactFilePath(runDirectory, relativePath)` と `readFile` で作って渡す（`src/orchestration/audit-run.ts` の `artifactFileReader`）。
  */
 export type ReadArtifactFile = (relativePath: string) => Promise<Uint8Array | null>;
 
 /**
  * MEM-1（DEF-266）: 書き出し済みのファイルが、Run のディレクトリからの相対パス（区切りは `/`）にあるかを、読まずに確かめる関数（なければ偽）。
- * CLI が、`artifactFilePath(runDirectory, relativePath)` と `stat` で作って渡す（`src/cli/audit-run.ts` の `artifactFileExistence`）。
+ * CLI が、`artifactFilePath(runDirectory, relativePath)` と `stat` で作って渡す（`src/orchestration/audit-run.ts` の `artifactFileExistence`）。
  */
 export type ArtifactFileExists = (relativePath: string) => Promise<boolean>;
 
@@ -59,7 +59,7 @@ export interface MeasuredArtifactFile {
  * MEM-2（DEF-266）: ChatGPT 用バンドルを部ごとに作るときの、書き出し済みのファイルの読み方（Run のディレクトリからの相対パス。区切りは `/`）。
  * - `measure`: 中身を持ち続けずに（少しずつ読んで）大きさと sha256 を測る。ないファイルは `null`（「ない」の決まりは `ArtifactFileExists` と同じ）。
  * - `read`: 中身をまるごと読む（ないファイルは `null`）。その部を作るときに、その部のファイルだけを読む。
- * CLI が `src/cli/audit-run.ts` の `artifactBundleFiles` で作って渡す。
+ * CLI が `src/orchestration/audit-run.ts` の `artifactBundleFiles` で作って渡す。
  */
 export interface BundleArtifactFiles {
   readonly measure: (relativePath: string) => Promise<MeasuredArtifactFile | null>;

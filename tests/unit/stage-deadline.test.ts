@@ -1,6 +1,6 @@
 // P14b（Task 14〜17 の設計書 4.5.7）: 各段階の期限は、ページの期限と「現在の時刻 + 段階の予算」の早い方。
 import { describe, expect, it } from 'vitest';
-import { OPEN_ENDED_STAGE_MS, openEndedStageDeadline, stageDeadline } from '../../src/orchestration/stage-deadline.js';
+import { OPEN_ENDED_STAGE_MS, openEndedStageDeadline, stageDeadline } from '../../src/core/stage-deadline.js';
 
 describe('stageDeadline', () => {
   it('returns now plus the stage budget when that is earlier than the page deadline', () => {

@@ -1,7 +1,7 @@
 /**
  * 監査中の印（出力先 + 対象の ID ごとの排他。SPEC-2 の作り直し。2026-11-14 の設計書 slim-and-simplify 5.2、DEF-057・DEF-269〜271。対象の ID を
  * 足したのは 2026-11-17 の設計書 parallel-site-audits の PAR-a。出力先を共有する別のサイトの Run は、同時に取れる）の唯一の owner。
- * CLI の監査（`src/cli/audit-run.ts`）とワーカーの Run（`src/worker/worker-run-session.ts`・`src/worker/discovery-run.ts`）が、Run の開始の段から
+ * CLI の監査（`src/orchestration/audit-run.ts`）とワーカーの Run（`src/worker/worker-run-session.ts`・`src/worker/discovery-run.ts`）が、Run の開始の段から
  * 終わりまで持つ。
  * - OS が、持ち主の process の終わり（強制終了を含む）と同時に必ず放す排他を使う。古さを推し量らない（PID・時刻・端末の起動の時刻を見ない）。
  *   - Windows: 名前つきのパイプ（`\\.\pipe\beaksight-run-<digest>`）に listen する。

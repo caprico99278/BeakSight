@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { unzipSync } from 'fflate';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
-import { EXIT_CODES } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES } from '../../src/core/exit-codes.js';
 import {
   CHECKPOINT_ARTIFACT_DIRECTORY,
   CHECKPOINT_ARTIFACT_FILE_NAMES,

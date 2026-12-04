@@ -104,7 +104,7 @@ import { validateReadCheckDefinition, type ReadCheckDefinitionRejectionReason } 
 import { ACTIVE_PROFILE_STATUS } from '../../../../src/control/store/profile-records.js';
 import { sortedKeysJsonOf } from '../../../../src/core/sorted-keys-json.js';
 import type { StoredProfile } from '../../../../src/control/store/profile-store.js';
-import { usesReadCheck, usesScenarios } from '../display/labels';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import { localUiStore } from './control-store';
 import { mergedCandidatesOf, readDiscoveryDocuments } from './discovery-documents';
 import { readLatestAuditStageLinkUrls } from './artifact-files';
@@ -288,7 +288,7 @@ const factsOf = async (profileId: string): Promise<AutoDraftFacts | null> => {
   const { latest } = await readDiscoveryDocuments(profileId);
   const context = latest === null ? null : readScenarioDraftContext(localUiStore(), profileId, latest.jobId, null);
   const candidates = mergedCandidatesOf(latest);
-  const editable = usesScenarios(stored.profile.mode, stored.profile.auth) && stored.status === ACTIVE_PROFILE_STATUS;
+  const editable = isProfileOperationAllowed('SCENARIO', stored.profile.mode, stored.profile.auth) && stored.status === ACTIVE_PROFILE_STATUS;
   return {
     stored, reading, latest, candidates, context,
     blocker: autoDraftBlockerOf({ editable, discoveryRead: latest !== null, context, candidates }),
@@ -407,7 +407,7 @@ const readCheckReferenceOf = (facts: AutoDraftFacts, choice: Extract<AutoDraftRe
   if (choice.kind === 'EXISTING') {
     return { outcome: 'EXISTING', reference: choice.reference, rejection: null };
   }
-  if (!usesReadCheck(facts.stored.profile.mode, facts.stored.profile.auth)) {
+  if (!isProfileOperationAllowed('READ_CHECK', facts.stored.profile.mode, facts.stored.profile.auth)) {
     return { outcome: 'REJECTED', reference: null, rejection: 'READ_CHECK_PROFILE_NOT_ELIGIBLE' };
   }
   // 保存の確かめは、READ の確かめの画面の保存と同じ（画面の path の文脈。候補は見ない）。
@@ -1096,7 +1096,7 @@ export const scenarioAutoDraftScreensOf = createServerOnlyFn(async (profileId: s
     return null;
   }
   const { stored } = reading;
-  if (stored.status !== ACTIVE_PROFILE_STATUS || !usesScenarios(WRITE_AUDIT_MODE, stored.profile.auth)) {
+  if (stored.status !== ACTIVE_PROFILE_STATUS || !isProfileOperationAllowed('SCENARIO', WRITE_AUDIT_MODE, stored.profile.auth)) {
     return null;
   }
   const { latest } = await readDiscoveryDocuments(profileId);

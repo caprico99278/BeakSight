@@ -707,7 +707,7 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
       '設定の値どうしの整合の検証（開始の URL の Origin が許可 Origin に含まれるか）。許可 Origin の正規化は `canonicalizeAllowedOrigins` に委ね、開始の URL の受け入れの判定そのものは PREFLIGHT が `classifyUrl` で行う',
     ],
     [
-      'src/crawl/site-metadata.ts: .origin !==',
+      'src/orchestration/site-metadata.ts: .origin !==',
       '引数が Origin の直列化であるかの入力の検証。取得する URL の受け入れの判定は、直後に `classifyUrl` で行う',
     ],
     [
@@ -927,8 +927,8 @@ const REPORT_DIRECTORY = 'src/report/';
 const LINK_EXTRACTION_OWNER = 'src/crawl/discover-links.ts';
 const PAGE_AUDITOR = 'src/orchestration/page-auditor.ts';
 const RUN_COORDINATOR = 'src/orchestration/run-coordinator.ts';
-const URL_CANONICALIZATION_OWNER = 'src/crawl/normalize-url.ts';
-const URL_ADMISSION_OWNER = 'src/crawl/admission-policy.ts';
+const URL_CANONICALIZATION_OWNER = 'src/core/normalize-url.ts';
+const URL_ADMISSION_OWNER = 'src/core/admission-policy.ts';
 const RUN_STATUS_OWNER = 'src/core/status.ts';
 const ARTIFACT_WRITER = 'src/report/artifact-writer.ts';
 const FINGERPRINT_OWNER = 'src/core/ids.ts';

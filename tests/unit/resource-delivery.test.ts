@@ -14,7 +14,7 @@ import {
   type ResourceCacheStoreFact,
   type ResourceDeliveryRequestFacts,
   type ResourceDeliveryRole,
-} from '../../src/browser/resource-delivery.js';
+} from '../../src/safety/resource-delivery.js';
 
 const ALLOWED_ORIGIN = 'https://example.com';
 const OTHER_ORIGIN = 'https://example.net';

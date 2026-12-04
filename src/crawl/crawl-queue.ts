@@ -1,5 +1,5 @@
 import { isNonNegativeSafeInteger } from '../core/guards.js';
-import type { NormalizedHttpUrl } from './normalize-url.js';
+import type { NormalizedHttpUrl } from '../core/normalize-url.js';
 
 export interface CrawlCandidate {
   readonly url: NormalizedHttpUrl;

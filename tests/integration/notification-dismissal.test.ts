@@ -17,13 +17,13 @@ import { BEFORE_HIDE_SCREENSHOT_DIRECTORY } from '../../src/core/artifact-layout
 import type { EvidenceRecordFor, PageAuditOutcome } from '../../src/core/contracts.js';
 import { wait } from '../../src/core/deadline.js';
 import type { NotificationOverlayEvidence } from '../../src/core/evidence-types.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../../src/safety/request-policy.js';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import { EVIDENCE_SUFFICIENCY_TEXT, NOTIFICATION_OVERLAY_TEXT } from '../../src/presentation/messages.js';
 import { launchTestDefaultChromium, useHeadlessChromium } from '../helpers/chromium.js';
 import { fastRunConfig, findTextOccurrences, readRunArtifactFiles } from '../helpers/run-harness.js';

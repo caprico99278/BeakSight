@@ -18,7 +18,7 @@ import {
   type AuditRunDependencies,
   type AuditRunOutcome,
   type AuditRunStart,
-} from '../../src/cli/audit-run.js';
+} from '../../src/orchestration/audit-run.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';

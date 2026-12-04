@@ -304,7 +304,7 @@ describe('Control boundary (Task 22 design 4.5)', () => {
     expect(policy).toBeDefined();
     const resolved = findModuleSpecifiers((policy ?? scanSource('')).code)
       .map((specifier) => resolveRelativeSpecifier('src/control/profile-policy.ts', specifier));
-    expect(resolved).toEqual(expect.arrayContaining(['src/config/types.js', 'src/crawl/normalize-url.js']));
+    expect(resolved).toEqual(expect.arrayContaining(['src/config/types.js', 'src/core/normalize-url.js']));
 
     const violations = CONTROL_FILES.flatMap((file) => findForbiddenReferences(file.path, file).map((text) => `${file.path}: ${text}`));
     expect(violations).toEqual([]);

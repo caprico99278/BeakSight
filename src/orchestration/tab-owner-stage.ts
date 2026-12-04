@@ -1,4 +1,4 @@
-import type { ResourceDeliveryRole } from '../browser/resource-delivery.js';
+import type { ResourceDeliveryRole } from '../safety/resource-delivery.js';
 import {
   TabContextOwner,
   type OwnedTab,

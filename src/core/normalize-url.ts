@@ -1,7 +1,7 @@
-import type { LinkNormalizationEvidence, NormalizedHttpUrlEvidence, UrlRejectionReason } from '../core/evidence-types.js';
-import { REDACTED } from '../core/redaction.js';
-import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
-import { compareCodeUnits } from '../core/text.js';
+import type { LinkNormalizationEvidence, NormalizedHttpUrlEvidence, UrlRejectionReason } from './evidence-types.js';
+import { REDACTED } from './redaction.js';
+import { isSecretUrlQueryParameterName } from './secret-query-names.js';
+import { compareCodeUnits } from './text.js';
 
 /** 正規化済みの http(s) URL。定義は `src/core/evidence-types.ts` に1か所だけ置く。 */
 export type NormalizedHttpUrl = NormalizedHttpUrlEvidence;

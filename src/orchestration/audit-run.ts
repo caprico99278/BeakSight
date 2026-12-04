@@ -49,10 +49,10 @@ import { acquireRunExclusion } from '../core/run-exclusion.js';
 import { createSha256FingerprintOfChunks, isRunId } from '../core/ids.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
 import { PRODUCTION_RUN_LANES, type RunLanes } from '../core/run-lane-governor.js';
-import type { RunStageCarry } from '../orchestration/audit-stage-run.js';
-import { effectiveRunConfigOf, runCheckpointAuthenticationOf, type RunAuthentication } from '../orchestration/authenticated-run.js';
-import { readPlaywrightVersion, readToolVersion } from '../orchestration/environment.js';
-import type { BrowserLauncher, BrowserLease } from '../orchestration/preflight.js';
+import type { RunStageCarry } from './audit-stage-run.js';
+import { effectiveRunConfigOf, runCheckpointAuthenticationOf, type RunAuthentication } from './authenticated-run.js';
+import { readPlaywrightVersion, readToolVersion } from './environment.js';
+import type { BrowserLauncher, BrowserLease } from './preflight.js';
 import {
   checkRunCheckpointConsistency,
   checkRunCheckpointPageConsistency,
@@ -63,13 +63,13 @@ import {
   type RunResumeCandidate,
   type RunResumptionDecision,
   type RunVersionDifference,
-} from '../orchestration/run-checkpoint.js';
+} from './run-checkpoint.js';
 import {
   RunCheckpointSession,
   type RunCheckpointSessionOptions,
   type RunCheckpointSessionStart,
   type RunCheckpointSessionStartOptions,
-} from '../orchestration/run-checkpoint-session.js';
+} from './run-checkpoint-session.js';
 import {
   RunCoordinator,
   RunDirectoryUnavailableError,
@@ -82,7 +82,7 @@ import {
   type RunHandoverPort,
   type RunNotice,
   type RunResumeUnavailableReason,
-} from '../orchestration/run-coordinator.js';
+} from './run-coordinator.js';
 import { ArtifactWriteError, ArtifactWriter } from '../report/artifact-writer.js';
 import type { ArtifactFileExists, BundleArtifactFiles } from '../report/artifact-references.js';
 import { prepareChatGptBundleParts, type PreparedChatGptBundle, type ReadArtifactFile } from '../report/chatgpt-bundle.js';
@@ -90,7 +90,7 @@ import { renderHtmlReportChunks } from '../report/html-report.js';
 import { reportSummaryDocumentOf } from '../report/report-summary.js';
 import { createPublishedReportViewModelAssembly, type PublishedReportViewModelAssembly, type RunSummaryView } from '../report/view-model.js';
 import { createAuditRunSafetyLedger } from '../safety/safety-ledger.js';
-import { RUN_UNAVAILABLE_EXIT_CODE, exitCodeForRunStatus } from './exit-codes.js';
+import { RUN_UNAVAILABLE_EXIT_CODE, exitCodeForRunStatus } from '../core/exit-codes.js';
 import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
 // ---------------------------------------------------------------------------------------------------------------

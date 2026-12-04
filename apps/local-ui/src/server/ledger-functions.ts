@@ -17,7 +17,7 @@ import { readAuditedDataLedger, type AuditedDataLedgerEntry } from '../../../../
 import { listScenarios, readUsedCumulativeWrites, type ScenarioKind } from '../../../../src/control/approval-view.js';
 import type { ReadCheckResult } from '../../../../src/control/discovery-view.js';
 import { getProfile } from '../../../../src/control/store/profile-store.js';
-import { usesScenarios } from '../display/labels';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import { localUiStore } from './control-store';
 import { discoveryProfileViewOf, type DiscoveryProfileView } from './discovery-documents';
 import { requestOf } from './request-validation';
@@ -99,7 +99,7 @@ export const auditedDataLedgerPageFn = createServerFn({ method: 'GET' })
       return null;
     }
     const profile = discoveryProfileViewOf(stored);
-    if (!usesScenarios(stored.profile.mode, stored.profile.auth)) {
+    if (!isProfileOperationAllowed('SCENARIO', stored.profile.mode, stored.profile.auth)) {
       return { profile, eligible: false, entries: [], scenarios: [] };
     }
     const now = new Date();

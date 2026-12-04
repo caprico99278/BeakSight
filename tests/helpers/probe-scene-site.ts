@@ -16,7 +16,7 @@ import { createServiceRequestBudget } from '../../src/crawl/service-request-budg
 import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
 import type { DiscoveryReadPageRecord } from '../../src/discovery/discovery-result.js';
 import { probeDiscoveredSubmissions, type SubmissionProbeOptions } from '../../src/interaction/submission-probe.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { AuditStageMonitor, pageLoadFactsOf, type PageLoadFacts } from '../../src/safety/passive-request-guard.js';
 import { SafetyLedger, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
 import { chromiumRunsOf, launchCliChromium, launchHeadlessChromium } from './chromium.js';

@@ -4,8 +4,8 @@ import type { LinkDiscoveryEvidence, LinkEvidence, NormalizedHttpUrlEvidence } f
 import { readInParts } from '../core/read-in-parts.js';
 import { normalizeWhitespace } from '../core/text.js';
 import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
-import { classifyUrl, type AdmissionPolicy, type UrlAdmission } from './admission-policy.js';
-import { normalizeUrl, redactUrlCredentials, type NormalizedUrlResult } from './normalize-url.js';
+import { classifyUrl, type AdmissionPolicy, type UrlAdmission } from '../core/admission-policy.js';
+import { normalizeUrl, redactUrlCredentials, type NormalizedUrlResult } from '../core/normalize-url.js';
 
 /*
  * COV-6: リンクの件数の上限は持たない（文書のすべての `a[href]` を記録する。`omittedLinkCount` は常に 0）。URL-LEN: URL（`rawHref`、`normalized` と

@@ -28,7 +28,7 @@ import {
   type InteractionNotVerifiableKind,
   type ScreenshotCaptureType,
 } from '../core/evidence-types.js';
-import { classifyUrl } from '../crawl/admission-policy.js';
+import { classifyUrl } from '../core/admission-policy.js';
 import {
   BEAKSIGHT_BLOCK_RELATION_CATALOG,
   BLOCKED_EVENT_PHASE_CATALOG,

@@ -21,7 +21,7 @@ import type { AuditConfig, Viewport } from '../../src/config/types.js';
 import type { EvidencePayloadByType, EvidenceRecord } from '../../src/core/contracts.js';
 import type { LayoutEvidence, NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { createEvidenceId, createPageId } from '../../src/core/ids.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectLayoutEvidence } from '../../src/evidence/layout-collector.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';

@@ -18,7 +18,7 @@ import type { AuthSetup } from '../control/auth/auth-setup-contracts.js';
 import { isEmptySuccessCondition, sessionLostPathPrefixOf } from '../control/auth/auth-setup-policy.js';
 import type { AuthenticatedState } from '../control/auth/authenticated-state.js';
 import { isSuccessPathPrefix } from '../control/worker-protocol.js';
-import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import { readLoginFormFields } from './entry-check-page.js';
 
 /** 認証の設定に、成功の条件があるか（path が空でないか、セレクタがある）。 */

@@ -6,7 +6,7 @@ import { connect as connectNet, createServer as createNetServer, type Socket } f
 import type { CDPSession, Download, Page, Request, Route, WebSocketRoute } from 'playwright';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { INVALID_INTERCEPTION_ID_FAILURE_TEXTS } from '../../src/browser/playwright-errors.js';
-import type { CachedResource } from '../../src/browser/resource-delivery.js';
+import type { CachedResource } from '../../src/safety/resource-delivery.js';
 import { wait } from '../../src/core/deadline.js';
 /** URL-LEN の前の URL の長さの上限（定数は LZ-2 で消した。前の上限を超える長さの場面に使う）。 */
 const FORMER_MAX_URL_LENGTH = 2_048;

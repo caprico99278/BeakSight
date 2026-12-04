@@ -117,7 +117,7 @@ import {
 } from '../../discovery/fingerprint.js';
 import { usableRecordIdOf } from '../actions/action-outcome.js';
 import { isAcceptedPath, isAcceptedSelector } from '../auth/auth-setup-policy.js';
-import { isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import {
   readListPagePathOf,
   readListPagePathOfEditTemplate,

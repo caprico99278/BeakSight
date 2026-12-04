@@ -1,7 +1,7 @@
-// REV-SD の I-1: 1 画面の範囲の見張り（`src/orchestration/audit-scope-watch.ts`）。本物の Chromium の代表は `tests/integration/audit-scope-move.test.ts`。
+// REV-SD の I-1: 1 画面の範囲の見張り（`src/safety/audit-scope-watch.ts`）。本物の Chromium の代表は `tests/integration/audit-scope-move.test.ts`。
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
-import { auditScopeLeftUrl, isPageInAuditScope, watchAuditScope } from '../../src/orchestration/audit-scope-watch.js';
+import { auditScopeLeftUrl, isPageInAuditScope, watchAuditScope } from '../../src/safety/audit-scope-watch.js';
 import { isOutsideRunAuditScope } from '../../src/orchestration/authenticated-run.js';
 
 const isOutside = (url: string): boolean => !url.startsWith('https://site.test/') || url.includes('delete');

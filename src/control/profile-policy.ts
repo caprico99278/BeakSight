@@ -8,14 +8,14 @@
 // 入出力を持たない（ファイルを読まない）。参照するターゲット JSON は、呼び出し側が `loadConfig` で読んで `context` に渡す。
 // Playwright と監査エンジン（`src/browser/`、`src/safety/`、`src/orchestration/`）を import しない。`src/config/validate-config.ts` は
 // `src/safety/` を間接に読み込むので import しない（`src/config/types.ts` の型だけを参照する）。
-// Origin の判定は、URL の意味の owner（`src/crawl/normalize-url.ts`）の部品を呼ぶだけにする（GATE-ARCH04）。
+// Origin の判定は、URL の意味の owner（`src/core/normalize-url.ts`）の部品を呼ぶだけにする（GATE-ARCH04）。
 import type { AuditConfig } from '../config/types.js';
 import { isPortableRelativeArtifactPath } from '../core/artifact-layout.js';
 import { isRecord } from '../core/guards.js';
 import { isSecretLikeText } from '../core/secret-like-text.js';
 import { deepFreeze } from '../core/immutable.js';
 import { hasBidiControl, hasControlOrLineSeparator, hasLoneSurrogate } from '../core/text.js';
-import { canonicalHttpOriginOf, isLoopbackUrl, isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf, isLoopbackUrl, isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import {
   MIN_PROFILE_REVISION,
   NO_LOGIN_AUTH_STRATEGY,

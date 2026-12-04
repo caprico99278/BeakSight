@@ -1,6 +1,6 @@
 /**
  * CLI のシグナルの受け方（中断した Run の再開の設計書 4.7 の「シグナル」、4.7.1。R5b）。
- * Playwright の既定のシグナルの処理は、Chromium の起動で止めてある（`src/cli/audit-run.ts` の `PRODUCTION_RUN_DEPENDENCIES`）。BeakSight が、
+ * Playwright の既定のシグナルの処理は、Chromium の起動で止めてある（`src/orchestration/audit-run.ts` の `PRODUCTION_RUN_DEPENDENCIES`）。BeakSight が、
  * 閉じた一覧（`INTERRUPT_SIGNALS`）のシグナルを受ける。どのシグナルも、同じ数え方にする（1回目が SIGINT、2回目が SIGTERM でも、2回目）。
  * - 1回目: 文言を標準エラーに書き、止める印（`AbortController`）を付ける。Run Coordinator は、今のページを（再試行を含めて）最後まで行い、
  *   新しいページを始めずに、最後の処理を行う（設計書 4.6.1）。終了コードは、その Run の Run Status のとおり。
@@ -12,9 +12,8 @@
  * 終えないため）。登録するのは `index.ts` だけである。
  */
 import { CLI_TEXT } from '../presentation/messages.js';
-import { INTERRUPTED_EXIT_CODE } from './exit-codes.js';
-import { joinLines } from './output.js';
-import type { CliOutput } from './output-stream.js';
+import { INTERRUPTED_EXIT_CODE } from '../core/exit-codes.js';
+import { joinLines, type CliOutput } from '../core/output-stream.js';
 
 /** BeakSight が受けるシグナルの閉じた一覧（設計書 4.7。Ctrl+C、`kill` などの終了の要求、端末のウィンドウを閉じた場合）。 */
 export const INTERRUPT_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM', 'SIGHUP'] as const satisfies readonly NodeJS.Signals[]);

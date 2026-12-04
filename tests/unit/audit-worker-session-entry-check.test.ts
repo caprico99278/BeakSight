@@ -6,7 +6,7 @@
 // - 流れの例外（成果物を書けない）は、監査と同じく `FAILED` の理由に分け、詳細の URL の秘密を伏せる。
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import {
   WORKER_PROTOCOL_VERSION,
   targetConfigDigestOf,

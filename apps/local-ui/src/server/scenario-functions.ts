@@ -53,7 +53,7 @@ import { PRE_APPROVAL_EVALUATION_PREMISE, defaultRangeFieldNamesOf, planRuleSet,
 import { listReadChecks } from '../../../../src/control/job/read-check-store.js';
 import { getProfile, type StoredProfile } from '../../../../src/control/store/profile-store.js';
 import { ACTIVE_PROFILE_STATUS } from '../../../../src/control/store/profile-records.js';
-import { usesScenarios } from '../display/labels';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import { scenarioDisplayStateOf, shownInvalidityReasonsOf, type ScenarioDisplayState } from '../display/scenarios';
 import type { InputRuleState } from '../display/data-rules';
 import { dataRuleFactsOf } from './data-rule-facts';
@@ -225,7 +225,7 @@ export interface ScenarioDetailPageView extends ScenarioProfileFrameView {
 
 /** プロファイルの要点と、使えるか。 */
 const frameOf = (stored: StoredProfile): ScenarioProfileFrameView => {
-  const eligible = usesScenarios(stored.profile.mode, stored.profile.auth);
+  const eligible = isProfileOperationAllowed('SCENARIO', stored.profile.mode, stored.profile.auth);
   return {
     profile: discoveryProfileViewOf(stored),
     eligible,

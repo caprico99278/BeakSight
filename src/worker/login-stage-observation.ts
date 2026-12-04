@@ -27,7 +27,7 @@ import { composeInPage, type StandardReaders } from '../browser/in-page-readers.
 import { isAcceptedEntrySelector } from '../control/entry-check.js';
 import type { WorkerLoginFieldProposals, WorkerLoginObservation } from '../control/worker-protocol.js';
 import { isRecord } from '../core/guards.js';
-import { canonicalHttpOriginOf } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf } from '../core/normalize-url.js';
 import { DISCOVERY_LOGOUT_WORDS } from '../discovery/classification-words.js';
 import { DISCOVERY_READ_TIMEOUT_MS, settleAndFreezePage } from '../discovery/discover-page.js';
 import { readInIsolatedWorld } from '../discovery/isolated-read.js';

@@ -3,7 +3,7 @@
  * サーバだけで使う（`profile-functions.ts` の作成の Server Function）。
  * - 組み立て（`prepareGeneratedTargetConfig`）: 開始の URL と許可 Origin の欄の確かめ（`src/config/target-config-draft.ts`）の後、中身を
  *   `validateConfig`（設定の検証の owner）に通す。通った設定（`loadConfig` が読むときと同じ値）を、プロファイルの検証の文脈に使えるよう返す。
- * - 書き込み（`writeNewTargetConfig`）: パスは `local/targets/<id>.json` の形だけ（`display/start-url-draft.ts` の `generatedTargetConfigPathOf`
+ * - 書き込み（`writeNewTargetConfig`）: パスは `local/targets/<id>.json` の形だけ（`src/control/profile-id-draft.ts` の `generatedTargetConfigPathOf`
  *   と同じ形で、`isAcceptedTargetConfigPath` も通るもの）。任意のパスに書かない。同じフォルダの一時のファイル（`temporaryPathFor`）に書いて
  *   fsync してから、本体の名前へハードリンクを張る。名前がもうあればリンクは失敗する（`EEXIST`）ので、同じ名前のファイルを上書きしない。途中で
  *   止まっても、壊れた本体のファイルは残らない。一時のファイルは、成功でも失敗でも消す。ハードリンクを張れないファイルシステムでは、
@@ -54,7 +54,7 @@ import { TEST_ORIGIN_MODES, environmentAcceptsEvidence } from '../../../../src/c
 import { isAcceptedTargetConfigPath, validateSiteProfile, type ProfileValidationContext } from '../../../../src/control/profile-policy.js';
 import type { ProfileContextResolver, ProfileStoreResult } from '../../../../src/control/store/profile-store.js';
 import { LOCAL_TARGET_CONFIG_DIRECTORY, TARGET_CONFIG_EXTENSION } from '../../../../src/control/target-config-locations.js';
-import { generatedTargetConfigPathOf, profileIdSuggestionOf, uniqueProfileIdOf } from '../display/start-url-draft';
+import { generatedTargetConfigPathOf, profileIdSuggestionOf, uniqueProfileIdOf } from '../../../../src/control/profile-id-draft.js';
 import { isolationUnverifiedEvidenceRefOf } from './isolation-evidence-ref';
 
 /** 名前がもうある（ハードリンクの失敗のコード）。 */

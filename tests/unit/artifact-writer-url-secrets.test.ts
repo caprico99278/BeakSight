@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { unzipSync } from 'fflate';
 import { afterEach, describe, expect, it } from 'vitest';
-import { writeAuditRunOutputs } from '../../src/cli/audit-run.js';
+import { writeAuditRunOutputs } from '../../src/orchestration/audit-run.js';
 import {
   RUN_ARTIFACT_FILE_NAMES,
   artifactFilePath,

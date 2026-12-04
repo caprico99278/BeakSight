@@ -17,7 +17,7 @@ import {
   type PassiveSessionDeadlineOptions,
   type ResolvedPassiveSessionDeadlines,
 } from './passive-session-open.js';
-import { OPEN_ENDED_STAGE_MS } from './stage-deadline.js';
+import { OPEN_ENDED_STAGE_MS } from '../core/stage-deadline.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 
 export interface CollectRunEnvironmentOptions {

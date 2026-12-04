@@ -26,7 +26,7 @@ import {
   type AutomatedLoginResult,
   type AutomatedLoginSubmission,
 } from '../auth/automated-login-results.js';
-import { canonicalHttpOriginOf } from '../../crawl/normalize-url.js';
+import { canonicalHttpOriginOf } from '../../core/normalize-url.js';
 import { MIN_PROFILE_REVISION } from '../contracts.js';
 import { MANUAL_LOGIN_REGISTRATION_SKIP_REASONS } from '../manual-login-registration.js';
 import type { ControlDatabase } from '../store/control-database.js';

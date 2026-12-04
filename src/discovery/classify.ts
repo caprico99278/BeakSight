@@ -1,6 +1,6 @@
 // 発見の候補の分類（Task 27 の設計書 4.3。T27a）。表で駆動する純粋な関数。意味の判断や LLM は使わない（規則だけ）。
 // - 表（`CANDIDATE_CLASSIFICATION_RULES`）を上から順に調べ、最初に当たった行の理由のコードと、その分類にする。
-// - 送信先が許可 Origin の中かの判定は、URL の受け入れの owner（`src/crawl/admission-policy.ts` の `classifyUrl`）に任せる。
+// - 送信先が許可 Origin の中かの判定は、URL の受け入れの owner（`src/core/admission-policy.ts` の `classifyUrl`）に任せる。
 // - 語の比べ方:
 //   - 比べる前に、Unicode の正規化（NFKC）と大文字小文字の畳み込み（`toUpperCase` の後に `toLowerCase`）をかける。全角の英数字は
 //     ASCII に、半角のカタカナは全角になる（要求の判定の owner の、除外のパスと危険な語の比べと同じ畳み込み。owner は `src/core/text.ts`
@@ -33,7 +33,7 @@ import {
 import { PLURAL_SUFFIX, separatedWordsOf, sequenceHasBoundedWord } from '../core/bounded-words.js';
 import { REDACTED } from '../core/redaction.js';
 import { compareCodeUnits, foldNfkcCase, stripCombiningMarks } from '../core/text.js';
-import { classifyUrl } from '../crawl/admission-policy.js';
+import { classifyUrl } from '../core/admission-policy.js';
 import {
   CANDIDATE_REASON_CLASSIFICATIONS,
   effectiveFormMethodOf,

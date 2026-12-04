@@ -59,7 +59,7 @@ import { getProfile } from '../../../../src/control/store/profile-store.js';
 import { READ_EVIDENCE_ARTIFACT_FILE_NAME } from '../../../../src/core/artifact-layout.js';
 import { isRecord } from '../../../../src/core/guards.js';
 import { ACTIVE_PROFILE_STATUS } from '../../../../src/control/store/profile-records.js';
-import { usesReadCheck } from '../display/labels';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import { artifactRoutePath } from '../security/artifact-route';
 import type { AuditJobStartView, AuditStartCheckView } from './audit-job-functions';
 import { auditStartCheckOf, startRejectionViewOf } from './audit-start-check';
@@ -425,7 +425,7 @@ export const readCheckPageFn = createServerFn({ method: 'GET' })
     const definitions = listReadChecks(database, profileId);
     const check = auditStartCheckOf({ ...reading.checkInput, jobKind: WORKER_READ_CHECK_JOB_KIND, readCheckDefinitionCount: definitions.length });
     const { index, latest } = await readDiscoveryDocuments(profileId);
-    const eligible = usesReadCheck(stored.profile.mode, stored.profile.auth);
+    const eligible = isProfileOperationAllowed('READ_CHECK', stored.profile.mode, stored.profile.auth);
     return {
       profile: discoveryProfileViewOf(stored),
       eligible,
@@ -469,7 +469,7 @@ export const createReadCheckFn = createServerFn({ method: 'POST' })
     }
     // T28b fix round 1: READ の確かめを許すモードと認証の方式か（`execution-policy.ts` の `READ_CHECK` の行。候補の検証の前。管理の側の保存も同じ
     // 判定で確かめ直す）。
-    if (!usesReadCheck(stored.profile.mode, stored.profile.auth)) {
+    if (!isProfileOperationAllowed('READ_CHECK', stored.profile.mode, stored.profile.auth)) {
       return saveRejected('READ_CHECK_PROFILE_NOT_ELIGIBLE');
     }
     const checked = await checkedDefinitionOf(data.profileId, data.definition);
@@ -507,7 +507,7 @@ export const updateReadCheckFn = createServerFn({ method: 'POST' })
       return saveRejected('READ_CHECK_PROFILE_RETIRED');
     }
     // T28b fix round 1: 作るときと同じく、READ の確かめを許すモードと認証の方式かを、候補の検証の前に確かめる。
-    if (!usesReadCheck(stored.profile.mode, stored.profile.auth)) {
+    if (!isProfileOperationAllowed('READ_CHECK', stored.profile.mode, stored.profile.auth)) {
       return saveRejected('READ_CHECK_PROFILE_NOT_ELIGIBLE');
     }
     const checked = await checkedDefinitionOf(current.profileId, data.definition);

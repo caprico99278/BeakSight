@@ -16,7 +16,7 @@
 // - 誤りの文（`detail`）には、項目の名前と位置だけを書き、設定の値（URL、path、セレクタ、query の値）を入れない。
 // - CCX-23（CC-061）: 誤りには、誤りのある項目の位置（`pointer`。JSON Pointer）も付ける。文の項目の名前と位置は、同じ区切りの並び
 //   （`FieldLocation`）から作る（文は変えない）。画面は、英語の文を読まずに、この位置で項目と行を決める。
-// - Origin の判定は、URL の意味の owner（`src/crawl/normalize-url.ts`）の部品を呼ぶだけにする（GATE-ARCH04）。
+// - Origin の判定は、URL の意味の owner（`src/core/normalize-url.ts`）の部品を呼ぶだけにする（GATE-ARCH04）。
 // - T30a fix round 1（Task 30 の設計書 3 章の「検証の指定」）: path の形（`isAcceptedPath`）、セレクタの形（`isAcceptedSelector`）、2 つの結果の
 //   条件が同時に当たりうるか（`mayMatchTogether`）を、Task 26 の判定の owner として公開する（中身は変えない）。シナリオの検証の指定の確かめ
 //   （`src/control/approval/scenario-policy.ts`）が使う（書き写さない）。
@@ -36,7 +36,7 @@ import {
   hasUrlCredentials,
   isHttpProtocol,
   isOriginInAllowedOrigins,
-} from '../../crawl/normalize-url.js';
+} from '../../core/normalize-url.js';
 import { AUTOMATED_LOGIN_AUTH_STRATEGY, type AuthStrategy, type ValidatedSiteProfile } from '../contracts.js';
 import { validateControlDocument } from '../control-schema-validator.js';
 import { PROFILE_OPERATION_POLICY, isProfileOperationAllowed, type ProfileOperation } from '../execution-policy.js';

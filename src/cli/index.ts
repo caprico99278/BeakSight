@@ -12,9 +12,9 @@
  *   すぐに終える（Chromium の終了は、扱われない失敗と同じく、Playwright がプロセスの終了時に行う処理に任せる）。
  */
 import { debugSettingsPathOf, debugTimingSwitchOf } from '../core/debug-timing.js';
-import { createInterruptHandler, registerInterruptHandlers } from './interrupt.js';
+import { createInterruptHandler, registerInterruptHandlers } from '../orchestration/interrupt.js';
 import { reportUnhandledFailure, runCli } from './main.js';
-import { ignoreOutputErrors, streamOutput } from './output-stream.js';
+import { ignoreOutputErrors, streamOutput } from '../core/output-stream.js';
 
 ignoreOutputErrors(process.stdout);
 ignoreOutputErrors(process.stderr);

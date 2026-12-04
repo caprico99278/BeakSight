@@ -27,7 +27,7 @@ import {
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { createRunId } from '../../src/core/ids.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import {
   RESUME_CONFIG_IGNORED_PATHS,
   createRunCheckpoint,

@@ -1,7 +1,7 @@
 import { measurementTagOf } from '../core/measurement-services.js';
 import { REDACTED } from '../core/redaction.js';
 import { asHttpSchemeUrl, redactServiceOriginUrl, redactUrlQueryValues } from '../core/url-redaction.js';
-import { canonicalizeAllowedOrigins, redactUrlCredentials } from '../crawl/normalize-url.js';
+import { canonicalizeAllowedOrigins, redactUrlCredentials } from '../core/normalize-url.js';
 import { isSecretLikeHeaderName, isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
 import { hasCanonicalAllowedOrigin } from './request-policy.js';
 

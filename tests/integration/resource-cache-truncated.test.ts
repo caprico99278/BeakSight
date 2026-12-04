@@ -12,7 +12,7 @@ import type { ServerResponse } from 'node:http';
 import type { Browser, BrowserContext } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
-import { RESOURCE_CACHE_STORABLE_STATUS, ResourceCache } from '../../src/browser/resource-delivery.js';
+import { RESOURCE_CACHE_STORABLE_STATUS, ResourceCache } from '../../src/safety/resource-delivery.js';
 import { wait } from '../../src/core/deadline.js';
 import { createLoadMeter } from '../../src/crawl/load-meter.js';
 import type { NETWORK_LAYER_FAILURE_CODES } from '../../src/safety/network-layer-failure.js';

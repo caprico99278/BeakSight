@@ -7,8 +7,8 @@
 // - 信頼の境界: 形の違う `START`、2 回目の `START`、形の違うメッセージ、`START` が来ない、ワーカー自身が作った形の違うメッセージ。
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AuditRunDependencies, AuditRunObserver, AuditRunOptions, AuditRunOutcome } from '../../src/cli/audit-run.js';
-import { EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import type { AuditRunDependencies, AuditRunObserver, AuditRunOptions, AuditRunOutcome } from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { ConfigError } from '../../src/config/config-error.js';
 import type { AuditConfig, AuditConfigOverrides } from '../../src/config/types.js';
 import {

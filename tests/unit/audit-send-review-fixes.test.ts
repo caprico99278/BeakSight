@@ -8,7 +8,7 @@ import { runSummaryLines } from '../../src/cli/output.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { hasAuditSendWebSocketCaution } from '../../src/core/audit-send-policy.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
 import { formatCount } from '../../src/presentation/format.js';
 import { AUDIT_SEND_TEXT } from '../../src/presentation/messages.js';

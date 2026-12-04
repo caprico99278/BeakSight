@@ -18,8 +18,8 @@ import {
   CHROMIUM_PRELOADING_DISABLED_ARGS,
   CHROMIUM_SHARED_WORKERS_DISABLED_ARGS,
 } from '../../src/browser/chromium-launch.js';
-import { writeAuditRunOutputs } from '../../src/cli/audit-run.js';
-import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { writeAuditRunOutputs } from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { runNoticeLines } from '../../src/cli/output.js';
 import { finishAuditRun, PRODUCTION_RUN_DEPENDENCIES, runAuditCommand } from '../../src/cli/run-command.js';
 import {

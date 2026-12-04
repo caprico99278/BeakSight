@@ -11,7 +11,7 @@
 import type { ChildProcess } from 'node:child_process';
 import { expect } from 'vitest';
 import { wait as pause } from '../../src/core/deadline.js';
-import { EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/core/exit-codes.js';
 import {
   createAuditJobManager,
   type AuditJobManager,

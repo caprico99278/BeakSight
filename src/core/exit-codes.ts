@@ -5,8 +5,8 @@
  * - CLI の分岐とテストは、この表から値を取る。ほかの場所に終了コードの数値を書かない。
  * - このファイルは、GATE-UI01 の対象から除く（状態の値を、表の鍵として書くため）。
  */
-import { RUN_STATUSES, type RunStatus } from '../core/contracts.js';
-import { deepFreeze } from '../core/immutable.js';
+import { RUN_STATUSES, type RunStatus } from './contracts.js';
+import { deepFreeze } from './immutable.js';
 
 /** Run の外で決まる結果（設定のエラー）。 */
 export const CONFIG_ERROR_OUTCOME = 'CONFIG_ERROR';

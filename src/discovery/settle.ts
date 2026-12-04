@@ -20,7 +20,7 @@ import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 import { awaitBeforeDeadline } from '../core/deadline.js';
 import { PRODUCTION_OBSERVATION_WINDOWS, type ObservationWindows } from '../core/observation-windows.js';
 import { watchProgress, type ProgressSignals } from '../core/progress-watch.js';
-import { OPEN_ENDED_STAGE_MS } from '../orchestration/stage-deadline.js';
+import { OPEN_ENDED_STAGE_MS } from '../core/stage-deadline.js';
 import { requestEndpointKeyOf } from '../core/request-endpoint-key.js';
 import { dataQuietnessOf, progressStoppedOf, type DataActivity } from '../browser/page-settling.js';
 

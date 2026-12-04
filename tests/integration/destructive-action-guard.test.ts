@@ -24,7 +24,7 @@ import { auditInteraction } from '../../src/interaction/isolated-auditor.js';
 import { discoverInteractionCandidates } from '../../src/interaction/discover-candidates.js';
 import { dismissNotificationFrames } from '../../src/interaction/notification-overlay.js';
 import { probeDiscoveredSubmissions } from '../../src/interaction/submission-probe.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { AuditStageMonitor } from '../../src/safety/passive-request-guard.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { BOTH_CHROMIUM_LAUNCHERS, useSharedRunBrowser } from '../helpers/chromium.js';

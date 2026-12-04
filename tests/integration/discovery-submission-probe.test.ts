@@ -70,7 +70,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { settleLateDeliveries } from '../helpers/loopback-server.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
 import { TEST_PROBE_QUIET_WAIT_MS, probeQuietWindowsOf } from '../helpers/test-waits.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import {
   SPA_APP_PATHS,
   SPA_AUTH_STORAGE_KEY,

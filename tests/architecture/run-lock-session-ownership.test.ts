@@ -1,7 +1,7 @@
 /**
  * 出力先の監査中の印（SPEC-2 の作り直し。OS が放す排他）、セッションの切れの判定、内部のリンクの取り出しの Architecture Gate（CCX-6。共通化の
  * 台帳の CC-070）。
- * - (a) 出力先の排他を取る `acquireRunExclusion(`（owner は `src/core/run-exclusion.ts`）を呼ぶのは、CLI の監査（`src/cli/audit-run.ts`）と
+ * - (a) 出力先の排他を取る `acquireRunExclusion(`（owner は `src/core/run-exclusion.ts`）を呼ぶのは、CLI の監査（`src/orchestration/audit-run.ts`）と
  *   ワーカーの Run の始め方（`src/worker/worker-run-session.ts`、発見の続きの Run `src/worker/discovery-run.ts`）だけ（閉じた一覧）。
  * - (d) セッションの切れの path の判定 `isSessionLostUrl(` を呼ぶのは、owner（`src/orchestration/authenticated-run.ts`）だけ。読み込みの後の
  *   判定 `sessionLostUrlOf(` を呼ぶのは、owner の時機の補助（`sessionLostUrlAt`。DF-3）と、書き込みのジョブの流れ（`src/worker/write-create-run.ts`。
@@ -30,7 +30,7 @@ import { findCallSites, loadSourceFiles, scanSource, sourceFileAt, unusedExclusi
 const SOURCE_FILES = loadSourceFiles();
 
 /** (a) 出力先の排他を取ってよいファイル（閉じた一覧）。 */
-const RUN_EXCLUSION_USERS: readonly string[] = ['src/cli/audit-run.ts', 'src/worker/worker-run-session.ts', 'src/worker/discovery-run.ts'];
+const RUN_EXCLUSION_USERS: readonly string[] = ['src/orchestration/audit-run.ts', 'src/worker/worker-run-session.ts', 'src/worker/discovery-run.ts'];
 const AUTHENTICATED_RUN = 'src/orchestration/authenticated-run.ts';
 const PAGE_AUDITOR = 'src/orchestration/page-auditor.ts';
 const WORKER_RUN_SESSION = 'src/worker/worker-run-session.ts';

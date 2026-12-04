@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
-import { EXIT_CODES, INTERRUPTED_EXIT_CODE, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, INTERRUPTED_EXIT_CODE, exitCodeForRunStatus } from '../../src/core/exit-codes.js';
 import { loadConfig } from '../../src/config/load-config.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import {

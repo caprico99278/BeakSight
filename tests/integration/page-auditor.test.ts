@@ -31,7 +31,7 @@ import {
 } from '../../src/core/limits.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectAccessibilityEvidence } from '../../src/evidence/accessibility-collector.js';
 import { collectResizedStressLayout, collectStressLayout, type StressLayoutOptions } from '../../src/evidence/layout-collector.js';
 import { isOutsideRunAuditScope } from '../../src/orchestration/authenticated-run.js';

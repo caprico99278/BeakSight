@@ -25,10 +25,10 @@
  */
 import { readFile } from 'node:fs/promises';
 import { launchChromium } from '../browser/chromium-launch.js';
-import { executeAuditRun, PRODUCTION_RUN_DEPENDENCIES, type AuditRunDependencies } from '../cli/audit-run.js';
-import { FAILURE_EXIT_CODE } from '../cli/exit-codes.js';
-import { registerInterruptHandlers } from '../cli/interrupt.js';
-import { ignoreOutputErrors, streamOutput } from '../cli/output-stream.js';
+import { executeAuditRun, PRODUCTION_RUN_DEPENDENCIES, type AuditRunDependencies } from '../orchestration/audit-run.js';
+import { FAILURE_EXIT_CODE } from '../core/exit-codes.js';
+import { registerInterruptHandlers } from '../orchestration/interrupt.js';
+import { ignoreOutputErrors, streamOutput } from '../core/output-stream.js';
 import { HEADLESS_CONFIG_OVERRIDES } from '../config/config-overrides.js';
 import { loadConfig } from '../config/load-config.js';
 import { loginOriginOf } from '../control/auth/automated-login-results.js';

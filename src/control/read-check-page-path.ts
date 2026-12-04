@@ -9,13 +9,13 @@
 //   5. `READ_PAGE_PATH_DANGEROUS_WORD`: path が既定の危険な語（`DEFAULT_EXCLUDED_URL_WORDS`）に当たる。
 // - path の比べる形は、Guard と同じ core の `src/core/audit-exclusion-forms.ts`（CC-100）: 読まないパス・ログインの画面・危険な語は
 //   `exclusionMatchPathFormsOf`（小文字と畳み込み）、読む範囲は `auditScopePathFormsOf` と `isInsideAuditScope`（大文字と小文字を区別する）。比べ方は
-//   `src/core/audit-exclusion-match.ts`（control は safety を読めない）。許可 Origin の比べ方は URL の意味の owner（`src/crawl/normalize-url.ts`）。
+//   `src/core/audit-exclusion-match.ts`（control は safety を読めない）。許可 Origin の比べ方は URL の意味の owner（`src/core/normalize-url.ts`）。
 // - 置き場所: ワーカーが読み込んでよい control のファイル（`tests/architecture/worker-boundary-policy.ts` の `WORKER_ALLOWED_CONTROL_FILES`）。既定の危険な語の
 //   owner（`auth/auth-setup-contracts.ts`）を読むため、control に置く。管理データ・画面・ブラウザに触れない。
 import { auditScopePathFormsOf, exclusionMatchPathFormsOf, isInsideAuditScope } from '../core/audit-exclusion-forms.js';
 import { hitsDangerousTermIn, hitsExcludedPathPrefix } from '../core/audit-exclusion-match.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../core/default-excluded-url-words.js';
-import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import { readCheckPageUrlOf } from '../discovery/read-check-contracts.js';
 
 /** 画面の path の確かめの理由（閉じた一覧。判定の順。READ の確かめの定義の保存を拒む理由 `READ_CHECK_DEFINITION_REJECTION_REASONS` の最後の 5 つ）。 */

@@ -38,7 +38,7 @@
 //   持たない（スキーマの決まり）。候補は一覧の画面そのものなので、API の登録と同じく候補の識別の digest で確かめる（`apiCreateCandidateReasonsOf`）。
 // - 呼び出し側の誤り（別のプロファイルの事実、別のシナリオ・プロファイルの記録、不正な時刻）は `RangeError`。
 import { dateOfCompactUtcTimestamp, formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
-import { isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import { apiShapeApprovedOriginOf, type ApiRequestOriginShape } from '../../core/api-request-shape.js';
 import type { AuditMode } from '../contracts.js';
 import type { DiscoveryCandidateIndexView } from '../job/discovery-index-store.js';
@@ -290,7 +290,7 @@ const apiCandidateReasonsOf = (
   const { api } = scenario;
   const { apiShapeOrigin, latestDiscoveryProfileRevision, latestDiscoverySwitchOnlySinceDiscovery, profile } = facts;
   // T38R-fix の C-2: 型の Origin の番号の位置に、シナリオの Origin が今もあること。索引を書いた発見の改訂が今の改訂であること。
-  // Origin の比べ方は、URL の意味の owner（`src/crawl/normalize-url.ts`）の部品に任せる（GATE-ARCH04）。DEF-220: 番号は区分ごとの一覧で解く（契約の 1 か所）。
+  // Origin の比べ方は、URL の意味の owner（`src/core/normalize-url.ts`）の部品に任せる（GATE-ARCH04）。DEF-220: 番号は区分ごとの一覧で解く（契約の 1 か所）。
   const approvedAtIndex = apiShapeOrigin === null ? undefined : apiShapeApprovedOriginOf(apiShapeOrigin, profile);
   const originApproved = api !== undefined && approvedAtIndex !== undefined && isOriginInAllowedOrigins([approvedAtIndex], api.request.origin);
   return [

@@ -3,7 +3,7 @@ import { saturatingIncrement } from '../core/saturating-count.js';
 import { AuditStageMonitor, type AuditStageMonitorSnapshot } from '../safety/passive-request-guard.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';
 import { UNMARKED_AUTH_SERIES, type BrowserContextFactory, type ContextWorkAttribution, type InteractionGuardedSession, type PassiveContextOptions } from './context-factory.js';
-import type { ResourceDeliveryRole } from './resource-delivery.js';
+import type { ResourceDeliveryRole } from '../safety/resource-delivery.js';
 
 /** 包んだ factory が作る Context（Playwright を import しない。RB-1 の Architecture Gate）。 */
 type FactoryContext = Awaited<ReturnType<BrowserContextFactory['createPassiveContext']>>;

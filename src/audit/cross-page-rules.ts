@@ -11,9 +11,9 @@ import type { NormalizedHttpUrlEvidence, SitemapEvidence } from '../core/evidenc
 import type { FindingFingerprintIdentityField } from '../core/ids.js';
 import { deepFreeze } from '../core/immutable.js';
 import { compareCodeUnits, normalizeWhitespace } from '../core/text.js';
-import { classifyUrl, type UrlAdmission } from '../crawl/admission-policy.js';
+import { classifyUrl, type UrlAdmission } from '../core/admission-policy.js';
 import { internalNavigableUrlsOf } from '../crawl/internal-navigable-links.js';
-import { canonicalizeAllowedOrigins, normalizeUrl } from '../crawl/normalize-url.js';
+import { canonicalizeAllowedOrigins, normalizeUrl } from '../core/normalize-url.js';
 import { dataFreePathOfUrl } from '../discovery/fingerprint.js';
 import { DUPLICATE_PAGE_TITLE_TEXT, listText, truncatedListText } from '../presentation/messages.js';
 import { findingClassKeyOf, sameTemplateKeyOf, sameTitleKeyOf } from './finding-grouping-keys.js';

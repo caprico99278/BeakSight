@@ -29,7 +29,7 @@ import { isNonNegativeSafeInteger, isRecord } from '../core/guards.js';
 import { createSha256Fingerprint } from '../core/ids.js';
 import { normalizeWhitespace } from '../core/text.js';
 import { VISIBILITY_CHECK_OPTIONS } from '../core/visibility.js';
-import { isHttpProtocol } from '../crawl/normalize-url.js';
+import { isHttpProtocol } from '../core/normalize-url.js';
 import {
   CANDIDATE_FIELD_TAGS,
   CANDIDATE_FIELD_TYPES,

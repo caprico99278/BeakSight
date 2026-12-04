@@ -12,7 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
 import { NAVIGATED_SAME_SITE_CHANGED_FIELD } from '../../src/evidence/interaction-collector.js';
 import { BrowserContextFactory, type InteractionGuardedSession } from '../../src/browser/context-factory.js';
-import { EXIT_CODES, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, exitCodeForRunStatus } from '../../src/core/exit-codes.js';
 import type { Viewport } from '../../src/config/types.js';
 import { RUN_ARTIFACT_FILE_NAMES, bundleFileName } from '../../src/core/artifact-layout.js';
 import { wait } from '../../src/core/deadline.js';

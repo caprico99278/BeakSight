@@ -19,7 +19,7 @@ const ISOLATED_AUDITOR = 'src/interaction/isolated-auditor.ts';
 const AUDIT_LOAD_PORTS = 'src/browser/playwright/audit-load-ports.ts';
 const PAGE_AUDITOR = 'src/orchestration/page-auditor.ts';
 const RUN_COORDINATOR = 'src/orchestration/run-coordinator.ts';
-const AUDIT_RUN = 'src/cli/audit-run.ts';
+const AUDIT_RUN = 'src/orchestration/audit-run.ts';
 const AUDIT_WORKER_SESSION = 'src/worker/audit-worker-session.ts';
 
 /** Interaction の確かめの入口（内部の不調を Ledger に記録する口）。 */

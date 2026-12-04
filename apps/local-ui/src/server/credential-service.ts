@@ -61,8 +61,8 @@ import { clearAutoLoginHold, readAutoLoginHold, recordCredentialEvent } from '..
 import type { ControlDatabase } from '../../../../src/control/store/control-database.js';
 import { ACTIVE_PROFILE_STATUS, RETIRED_PROFILE_STATUS, type ProfileStatus } from '../../../../src/control/store/profile-records.js';
 import { getProfile, type StoredProfile } from '../../../../src/control/store/profile-store.js';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import { formatCompactUtcTimestamp } from '../../../../src/core/utc-timestamp.js';
-import { offersAutomatedLogin } from '../display/labels';
 import { authSetupErrorViewsOf, type AuthSetupErrorView } from './auth-setup-errors';
 import { authSetupErrorViewsOfProfileAndAuthSetupSaveRejection, reasonOfProfileAndAuthSetupSaveRejection } from './profile-auth-setup-save-rejection';
 import {
@@ -341,7 +341,7 @@ export const credentialPageOf = async (deps: CredentialServiceDependencies, prof
       readError,
       hold: null,
       // FM2e: 1 回の操作の画面は、資格情報を登録するので、ジョブが動いている間は進めない（登録の今の確かめと同じ）。
-      inUse: (remains || offersAutomatedLogin(profile.mode, profile.auth)) && !deps.checkCredentialChange(profileId).ok,
+      inUse: (remains || (isProfileOperationAllowed('AUTH_SETUP', profile.mode, profile.auth) && !isProfileOperationAllowed('CREDENTIAL', profile.mode, profile.auth))) && !deps.checkCredentialChange(profileId).ok,
       automatedLoginSetup: await automatedLoginSetupViewOf(deps, stored),
     });
   }

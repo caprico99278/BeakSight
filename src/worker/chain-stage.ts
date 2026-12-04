@@ -5,7 +5,7 @@
  * - 書き込みの段の指定は、`START` と同じ確かめを通った値（`ValidatedChainWrite`。`validatedChainWriteOf` だけが作る）しか受けない。
  * 本番の順（親の承認の確かめ直し `issueExecutionGrant` の後に、書き込みつきの `NEXT_STAGE` が来る）は変えない。
  */
-import type { AuditRunOptions } from '../cli/audit-run.js';
+import type { AuditRunOptions } from '../orchestration/audit-run.js';
 import type { AuditConfig } from '../config/types.js';
 import {
   WORKER_AUDIT_JOB_KIND,

@@ -6,7 +6,7 @@ import { mkdir, open, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { writeAuditRunOutputs } from '../../src/cli/audit-run.js';
+import { writeAuditRunOutputs } from '../../src/orchestration/audit-run.js';
 import { pageArtifactRelativePath, RUN_ARTIFACT_FILE_NAMES, runArtifactDirectory } from '../../src/core/artifact-layout.js';
 import type { AuditRunResult, PageAuditResult } from '../../src/core/contracts.js';
 import { createPageId } from '../../src/core/ids.js';

@@ -21,7 +21,7 @@ import {
   type FixtureServer,
   type FixtureServerCounters,
 } from '../../fixtures/server.js';
-import { EXIT_CODES } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES } from '../../src/core/exit-codes.js';
 import type {
   AuditRunResult,
   EvidenceRecord,

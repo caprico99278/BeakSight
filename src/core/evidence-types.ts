@@ -1,8 +1,8 @@
 // Evidence の payload の型（collector が実際に返す形）。collector は、ここから型を import する。
 // JSON Schema（`schemas/page.schema.json` の `$defs`）は、この型と一致させる。
 // src/core は、ほかのディレクトリを import しない。そのため、ほかの owner の型（URL の正規化・受け入れ判定の結果、
-// Interaction の候補、監査の設定）の定義は、ここに1か所だけ置く。元の owner（`src/crawl/normalize-url.ts`、
-// `src/crawl/admission-policy.ts`、`src/safety/interaction-policy.ts`、`src/config/types.ts`）は、ここの型を
+// Interaction の候補、監査の設定）の定義は、ここに1か所だけ置く。元の owner（`src/core/normalize-url.ts`、
+// `src/core/admission-policy.ts`、`src/safety/interaction-policy.ts`、`src/config/types.ts`）は、ここの型を
 // 型の別名として公開し、同じ形をもう一度定義しない（`tests/unit/core-contracts.test.ts` で確かめる）。
 // 値の一覧（閉じた集合）は、`as const` の凍結した配列に1回だけ書き、型はその配列から導く。collector などが値の一覧を
 // 使う場合も、ここの配列を import し、同じ値の配列をもう一度書かない。JSON Schema の enum は、この配列と一致させる
@@ -485,7 +485,7 @@ export interface ConsoleEvidence {
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
- * 正規化済みの http(s) URL。`src/crawl/normalize-url.ts` の `NormalizedHttpUrl` は、この型の別名。
+ * 正規化済みの http(s) URL。`src/core/normalize-url.ts` の `NormalizedHttpUrl` は、この型の別名。
  * 同じ型なので、クロールのキューにそのまま渡せる（Link は1回だけ抽出し、その結果を再利用する。ARCH03）。
  */
 export type NormalizedHttpUrlEvidence = string & { readonly __brand: 'NormalizedHttpUrl' };
@@ -506,7 +506,7 @@ export const URL_REJECTION_REASONS = Object.freeze([
 export type UrlRejectionReason = (typeof URL_REJECTION_REASONS)[number];
 
 /**
- * URL の正規化の結果。`src/crawl/normalize-url.ts` の `NormalizedUrlResult` は、この型の別名。
+ * URL の正規化の結果。`src/core/normalize-url.ts` の `NormalizedUrlResult` は、この型の別名。
  * 受け入れない場合の `rawUrl` は、認証情報を伏せ字にした生の値。
  */
 export type LinkNormalizationEvidence =
@@ -514,7 +514,7 @@ export type LinkNormalizationEvidence =
   | { readonly ok: false; readonly rawUrl: string; readonly reason: UrlRejectionReason };
 
 /**
- * URL の受け入れ判定の結果。`src/crawl/admission-policy.ts` の `UrlAdmission` は、この型の別名。
+ * URL の受け入れ判定の結果。`src/core/admission-policy.ts` の `UrlAdmission` は、この型の別名。
  * `rawUrl` は、認証情報を伏せ字にした値。
  */
 export type LinkAdmissionEvidence =
@@ -2861,7 +2861,7 @@ export interface RevealCaptureEvidence {
 // ---------------------------------------------------------------------------------------------------------------
 // Metadata（robots.txt と sitemap.xml。Task 14〜17 の設計書 5.6.2）
 // ---------------------------------------------------------------------------------------------------------------
-// 取得は `src/crawl/site-metadata.ts`（R15b）が、Guard の付いた Passive Context の GET のナビゲーションで行う。
+// 取得は `src/orchestration/site-metadata.ts`（R15b）が、Guard の付いた Passive Context の GET のナビゲーションで行う。
 // Evidence は、開始の URL のページの `PageAuditResult.evidence` に、ビューポートを null として置く。
 
 /** サイトの metadata の種類の閉じた一覧。 */

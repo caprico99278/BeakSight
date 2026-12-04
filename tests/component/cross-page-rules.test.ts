@@ -26,8 +26,8 @@ import type {
   SitemapEvidence,
 } from '../../src/core/evidence-types.js';
 import { createEvidenceId, createFindingFingerprint, createFindingId, createPageId } from '../../src/core/ids.js';
-import { classifyUrl } from '../../src/crawl/admission-policy.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { classifyUrl } from '../../src/core/admission-policy.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 
 const TARGET_ID = 'cross-page-fixture-target';
 const ORIGIN = 'http://127.0.0.1:4173';
