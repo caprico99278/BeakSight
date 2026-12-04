@@ -1,6 +1,8 @@
 /**
  * 選んだ範囲の書き込みの設計書（`doc/design/2026-11-30-beaksight-selected-write-guarantee-design.md`）の束 1: 「登録・更新を試せる画面」の一覧の行のもとと、
- * チェックの保存・点検の始めの下書き。管理データは一時のフォルダの本物、操作さがしの文書は合成の値（画面のサーバ・ブラウザは起動しない。サイトに接続しない）。
+ * チェックの保存・点検の始めの下書き。画面のサーバの部品は差し替えずに、そのまま呼ぶ。データの根は一時のフォルダ（`installLocalUiRuntime` で入れる）で、管理データ・
+ * ターゲット設定・作業の成果物（操作さがしの `discovery.json`、点検の段の `page.json` のリンク）は、そこに書いた本物（中身は合成の値）。Server Function の入力の
+ * 確かめの外側は通さない（画面のサーバ・ブラウザは起動しない。サイトに接続しない）。
  * - DEF-355（B5）: 行の更新の有無は、同じ表の更新だけで決める。
  * - DEF-358（B8）: 同じボタンで送信の形が 2 つの行は、行の鍵が違い、チェックした行の形の手順を作る。
  * - DEF-351（B1）: 確かめられない更新は試さないことが行に出る。点検の始めに、承認済みでも確かめられない更新は作り直す。
@@ -11,19 +13,18 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { approvalExternalFactsOf } from '../../../src/control/approval-external-facts.js';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { listScenarios, readScenarioApprovalStatus, readUpdateVerificationRejection } from '../../../src/control/approval/scenario-store.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../../src/control/job/discovery-index-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../../src/control/job/job-store.js';
+import { createStartingJob, recordFinished, recordRunStarted } from '../../../src/control/job/job-store.js';
 import { dropApprovedUpdateVerification } from '../../../tests/helpers/control-data-test-writes.js';
-import type { WriteScreensView } from '../src/server/write-screen-functions';
 import { MIN_PROFILE_REVISION } from '../../../src/control/contracts.js';
 import { saveAuthSetup } from '../../../src/control/store/auth-setup-store.js';
-import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../../src/control/store/control-database.js';
-import { resolveControlDatabasePath } from '../../../src/control/store/database-path.js';
+import type { ControlDatabase } from '../../../src/control/store/control-database.js';
 import { createProfile, getProfile } from '../../../src/control/store/profile-store.js';
 import { apiRequestShapeOf } from '../../../src/core/api-request-shape.js';
+import { DISCOVERY_ARTIFACT_FILE_NAME, pageArtifactRelativePath } from '../../../src/core/artifact-layout.js';
+import { createPageId, createRunId } from '../../../src/core/ids.js';
 import type { DiscoveryCandidate } from '../../../src/discovery/candidate-contracts.js';
 import {
   DISCOVERY_ARTIFACT_SCHEMA_VERSION,
@@ -37,50 +38,13 @@ import { FORM_NAVIGATION_SETUP_ITEMS } from '../../../tests/helpers/auth-setup-s
 import { listReadChecks } from '../../../src/control/job/read-check-store.js';
 import { NO_CONSTRAINTS, NO_JS_BINDING, sampleButton, sampleField, sampleForm } from '../../../tests/unit/discovery-candidate-samples.js';
 import { TEST_ORIGIN, TEST_TARGET_PATH, resolveTestContext, testWriteProfile } from '../../../tests/integration/control-profile-fixtures.js';
+import { shutdownLocalUiAuditJobs } from '../src/server/audit-jobs';
+import { closeLocalUiStore, localUiStore } from '../src/server/control-store';
+import { installLocalUiRuntime } from '../src/server/local-ui-runtime';
+import { draftScreenForCheck, scenarioAutoDraftScreensOf } from '../src/server/scenario-autodraft-functions';
+import { approvalExternalFactsOf } from '../src/server/scenario-facts';
+import { redraftCheckedScreensOnChainStart, saveWriteScreenCheck, writeScreensOf } from '../src/server/write-screen-functions';
 
-const held = vi.hoisted(() => ({ database: null as unknown, discovery: null as unknown, root: '', linkPaths: [] as readonly string[] }));
-vi.mock('../src/server/control-store', () => ({ localUiStore: () => held.database }));
-vi.mock('../src/server/discovery-documents', async () => {
-  const lookup = await import('../../../src/control/discovery-candidate-lookup.js');
-  return { mergedCandidatesOf: lookup.mergedDiscoveryCandidatesOf, readDiscoveryDocuments: () => Promise.resolve({ latest: held.discovery }) };
-});
-vi.mock('../src/server/artifact-files', () => ({ readLatestAuditStageLinkUrls: () => Promise.resolve([]) }));
-vi.mock('../src/server/read-check-page-context', () => ({
-  readCheckPageContextOf: () => ({
-    startUrl: 'https://test.example.invalid/admin', allowedOrigins: ['https://test.example.invalid'], approvedTestOrigins: ['https://test.example.invalid'],
-    excludedPathPrefixes: ['/admin/logout'], auditPathPrefixes: [], sessionLostPathPrefix: null,
-  }),
-  readCheckPagePathsOf: (document: { readonly pages: readonly { readonly record: { readonly location: { readonly path: string } } }[] }) =>
-    document.pages.map(({ record }) => record.location.path),
-  auditLinkPagePathsOf: () => held.linkPaths,
-}));
-vi.mock('../src/server/start-check-inputs', () => ({
-  readProfileStart: (profileId: string) => Promise.resolve({ stored: getProfile(held.database as ControlDatabase, profileId) }),
-}));
-vi.mock('../src/server/request-validation', () => ({ requestOf: () => (value: unknown) => value }));
-// Server Function は、画面のサーバの経路を通さずに、処理だけを直接呼ぶ。
-vi.mock('@tanstack/react-start', () => ({
-  createServerOnlyFn: (fn: unknown) => fn,
-  createServerFn: () => ({ validator: () => ({ handler: (fn: unknown) => fn }) }),
-}));
-vi.mock('../src/server/audit-jobs', () => ({ localUiAuditJobs: () => ({ getAuditJob: () => null }) }));
-vi.mock('../src/server/write-results', () => ({ writePrecheckDetailOfJob: () => Promise.resolve(null) }));
-vi.mock('../src/server/target-config', () => ({ loadTargetContext: () => Promise.resolve({ context: undefined }) }));
-vi.mock('../src/server/write-mode-switch', () => ({ localUiWriteModeSwitchDependencies: () => ({}), switchToWriteMode: () => ({ ok: true }) }));
-vi.mock('../src/server/scenario-facts', () => ({
-  approvalExternalFactsOf: (stored: NonNullable<ReturnType<typeof getProfile>>) => approvalExternalFactsOf(stored, {
-    database: held.database as ControlDatabase, repositoryRoot: held.root, credentialStore: { readMetadata: () => Promise.resolve(null) },
-  }),
-}));
-
-const { draftScreenForCheck, scenarioAutoDraftScreensOf } = await import('../src/server/scenario-autodraft-functions');
-const { redraftCheckedScreensOnChainStart, saveWriteScreenCheckFn, writeScreensFn } = await import('../src/server/write-screen-functions');
-type Handler<Request, Result> = (input: { readonly data: Request }) => Promise<Result>;
-const saveCheck = saveWriteScreenCheckFn as unknown as Handler<{ profileId: string; rowKey: string; checked: boolean; mayNotifyShown: boolean }, unknown>;
-const listScreens = writeScreensFn as unknown as Handler<{ profileId: string }, WriteScreensView | null>;
-
-const PROFILE_ID = 'example-write-rows';
-const JOB_ID = 'job-write-rows-d1';
 const API_ORIGIN = 'https://api.example.invalid';
 const AT = '20261130000000';
 const MARKERS = ['bsprobe00000000000a', 'bsprobe00000000000b@example.invalid'];
@@ -88,6 +52,10 @@ const FIELDS: readonly SubmissionProbeInputField[] = [
   { name: 'name', selector: '#name', type: 'text', marker: 0 },
   { name: 'email', selector: '#member-email', type: 'email', marker: 1 },
 ];
+/** ターゲット設定の出力先（データの根からの相対）。 */
+const OUTPUT_DIRECTORY = 'write-rows-output';
+/** 監査を待たないジョブの管理の終わり（ワーカーは起動しない）。 */
+const NO_SHUTDOWN_WAIT_MS = 0;
 
 /** 保存のボタンの候補（`table` の表へ送る API の形）。 */
 const saveOf = (path: string, method: string, table: string, extra: Readonly<Record<string, string>> = {}): DiscoveryCandidate => ({
@@ -114,49 +82,96 @@ const formOf = (save: DiscoveryCandidate, maxlength: string | null = null): Disc
 const GROUP_CREATE = saveOf('/admin/groups/new', 'POST', 'groups?select=*');
 const GROUP_UPDATE = saveOf('/admin/groups/1/edit', 'PATCH', 'groups?id=eq.1&select=*');
 
-let workDirectory = '';
+let root = '';
 let database: ControlDatabase;
+/** 場面ごとのプロファイル（管理データは、このファイルの場面で 1 つを共有する）。 */
+let profileId = '';
+let profileCount = 0;
+/** 作業と Run の連番（場面をまたいで重ならない）。 */
+let sequence = 0;
+
+/** 終わった作業の行と、その Run のディレクトリ（データの根の中）を作る（ワーカーの代わり）。 */
+const finishedJob = (jobKind: 'AUDIT' | 'DISCOVERY'): { readonly jobId: string; readonly runDirectory: string } => {
+  sequence += 1;
+  const jobId = `job-write-rows-${String(sequence)}`;
+  const runId = createRunId(sequence);
+  expect(createStartingJob(database, { jobId, jobKind, profileId, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: AT }, () => null))
+    .toEqual({ ok: true });
+  expect(recordRunStarted(database, jobId, { runId, runDirectory: runId, startedAt: AT })).toBe(true);
+  expect(recordFinished(database, jobId, { kind: 'RAN', exitCode: 0, runId, runDirectory: runId, runStatus: 'COMPLETE' }, AT)).toBe(true);
+  const runDirectory = join(root, OUTPUT_DIRECTORY, runId);
+  mkdirSync(runDirectory, { recursive: true });
+  return { jobId, runDirectory };
+};
+
+/** 点検を 1 回して、その段で `paths` の画面へのリンクを見つけた状態にする（自動の下書きが、照合の一覧の画面を選ぶもと）。 */
+const auditLinks = (paths: readonly string[]): void => {
+  const { runDirectory } = finishedJob('AUDIT');
+  const links = paths.map((path) => ({
+    anchorText: path, ariaLabel: null, title: null, normalized: { ok: true, url: `${TEST_ORIGIN}${path}` }, admission: { kind: 'INTERNAL_NAVIGABLE' },
+  }));
+  const pageJson = join(runDirectory, pageArtifactRelativePath(createPageId(1), 'page'));
+  mkdirSync(dirname(pageJson), { recursive: true });
+  writeFileSync(pageJson, JSON.stringify({ evidence: [{ type: 'link', viewport: 'desktop', payload: { links } }] }), 'utf8');
+};
 
 /** 操作さがしを 1 回した状態にする。 */
-const discover = (found: readonly DiscoveryCandidate[], jobId: string = JOB_ID): void => {
+const discover = (found: readonly DiscoveryCandidate[]): void => {
+  const { jobId, runDirectory } = finishedJob('DISCOVERY');
   const discovery = {
-    schemaVersion: DISCOVERY_ARTIFACT_SCHEMA_VERSION, jobId, runId: 'RUN-000001', startedAt: AT, finishedAt: AT, runStatus: 'COMPLETE',
+    schemaVersion: DISCOVERY_ARTIFACT_SCHEMA_VERSION, jobId, runId: createRunId(sequence), startedAt: AT, finishedAt: AT, runStatus: 'COMPLETE',
     endReason: 'COMPLETED', maxPages: 10, omittedUnreadPages: 0,
     pages: found.map((candidate) => ({
       url: `${TEST_ORIGIN}${candidate.page.path}`, state: 'READ', blockedRequests: 0,
       record: { location: candidate.page, incompleteReasons: [], candidates: [candidate] },
     })),
   } as unknown as DiscoveryDocument;
-  expect(createStartingJob(database, { jobId, jobKind: 'DISCOVERY', profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: AT }, () => null))
-    .toEqual({ ok: true });
-  expect(recordLoginCheckFinished(database, jobId, 0, AT)).toBe(true);
+  writeFileSync(join(runDirectory, DISCOVERY_ARTIFACT_FILE_NAME), JSON.stringify(discovery), 'utf8');
   recordDiscoveryCandidates(database, {
-    profileId: PROFILE_ID, jobId, at: AT, entries: mergeDiscoveryCandidates(found).map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(discovery),
+    profileId, jobId, at: AT, entries: mergeDiscoveryCandidates(found).map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(discovery),
   });
-  held.discovery = discovery;
 };
-const rows = async () => await scenarioAutoDraftScreensOf(PROFILE_ID) ?? [];
+const rows = async () => await scenarioAutoDraftScreensOf(profileId) ?? [];
+const saveCheck = (rowKey: string, checked: boolean, mayNotifyShown: boolean) => saveWriteScreenCheck({ profileId, rowKey, checked, mayNotifyShown });
+const listScreens = () => writeScreensOf(profileId);
+/** 許可の発行と同じ承認の事実（画面のサーバと同じ読み方）。 */
+const externalFacts = async () => {
+  const stored = getProfile(database, profileId);
+  const external = stored === null ? null : await approvalExternalFactsOf(stored);
+  if (external === null) {
+    throw new Error('the external facts are not available');
+  }
+  return external;
+};
+
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), 'beaksight-write-rows-'));
+  installLocalUiRuntime({ dataRoot: root, workerPath: join(root, 'not-started-worker.mjs') });
+  database = localUiStore();
+  mkdirSync(dirname(join(root, TEST_TARGET_PATH)), { recursive: true });
+  writeFileSync(join(root, TEST_TARGET_PATH), JSON.stringify({
+    target: { id: 'example-write-rows' },
+    site: { startUrl: `${TEST_ORIGIN}/admin`, allowedOrigins: [TEST_ORIGIN] },
+    output: { directory: OUTPUT_DIRECTORY },
+  }), 'utf8');
+});
+
+afterAll(async () => {
+  await shutdownLocalUiAuditJobs(NO_SHUTDOWN_WAIT_MS);
+  closeLocalUiStore();
+  rmSync(root, { recursive: true, force: true });
+});
 
 beforeEach(() => {
-  workDirectory = mkdtempSync(join(tmpdir(), 'beaksight-write-rows-'));
-  database = openControlDatabase(resolveControlDatabasePath(workDirectory));
-  held.database = database;
-  held.root = workDirectory;
-  held.linkPaths = [];
-  mkdirSync(dirname(join(workDirectory, TEST_TARGET_PATH)), { recursive: true });
-  writeFileSync(join(workDirectory, TEST_TARGET_PATH), '{}', 'utf8');
-  expect(createProfile(database, { ...testWriteProfile(PROFILE_ID, MIN_PROFILE_REVISION), approvedServiceOrigins: [API_ORIGIN] }, { resolveContext: resolveTestContext }).ok).toBe(true);
+  profileCount += 1;
+  profileId = `example-write-rows-${String(profileCount)}`;
+  expect(createProfile(database, { ...testWriteProfile(profileId, MIN_PROFILE_REVISION), approvedServiceOrigins: [API_ORIGIN] }, { resolveContext: resolveTestContext }).ok).toBe(true);
   expect(saveAuthSetup(database, {
-    ...FORM_NAVIGATION_SETUP_ITEMS, profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, loginStartUrl: `${TEST_ORIGIN}/admin/login`,
+    ...FORM_NAVIGATION_SETUP_ITEMS, profileId, profileRevision: MIN_PROFILE_REVISION, loginStartUrl: `${TEST_ORIGIN}/admin/login`,
     loginPostEndpoints: [{ origin: TEST_ORIGIN, path: '/admin/login' }], successCondition: { pathPrefix: '/admin/dashboard', selector: null },
     sessionLostCondition: { pathPrefix: null }, excludedPaths: ['/admin/logout'], auditPathPrefixes: ['/admin/'], maxLoginAttempts: 2, allowedIdpOrigins: [],
     automatedLogin: null,
   }, { resolveContext: resolveTestContext })).toMatchObject({ ok: true });
-});
-
-afterEach(() => {
-  closeControlDatabase(database);
-  rmSync(workDirectory, { recursive: true, force: true });
 });
 
 describe('DEF-355 (B5): the update line of a row looks only at the updates of the same table', () => {
@@ -175,8 +190,8 @@ describe('DEF-358 (B8): the rows of one button with two request shapes', () => {
     const listed = await rows();
     expect(new Set(listed.map(({ rowKey }) => rowKey)).size).toBe(2);
     const second = listed[1];
-    const drafted = await draftScreenForCheck(PROFILE_ID, second?.rowKey ?? '');
-    expect(listScenarios(database, PROFILE_ID).map(({ scenarioId, current }) => [scenarioId, current.api?.shapeDigest]))
+    const drafted = await draftScreenForCheck(profileId, second?.rowKey ?? '');
+    expect(listScenarios(database, profileId).map(({ scenarioId, current }) => [scenarioId, current.api?.shapeDigest]))
       .toEqual([[drafted.createScenarioId, second?.sendShapeDigest]]);
   });
 });
@@ -186,13 +201,13 @@ describe('DEF-351 (B1): the row and the start of an inspection with an update th
   /** 一覧のチェックの保存（画面が描いた行の値で）。 */
   const checkMembers = async (): Promise<void> => {
     const [row] = await rows();
-    expect(await saveCheck({ data: { profileId: PROFILE_ID, rowKey: row?.rowKey ?? '', checked: true, mayNotifyShown: row?.mayNotify ?? false } })).toEqual({ ok: true });
+    expect(await saveCheck(row?.rowKey ?? '', true, row?.mayNotify ?? false)).toEqual({ ok: true });
   };
-  const listed = async () => (await listScreens({ data: { profileId: PROFILE_ID } }))?.rows.map(({ state, updateState }) => [state, updateState]);
-  const scenarioStates = () => listScenarios(database, PROFILE_ID).map(({ current, state }) => [current.kind, state]).sort();
+  const listed = async () => (await listScreens())?.rows.map(({ state, updateState }) => [state, updateState]);
+  const scenarioStates = () => listScenarios(database, profileId).map(({ current, state }) => [current.kind, state]).sort();
 
   it('approves the create only, and tells on the row that the update is not tried, when the edit page is not below the list page', async () => {
-    held.linkPaths = [MEMBER_LIST_PATH];
+    auditLinks([MEMBER_LIST_PATH]);
     discover([MEMBER_CREATE, saveOf('/admin/people/1/edit', 'PATCH', 'members?id=eq.1&select=*')]);
     await checkMembers();
     expect(scenarioStates()).toEqual([['CREATE', 'APPROVED']]);
@@ -200,22 +215,22 @@ describe('DEF-351 (B1): the row and the start of an inspection with an update th
   });
 
   it('keeps verifying the create on the list page after the edit page was read and drafted for its update (REV-WRITE1 I-1)', async () => {
-    held.linkPaths = [MEMBER_LIST_PATH];
-    discover([MEMBER_CREATE], 'job-write-rows-d0');
+    auditLinks([MEMBER_LIST_PATH]);
+    discover([MEMBER_CREATE]);
     await checkMembers();
-    const readPaths = () => listScenarios(database, PROFILE_ID).map(({ current }) => [current.kind,
-      listReadChecks(database, PROFILE_ID).find(({ readCheckId }) => readCheckId === current.verification.readVerification?.readCheckId)?.definition.targetPagePath]).sort();
+    const readPaths = () => listScenarios(database, profileId).map(({ current }) => [current.kind,
+      listReadChecks(database, profileId).find(({ readCheckId }) => readCheckId === current.verification.readVerification?.readCheckId)?.definition.targetPagePath]).sort();
     expect(readPaths()).toEqual([['CREATE', MEMBER_LIST_PATH]]);
     discover([MEMBER_CREATE, saveOf('/admin/members/1', 'PATCH', 'members?id=eq.1&select=*')]);
-    expect(await redraftCheckedScreensOnChainStart(PROFILE_ID)).toBe(true);
+    expect(await redraftCheckedScreensOnChainStart(profileId)).toBe(true);
     await checkMembers();
-    expect(await redraftCheckedScreensOnChainStart(PROFILE_ID)).toBe(true);
+    expect(await redraftCheckedScreensOnChainStart(profileId)).toBe(true);
     expect(readPaths()).toEqual([['CREATE', MEMBER_LIST_PATH], ['UPDATE', MEMBER_LIST_PATH]]);
     expect(scenarioStates()).toEqual([['CREATE', 'APPROVED'], ['UPDATE', 'APPROVED']]);
   });
 
   it('drafts no update that the grant would reject, and tells it on the row (REV-WRITE1 I-2)', async () => {
-    held.linkPaths = [MEMBER_LIST_PATH];
+    auditLinks([MEMBER_LIST_PATH]);
     discover([formOf(MEMBER_CREATE, '10'), formOf(MEMBER_UPDATE, '10')]);
     await checkMembers();
     expect(scenarioStates()).toEqual([['CREATE', 'APPROVED']]);
@@ -223,7 +238,7 @@ describe('DEF-351 (B1): the row and the start of an inspection with an update th
   });
 
   it('drafts the update of an edit page wrapped in a form without an action (DEF-367)', async () => {
-    held.linkPaths = [MEMBER_LIST_PATH];
+    auditLinks([MEMBER_LIST_PATH]);
     discover([formOf(MEMBER_CREATE), formOf(MEMBER_UPDATE)]);
     await checkMembers();
     expect(scenarioStates()).toEqual([['CREATE', 'APPROVED'], ['UPDATE', 'APPROVED']]);
@@ -231,29 +246,22 @@ describe('DEF-351 (B1): the row and the start of an inspection with an update th
 
   it('does not say that a check was taken off with a key that no screen has (REV-WRITE1 M-2)', async () => {
     discover([MEMBER_CREATE]);
-    expect(await saveCheck({ data: { profileId: PROFILE_ID, rowKey: MEMBER_CREATE.identityDigest, checked: false, mayNotifyShown: false } }))
+    expect(await saveCheck(MEMBER_CREATE.identityDigest, false, false))
       .toEqual({ ok: false, reason: 'SCREEN_NOT_FOUND' });
   });
 
   it('drafts an approved update without a verification again at the start, and approves it within the check', async () => {
-    held.linkPaths = [MEMBER_LIST_PATH];
+    auditLinks([MEMBER_LIST_PATH]);
     discover([MEMBER_CREATE, MEMBER_UPDATE]);
     await checkMembers();
     expect(scenarioStates()).toEqual([['CREATE', 'APPROVED'], ['UPDATE', 'APPROVED']]);
-    const updateId = listScenarios(database, PROFILE_ID).find(({ current }) => current.kind === 'UPDATE')?.scenarioId ?? '';
-    const stored = getProfile(database, PROFILE_ID);
-    if (stored === null) {
-      throw new Error('the profile is missing');
-    }
-    const external = await approvalExternalFactsOf(stored, { database, repositoryRoot: workDirectory, credentialStore: { readMetadata: () => Promise.resolve(null) } });
-    if (external === null) {
-      throw new Error('the external facts are not available');
-    }
+    const updateId = listScenarios(database, profileId).find(({ current }) => current.kind === 'UPDATE')?.scenarioId ?? '';
+    const external = await externalFacts();
     dropApprovedUpdateVerification(database, updateId, () => readScenarioApprovalStatus(database, updateId, external, new Date())?.approvalDigest ?? '');
     expect(readScenarioApprovalStatus(database, updateId, external, new Date())?.validity.approved).toBe(true);
     expect(readUpdateVerificationRejection(database, updateId)).toBe('VERIFICATION_SPEC_MISSING');
 
-    expect(await redraftCheckedScreensOnChainStart(PROFILE_ID)).toBe(true);
+    expect(await redraftCheckedScreensOnChainStart(profileId)).toBe(true);
     expect(readUpdateVerificationRejection(database, updateId)).toBeNull();
     expect(scenarioStates()).toEqual([['CREATE', 'APPROVED'], ['UPDATE', 'APPROVED']]);
     expect(await listed()).toEqual([['CHECKED', null]]);
@@ -261,25 +269,17 @@ describe('DEF-351 (B1): the row and the start of an inspection with an update th
 });
 
 describe('bundle 3: a checked screen that the last discovery did not confirm', () => {
-  const SECOND_JOB = 'job-write-rows-d2';
-  const THIRD_JOB = 'job-write-rows-d3';
   const NOT_PRESSED_CREATE: DiscoveryCandidate = { ...MEMBER_CREATE, submissionProbe: notObservedSubmissionProbeOf('SAME_STATE_PRESSED') };
   const checkRow = async (checked: boolean): Promise<void> => {
-    const row = (await listScreens({ data: { profileId: PROFILE_ID } }))?.rows.find(({ screenWord }) => screenWord === 'members');
-    expect(await saveCheck({ data: { profileId: PROFILE_ID, rowKey: row?.rowKey ?? '', checked, mayNotifyShown: row?.mayNotify ?? false } })).toEqual({ ok: true });
+    const row = (await listScreens())?.rows.find(({ screenWord }) => screenWord === 'members');
+    expect(await saveCheck(row?.rowKey ?? '', checked, row?.mayNotify ?? false)).toEqual({ ok: true });
   };
-  const listed = async () => (await listScreens({ data: { profileId: PROFILE_ID } }))?.rows
+  const listed = async () => (await listScreens())?.rows
     .filter(({ screenWord }) => screenWord === 'members').map(({ state, createNotSeen, updateState }) => [state, createNotSeen, updateState]);
   /** 種類ごとの状態と、許可の発行と同じ承認の判定（有効なら空）。 */
   const approvals = async () => {
-    const stored = getProfile(database, PROFILE_ID);
-    const external = stored === null ? null : await approvalExternalFactsOf(stored, {
-      database, repositoryRoot: workDirectory, credentialStore: { readMetadata: () => Promise.resolve(null) },
-    });
-    if (external === null) {
-      throw new Error('the external facts are not available');
-    }
-    return listScenarios(database, PROFILE_ID).map(({ scenarioId, current, state }) => {
+    const external = await externalFacts();
+    return listScenarios(database, profileId).map(({ scenarioId, current, state }) => {
       const validity = readScenarioApprovalStatus(database, scenarioId, external, new Date())?.validity;
       return [current.kind, state, validity?.approved === true ? [] : validity?.reasons];
     }).sort((left, right) => String(left[0]).localeCompare(String(right[0])));
@@ -287,35 +287,35 @@ describe('bundle 3: a checked screen that the last discovery did not confirm', (
   const VALID = [['CREATE', 'APPROVED', []], ['UPDATE', 'APPROVED', []]];
 
   beforeEach(async () => {
-    held.linkPaths = ['/admin/members'];
+    auditLinks(['/admin/members']);
     discover([MEMBER_CREATE, MEMBER_UPDATE]);
     await checkRow(true);
     expect(await approvals()).toEqual(VALID);
   });
 
   it('DEF-356: keeps the update that one discovery did not find, and uses it again when the same update is found', async () => {
-    discover([MEMBER_CREATE], SECOND_JOB);
+    discover([MEMBER_CREATE]);
     expect(await listed()).toEqual([['CHECKED', false, 'NOT_SEEN']]);
-    expect(await redraftCheckedScreensOnChainStart(PROFILE_ID)).toBe(true);
+    expect(await redraftCheckedScreensOnChainStart(profileId)).toBe(true);
     // 許可は出ない（登録だけを送る）が、承認は残る。
     expect(await approvals()).toEqual([['CREATE', 'APPROVED', []], ['UPDATE', 'APPROVED', ['CANDIDATE_MISSING']]]);
-    discover([MEMBER_CREATE, MEMBER_UPDATE], THIRD_JOB);
+    discover([MEMBER_CREATE, MEMBER_UPDATE]);
     expect(await approvals()).toEqual(VALID);
     expect(await listed()).toEqual([['CHECKED', false, null]]);
   });
 
   it('DEF-356: does not bring back the update that the user took off while it was not found', async () => {
-    discover([MEMBER_CREATE], SECOND_JOB);
+    discover([MEMBER_CREATE]);
     await checkRow(false);
-    discover([MEMBER_CREATE, MEMBER_UPDATE], THIRD_JOB);
-    expect(await redraftCheckedScreensOnChainStart(PROFILE_ID)).toBe(true);
+    discover([MEMBER_CREATE, MEMBER_UPDATE]);
+    expect(await redraftCheckedScreensOnChainStart(profileId)).toBe(true);
     expect((await approvals()).map(([kind, state]) => [kind, state])).toEqual([['CREATE', 'REVOKED'], ['UPDATE', 'REVOKED']]);
   });
 
   it('DEF-356: takes back only the update whose shape changed, keeps the create, and tells it on the row', async () => {
-    discover([MEMBER_CREATE, saveOf(MEMBER_UPDATE.page.path, 'PATCH', 'members?id=eq.1&select=*', { plan: 'basic' })], SECOND_JOB);
+    discover([MEMBER_CREATE, saveOf(MEMBER_UPDATE.page.path, 'PATCH', 'members?id=eq.1&select=*', { plan: 'basic' })]);
     expect(await listed()).toEqual([['CHECKED', false, 'RECHECK_NEEDED']]);
-    expect(await redraftCheckedScreensOnChainStart(PROFILE_ID)).toBe(true);
+    expect(await redraftCheckedScreensOnChainStart(profileId)).toBe(true);
     expect((await approvals()).filter(([, state]) => state === 'APPROVED').map(([kind]) => kind)).toEqual(['CREATE']);
     expect(await listed()).toEqual([['CHECKED', false, 'RECHECK_NEEDED']]);
   });
@@ -324,28 +324,28 @@ describe('bundle 3: a checked screen that the last discovery did not confirm', (
     ['did not press it', [NOT_PRESSED_CREATE, MEMBER_UPDATE], ['CANDIDATE_SHAPES_UNAVAILABLE']],
     ['did not read its page', [GROUP_CREATE, MEMBER_UPDATE], ['CANDIDATE_MISSING']],
   ])('DEF-357: keeps the checked row with the reason when the discovery %s', async (_label, found, reasons) => {
-    discover(found, SECOND_JOB);
+    discover(found);
     expect(await listed()).toEqual([['CHECKED', true, null]]);
-    expect(await redraftCheckedScreensOnChainStart(PROFILE_ID)).toBe(true);
+    expect(await redraftCheckedScreensOnChainStart(profileId)).toBe(true);
     // 許可は出ない（前の型では送らない）が、承認と行は残る。
     expect(await approvals()).toEqual([['CREATE', 'APPROVED', reasons], ['UPDATE', 'APPROVED', []]]);
     expect(await listed()).toEqual([['CHECKED', true, null]]);
-    discover([MEMBER_CREATE, MEMBER_UPDATE], THIRD_JOB);
+    discover([MEMBER_CREATE, MEMBER_UPDATE]);
     expect(await approvals()).toEqual(VALID);
     expect(await listed()).toEqual([['CHECKED', false, null]]);
   });
 
   it('DEF-357: takes off the kept row when the user takes the check off', async () => {
-    discover([NOT_PRESSED_CREATE, MEMBER_UPDATE], SECOND_JOB);
+    discover([NOT_PRESSED_CREATE, MEMBER_UPDATE]);
     await checkRow(false);
     expect((await approvals()).map(([kind, state]) => [kind, state])).toEqual([['CREATE', 'REVOKED'], ['UPDATE', 'REVOKED']]);
     expect(await listed()).toEqual([]);
   });
 
   it('DEF-357: still takes back the approval when the pressed shape changed', async () => {
-    discover([saveOf(MEMBER_CREATE.page.path, 'POST', 'members?select=*', { plan: 'basic' }), MEMBER_UPDATE], SECOND_JOB);
+    discover([saveOf(MEMBER_CREATE.page.path, 'POST', 'members?select=*', { plan: 'basic' }), MEMBER_UPDATE]);
     expect(await listed()).toEqual([['CHECKABLE', false, null]]);
-    expect(await redraftCheckedScreensOnChainStart(PROFILE_ID)).toBe(true);
+    expect(await redraftCheckedScreensOnChainStart(profileId)).toBe(true);
     expect((await approvals()).map(([kind, state]) => [kind, state])).toEqual([['CREATE', 'REVOKED'], ['UPDATE', 'REVOKED']]);
   });
 });

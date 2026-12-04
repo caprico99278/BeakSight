@@ -127,7 +127,8 @@ import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
 import { clockOf } from '../helpers/fake-clock.js';
 
-// Cross-page rule の失敗と例外を再現するため、評価の関数だけを差し替えられるようにする（既定は本物の関数）。
+// Cross-page rule の失敗と例外を再現するため、評価の関数だけを差し替えられるようにする（既定は本物の関数）。Run Coordinator には Rule の評価を
+// 差し込む口がなく、正しい Rule は評価の失敗を返さないので、Run の入力からは起こせない（Q28b）。
 vi.mock(import('../../src/audit/cross-page-rules.js'), async (importOriginal) => {
   const actual = await importOriginal();
   return { ...actual, evaluateCrossPageRules: vi.fn(actual.evaluateCrossPageRules) };
@@ -1361,7 +1362,6 @@ describe('RunCoordinator: PREFLIGHT and Run Status inputs (design 5.6.6)', () =>
     }));
     const result = await createHarness({ site: { [START_PATH]: {} } }).coordinator.run();
 
-    expect(evaluate).toHaveBeenCalled();
     expect(result.run.runStatus).toBe('PARTIAL');
     expect(result.run.incompleteReasons).toEqual([
       { code: 'RULE_EVALUATION_FAILED', detail: 'BROKEN_INTERNAL_LINK:test rule failure' },
@@ -1722,6 +1722,7 @@ describe('RunCoordinator: close failures of the environment and the injected dea
     await expectValidRun(result);
   });
 
+  // 期限は run.json に出ないので、Run Coordinator が外の口（注入した PREFLIGHT・環境・metadata・Page Auditor）に渡す値で確かめる（Q28b）。
   it('passes the injected deadlines down to PREFLIGHT, the environment, the site metadata and the Page Auditor', async () => {
     const deadlines = {
       sessionOpenTimeoutMs: 1_234,

@@ -316,9 +316,9 @@ const writeScreenListingOf = async (profileId: string): Promise<WriteScreenListi
 
 /**
  * 一覧の値を求める（書き込みを試せないサイト・操作さがしがないサイトは null）。WDEDUP: 同じ画面の同じ送信の形の行は、一覧の順で最初の行にまとめて数を添える
- * （見せ方だけ。まとめる前の行と手順 `writeScreenListingOf` は、まとめて実行の始めの守りがそのまま使う）。
+ * （見せ方だけ。まとめる前の行と手順 `writeScreenListingOf` は、まとめて実行の始めの守りがそのまま使う）。`writeScreensFn` の中身（入力の確かめの後）。
  */
-const writeScreensOf = async (profileId: string): Promise<WriteScreensView | null> => {
+export const writeScreensOf = createServerOnlyFn(async (profileId: string): Promise<WriteScreensView | null> => {
   const listing = await writeScreenListingOf(profileId);
   return listing === null ? null : {
     profileId,
@@ -326,7 +326,7 @@ const writeScreensOf = async (profileId: string): Promise<WriteScreensView | nul
     rows: writeScreenSameSendRowsOf(listing.entries, ({ row, sendShape }) => ({ ...sendShape, checked: row.state === 'CHECKED' }))
       .map(({ item, count, checkedCount }) => ({ ...item.row, sameSendCount: count, sameSendCheckedCount: checkedCount })),
   };
-};
+});
 
 /** 書き込みのモードへ切り替える（まだなら。隔離の参照は内部の固定の値。D6）。切り替えられなければ偽。 */
 const ensureWriteMode = async (profileId: string): Promise<boolean> => {
@@ -589,36 +589,39 @@ export const writeScreensFn = createServerFn({ method: 'GET' })
   .validator(requestOf<ProfileKeyRequest>('ui-profile-key'))
   .handler(({ data }): Promise<WriteScreensView | null> => writeScreensOf(data.profileId));
 
-/** チェックの保存（POST だけ）。入れたら、切り替え・下書き・承認を 1 回で。外したら、承認の取り消し。 */
+/** チェックの保存。入れたら、切り替え・下書き・承認を 1 回で。外したら、承認の取り消し。`saveWriteScreenCheckFn` の中身（入力の確かめの後）。 */
+export const saveWriteScreenCheck = createServerOnlyFn(async (data: WriteScreenCheckRequest): Promise<WriteScreenCheckResultView> => {
+  if (getProfile(localUiStore(), data.profileId) === null) {
+    return { ok: false, reason: 'PROFILE_NOT_FOUND' };
+  }
+  if (!data.checked) {
+    return revokeScreen(data.profileId, data.rowKey);
+  }
+  if (!await ensureWriteMode(data.profileId)) {
+    return { ok: false, reason: 'MODE_SWITCH_FAILED' };
+  }
+  // OP-F（M-3）: 行に出していた「知らせを送ることがある」の 1 行（チェックがその確かめを兼ねる）。下書きの前の行の値で決める。OP-REV2 の m-1: 画面が描いたときの値
+  // （要求の `mayNotifyShown`）がサーバの今の値と違えば（古い画面から保存した）、利用者が見ていない 1 行を根拠にしないので、更新は承認しない。
+  const serverLine = (await scenarioAutoDraftScreensOf(data.profileId))?.find(({ rowKey }) => rowKey === data.rowKey)?.mayNotify ?? false;
+  const sameLine = (data.mayNotifyShown ?? false) === serverLine;
+  const drafted = await draftScreenForCheck(data.profileId, data.rowKey);
+  if (!drafted.ok || drafted.createScenarioId === null) {
+    return { ok: false, reason: 'SCREEN_NOT_DRAFTABLE' };
+  }
+  // OP-G（E2）: 確かめの指定がそろわない画面は、承認しない（送らない画面をチェックした形にしない）。
+  const created = readScenario(localUiStore(), drafted.createScenarioId);
+  if (created === null || verificationMissingOf(created)) {
+    return { ok: false, reason: 'SCREEN_NOT_DRAFTABLE' };
+  }
+  const update = drafted.updateScenarioId === null ? null : readScenario(localUiStore(), drafted.updateScenarioId);
+  // 更新の画面の知らせを、行の 1 行が示していなければ、登録だけを承認する（行に「もう一度チェックすると、更新も試します」の 1 行が出る）。
+  // DEF-351: 確かめられない更新は承認しない（登録だけを承認し、行に更新は試さないことを出す）。
+  const withUpdate = update !== null && sameLine && updateNotifyConfirmedByCheckOf(serverLine, update.evidence)
+    && readUpdateVerificationRejection(localUiStore(), update.scenarioId) === null;
+  return approveScreen(data.profileId, [drafted.createScenarioId, ...(withUpdate && drafted.updateScenarioId !== null ? [drafted.updateScenarioId] : [])]);
+});
+
+/** チェックの保存（POST だけ）。 */
 export const saveWriteScreenCheckFn = createServerFn({ method: 'POST' })
   .validator(requestOf<WriteScreenCheckRequest>('ui-write-screen-check'))
-  .handler(async ({ data }): Promise<WriteScreenCheckResultView> => {
-    if (getProfile(localUiStore(), data.profileId) === null) {
-      return { ok: false, reason: 'PROFILE_NOT_FOUND' };
-    }
-    if (!data.checked) {
-      return revokeScreen(data.profileId, data.rowKey);
-    }
-    if (!await ensureWriteMode(data.profileId)) {
-      return { ok: false, reason: 'MODE_SWITCH_FAILED' };
-    }
-    // OP-F（M-3）: 行に出していた「知らせを送ることがある」の 1 行（チェックがその確かめを兼ねる）。下書きの前の行の値で決める。OP-REV2 の m-1: 画面が描いたときの値
-    // （要求の `mayNotifyShown`）がサーバの今の値と違えば（古い画面から保存した）、利用者が見ていない 1 行を根拠にしないので、更新は承認しない。
-    const serverLine = (await scenarioAutoDraftScreensOf(data.profileId))?.find(({ rowKey }) => rowKey === data.rowKey)?.mayNotify ?? false;
-    const sameLine = (data.mayNotifyShown ?? false) === serverLine;
-    const drafted = await draftScreenForCheck(data.profileId, data.rowKey);
-    if (!drafted.ok || drafted.createScenarioId === null) {
-      return { ok: false, reason: 'SCREEN_NOT_DRAFTABLE' };
-    }
-    // OP-G（E2）: 確かめの指定がそろわない画面は、承認しない（送らない画面をチェックした形にしない）。
-    const created = readScenario(localUiStore(), drafted.createScenarioId);
-    if (created === null || verificationMissingOf(created)) {
-      return { ok: false, reason: 'SCREEN_NOT_DRAFTABLE' };
-    }
-    const update = drafted.updateScenarioId === null ? null : readScenario(localUiStore(), drafted.updateScenarioId);
-    // 更新の画面の知らせを、行の 1 行が示していなければ、登録だけを承認する（行に「もう一度チェックすると、更新も試します」の 1 行が出る）。
-    // DEF-351: 確かめられない更新は承認しない（登録だけを承認し、行に更新は試さないことを出す）。
-    const withUpdate = update !== null && sameLine && updateNotifyConfirmedByCheckOf(serverLine, update.evidence)
-      && readUpdateVerificationRejection(localUiStore(), update.scenarioId) === null;
-    return approveScreen(data.profileId, [drafted.createScenarioId, ...(withUpdate && drafted.updateScenarioId !== null ? [drafted.updateScenarioId] : [])]);
-  });
+  .handler(({ data }): Promise<WriteScreenCheckResultView> => saveWriteScreenCheck(data));
