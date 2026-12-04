@@ -25,7 +25,7 @@ import {
 import { renderHtmlReport } from '../../src/report/html-report.js';
 import { buildPublishedReportViewModel, buildReportViewModel, type ReportViewModel } from '../../src/report/view-model.js';
 import { SITE_STRINGS_SHAPED_LIKE_REFERENCES, edgeCaseAuditRun, siteStringsShapedLikeReferencesAuditRun } from '../helpers/audit-run-fixture.js';
-import { stringsShapedLikePageArtifactReferences } from '../helpers/bundle-findings.js';
+import { distinctBytesOf, stringsShapedLikePageArtifactReferences } from '../helpers/bundle-findings.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -43,7 +43,7 @@ const EDGE = Object.freeze({
   page2Desktop: 'pages/PAGE-000002/desktop/viewport.png',
 });
 
-/** 書き出し済みの Run のディレクトリの代わり。`sizes` で画像の大きさを変える。`missing` は置かない。 */
+/** 書き出し済みの Run のディレクトリの代わり（画像はパスごとに違う中身）。`sizes` で画像の大きさを変える。`missing` は置かない。 */
 function store(
   result: AuditRunResult,
   options: { readonly missing?: readonly string[]; readonly sizes?: Readonly<Record<string, number>> } = {},
@@ -56,7 +56,7 @@ function store(
     for (const record of value.evidence) {
       if (record.type === 'screenshot') {
         const path = record.payload.relativePath;
-        files.set(path, new Uint8Array(options.sizes?.[path] ?? 10).fill(1));
+        files.set(path, distinctBytesOf(path, options.sizes?.[path] ?? 10));
       }
     }
   }

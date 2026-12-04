@@ -95,6 +95,8 @@ describe('AUD-6b: the check state of each link', () => {
       href: '/second.html',
       resolvedUrl: fixtureUrl('/second.html'),
       admission: 'INTERNAL_NAVIGABLE',
+      // Q49: 行き先の画面（ページの URL が行き先の URL に当たるページ）。
+      targetPageId: PAGE_2,
       status: 'NAVIGATED',
       unverified: null,
       navigation: [
@@ -106,14 +108,15 @@ describe('AUD-6b: the check state of each link', () => {
       ],
       access: 'OPEN',
     });
-    expect(byHref.get('/third.html')).toMatchObject({ status: 'NAVIGATED', navigation: [{ httpStatus: 404 }, { httpStatus: 404 }] });
+    expect(byHref.get('/third.html')).toMatchObject({ targetPageId: PAGE_3, status: 'NAVIGATED', navigation: [{ httpStatus: 404 }, { httpStatus: 404 }] });
     expect(byHref.get('/not-read.html')).toMatchObject({
+      targetPageId: null,
       status: 'UNVERIFIED',
       navigation: [],
       access: null,
       unverified: { reason: 'TARGET_NOT_AUDITED', crawlLimitsReached: ['maxPages'], nextStep: LINK_CHECK_NEXT_STEP_TEXT.TARGET_NOT_AUDITED },
     });
-    expect(byHref.get('https://example.invalid/')).toMatchObject({ status: 'STATIC_CANDIDATE', admission: 'EXTERNAL_RECORD_ONLY', unverified: null });
+    expect(byHref.get('https://example.invalid/')).toMatchObject({ targetPageId: null, status: 'STATIC_CANDIDATE', admission: 'EXTERNAL_RECORD_ONLY', unverified: null });
     expect(byHref.get('tel:0120000000')).toMatchObject({ status: 'STATIC_CANDIDATE', resolvedUrl: null, admission: 'SPECIAL_SCHEME_RECORD_ONLY' });
   });
 

@@ -5419,6 +5419,16 @@ export const KEY_ACTION_TEXT = deepFreeze({
  *   `src/report/` を import しない）。
  * - 案内には、URL・`targetId`・`startUrl`・Finding の文を書かない（ID とカタログの文と数だけで組む）。
  */
+/** Q49: README の「知りたいことと、開くファイル」の表に書く、ファイルの名前の表記。 */
+export interface BundleGuideFileNames {
+  readonly manifest: string;
+  readonly summary: string;
+  readonly pages: string;
+  readonly links: string;
+  readonly keyActions: string;
+  readonly pageJson: string;
+}
+
 export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
   title: 'BeakSight の監査の結果（ChatGPT 用のバンドル）',
   intro:
@@ -5435,6 +5445,40 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
   /** 判定できないページの説明（`summaryName` は `summary.json` の名前）。 */
   incompletePagesNote: (summaryName: string): string =>
     `一部未完了・失敗・スキップのページには、確かめられなかった部分があります。そのページに指摘がないことは、問題がないことを意味しません。値は ${summaryName} の \`runStatus\` と \`coverage\` にあります。`,
+  /**
+   * Q49: 問いごとに開くファイルの節（README の冒頭）。読む側がサイトの中身と、BeakSight が確かめていないことを、入口から短い手数で引けるように。判断の基準は
+   * 書かない（事実と証拠の場所だけ）。`answer` の引数は、ファイルの名前の表記。
+   */
+  questionHeading: '知りたいことと、開くファイル',
+  questionIntro: '知りたいことごとに、最初に開くファイルです。',
+  questionColumns: ['知りたいこと', '開くファイル'],
+  questions: [
+    {
+      question: 'どんな画面があり、どうつながっているか',
+      answer: (files: BundleGuideFileNames): string =>
+        `${files.pages}: 画面ごとの題（\`title\`）・URL・状態と、リンクで移れる画面（\`linksTo\`。ページの ID）。リンクごとの事実（行き先の画面 \`targetPageId\`・確かめの状態・移った結果）は ${files.links} にあります。`,
+    },
+    {
+      question: 'ある画面の画像・見えている文字・操作・指摘',
+      answer: (files: BundleGuideFileNames): string =>
+        `${files.pages} のその画面の行: 画像（\`screenshots\`）・見えている文字（\`visibleTextPath\`）・指摘のファイル（\`findingFilePath\`。指摘のない画面は \`null\`）。押せる部品の候補の位置は ${files.keyActions}、操作の記録は ${files.pageJson} にあります。`,
+    },
+    {
+      question: 'ある指摘の証拠の画像が、どの部のどのファイルか',
+      answer: (files: BundleGuideFileNames): string =>
+        `指摘の \`screenshotPaths\` と \`imageRegion\` の \`relativePath\` のパスを、${files.manifest} の \`files\` で引きます（\`part\` が部の番号）。\`files\` にないパスは、\`sameContentFiles\` の \`sameAs\` が、同じ中身で入れたファイルです。`,
+    },
+    {
+      question: '画面の間の移り（リンク・操作）と、操作のしやすさ',
+      answer: (files: BundleGuideFileNames): string =>
+        `${files.links}（どの画面からどの画面へ移れるか、移った結果）、${files.keyActions}（主要な行動の候補の位置）、各画面の画像と見えている文字。指摘のない画面の画像も、画面の間のつながりを見るための証拠として入れています。`,
+    },
+    {
+      question: 'BeakSight が判定できなかったこと・確かめていないこと',
+      answer: (files: BundleGuideFileNames): string =>
+        `${files.summary} の \`coverage\`・\`incompleteReasons\`・\`evidenceSufficiency\`・\`webVitalsCoverage\`・\`contrastUnmeasured\`、${files.pages} の画面ごとの \`incompleteReasons\`、${files.links} の \`UNVERIFIED\` のリンク、指摘ごとの \`verification\`、${files.manifest} の \`omittedFiles\`。BeakSight は、これらを判定していません。`,
+    },
+  ],
   readingOrderHeading: '読む順',
   readingOrderIntro: '次の順に読んでください。',
   /** 読む順の各項目（引数はファイルの名前）。 */
@@ -5456,7 +5500,7 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
       `${name}: 本体から分けた、初めの表示だけの Finding です。ページが落ち着いた後に、読み込み直さずに確かめ直したら消えた指摘です（\`verification.recheck\` が \`INITIAL_ONLY\`）。消さずに残しているので、別に評価できます。反対に、確かめ直しで新しく出た Finding は、見落とさないように本体に入れ、\`verification.recheck\` を \`LATE\` にしています。ページごとの確かめ直しの表は、\`page.json\` のビューポートの \`recheck\` にあります。`,
     /** REC-4: 指摘の ID の一覧は持たず、件数だけ。 */
     pages: (name: string): string =>
-      `${name}: ページごとの状態と、ビューポートごとの状態です。本体の指摘の件数（\`mainFindingCounts\`）と、外した指摘の件数（\`excludedFindingCounts\`）があります。指摘そのものは、ページごとの指摘のファイルにあります。`,
+      `${name}: 画面の一覧です。画面ごとに、題（\`title\`）・URL・状態・ビューポートごとの状態、画像（\`screenshots\`）と見える文字（\`visibleTextPath\`）の場所、本体の指摘の件数（\`mainFindingCounts\`）と外した指摘の件数（\`excludedFindingCounts\`）、指摘のファイルの場所（\`findingFilePath\`）、リンクで移れる画面（\`linksTo\`）があります。指摘そのものは、ページごとの指摘のファイルにあります。`,
     /** REC-4: Evidence の索引は置かない。指摘の `evidence` の場所でたどる（引数は page.json のパスの表記）。 */
     evidence: (pageJsonName: string): string =>
       `${pageJsonName}・スクリーンショット: 一次の証拠です。指摘の \`evidence\` の \`path\` と \`pointer\`（JSON Pointer）で、ZIP の中の ${pageJsonName} の記録をたどれます。`,
@@ -5470,7 +5514,7 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
   pageIdPlaceholder: '<pageId>',
   /** 読む順に入らないファイルの説明。 */
   otherFiles: (manifestName: string, runName: string): string =>
-    `${manifestName} は、ZIP の中のファイルの一覧（大きさとハッシュの値）と、入れられなかったファイルです。${runName} は、Run の記録そのものです。`,
+    `${manifestName} は、ZIP の中のファイルの一覧（大きさとハッシュの値と部の番号）と、同じ中身のため 1 回だけ入れた画像の一覧（\`sameContentFiles\`）と、入れられなかったファイルです。${runName} は、Run の記録そのものです。`,
   repetitionHeading: '同じ指摘の繰り返し',
   repetitionNote: (findingsName: string, findingsByRuleName: string): string =>
     `${findingsName} には、同じ Rule の指摘が、ページごと・ビューポートごとに繰り返し並びます（どのページにも共通の部分の指摘は、ページの数だけ出ます）。全体の傾向は、${findingsByRuleName} と、下の表で見てください。`,
@@ -5516,12 +5560,30 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
    * 起きた事実だけを書く。
    */
   artifactsNote: (manifestName: string): string =>
-    `点検で集めた画像（見える範囲の \`viewport.png\`、ページ全体の \`full-page.png\`、やり直す前の試行の画像）と、縦に長いページの全体の画像の続き（2 枚目からは \`part-<何枚目か>/full-page.png\`。画像の \`piece\` に、何枚目か・枚数・ページの中の位置）と、各ページの見える文字（\`visible-text.txt\`）を、全部入れました。1 つの ZIP に入りきらないときは、第 1 部・第 2 部…に分けました。第 1 部には、${manifestName}、この案内、\`run.json\`、要約・ページの一覧・指摘のファイルの場所の一覧などの入口の JSON があります。ページごとの指摘のファイル、各ページの \`page.json\`、見える文字、画像は、この順に（画像は指摘に関係するものを先にして）、第 1 部の残りと第 2 部以降にあります。1 つのファイルだけで大きいものは、そのファイルだけで 1 つの部です。どのファイルが何部にあるか（どのページの \`page.json\` が何部にあるかを含む）は、${manifestName} の \`files\` の \`part\` にあります。撮影・保存できなかったファイルは、${manifestName} の \`omittedFiles\` に、パス（\`path\`）・元の Evidence の ID（\`evidenceIds\`）・起きたこと（\`reason\`）つきであります。JSON の中の \`pages/\` のパスは、どれかの部にあるか、この一覧にあります。\`reason\` の値は次のとおりです。`,
+    `点検で集めた画像（見える範囲の \`viewport.png\`、ページ全体の \`full-page.png\`、やり直す前の試行の画像）と、縦に長いページの全体の画像の続き（2 枚目からは \`part-<何枚目か>/full-page.png\`。画像の \`piece\` に、何枚目か・枚数・ページの中の位置）と、各ページの見える文字（\`visible-text.txt\`）を、全部入れました。1 つの ZIP に入りきらないときは、第 1 部・第 2 部…に分けました。第 1 部には、${manifestName}、この案内、\`run.json\`、要約・ページの一覧・指摘のファイルの場所の一覧などの入口の JSON があります。ページごとの指摘のファイル、各ページの \`page.json\`、見える文字、画像は、この順に（画像は指摘に関係するものを先にして）、第 1 部の残りと第 2 部以降にあります。1 つのファイルだけで大きいものは、そのファイルだけで 1 つの部です。どのファイルが何部にあるか（どのページの \`page.json\` が何部にあるかを含む）は、${manifestName} の \`files\` の \`part\` にあります。撮影・保存できなかったファイルは、${manifestName} の \`omittedFiles\` に、パス（\`path\`）・元の Evidence の ID（\`evidenceIds\`）・起きたこと（\`reason\`）つきであります。JSON の中の \`pages/\` のパスは、どれかの部にあるか、同じ中身の画像の一覧（\`sameContentFiles\`）にあるか、この一覧にあります。\`reason\` の値は次のとおりです。`,
   /** AUD-1d: 各部の README の冒頭の行（引数は書式にかけた部の数と、この部の番号）。 */
   partOf: (partCount: string, partNumber: string): string => `全 ${partCount} 部のうち第 ${partNumber} 部です。`,
   /** AUD-1d: 第 2 部以降の README の説明（引数は README と manifest の名前）。 */
   laterPartNote: (readmeName: string, manifestName: string): string =>
-    `この部には、指摘のファイル・\`page.json\`・見える文字・画像のどれかが入っています。読み方は第 1 部の ${readmeName} に、どのファイルが何部にあるかは第 1 部の ${manifestName} にあります。`,
+    `この部には、指摘のファイル・\`page.json\`・見える文字・画像のどれかが入っています。読み方は第 1 部の ${readmeName} に、どのファイルが何部にあるかは第 1 部の ${manifestName} にあります。どの部にもない画像のパスは、第 1 部の ${manifestName} の \`sameContentFiles\` で、同じ中身で入れたファイル（\`sameAs\`）を引けます。`,
+  /** Q49: 各部の README の「この部の中身」の節。 */
+  partContentHeading: 'この部の中身',
+  partContentIntro: 'この部にある、ページごとのファイルです（ページの範囲は、ページの一覧の順で最初と最後のページです）。',
+  partContentColumns: ['ファイルの種類', 'ファイルの数', 'ページの数', '最初のページ', '最後のページ'],
+  partContentKinds: {
+    FINDING_FILE: '指摘のファイル（`findings.json`・`run-findings.json`）',
+    PAGE_JSON: '記録（`page.json`）',
+    VISIBLE_TEXT: '見える文字（`visible-text.txt`）',
+    VIEWPORT: '見える範囲の画像（`viewport.png`）',
+    FULL_PAGE: 'ページ全体の画像（`full-page.png`）',
+    RETRY: 'やり直す前の試行の画像（`retry-<番号>/` の下）',
+  },
+  /** ページに属さない指摘のファイルだけの行の、ページの欄。 */
+  partContentNoPage: 'なし',
+  partContentEmpty: 'この部には、ページごとのファイルはありません（入口のファイルだけです）。',
+  /** Q49: 同じ中身の画像の示し方（引数は manifest の名前と、書式にかけた数）。全部の画像の場所は残し、中身だけを 1 回にしたことを書く。 */
+  sameContentNote: (manifestName: string, count: string): string =>
+    `同じ中身（同じバイト列）の画像は、ZIP に 1 回だけ入れました（ほかの画像は、どれも入れています）。2 つ目からの画像（${count}）は、${manifestName} の \`sameContentFiles\` に、元のパス（\`path\`）と、同じ中身で入れたファイルのパス（\`sameAs\`）があります。\`page.json\`・\`pages.json\`・指摘のファイルの画像のパスは元のままなので、ZIP にないパスは、この一覧で引いてください。`,
   /** 理由の 1 行（引数は理由のコードの表記、表示カタログの名前と説明）。 */
   omissionReasonLine: (code: string, label: string, description: string): string => `${code}（${label}）: ${description}`,
   /** 発表の前の確かめで見つからなかったファイルの数の項目の名前（値は `manifest.json` の `missingArtifactCount` と同じ）。 */

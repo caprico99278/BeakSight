@@ -11,7 +11,7 @@ import { createChatGptBundleParts, type ChatGptBundleManifest } from '../../src/
 import { renderHtmlReport } from '../../src/report/html-report.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { FIXTURE_OBSERVED_AT, PAGE_1, auditRun, dom, finding, idOf, metadata, page, record } from '../helpers/audit-run-fixture.js';
-import { bundledFindingsOf } from '../helpers/bundle-findings.js';
+import { bundledFindingsOf, distinctBytesOf } from '../helpers/bundle-findings.js';
 
 const WIDTH = 400;
 const HEIGHT = 300;
@@ -168,7 +168,8 @@ describe('AUD-3d: the image and the regions of each finding in the report model'
       files.set(pageArtifactRelativePath(value.pageId, 'page'), encoder.encode(JSON.stringify(value)));
     }
     for (const reference of model.artifactReferences) {
-      if (reference.kind === 'SCREENSHOT') files.set(reference.path, new Uint8Array([1, 2, 3]));
+      // Q49: 画像はパスごとに違う中身（同じ中身の画像は 1 回だけ入るため）。
+      if (reference.kind === 'SCREENSHOT') files.set(reference.path, distinctBytesOf(reference.path, 3));
     }
     const parts = await createChatGptBundleParts(model, result, async (path) => files.get(path) ?? null, { partSizeBytes: 1 });
     const first = unzipSync(parts[0]?.bytes ?? new Uint8Array());

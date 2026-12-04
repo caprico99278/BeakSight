@@ -333,9 +333,10 @@ describe('createChatGptBundle', () => {
     // BS-1: 計測のタグの一覧（measurement-tags.json）を足したので、2.1 にした。BS-2: 主要な行動の候補の位置（key-actions.json）を足したので、2.2 にした。
     // RVP-1: summary.json の focusChecks に前面の窓の背後の数と Tab の確かめのない指摘の数を足したので、2.3 にした。
     // FRET: summary.json の focusChecks に窓を開くボタンの確かめの数（押す物なしの画面の数を含む）を足したので、2.4 にした。
-    expect(CHATGPT_BUNDLE_SCHEMA_VERSION).toBe('chatgpt-bundle/2.4');
+    // Q49: 同じ中身の画像の一覧（manifest の sameContentFiles）、pages.json の題・指摘のファイルの場所・移れる画面、links.json の行き先の画面を足したので、2.5 にした。
+    expect(CHATGPT_BUNDLE_SCHEMA_VERSION).toBe('chatgpt-bundle/2.5');
     expect(manifest).toEqual({
-      bundleSchemaVersion: 'chatgpt-bundle/2.4',
+      bundleSchemaVersion: 'chatgpt-bundle/2.5',
       runId: result.run.runId,
       runStatus: result.run.runStatus,
       toolVersion: result.run.toolVersion,
@@ -349,6 +350,8 @@ describe('createChatGptBundle', () => {
           const bytes = entries[path] ?? new Uint8Array();
           return { path, byteLength: bytes.byteLength, sha256: sha256Of(bytes), part: 1 };
         }),
+      // Q49: この見本の画像は、どれも中身が違う。
+      sameContentFiles: [],
       // AUD-1d: 集めた証拠は全部入れるので、ファイルがそろっていれば欠けはない。
       omittedFiles: [],
       // AUD-1c: 発表の前の確かめをしていない表示用モデルは、欠けの数が null。
@@ -545,11 +548,17 @@ describe('createChatGptBundle', () => {
     // AUD-1a: スクリーンショットは ZIP に入れたものだけ（`missing` は書かない）。AUD-1d: この見本では、全部入る。
     // REC-4: 指摘の ID の一覧（ページと画像の）は持たない（指摘はページごとの指摘のファイルにある）。
     const bundled = (shots: readonly ScreenshotView[]): unknown => shots.map(({ missing: _missing, relatedFindingIds: _related, ...shot }) => shot);
+    // Q49: 画面ごとの指摘のファイルの場所（finding-files.json と同じ）と、リンクで移れる画面（links.json の行き先の画面を、重ねずに）。
+    const findingFiles = jsonOf(entries, 'finding-files.json') as readonly { readonly pageId: string | null; readonly path: string }[];
+    const linksTo = (pageId: string): readonly string[] =>
+      [...new Set(model.linkChecks.links.flatMap((link) => (link.sourcePageId === pageId && link.targetPageId !== null ? [link.targetPageId] : [])))];
     expect(jsonOf(entries, 'pages.json')).toEqual(
       JSON.parse(JSON.stringify(model.pages.map(({
         findings: _findings, mainFindingIds: _main, excludedFindingIds: _excluded, initialOnlyFindingIds: _initialOnly, retryAttempts, incompleteReasons, viewports, screenshots, ...rest
       }) => ({
         ...rest,
+        findingFilePath: findingFiles.find((file) => file.pageId === rest.pageId)?.path ?? null,
+        linksTo: linksTo(rest.pageId),
         incompleteReasons: withoutDescription(incompleteReasons),
         viewports: viewports.map((viewport) => ({ ...viewport, incompleteReasons: withoutDescription(viewport.incompleteReasons) })),
         screenshots: bundled(screenshots),
