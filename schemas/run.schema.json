@@ -255,6 +255,20 @@
           "type": "integer",
           "minimum": 0
         },
+        "ownerCleanupAnomaliesByCode": {
+          "description": "Q12 (B-08): the number of the troubles of the cleanup (owner close) of the isolated interaction Contexts, by code (the sum of the ownerCleanupAnomalies events of the safety evidence; recorded, not violations). Only the codes that occurred. Optional: a Run written before Q12 does not have it (read as no trouble).",
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "INTERACTION_OWNER_CLOSE_TIMED_OUT",
+              "INTERACTION_OWNER_CLOSE_NON_TERMINAL",
+              "INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED",
+              "INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED",
+              "INTERACTION_OWNER_CLOSED_LATE"
+            ]
+          },
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        },
         "auditSend": {
           "description": "AS-b (audit send policy design 2.3): the effective audit send policy and the number of non-read requests the Guard let through (in total and by method; no value). Optional: a Run written before AS-b does not have it and is read as READ_ONLY.",
           "type": "object",

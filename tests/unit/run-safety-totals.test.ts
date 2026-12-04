@@ -46,3 +46,18 @@ describe('MEM-3c: the Safety totals of the resumed Run (D7)', () => {
     expect(saved.summary(input, currentSnapshots)).toEqual(expected);
   });
 });
+
+describe('Q12 (B-08): the owner cleanup troubles in the Run Safety summary', () => {
+  it('counts the troubles of the cleanup by code over the pages', () => {
+    const first = new SafetyLedger();
+    first.recordOwnerCleanupAnomaly('INTERACTION_OWNER_CLOSE_TIMED_OUT');
+    first.recordOwnerCleanupAnomaly('INTERACTION_OWNER_CLOSED_LATE');
+    const second = new SafetyLedger();
+    second.recordOwnerCleanupAnomaly('INTERACTION_OWNER_CLOSE_TIMED_OUT');
+    const input = { guardEnabled: true, auditSendPolicy: 'PASS_EXCEPT_DELETE' as const };
+    const summary = summarizeRunSafety({ ...input, snapshots: [first.snapshot(), snapshotOf(1), second.snapshot()] });
+    expect(summary.ownerCleanupAnomaliesByCode).toEqual({ INTERACTION_OWNER_CLOSED_LATE: 1, INTERACTION_OWNER_CLOSE_TIMED_OUT: 2 });
+    expect(summary.invariantViolationCount).toBe(0);
+    expect(summarizeRunSafety({ ...input, snapshots: [snapshotOf(1)] }).ownerCleanupAnomaliesByCode).toEqual({});
+  });
+});

@@ -18,6 +18,7 @@ import type {
   ScreenshotEvidence,
   ScrollEvidence,
   SessionLossEvidence,
+  OwnerCleanupAnomalyCode,
 } from './evidence-types.js';
 // 型だけの import（実行時の依存はない。`status.ts` は、このファイルの型と値を使う）。
 import type { RunStatusInput } from './status.js';
@@ -838,6 +839,11 @@ export interface RunSafetySummary {
   readonly frameClassificationFailureCount?: number;
   readonly readNavigationFailureCount?: number;
   readonly externalSchemeNavigationCount?: number;
+  /**
+   * Q12（B-08）: 確かめの後片付け（owner の close）の不調の、コードごとの数（Ledger の snapshot の `ownerCleanupAnomalies` の記録の和。違反でない記録。起きた
+   * コードだけ、コード単位の順。飽和）。新しい Run は必ず持つ。任意の項目で、持たない古い `run.json` は不調 0 と読む。
+   */
+  readonly ownerCleanupAnomaliesByCode?: Readonly<Partial<Record<OwnerCleanupAnomalyCode, number>>>;
 }
 
 /** AS-b: `run.json` の `safety.auditSend`（扱いと通した数。値は持たない）。集計は `summarizeRunSafety` の 1 か所。 */

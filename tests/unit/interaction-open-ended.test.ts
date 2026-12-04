@@ -43,7 +43,9 @@ const CANDIDATE: InteractionCandidate = Object.freeze({
   boundingBox: Object.freeze({ x: 10, y: 20, width: 100, height: 30, top: 20, right: 110, bottom: 50, left: 10 }),
 });
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
-import { INTERACTION_CLEANUP_TIMEOUT_MS, interactionTimeoutsOf } from '../../src/orchestration/page-auditor.js';
+import { AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS } from '../../src/browser/context-factory.js';
+import { PRODUCTION_OBSERVATION_WINDOWS } from '../../src/core/observation-windows.js';
+import { interactionCleanupTimeoutMs, interactionTimeoutsOf } from '../../src/orchestration/page-auditor.js';
 import { INTERACTION_REASON_DESCRIPTIONS } from '../../src/presentation/messages.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
@@ -103,9 +105,12 @@ describe('L5: the interaction ends by the progress watch', () => {
   });
 
   it('cuts the cleanup timeout off the interaction timeout unless the user gave one', () => {
-    const unspecified = interactionTimeoutsOf(createTestConfig('http://127.0.0.1:1', '/'));
-    expect(unspecified).toMatchObject({ openEnded: true, cleanupTimeoutMs: INTERACTION_CLEANUP_TIMEOUT_MS });
-    const specified = interactionTimeoutsOf(createTestConfig('http://127.0.0.1:1', '/', { crawl: { interactionTimeoutMs: 4_000, navigationTimeoutMs: 9_000 } }));
+    const windows = PRODUCTION_OBSERVATION_WINDOWS;
+    const unspecified = interactionTimeoutsOf(createTestConfig('http://127.0.0.1:1', '/'), windows);
+    expect(unspecified).toMatchObject({ openEnded: true, cleanupTimeoutMs: interactionCleanupTimeoutMs(windows) });
+    // Q12（B-02）: 本番の後片付けの最初の close の期限（期限の半分。`auditInteraction`）は、閉じる前にページを離れて待つ手順（SD-2）より長い。
+    expect(Math.floor(unspecified.cleanupTimeoutMs / 2)).toBeGreaterThan(AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS + windows.beforeClose.auditSendCloseSettleMs);
+    const specified = interactionTimeoutsOf(createTestConfig('http://127.0.0.1:1', '/', { crawl: { interactionTimeoutMs: 4_000, navigationTimeoutMs: 9_000 } }), windows);
     expect(specified).toEqual({ openEnded: false, navigationTimeoutMs: 9_000, timeoutMs: 4_000, cleanupTimeoutMs: 4_000 });
   });
 });

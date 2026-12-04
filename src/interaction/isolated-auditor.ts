@@ -923,12 +923,14 @@ const hasFreezeEvent = interactionFreezeEventRecorded;
 
 /**
  * 終端（`CLOSED`）に達した後の最終結果を決める。非終端の場合は結果を返さないので、ここには来ない。
+ * Q12（B-02）: 後片付けで違反を記録したとき（`cleanupViolation`。close の失敗と、期限の後に読み取りでない要求が通った不調）だけ `OWNER_CLOSE_SAFETY_FAILURE`
+ * にする。違反にしない不調（遅れて閉じた close など。Ledger の `ownerCleanupAnomalies`）は結果を変えない（閉じ方の理由は lifecycle に残る）。
  * NOT_VERIFIABLE の区分は、最終の状態が作業の状態のまま NOT_VERIFIABLE の場合だけ持つ（BLOCKED_BY_SAFETY にした場合は null）。
  * BLOCKED_BY_SAFETY にした場合の理由の詳細は null（作業の理由と詳細は `work` に残る）。
  */
 function finalizeInteractionOutcome(
   classified: ClassifiedWorkOutcome,
-  cleanupAnomaly: boolean,
+  cleanupViolation: boolean,
   safety: SafetyLedgerSnapshot,
 ): Pick<InteractionEvidence, 'status' | 'reason' | 'reasonDetail' | 'notVerifiableKind'> {
   if (hasFreezeEvent(safety)) {
@@ -939,7 +941,7 @@ function finalizeInteractionOutcome(
       notVerifiableKind: null,
     });
   }
-  if (cleanupAnomaly) {
+  if (cleanupViolation) {
     return Object.freeze({
       status: 'BLOCKED_BY_SAFETY',
       reason: 'OWNER_CLOSE_SAFETY_FAILURE',
@@ -2345,7 +2347,8 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
   endProgress();
   input.notePhase?.('CLEANUP');
 
-  let cleanupAnomaly = false;
+  // Q12（B-02）: 後片付けで違反を記録したか（結果を `OWNER_CLOSE_SAFETY_FAILURE` にする）。
+  let cleanupViolation = false;
   // 最新の閉じる処理の異常の、lifecycle の理由（コードと詳細）。異常がなければ null。
   let latestCleanupAnomalyReason: { readonly reason: InteractionLifecycleReasonCode; readonly reasonDetail: string | null } | null =
     null;
@@ -2369,6 +2372,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
   const settleCleanupAnomalies = (closedLate: boolean): void => {
     if (pendingAnomalies.length === 0) return;
     if (passedNonReadSendsOf(session) !== sendsAtFirstAnomaly) {
+      cleanupViolation = true;
       for (const code of pendingAnomalies) {
         session.ledger.recordInvariantViolation({ code, message: OWNER_CLEANUP_ANOMALY_MESSAGES[code] });
       }
@@ -2381,7 +2385,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
     settleCleanupAnomalies(true);
     const lifecycle = closedLifecycle(latestCleanupAnomalyReason?.reason ?? null, latestCleanupAnomalyReason?.reasonDetail ?? null);
     const finalSafety = session.ledger.snapshot();
-    const finalOutcome = finalizeInteractionOutcome(classifiedWork, cleanupAnomaly, finalSafety);
+    const finalOutcome = finalizeInteractionOutcome(classifiedWork, cleanupViolation, finalSafety);
     return Object.freeze({
       candidateId: roll.candidate.candidateId,
       ...identityFieldsOf(roll.candidate),
@@ -2446,7 +2450,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
     if (closeSettlement.status === 'REJECTED') {
       lastCloseRejected = true;
       lastCloseError = closeSettlement.error;
-      cleanupAnomaly = true;
+      cleanupViolation = true;
       latestCleanupAnomaly = 'REJECTED';
       latestCleanupAnomalyReason = Object.freeze({
         reason: 'OWNER_CLOSE_FAILED',
@@ -2457,7 +2461,6 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
         message: interactionFailureMessage(closeSettlement.error, OWNER_CLOSE_FAILURE_FALLBACK_MESSAGE),
       });
     } else if (closeSettlement.status === 'TIMED_OUT') {
-      cleanupAnomaly = true;
       latestCleanupAnomaly = 'TIMED_OUT';
       latestCleanupAnomalyReason = Object.freeze({ reason: 'OWNER_CLOSE_TIMED_OUT', reasonDetail: null });
       noteCleanupAnomaly('INTERACTION_OWNER_CLOSE_TIMED_OUT');
@@ -2465,7 +2468,6 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
 
     const terminal = session.isClosed();
     if (closeSettlement.status === 'FULFILLED' && !terminal) {
-      cleanupAnomaly = true;
       latestCleanupAnomaly = 'FULFILLED_NON_TERMINAL';
       latestCleanupAnomalyReason = Object.freeze({ reason: 'OWNER_CLOSE_NON_TERMINAL', reasonDetail: null });
       noteCleanupAnomaly('INTERACTION_OWNER_CLOSE_NON_TERMINAL');

@@ -185,7 +185,6 @@ const OWNER_PAGE_CLOSE_MARKER_RETENTION_MS = 100;
  * 予期 1 秒、リダイレクトの前の要求 1 秒、文書の取り消しの証拠 5 秒、止めたダウンロード 5 秒、応答を待つ main frame の文書 10 分で捨てていた
  * （捨てた後に届いた事象を違反にしていた）。
  */
-const GUARD_PENDING_TASK_DRAIN_TIMEOUT_MS = 1_000;
 const GUARD_PENDING_TASK_DRAIN_TIMEOUT_MESSAGE =
   'Guard-owned listener tasks did not settle before cleanup deadline';
 /**
@@ -8807,8 +8806,8 @@ export async function installPassiveRequestGuard(
       return false;
     }
     // 失敗を受けた時点で閉じる途中なら、ここへは来ない（閉じる途中の `net::ERR_ABORTED` は、その前に違反にしない）。失敗の後に閉じ始めても（監査は、読み込みの
-    // 失敗を受けるとすぐに閉じる）、待ちを縮めない（ダウンロードの事象は失敗の数 ms 後に来る。待ちは閉じる処理の作業の待ち `GUARD_PENDING_TASK_DRAIN_TIMEOUT_MS`
-    // より短い）。
+    // 失敗を受けるとすぐに閉じる）、待ちを縮めない（ダウンロードの事象は失敗の数 ms 後に来る。閉じる処理の作業の待ち `drainGuardTasks` は、この待ちが
+    // 終わるのを待つ）。
     return passiveDownloads.awaitAndConsume(page, request.url(), PASSIVE_DOWNLOAD_EVIDENCE_WAIT_MS);
   };
   /**
