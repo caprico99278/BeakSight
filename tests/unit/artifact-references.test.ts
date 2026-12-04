@@ -13,7 +13,6 @@ import { CHATGPT_BUNDLE_GUIDE_TEXT, HTML_REPORT_TEXT, screenshotMissingText } fr
 import {
   isPageArtifactReferencePath,
   missingArtifactReferencePaths,
-  pageArtifactReferencePathsIn,
   type ArtifactFileExists,
 } from '../../src/report/artifact-references.js';
 import {
@@ -25,7 +24,8 @@ import {
 } from '../../src/report/chatgpt-bundle.js';
 import { renderHtmlReport } from '../../src/report/html-report.js';
 import { buildPublishedReportViewModel, buildReportViewModel, type ReportViewModel } from '../../src/report/view-model.js';
-import { edgeCaseAuditRun } from '../helpers/audit-run-fixture.js';
+import { SITE_STRINGS_SHAPED_LIKE_REFERENCES, edgeCaseAuditRun, siteStringsShapedLikeReferencesAuditRun } from '../helpers/audit-run-fixture.js';
+import { stringsShapedLikePageArtifactReferences } from '../helpers/bundle-findings.js';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -104,7 +104,7 @@ function unexplainedReferences(bundle: Bundle): Record<string, string[]> {
     if (!name.endsWith('.json')) {
       continue;
     }
-    const missing = pageArtifactReferencePathsIn(JSON.parse(decoder.decode(bytes)) as unknown).filter(
+    const missing = stringsShapedLikePageArtifactReferences(JSON.parse(decoder.decode(bytes)) as unknown).filter(
       (path) => bundle.entries[path] === undefined && !omitted.has(path),
     );
     if (missing.length > 0) {
@@ -127,8 +127,8 @@ describe('AUD-1a: the list of the artifact references of the view model', () => 
   it('has every reference of page.json and of the pages of the view model, once, with the kind, the Evidence IDs, the page, the viewport and the attempt', () => {
     const result = edgeCaseAuditRun();
     const model = buildReportViewModel(result);
-    const fromPageJson = result.pages.flatMap((value) => pageArtifactReferencePathsIn(value));
-    const fromPages = pageArtifactReferencePathsIn(model.pages);
+    const fromPageJson = result.pages.flatMap((value) => stringsShapedLikePageArtifactReferences(value));
+    const fromPages = stringsShapedLikePageArtifactReferences(model.pages);
     const paths = model.artifactReferences.map(({ path }) => path);
 
     expect(new Set(paths).size).toBe(paths.length);
@@ -173,7 +173,7 @@ describe('AUD-1a・1b: the bundle puts or explains every reference', () => {
     expect(unexplainedReferences(bundle)).toEqual({});
     // pages.json の画像のパスは、ZIP に入れたものだけ。
     const pages = JSON.parse(decoder.decode(bundle.entries[CHATGPT_BUNDLE_FILE_NAMES.pages])) as unknown;
-    expect(pageArtifactReferencePathsIn(pages).filter((path) => bundle.entries[path] === undefined)).toEqual([]);
+    expect(stringsShapedLikePageArtifactReferences(pages).filter((path) => bundle.entries[path] === undefined)).toEqual([]);
     expect(bundle.manifest.missingArtifactCount).toBeNull();
   });
 
@@ -216,6 +216,36 @@ describe('AUD-1a・1b: the bundle puts or explains every reference', () => {
     const broken: ReportViewModel = { ...model, artifactReferences: model.artifactReferences.filter(({ path }) => path !== EDGE.retryDesktop) };
 
     await expect(createChatGptBundle(broken, result, store(result).read)).rejects.toThrow(EDGE.retryDesktop);
+  });
+
+  it('fails to make the bundle when a reference that BeakSight wrote outside page.json is neither put nor explained', async () => {
+    const result = edgeCaseAuditRun();
+    const model = buildReportViewModel(result);
+    // page.json の参照を一覧から落とすと、その page.json は入らず、pages.json のパスと指摘のファイルの Evidence の場所だけがそれを参照する。
+    const broken: ReportViewModel = { ...model, artifactReferences: model.artifactReferences.filter(({ path }) => path !== EDGE.page2Json) };
+
+    await expect(createChatGptBundle(broken, result, store(result).read)).rejects.toThrow(
+      `refers to files that are neither in the bundle nor in omittedFiles: ${EDGE.page2Json}`,
+    );
+  });
+});
+
+describe('AUD-1a: a string of the audited site shaped like a reference is not a reference', () => {
+  it('makes the bundle with page.json as read, when the title, the links, the image src and a Finding message of the site look like references to a page not in the Run', async () => {
+    for (const value of SITE_STRINGS_SHAPED_LIKE_REFERENCES) {
+      expect(isPageArtifactReferencePath(value), value).toBe(true);
+    }
+    const result = siteStringsShapedLikeReferencesAuditRun();
+    const files = store(result);
+    const bundle = await bundleOf(buildReportViewModel(result), result, files.read);
+
+    expect(bundle.manifest.omittedFiles).toEqual([]);
+    expect(bundle.entries[EDGE.page1Json]).toEqual(files.files.get(EDGE.page1Json));
+    const pageJson = decoder.decode(bundle.entries[EDGE.page1Json]);
+    for (const value of SITE_STRINGS_SHAPED_LIKE_REFERENCES) {
+      expect(pageJson, value).toContain(JSON.stringify(value));
+    }
+    expect(Object.keys(bundle.entries).filter((name) => name.startsWith('pages/PAGE-000777/'))).toEqual([]);
   });
 });
 

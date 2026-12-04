@@ -3023,6 +3023,19 @@ function withoutExecutions(result: AuditRunResult): unknown {
   return { ...result, run, pages: result.pages.map(({ executionIndex: _executionIndex, ...page }) => page) };
 }
 
+/**
+ * `withoutExecutions` から、さらに `run.load` を除いたもの（`doc/spec/resume.md` の 42・43 行目: 再開した Run は中断しなかった場合と同じ。ただし負荷の記録は
+ * 実際の要求の累計なので、止める前に送った要求の分だけ違ってよい）。
+ */
+function withoutExecutionsAndLoad(result: AuditRunResult): unknown {
+  const { executions: _executions, load: _load, ...run } = result.run;
+  return { ...result, run, pages: result.pages.map(({ executionIndex: _executionIndex, ...page }) => page) };
+}
+
+/** 開始のページ（Run の結果の最初のページ）の、robots.txt と sitemap.xml の記録の Evidence ID（この順）。 */
+const metadataEvidenceIdsOf = (result: AuditRunResult): string[] =>
+  (result.pages[0]?.evidence ?? []).flatMap((record) => (record.type === 'metadata' ? [record.evidenceId] : []));
+
 /** 偽の保存のセッションが、再開の始め方（`RESUME`）に返す結果（始められた。後始末で消したものはない）。 */
 const RESUME_STARTED = async (): Promise<RunCheckpointSessionStart> => ({ ok: true, removedPaths: [] });
 
@@ -3918,7 +3931,8 @@ describe('RunCoordinator: the stop signal (resumable run design 4.6.1, R4b2)', (
     await expectValidRun(result);
   });
 
-  it('audits no page but still collects robots.txt and sitemap.xml when the signal is set before run()', async () => {
+  // Q11 の候補 11: 止める印の後は、ページでないサイトへの要求（robots.txt・sitemap.xml）も出さない。
+  it('audits no page and does not collect robots.txt and sitemap.xml when the signal is set before run()', async () => {
     const controller = new AbortController();
     controller.abort();
     const harness = createHarness({ site: CHECKPOINT_SITE, stopSignal: controller.signal });
@@ -3926,8 +3940,8 @@ describe('RunCoordinator: the stop signal (resumable run design 4.6.1, R4b2)', (
     const result = await harness.coordinator.run();
 
     expect(harness.world.auditCalls).toEqual([]);
-    expect(harness.metadata).toHaveBeenCalledOnce();
-    expect(result.pages[0]?.evidence.map(({ type }) => type)).toEqual(['metadata', 'metadata']);
+    expect(harness.metadata).not.toHaveBeenCalled();
+    expect(result.pages[0]?.evidence.filter(({ type }) => type === 'metadata')).toEqual([]);
     expect(pageStates(result)).toEqual([[START_PATH, 'SKIPPED', [RUN_INTERRUPTED_SKIP]]]);
     expect(result.run.incompleteReasons).toEqual([RUN_INTERRUPTED_SKIP]);
     expect(result.run.runStatus).toBe('PARTIAL');
@@ -4549,6 +4563,107 @@ describe('RunCoordinator: resuming from the final checkpoint of a stopped execut
     await expectFinishCheckpoint(concluded, 'FINISHED');
   });
 
+  // Q11 の候補 11: 印のために取得しなかった robots.txt・sitemap.xml は保存に残さず、再開した実行が取得する。
+  it('saves no site metadata for a Run stopped before run(), and the resumed execution collects it and gives the same Run as without the stop', async () => {
+    const uninterrupted = await recordedRun({ site: CHECKPOINT_SITE });
+    const controller = new AbortController();
+    controller.abort();
+    const stopped = await recordedRun({ site: CHECKPOINT_SITE, stopSignal: controller.signal });
+    expect(stopped.harness.metadata).not.toHaveBeenCalled();
+    expect(stopped.result.run.runStatus).toBe('PARTIAL');
+    const checkpoint = await expectFinishCheckpoint(
+      { result: stopped.result, error: null, conclusion: stopped.harness.coordinator.checkpointConclusion() },
+      'STOPPED',
+    );
+    expect(checkpoint.siteMetadata).toBeNull();
+    expect(decideRunResumption(checkpoint)).toBe('RESUME');
+    const { harness } = resumedHarness({ site: CHECKPOINT_SITE }, resumeInputFrom(stopped, checkpoint));
+
+    const concluded = await concludedRun(harness);
+
+    expect(harness.metadata).toHaveBeenCalledOnce();
+    expect(harness.world.auditCalls.map(({ url }) => pathOf(url))).toEqual([START_PATH, '/a.html', '/b.html']);
+    const result = concluded.result as AuditRunResult;
+    expect(withoutExecutions(result)).toEqual(withoutExecutions(uninterrupted.result));
+    expect(result.run.executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL', 'COMPLETED']);
+    await expectFinishCheckpoint(concluded, 'FINISHED');
+  });
+
+  // Q11 の候補 11: robots.txt を読み込んだ後、sitemap.xml の前の間隔の待ちの間に止める印が付く（取得の途中の止め）。読み込まなかったファイルのある取得の結果は
+  // 残さず、再開した実行が取得し直す。偽の取得（`metadataObservations`）は、本番と同じく、待ちが投げたファイルを読み込まずに FAILED にする。
+  const SITE_METADATA_STOP_OPTIONS = {
+    site: CHECKPOINT_SITE,
+    config: { crawl: { minNavigationIntervalMs: 1_000 } },
+    metadataObservations: [OK_200, OK_200] as const,
+  };
+  async function stoppedDuringSiteMetadata() {
+    const controller = new AbortController();
+    const stopped = await recordedRun({
+      ...SITE_METADATA_STOP_OPTIONS,
+      stopSignal: controller.signal,
+      // robots.txt は待たずに読み込み、sitemap.xml の前で待つ（その待ちの間に印を付ける）。
+      sleep: async () => {
+        controller.abort();
+      },
+    });
+    const checkpoint = await expectFinishCheckpoint(
+      { result: stopped.result, error: null, conclusion: stopped.harness.coordinator.checkpointConclusion() },
+      'STOPPED',
+    );
+    return { stopped, checkpoint };
+  }
+
+  it('does not load sitemap.xml after the signal set during the robots.txt and sitemap.xml fetch, and saves no site metadata', async () => {
+    const { stopped, checkpoint } = await stoppedDuringSiteMetadata();
+    const { harness, result } = stopped;
+
+    expect(harness.world.metadataNavigations).toEqual(['ROBOTS_TXT']);
+    expect(harness.world.metadataWaitErrors).toHaveLength(1);
+    expect(harness.world.auditCalls).toEqual([]);
+    expect(pageStates(result)).toEqual([[START_PATH, 'SKIPPED', [RUN_INTERRUPTED_SKIP]]]);
+    expect(result.pages[0]?.evidence.filter(({ type }) => type === 'metadata')).toEqual([]);
+    expect(result.run.incompleteReasons).toEqual([RUN_INTERRUPTED_SKIP]);
+    expect(result.run.runStatus).toBe('PARTIAL');
+    expect(checkpoint.siteMetadata).toBeNull();
+    expect(decideRunResumption(checkpoint)).toBe('RESUME');
+    await expectValidRun(result);
+  });
+
+  it('counts only robots.txt as a load of the Run stopped during that fetch', async () => {
+    const { stopped, checkpoint } = await stoppedDuringSiteMetadata();
+
+    // sitemap.xml の前の待ちの間に止めたので、読み込みは robots.txt の 1 回だけ（読み込まなかったファイルを数えない）。
+    expect(stopped.result.run.load.navigationCount).toBe(1);
+    expect(checkpoint.load.pacer.navigationCount).toBe(1);
+  });
+
+  it('saves the Evidence sequence of before the fetch when the fetch stopped during it was discarded', async () => {
+    const { checkpoint } = await stoppedDuringSiteMetadata();
+
+    // 捨てた取得が使った番号（robots.txt と sitemap.xml の 2 つ）を、保存の採番器に残さない。
+    expect(checkpoint.allocator.nextEvidenceSequence).toBe(1);
+  });
+
+  it('collects robots.txt and sitemap.xml again when resuming a Run stopped during that fetch, and gives the same Run as without the stop', async () => {
+    const uninterrupted = await recordedRun(SITE_METADATA_STOP_OPTIONS);
+    const { stopped, checkpoint } = await stoppedDuringSiteMetadata();
+    const { harness } = resumedHarness(SITE_METADATA_STOP_OPTIONS, resumeInputFrom(stopped, checkpoint));
+
+    const concluded = await concludedRun(harness);
+
+    expect(harness.metadata).toHaveBeenCalledOnce();
+    expect(harness.world.metadataNavigations).toEqual(['ROBOTS_TXT', 'SITEMAP_XML']);
+    const result = concluded.result as AuditRunResult;
+    expect(metadataEvidenceIdsOf(result)).toEqual(['EV-META-000001', 'EV-META-000002']);
+    expect(withoutExecutionsAndLoad(result)).toEqual(withoutExecutionsAndLoad(uninterrupted.result));
+    // 読み込みの記録は実際の要求の累計（止めた実行の robots.txt の 1 回を含む）。
+    expect(result.run.load.navigationCount).toBe(uninterrupted.result.run.load.navigationCount + 1);
+    expect(result.run.executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL', 'COMPLETED']);
+    const finished = await expectFinishCheckpoint(concluded, 'FINISHED');
+    expect(finished.siteMetadata?.records.map(({ payload }) => payload.outcome)).toEqual(['OK', 'OK']);
+    await expectValidRun(result);
+  });
+
   it('reports maxRuntimeReached of the last execution only: false when the resumed execution finished every page', async () => {
     const options = { site: starSite(3, { durationMs: 1_000 }), config: { crawl: { maxRuntimeMs: 1_500 } } };
     const stopped = await recordedRun(options);
@@ -5105,6 +5220,19 @@ describe('RunCoordinator: stopping the Run on site unavailability in robots.txt 
     await expectValidRun(result);
   });
 
+  // Q11 の候補 11（同じ原因）: 不調のため捨てた取得が使った Evidence の番号を、保存に残さない。再開した Run は、最初から応じたサイトの中断しなかった Run と同じ。
+  it('gives the same Run as the site available from the start when resuming a Run whose metadata was discarded on site unavailability', async () => {
+    const uninterrupted = await recordedRun({ site: UNAVAILABILITY_SITE, metadataObservations: [OK_200, OK_200] });
+    const { checkpoint, resumeFrom } = await stoppedAtRobots();
+    expect(checkpoint.allocator.nextEvidenceSequence).toBe(1);
+    const { harness } = resumedHarness({ site: UNAVAILABILITY_SITE, metadataObservations: [OK_200, OK_200] }, resumeFrom);
+
+    const result = (await concludedRun(harness)).result as AuditRunResult;
+
+    expect(metadataEvidenceIdsOf(result)).toEqual(['EV-META-000001', 'EV-META-000002']);
+    expect(withoutExecutionsAndLoad(result)).toEqual(withoutExecutionsAndLoad(uninterrupted.result));
+  });
+
   it('saves the FAILED metadata and stops when the resume finds the site unavailable again at this stage, and the next resume does not collect it again (3.2.1)', async () => {
     const { stopped, resumeFrom } = await stoppedAtRobots();
     const again = resumedHarness({ site: UNAVAILABILITY_SITE, metadataObservations: [NO_RESPONSE_TIMEOUT, OK_200] }, resumeFrom);
@@ -5124,6 +5252,9 @@ describe('RunCoordinator: stopping the Run on site unavailability in robots.txt 
     expect(again.recorder.states()[0]?.siteMetadata?.records.map(({ payload }) => payload.outcome)).toEqual(['FAILED', 'FAILED']);
     const secondCheckpoint = await expectFinishCheckpoint(concluded, 'STOPPED');
     expect(secondCheckpoint.siteMetadata).toEqual(again.recorder.states()[0]?.siteMetadata);
+    // 取得の結果を残すので、保存の採番器は、残した Evidence の番号の後から続ける（戻さない。重ならない）。
+    const keptSequences = metadataEvidenceIdsOf(result).map((evidenceId) => Number(evidenceId.slice(-6)));
+    expect(secondCheckpoint.allocator.nextEvidenceSequence).toBe(Math.max(...keptSequences) + 1);
     expect(decideRunResumption(secondCheckpoint)).toBe('RESUME');
 
     // 次の再開では、取得し直さずに（観測は、また不調のものを渡すが、取得そのものを呼ばない）、ページの監査へ進む。
@@ -7038,6 +7169,57 @@ describe('RunCoordinator: the checkpoint and the IDs of the page works (PERF-03 
     expect(resumed.recorder.session.start).toHaveBeenCalledWith(resumeFrom.runDirectory, { mode: 'RESUME', completedPageIds: checkpoint.completedPageIds });
     expect(statusesOf(result)).toEqual(ALL_AUDITED);
     expect(resumed.recorder.states().at(-1)?.completedPageIds).toEqual(recorded.result.pages.map(({ pageId }) => pageId));
+    await expectValidRun(result);
+  });
+
+  // Q11 の候補 5: 6 ページのサイトを上限 6・並列度 2 で巡回し、2 ページを終えた保存（確定待ちの b と実行中の c が `AUDITING`）を記録する。
+  const SIX_PAGE_LEAVES = ['/a.html', '/b.html', '/c.html', '/d.html', '/e.html'];
+  const SIX_PAGE_OPTIONS = { config: { crawl: { maxPages: 6 } }, pageWorkParallelism: 2 };
+  const SIX_PAGES_AUDITED = [START_PATH, ...SIX_PAGE_LEAVES].map((path) => [path, 'AUDITED']);
+  async function sixPageRunSavedWithTwoAuditingWorks() {
+    const cStarted = gate();
+    let saved = (): boolean => false;
+    const site: FakeSite = {
+      [START_PATH]: { links: SIX_PAGE_LEAVES },
+      // a は c が始まるまで返らない（b は先に終えて確定を待つ）。c は a の確定の保存の後まで返らない（実行中）。
+      '/a.html': { beforeReturn: () => cStarted.promise },
+      '/b.html': {},
+      '/c.html': {
+        duringAudit: () => cStarted.open(),
+        beforeReturn: async () => {
+          while (!saved()) await wait(0);
+        },
+      },
+      '/d.html': {},
+      '/e.html': {},
+    };
+    const { harness, recorder } = checkpointHarness({ site, ...SIX_PAGE_OPTIONS });
+    saved = () => recorder.states().some(({ completedPageIds }) => completedPageIds.length === 2);
+    const recorded = { harness, recorder, result: await harness.coordinator.run() };
+    expect(statusesOf(recorded.result)).toEqual(SIX_PAGES_AUDITED);
+    const checkpoint = savedStateAfter(recorded, 2);
+    expect(auditingPathsOf(checkpoint)).toEqual(['/b.html', '/c.html']);
+    return { recorded, checkpoint };
+  }
+
+  it('saves the count of the started pages without the works saved as AUDITING, which the resume counts again', async () => {
+    const { checkpoint } = await sixPageRunSavedWithTwoAuditingWorks();
+
+    expect(checkpoint.progress.pagesStarted).toBe(checkpoint.completedPageIds.length);
+  });
+
+  it('resumes a parallel Run from a checkpoint with AUDITING works and audits the same pages as the Run without the interruption', async () => {
+    const { recorded, checkpoint } = await sixPageRunSavedWithTwoAuditingWorks();
+    const plainSite: FakeSite = Object.fromEntries([[START_PATH, { links: SIX_PAGE_LEAVES }], ...SIX_PAGE_LEAVES.map((path) => [path, {}])]);
+    const resumed = resumedHarness({ site: plainSite, ...SIX_PAGE_OPTIONS }, resumeInputFrom(recorded, checkpoint));
+
+    const result = await resumed.harness.coordinator.run();
+
+    const audited = (calls: readonly AuditCall[]) => calls.map(({ url, pageId }) => [pathOf(url), pageId]);
+    expect(audited(resumed.harness.world.auditCalls)).toEqual(audited(recorded.harness.world.auditCalls.slice(2)));
+    expect(pageStates(result).filter(([, , reasons]) => codesOf(reasons).includes('MAX_PAGES_REACHED'))).toEqual([]);
+    expect(statusesOf(result)).toEqual(SIX_PAGES_AUDITED);
+    expect(result.run.crawlLimits.maxPagesReached).toBe(false);
     await expectValidRun(result);
   });
 

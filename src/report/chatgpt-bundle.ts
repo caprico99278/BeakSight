@@ -20,6 +20,8 @@
  *     各部の README の冒頭に「全 N 部のうち第 k 部」と書く。
  *   - ZIP の中の JSON の画像のパスは、部のどれかに入れたものだけにする。`page.json` は一次の証拠なので書き換えない。
  *   - 作る時点で、全部の部の JSON の `pages/…` の参照が「どれかの部にある」か「欠けの一覧にある」ことを確かめ、違えば作るのを失敗させる（fail-closed）。
+ *     Q11 の候補 4: 確かめるのは、BeakSight が書いた参照の欄（ファイルの種類ごとの位置）の値だけ。サイト由来の値（題名・リンク・画像の `src`・Finding の
+ *     文言など）は、参照の形をしていても参照として扱わない（`referenceFieldValuesOf`）。
  * - AUD-1c: 表示用モデルが発表の前の確かめ（`missingArtifactCount` が `null` でない）を持つなら、欠けた参照は読まずに `ARTIFACT_FILE_NOT_FOUND` にする。欠けの数は
  *   `manifest.json` の `missingArtifactCount` に書く。
  * - `run.json`、`page.json`、`visible-text.txt`、スクリーンショットは、書き出し済みのファイルを `readArtifactFile` で読み、そのまま入れる（組み立て
@@ -63,7 +65,7 @@ import {
 } from '../core/contracts.js';
 import { deterministicZipOf, zipFileRecordsOf, type ZipFileRecord } from '../core/deterministic-zip.js';
 import type { ScreenshotCaptureType } from '../core/evidence-types.js';
-import { isPositiveSafeInteger } from '../core/guards.js';
+import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { createSha256FingerprintOfBytes } from '../core/ids.js';
 import { CHATGPT_BUNDLE_PART_SIZE_BYTES } from '../core/limits.js';
 import {
@@ -93,8 +95,8 @@ import {
   listText,
 } from '../presentation/messages.js';
 import {
+  isPageArtifactReferencePath,
   measureArtifactFileOrNull,
-  pageArtifactReferencePathsIn,
   readArtifactFileOrNull,
   type ArtifactReferenceView,
   type BundleArtifactFiles,
@@ -743,12 +745,115 @@ type ArtifactOutcome =
 
 const utf8Decoder = new TextDecoder('utf-8');
 
+/** 部の JSON が、確かめられない（JSON として読めないか、参照の欄の形が違う）ときの `Error`。 */
+const uncheckableJsonError = (path: string): Error => new Error(`a JSON file in the bundle cannot be read to check its references: ${path}`);
+
+/** 参照の欄を読む JSON の値の項目（なければ、確かめられないので `Error`）。 */
+function jsonField(value: unknown, key: string, path: string): unknown {
+  if (!isRecord(value) || !Object.hasOwn(value, key)) {
+    throw uncheckableJsonError(path);
+  }
+  return value[key];
+}
+
+/** 参照の欄を読む JSON の値の、一覧の項目（一覧でなければ、確かめられないので `Error`）。 */
+function jsonArrayField(value: unknown, key: string, path: string): readonly unknown[] {
+  const field = jsonField(value, key, path);
+  if (!Array.isArray(field)) {
+    throw uncheckableJsonError(path);
+  }
+  return field;
+}
+
+/** 参照の欄を読む JSON の値が一覧であること（一覧でなければ、確かめられないので `Error`）。 */
+function jsonArray(value: unknown, path: string): readonly unknown[] {
+  if (!Array.isArray(value)) {
+    throw uncheckableJsonError(path);
+  }
+  return value;
+}
+
+/** 指摘のファイルと `findings-by-rule.json` の、3 つの一覧の名前（本体・外した指摘・初めの表示だけ）。 */
+const FINDING_LIST_NAMES = Object.values(FINDING_FILE_LISTS);
+
+/** 書き出し済みの `page.json` の参照の欄: スクリーンショットの Evidence の `payload.relativePath`（BeakSight が撮った画像のパス）。 */
+const pageRecordReferenceValues = (parsed: unknown, path: string): readonly unknown[] =>
+  jsonArrayField(parsed, 'evidence', path)
+    .filter((record) => jsonField(record, 'type', path) === 'screenshot')
+    .map((record) => jsonField(jsonField(record, 'payload', path), 'relativePath', path));
+
+/** `pages.json`（`pagesView`）の参照の欄: `pageJsonPath`・`visibleTextPath`、スクリーンショットと再試行の前の試行のスクリーンショットの `relativePath`。 */
+const pagesJsonReferenceValues = (parsed: unknown, path: string): readonly unknown[] =>
+  jsonArray(parsed, path).flatMap((page) => [
+    jsonField(page, 'pageJsonPath', path),
+    jsonField(page, 'visibleTextPath', path),
+    ...jsonArrayField(page, 'screenshots', path).map((screenshot) => jsonField(screenshot, 'relativePath', path)),
+    ...jsonArrayField(page, 'retryAttempts', path).flatMap((attempt) =>
+      jsonArrayField(attempt, 'screenshots', path).map((screenshot) => jsonField(screenshot, 'relativePath', path))),
+  ]);
+
+/** 指摘のファイル（`findingFileView`）の参照の欄: 各指摘の Evidence の `path`、`screenshotPaths`、指摘の画像の `relativePath`。 */
+const findingFileReferenceValues = (parsed: unknown, path: string): readonly unknown[] =>
+  FINDING_LIST_NAMES.flatMap((list) => jsonArrayField(parsed, list, path).flatMap((entry) => {
+    const imageRegion = jsonField(entry, 'imageRegion', path);
+    return [
+      ...jsonArrayField(entry, 'evidence', path).map((evidence) => jsonField(evidence, 'path', path)),
+      ...jsonArrayField(entry, 'screenshotPaths', path),
+      ...(imageRegion === null ? [] : [jsonField(imageRegion, 'relativePath', path)]),
+    ];
+  }));
+
+/** `findings-by-rule.json`（`findingsByRuleView`）の参照の欄: 各要約の例の `screenshotPaths`。 */
+const findingsByRuleReferenceValues = (parsed: unknown, path: string): readonly unknown[] =>
+  FINDING_LIST_NAMES.flatMap((list) => jsonArrayField(parsed, list, path).flatMap((digest) =>
+    jsonArrayField(digest, 'examples', path).flatMap((example) => jsonArrayField(example, 'screenshotPaths', path))));
+
+/** 参照の欄を持たない、部の JSON（中身はサイト由来の値を含みうるが、BeakSight はここに `pages/…` の参照を書かない）。 */
+const JSON_FILES_WITHOUT_REFERENCES: ReadonlySet<string> = new Set([
+  RUN_ARTIFACT_FILE_NAMES.run,
+  CHATGPT_BUNDLE_FILE_NAMES.summary,
+  CHATGPT_BUNDLE_FILE_NAMES.findingFiles,
+  CHATGPT_BUNDLE_FILE_NAMES.findingGroups,
+  CHATGPT_BUNDLE_FILE_NAMES.links,
+  CHATGPT_BUNDLE_FILE_NAMES.measurementTags,
+  CHATGPT_BUNDLE_FILE_NAMES.keyActions,
+]);
+
 /**
- * AUD-1a（fail-closed）: 部の JSON（`file`）の `pages/…` の参照が、どれかの部にあるか（`placed`）、欠けの一覧にあるか（`omitted`）を確かめる。説明のない参照が
- * あれば、そのパスを示して `Error` を投げる（作るのを失敗させる）。JSON として読めないファイル（書き出し済みの `page.json` などが壊れている）も、確かめられない
- * ので失敗させる。JSON でないファイルは確かめない。
+ * Q11 の候補 4: 部の JSON の、BeakSight が書いた参照の欄の値（ファイルの種類ごとの位置から読む）。サイト由来の値（題名・リンク・画像の `src`・Finding の
+ * 文言など）は、参照の形をしていても読まない。種類の分からない JSON は、確かめられないので `Error`。
  */
-function assertReferencesExplained(file: BundleFile, placed: ReadonlySet<string>, omitted: ReadonlySet<string>): void {
+function referenceFieldValuesOf(path: string, parsed: unknown, findingFilePaths: ReadonlySet<string>): readonly unknown[] {
+  if (path === CHATGPT_BUNDLE_FILE_NAMES.pages) {
+    return pagesJsonReferenceValues(parsed, path);
+  }
+  if (path === CHATGPT_BUNDLE_FILE_NAMES.findingsByRule) {
+    return findingsByRuleReferenceValues(parsed, path);
+  }
+  if (findingFilePaths.has(path)) {
+    return findingFileReferenceValues(parsed, path);
+  }
+  // 部に入る JSON の参照は `page.json` だけ（`visible-text.txt` と画像は JSON でない）。
+  if (isPageArtifactReferencePath(path)) {
+    return pageRecordReferenceValues(parsed, path);
+  }
+  if (JSON_FILES_WITHOUT_REFERENCES.has(path)) {
+    return [];
+  }
+  throw new Error(`the reference fields of a JSON file in the bundle are not known: ${path}`);
+}
+
+/**
+ * AUD-1a（fail-closed）: 部の JSON（`file`）の参照の欄（`referenceFieldValuesOf`）の `pages/…` の参照が、どれかの部にあるか（`placed`）、欠けの一覧にあるか
+ * （`omitted`）を確かめる。説明のない参照があれば、そのパスを示して `Error` を投げる（作るのを失敗させる）。JSON として読めないファイル（書き出し済みの
+ * `page.json` などが壊れている）と、参照の欄の形が違うファイルも、確かめられないので失敗させる。JSON でないファイルは確かめない。
+ */
+function assertReferencesExplained(
+  file: BundleFile,
+  findingFilePaths: ReadonlySet<string>,
+  placed: ReadonlySet<string>,
+  omitted: ReadonlySet<string>,
+): void {
   if (!file.path.endsWith('.json')) {
     return;
   }
@@ -756,9 +861,10 @@ function assertReferencesExplained(file: BundleFile, placed: ReadonlySet<string>
   try {
     parsed = JSON.parse(utf8Decoder.decode(file.bytes)) as unknown;
   } catch {
-    throw new Error(`a JSON file in the bundle cannot be read to check its references: ${file.path}`);
+    throw uncheckableJsonError(file.path);
   }
-  const unexplained = pageArtifactReferencePathsIn(parsed).filter((path) => !placed.has(path) && !omitted.has(path));
+  const references = new Set(referenceFieldValuesOf(file.path, parsed, findingFilePaths).filter(isPageArtifactReferencePath));
+  const unexplained = [...references].filter((path) => !placed.has(path) && !omitted.has(path));
   if (unexplained.length > 0) {
     throw new Error(`${file.path} refers to files that are neither in the bundle nor in omittedFiles: ${unexplained.join(', ')}`);
   }
@@ -1045,9 +1151,10 @@ async function prepareBundleParts(
   // 5. 説明のない参照がないことを、部の順に確かめる（AUD-1a。書き出し済みの JSON は 1 つずつ読んで捨てる。MEM-2: 部を作る前に終える）。
   const placed = new Set(partFiles.flat().map(({ path }) => path));
   const omitted = new Set(omittedFiles.map(({ path }) => path));
+  const findingFilePaths = new Set(findingFiles.map(({ path }) => path));
   for (const planned of partFiles.flat()) {
     if (planned.path.endsWith('.json')) {
-      assertReferencesExplained(await bundleFileOf(files, planned), placed, omitted);
+      assertReferencesExplained(await bundleFileOf(files, planned), findingFilePaths, placed, omitted);
     }
   }
 

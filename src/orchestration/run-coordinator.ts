@@ -567,9 +567,10 @@ export interface RunCoordinatorDependencies {
   readonly resumeFrom?: RunCoordinatorResumeInput | undefined;
   /**
    * 止める印（中断した Run の再開の設計書 4.6.1。R4b2）。省略すると、止めない（今のまま）。CLI は、1回目のシグナル（Ctrl+C など）で、
-   * この印の `AbortController` の `abort()` を呼ぶ（R5）。Run Coordinator は、次のページを始める前にだけ、印を確かめる（違反、保存の
+   * この印の `AbortController` の `abort()` を呼ぶ（R5）。Run Coordinator は、ページについては、次のページを始める前にだけ、印を確かめる（違反、保存の
    * 失敗、サイトの不調、ページ数、実行時間の後）。印が付いていれば、その URL から後を、理由 `RUN_INTERRUPTED`（`detail` は `null`）の SKIPPED にする。
-   * 今のページ（ビューポート、幅の走査、Interaction の候補、再試行）は最後まで行う。robots.txt と sitemap.xml の取得も止めない。
+   * 今のページ（ビューポート、幅の走査、Interaction の候補、再試行）は最後まで行う。Q11 の候補 11: robots.txt と sitemap.xml は、取得の前と各ファイルの
+   * 読み込みの前にも印を確かめ、付いていれば取得を始めない（または次のファイルを読み込まない）。その場合、取得の結果は残さず、再開した実行が取得する。
    * `AbortSignal` でない値は、コンストラクタが `TypeError` を投げる。
    */
   readonly stopSignal?: AbortSignal | undefined;
@@ -859,7 +860,10 @@ type RunCheckpointContentValues = Omit<RunCheckpointInput, 'state' | 'savedAt' |
 interface RunCrawlRecord {
   readonly frontier: CrawlFrontier;
   readonly allocator: IdAllocator;
-  /** 監査を始めたページの数（サイトの不調のため捨てたページは数えない。サイトが応答しないときに Run を止める設計書 3.2）。 */
+  /**
+   * 監査を始めたページの数（サイトの不調のため捨てたページは数えない。サイトが応答しないときに Run を止める設計書 3.2）。Q11 の候補 5: 保存の時点で
+   * `AUDITING` の、確定も捨てもしていない作業は数えない（再開で `QUEUED` に戻り、取り直すときに数える）。
+   */
   readonly pagesStarted: number;
   /**
    * ページの外で作った Safety Ledger の snapshot（再開した Run では、前の回までの分を含む）。サイトの不調のため捨てたページの Ledger の
@@ -1800,6 +1804,35 @@ export class RunCoordinator {
     // 前の回の分が消えないようにする）。この実行のページの中の Ledger は、`pageLedgers` で区別する。
     let pagesStarted = saved?.progress.pagesStarted ?? 0;
     const pageLimitReached = (): boolean => maxPages !== undefined && pagesStarted >= maxPages;
+    // Q11 の候補 5: 数えた新しいページの作業のうち、まだ確定も捨てもしていないものの URL。並列の Run では、保存の時点でほかのレーンの作業が
+    // `AUDITING` のまま残る。再開はそれを `QUEUED` に戻し、取り直すときにもう一度数えるので、保存する数からは外す（実行中の上限の判定には数える）。
+    // 捨てた作業は数から外してあり、例外で止めた作業は `EXECUTION_INCOMPLETE` の SKIPPED（再開で戻らない）なので、どちらも保存の数から引かない。
+    const unsettledStartedUrls = new Set<string>();
+    const startPage = (url: string): void => {
+      pagesStarted += 1;
+      unsettledStartedUrls.add(url);
+    };
+    const withdrawStartedPage = (url: string): void => {
+      pagesStarted -= 1;
+      unsettledStartedUrls.delete(url);
+    };
+    const savedPagesStarted = (frontier: CrawlFrontier): number =>
+      pagesStarted - frontier.entries().filter(({ url, state }) => state === 'AUDITING' && unsettledStartedUrls.has(url)).length;
+    // Q11 の候補 11: この実行が結果を捨てた robots.txt・sitemap.xml の取得の、Evidence の連番（取得の前と後）。捨てなければ `null`。再開した実行は
+    // 取得し直すので、保存に書く採番器の Evidence の連番だけを取得の前に戻し、中断しなかった Run と同じ番号から採番させる（`doc/spec/resume.md` の
+    // 「中断しなかった場合と同じ」）。使っている採番器は戻さない（`id-allocator.ts` の決まり。巡回の記録も同じ採番器を持つ）。
+    let discardedSiteMetadataEvidence: { readonly before: number; readonly after: number } | null = null;
+    const allocatorToSave = (allocator: IdAllocator): IdAllocator => {
+      if (discardedSiteMetadataEvidence === null) {
+        return allocator;
+      }
+      const current = allocator.snapshot();
+      // 捨てた取得の後に Evidence を採番していれば、戻すと番号が重なる（取得を捨てた実行は、新しいページを始めないので起きない）。
+      if (current.nextEvidenceSequence !== discardedSiteMetadataEvidence.after) {
+        throw new Error('an Evidence ID was allocated after the discarded site metadata');
+      }
+      return IdAllocator.restore({ ...current, nextEvidenceSequence: discardedSiteMetadataEvidence.before });
+    };
     let checkpointFailed = false;
     // 最後に書けた状態の保存（設計書 4.3.2。この実行で書けた値。書けていなければ、再開の入力の保存）。
     let lastWritten: RunCheckpoint | null = saved;
@@ -1857,10 +1890,15 @@ export class RunCoordinator {
         // 前の回が、違反のため取得を始めず、Run の理由に記録した（Evidence は作らない）。
       } else if (this.#safetyViolationRecorded(progress, 0)) {
         progress.reasons.push(SITE_METADATA_SAFETY_ABORT_REASON);
+      } else if (this.#stopRequested()) {
+        // Q11 の候補 11: 止める印の後は、サイトへ要求を出さない（取得を始めない）。取得しなかったことは保存に残し（`siteMetadata` が `null`）、再開した
+        // 実行が取得する。Run の理由は足さない（残りの URL を `RUN_INTERRUPTED` の SKIPPED にして止める）。
       } else {
         // 各ファイルの読み込みの観測で、サイトの不調を判定し、最初の不調を残す。不調を残した後は、次のファイル（sitemap.xml）の前の待ちが、
-        // 待たずに例外を投げ、読み込ませない（サイトが応答しないときに Run を止める設計書 3.1）。
-        const hooks = siteMetadataNavigationHooks(progress.navigationPacer);
+        // 待たずに例外を投げ、読み込ませない（サイトが応答しないときに Run を止める設計書 3.1）。Q11 の候補 11: 取得の途中で止める印が付いた後も、
+        // 次のファイルを読み込ませない。
+        const hooks = siteMetadataNavigationHooks(progress.navigationPacer, () => this.#stopRequested());
+        const evidenceSequenceBeforeSiteMetadata = allocator.snapshot().nextEvidenceSequence;
         const metadata = await this.#collectSiteMetadata({
           contextFactory: factory,
           origin: new URL(startUrl).origin,
@@ -1883,14 +1921,18 @@ export class RunCoordinator {
         // 違反があれば、今のとおり違反で止める（不調の詳細を残さない。違反の優先）。不調の詳細を残した場合、取得の結果は、前の実行がこの
         // 段階で止まっていなければ残さず（保存の `siteMetadata` を `null` にし、再開のときに取得し直す）、止まっていれば今のとおり残す
         // （保存し、次の再開では取得し直さない。同じ段階で止まり続けないため。設計書 3.2.1 の最後の項目）。
+        // Q11 の候補 11: 止める印のため読み込まなかったファイルがあれば、取得の結果は残さない（保存の `siteMetadata` を `null` にし、再開した実行が
+        // 取得し直す）。
+        const loadedEveryFile = !hooks.stoppedBeforeNavigation();
         const unavailableDetail = hooks.unavailableDetail();
-        if (unavailableDetail !== null && !this.#detectSafetyViolation(progress, 0)) {
+        const unavailable = unavailableDetail !== null && !this.#detectSafetyViolation(progress, 0);
+        if (unavailable) {
           progress.siteUnavailableDetail ??= unavailableDetail;
-          if (previousStoppedAtSiteMetadata) {
-            progress.metadata = metadata;
-          }
-        } else {
+        }
+        if (loadedEveryFile && (!unavailable || previousStoppedAtSiteMetadata)) {
           progress.metadata = metadata;
+        } else {
+          discardedSiteMetadataEvidence = { before: evidenceSequenceBeforeSiteMetadata, after: allocator.snapshot().nextEvidenceSequence };
         }
         // 失敗は Context を閉じる処理のものだけ（page は個別に閉じない。DEF-038。CCX-23 で page の場面の名前を消した）。
         for (const { error } of metadata.closeFailures) {
@@ -1907,7 +1949,7 @@ export class RunCoordinator {
             // 保存の時刻は、その値を作る時点の時計の値（R4b1。設計書 4.1）。
             savedAt: this.#clock().toISOString(),
             progress,
-            crawl: { frontier, allocator, pagesStarted, outsidePageSnapshots: outsidePageSnapshots(), completedPageIds, revisitedPageIds },
+            crawl: { frontier, allocator: allocatorToSave(allocator), pagesStarted: savedPagesStarted(frontier), outsidePageSnapshots: outsidePageSnapshots(), completedPageIds, revisitedPageIds },
           });
           await context.session.saveState(state);
           lastWritten = state;
@@ -2266,7 +2308,7 @@ export class RunCoordinator {
         if (stopReason === null && this.#safetyViolationRecorded(progress, 0)) {
           return skipEntry(SAFETY_VIOLATION_ABORT_REASON);
         }
-        // 止める印は、ここでだけ確かめる（今のページは、再試行を含めて最後まで行う）。
+        // ページについては、止める印をここでだけ確かめる（今のページは、再試行を含めて最後まで行う。robots.txt と sitemap.xml は取得の段で確かめる）。
         stopReason ??= currentStopReason(revisiting === null);
         if (stopReason !== null) {
           return skipEntry(stopReason);
@@ -2274,7 +2316,7 @@ export class RunCoordinator {
         // EV-5: 読み直しは、新しいページとして数えない（ページ数の上限と進み具合）。前の結果の再試行の記録は、読み直しを残すときに消す（捨てるときは戻す）。
         const earlierRetries = revisiting === null ? [] : progress.retries.filter(({ url }) => url === entry.url);
         if (revisiting === null) {
-          pagesStarted += 1;
+          startPage(entry.url);
         } else {
           removeRetryRecordsOf(progress.retries, entry.url);
         }
@@ -2504,7 +2546,7 @@ export class RunCoordinator {
           releaseAttempt();
           samenessWorks.splice(samenessWorks.indexOf(item.sameness), 1);
           pageWorkHalt.settled();
-          pagesStarted -= 1;
+          withdrawStartedPage(item.entry.url);
           pageWorkHalt.drop(item.entry);
           return 'DROPPED';
         };
@@ -2597,7 +2639,7 @@ export class RunCoordinator {
           progress.authSessionLoss ??= sessionLoss;
           // EV-5: 読み直しなら、読み直しを捨て、前の結果のまま終えた記録に戻す。
           if (revisiting === null) {
-            pagesStarted -= 1;
+            withdrawStartedPage(entry.url);
             frontier.markSkipped(entry.url, authSessionLostReason(authSessionLostDetail));
           } else {
             frontier.markFinished(entry.url, revisiting.status);
@@ -2632,7 +2674,7 @@ export class RunCoordinator {
             // からも外す（再開で監査し直すときに、二重に数えないため）。そのページの Ledger は `pageLedgers` に入れないので、ページの外の
             // Ledger の snapshot として、状態の保存と Run の Safety の集計に入る。そのページの再試行の記録と、再試行の前の試行の Evidence は
             // 消す（ページの結果がないので、記録の `evidenceIds` の行き先がなくなるため）。
-            pagesStarted -= 1;
+            withdrawStartedPage(entry.url);
             frontier.markSkipped(entry.url, siteUnavailableReason(siteUnavailableDetail));
             removeRetryRecordsOf(progress.retries, entry.url);
             progress.retryEvidence.delete(entry.url);
@@ -2681,6 +2723,7 @@ export class RunCoordinator {
         const pageRetryEvidence = progress.retryEvidence.get(entry.url) ?? [];
         await storeRunPage(progress, entry.url, result, pageRetryEvidence);
         frontier.markFinished(entry.url, result.status);
+        unsettledStartedUrls.delete(entry.url);
         // DUP（設計書 2 章）: 点検を終えた画面を、同じ作りの表に入れる（しっかり点検した 1 回目と、中身が同じ画面を省く相手）。途中で止まった画面は入れない
         // （次の同じ作りの画面をしっかり点検する）。省いた画面（SAME）は入れない。表は、下の状態の保存で checkpoint に残る。
         const decided = item.sameness.decision;
@@ -2829,7 +2872,7 @@ export class RunCoordinator {
           progress,
           crawl: frontier === null || allocator === null
             ? null
-            : { frontier, allocator, pagesStarted, outsidePageSnapshots: outsidePageSnapshots(), completedPageIds, revisitedPageIds },
+            : { frontier, allocator: allocatorToSave(allocator), pagesStarted: savedPagesStarted(frontier), outsidePageSnapshots: outsidePageSnapshots(), completedPageIds, revisitedPageIds },
         }),
     };
   }
@@ -3460,6 +3503,17 @@ class SiteMetadataNavigationSkippedError extends Error {
 }
 
 /**
+ * Q11 の候補 11: 止める印が付いたため、robots.txt と sitemap.xml の次のファイルを読み込まなかった。`siteMetadataNavigationHooks` の包んだ間隔の待ちが
+ * 投げる。`collectSiteMetadata` は、そのファイルを読み込まずに `FAILED` にする（その結果は Run に残さない）。
+ */
+class SiteMetadataNavigationStoppedError extends Error {
+  constructor() {
+    super('site metadata navigation was not started after the stop signal');
+    this.name = 'SiteMetadataNavigationStoppedError';
+  }
+}
+
+/**
  * robots.txt と sitemap.xml の取得（`collectSiteMetadata`）に渡す、包んだ間隔の待ちと、読み込みの観測の受け口（サイトが応答しないときに Run を
  * 止める設計書 3.1）。
  * - 受け口（`afterNavigation`）: 観測を `siteUnavailabilityOf` で判定し、最初の不調の詳細（`siteUnavailableDetail(null, 'site-metadata', <判定>)`。
@@ -3467,19 +3521,35 @@ class SiteMetadataNavigationSkippedError extends Error {
  * - 包んだ間隔の待ち（`beforeNavigation`）: 不調を残していれば、待たずに `SiteMetadataNavigationSkippedError` を投げる（次のファイルを
  *   読み込ませない）。残していなければ、Run で1つの pacer の待ちを呼ぶ（サイトへの負荷の制御の設計書 4.1）。
  * - `unavailableDetail()`: 残した不調の詳細。不調を検知していなければ `null`。
+ * - Q11 の候補 11: 包んだ間隔の待ちは、待ちの前と後に止める印（`stopRequested`）も確かめ、付いていれば `SiteMetadataNavigationStoppedError` を投げる
+ *   （そのファイルを読み込ませない）。待ちは `waitUntilNextNavigationDue`（読み込みとして記録しない）で行い、印がなければ `beforeNavigation` で読み込みを
+ *   記録する（印のために読み込まなかったファイルを、読み込みの回数に数えない）。`stoppedBeforeNavigation()` は、印のため読み込まなかったファイルがあったか。
  */
-function siteMetadataNavigationHooks(pacer: NavigationPacer): {
+function siteMetadataNavigationHooks(pacer: NavigationPacer, stopRequested: () => boolean): {
   readonly beforeNavigation: () => Promise<number>;
   readonly afterNavigation: (observation: MainFrameLoadObservation) => void;
   readonly unavailableDetail: () => string | null;
+  readonly stoppedBeforeNavigation: () => boolean;
 } {
   let detail: string | null = null;
+  let stopped = false;
+  const throwIfStopRequested = (): void => {
+    if (stopRequested()) {
+      stopped = true;
+      throw new SiteMetadataNavigationStoppedError();
+    }
+  };
   return {
     beforeNavigation: async () => {
       if (detail !== null) {
         throw new SiteMetadataNavigationSkippedError(detail);
       }
-      return pacer.beforeNavigation();
+      throwIfStopRequested();
+      // 間隔の待ちは、読み込みとして記録しない口で先に待つ。待つ間に印が付いたら、読み込みを記録せずに投げる（印の後に読み込みを数えない）。
+      // 残った予約は使われない（印の後は、この実行でページを始めず、metadata の次のファイルもない）。
+      const dueWaitMs = await pacer.waitUntilNextNavigationDue();
+      throwIfStopRequested();
+      return dueWaitMs + await pacer.beforeNavigation();
     },
     afterNavigation: (observation) => {
       if (detail !== null) {
@@ -3491,6 +3561,7 @@ function siteMetadataNavigationHooks(pacer: NavigationPacer): {
       }
     },
     unavailableDetail: () => detail,
+    stoppedBeforeNavigation: () => stopped,
   };
 }
 

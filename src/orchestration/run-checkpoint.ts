@@ -71,7 +71,10 @@ export interface RunCheckpointProgress {
   readonly unhandledFailures: number;
   readonly guardEnabled: boolean;
   readonly preflightFailed: boolean;
-  /** 監査を始めたページの数（ページ数の上限の判定に使う）。 */
+  /**
+   * 監査を始めたページの数（ページ数の上限の判定に使う）。Q11 の候補 5: 保存の時点で `AUDITING` の、確定も捨てもしていない作業は数えない（再開で
+   * `QUEUED` に戻り、取り直すときに数えるので、二重に数えない）。
+   */
   readonly pagesStarted: number;
 }
 
