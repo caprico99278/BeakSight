@@ -35,7 +35,6 @@ import { isRecord } from '../core/guards.js';
 import { DISCOVERY_SESSION_DETACH_TIMEOUT_MS, DiscoveryCdpReadFailure, readWithDiscoveryCdpSession, sendDiscoveryCdpCommand } from './cdp-session.js';
 import { elementPathSelectorOf, ensureElementPathEngine, isElementPathSignal, newElementPathSignal } from '../browser/element-path-engine.js';
 import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
-import type { ElementRef } from '../browser/port/browser-port.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** この部品が送る CDP の命令の閉じた一覧（送る順）。 */
@@ -118,10 +117,13 @@ export interface InPageElementsResult {
 }
 
 /**
- * isolated world で読んだ要素の参照。`backendNodeId` は CDP の要素の番号（文書が同じ間は変わらない。session をまたげる）。形の owner は
- * ブラウザに頼む口の型（RB-1。`src/browser/port/browser-port.ts` の `ElementRef`）。
+ * isolated world で読んだ要素の参照。`backendNodeId` は CDP の要素の番号（文書が同じ間は変わらない。session をまたげる）。`path` は文書の根からの
+ * 位置（`StandardReaders` の `elementPathOf`。shadow root の中と、文書につながっていない要素は null）。
  */
-export type IsolatedElementReference = ElementRef;
+export interface IsolatedElementReference {
+  readonly backendNodeId: number;
+  readonly path: readonly number[] | null;
+}
 
 /** 要素の参照を返す読み取りの結果。 */
 export type IsolatedElementsOutcome =

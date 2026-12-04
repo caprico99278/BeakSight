@@ -150,12 +150,11 @@ export const BOTH_CHROMIUM_LEAK_CHECK_FILES: readonly string[] = Object.freeze([
  * RB-3（設計書 `doc/design/2026-11-15-beaksight-test-rebuild-design.md` 2 章 2・3.3）: ずれの確かめ（`tests/contract/`。どのファイルも、どちらかの
  * 一覧に載せる）。Chromium（Playwright）の版を上げるときは、必ず流す（`node tests/run-suite.mjs chromium-upgrade` が、口の操作ごとを両方の Chromium で、
  * 通り道ごとを両方に広げて流す）。
- * - 口の操作ごと（本物の口と偽の口が同じ答えを返す）: 速い組。テストの既定の Chromium で流す。
+ * - 口の操作ごと（本物の Chromium での口の操作）: 速い組。テストの既定の Chromium で流す。
  * - 通り道ごとの代表（口で止めたら、本物の Chromium でもサイトに届かない）: 2 つの Chromium の組の入口を通すので、漏れの確かめの一覧と、遅い組の
  *   CLI の Chromium の一覧に載る（区切りでは CLI の起動の設定の 1 回）。
  */
 export const CONTRACT_PORT_TEST_FILES: readonly string[] = Object.freeze([
-  'tests/contract/port-operations.test.ts',
   // RB-5: Browser の lease（段の後に Context が残らない、借りた Browser でも Worker の自己検査が働く）。
   'tests/contract/browser-lease.test.ts',
 ]);

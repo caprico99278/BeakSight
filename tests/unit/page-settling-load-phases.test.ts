@@ -10,7 +10,7 @@ import {
   type PageSettlingPort,
   type PageSettlingResult,
 } from '../../src/browser/page-settling.js';
-import { createFakeClock, type FakeClock } from '../helpers/fake-browser-port/fake-clock.js';
+import { createFakeClock, type FakeClock } from '../helpers/fake-clock.js';
 
 interface FakeState {
   readonly readyState: DocumentReadyState;

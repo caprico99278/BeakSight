@@ -37,7 +37,7 @@ import { createLoginCredentialGuard } from '../../src/safety/login-credential-gu
 import { LoginStageMonitor, activateInteractionFreeze } from '../../src/safety/passive-request-guard.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { BOTH_CHROMIUM_LAUNCHERS, ONCE_CHROMIUM_LABEL } from '../helpers/chromium.js';
-import { closedLoopbackOrigin, startLoopbackHttpServer } from '../helpers/loopback-server.js';
+import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { TEST_FACTORY_OPTIONS, createTestConfig } from '../helpers/test-config.js';
 import { LOOPBACK_TEST_CERTIFICATE, LOOPBACK_TEST_KEY } from '../helpers/tls-test-certificate.js';
 import {
@@ -82,7 +82,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('RB-4b: a stop by the Guard never reaches
   let browser: Browser;
 
   beforeAll(async () => {
-    site = await startContractSite(`${await closedLoopbackOrigin()}/unreachable`);
+    site = await startContractSite();
     browser = await launch();
   });
 
