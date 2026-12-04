@@ -879,6 +879,13 @@ function renderSafety(context: RenderContext, viewModel: ReportViewModel, level:
   ];
 }
 
+/** Q12（B-08）: 記録の段の、後片付けの不調の記号ごとの数の表（不調がなければ出さない）。 */
+function cleanupAnomalyTable(byCode: Readonly<Record<string, number>>): readonly Fragment[] {
+  const rows = Object.entries(byCode).map(([code, count]) => renderTableRow([renderCode(code), formatCount(count)]));
+  const text = HTML_REPORT_TEXT.safety;
+  return rows.length === 0 ? [] : [tableOrNone(text.cleanupAnomaliesCaption, text.cleanupAnomalyColumns, rows)];
+}
+
 /**
  * OP-3（PL 14 章）: 記録の段の、安全の技術の記録（通した送信と止めた要求の送り方ごとの数、安全の決まりに反したことの記号、安全のために止めたことの一覧）。
  * 本文の安全の節から移した（中身は変えない）。
@@ -906,6 +913,8 @@ function renderSafetyRecord(context: RenderContext, viewModel: ReportViewModel, 
       text.violationColumns,
       safety.invariantViolations.map((violation) => renderTableRow([renderCode(violation.code), renderCode(violation.message)])),
     ),
+    // Q12（B-08）: 後片付けの不調の、記号ごとの数（起きたときだけ。持たない古い run.json は出さない）。
+    ...cleanupAnomalyTable(safety.ownerCleanupAnomaliesByCode ?? {}),
     subsection(subLevel, text.eventsHeading, SAFETY_ANCHORS.events, [
       renderParagraph(text.eventsNote),
       ...(safety.recordTruncated ? [renderParagraph(text.eventsTruncatedNote)] : []),

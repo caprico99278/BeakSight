@@ -17,6 +17,7 @@ import {
   type ViewportProfile,
 } from '../core/contracts.js';
 import type { AuditSendPolicyName } from '../core/audit-send-policy.js';
+import type { OwnerCleanupAnomalyCode } from '../core/evidence-types.js';
 import { deepFreeze } from '../core/immutable.js';
 import { saturatingAdd } from '../core/saturating-count.js';
 import { isSameContentSkipReason, isSameContentSkippedViewport } from '../core/status.js';
@@ -221,6 +222,8 @@ export class RunSafetyTotals {
   #recordTruncated = false;
   #frameClassificationFailureCount = 0;
   #readNavigationFailureCount = 0;
+  // Q12（B-08）: 後片付けの不調の、コードごとの数。
+  readonly #ownerCleanupAnomalies = new Map<OwnerCleanupAnomalyCode, number>();
   #hasInvariantViolation = false;
 
   /** 足した snapshot のどれかが、不変条件の違反を持つか（`invariantViolationCount` が 0 より大きい）。 */
@@ -263,6 +266,9 @@ export class RunSafetyTotals {
     this.#recordTruncated ||= safety.recordTruncated;
     this.#frameClassificationFailureCount = saturatingAdd(this.#frameClassificationFailureCount, safety.frameClassificationFailureCount);
     this.#readNavigationFailureCount = saturatingAdd(this.#readNavigationFailureCount, safety.readNavigationFailureCount);
+    for (const { code } of snapshot.ownerCleanupAnomalies?.events ?? []) {
+      this.#ownerCleanupAnomalies.set(code, saturatingAdd(this.#ownerCleanupAnomalies.get(code) ?? 0, 1));
+    }
     this.#hasInvariantViolation ||= snapshot.invariantViolationCount > 0;
     return this;
   }
@@ -290,6 +296,9 @@ export class RunSafetyTotals {
     this.#recordTruncated ||= other.#recordTruncated;
     this.#frameClassificationFailureCount = saturatingAdd(this.#frameClassificationFailureCount, other.#frameClassificationFailureCount);
     this.#readNavigationFailureCount = saturatingAdd(this.#readNavigationFailureCount, other.#readNavigationFailureCount);
+    for (const [code, count] of other.#ownerCleanupAnomalies) {
+      this.#ownerCleanupAnomalies.set(code, saturatingAdd(this.#ownerCleanupAnomalies.get(code) ?? 0, count));
+    }
     this.#hasInvariantViolation ||= other.#hasInvariantViolation;
     return this;
   }
@@ -324,6 +333,9 @@ export class RunSafetyTotals {
       frameClassificationFailureCount: totals.#frameClassificationFailureCount,
       readNavigationFailureCount: totals.#readNavigationFailureCount,
       externalSchemeNavigationCount: totals.#externalSchemeNavigationCount,
+      ownerCleanupAnomaliesByCode: Object.fromEntries(
+        [...totals.#ownerCleanupAnomalies].sort(([left], [right]) => compareCodeUnits(left, right)),
+      ) as Partial<Record<OwnerCleanupAnomalyCode, number>>,
       auditSend: {
         policy: input.auditSendPolicy,
         passedRequests: totals.#passedRequests,

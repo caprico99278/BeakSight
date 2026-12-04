@@ -3,7 +3,7 @@ import type { BrowserContext, Page } from 'playwright';
 import { RuleEngine } from '../audit/rule-engine.js';
 import { focusCheckOutcomeOf, isHiddenFocusCheckOutcome } from '../audit/focus-check.js';
 import { revealTargetsOfLayout } from '../audit/overlap-pairs.js';
-import { ContextConstructionError, type BrowserContextFactory } from '../browser/context-factory.js';
+import { AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS, ContextConstructionError, type BrowserContextFactory } from '../browser/context-factory.js';
 import { controlledScroll } from '../browser/controlled-scroll.js';
 import type { MainFrameLoadObservation } from '../browser/main-frame-load.js';
 import { isHttpErrorOrNonStandardStatus } from '../core/http-status.js';
@@ -4349,7 +4349,7 @@ export class PageAuditor {
       return load !== null && load.navigationOutcome === 'OK' && load.httpStatus !== null && !isHttpErrorOrNonStandardStatus(load.httpStatus)
         && sink.siteUnavailability.detected === null && (nested !== undefined || loadedUrl === expectedUrl);
     };
-    const { openEnded, navigationTimeoutMs, timeoutMs, cleanupTimeoutMs } = interactionTimeoutsOf(this.#config);
+    const { openEnded, navigationTimeoutMs, timeoutMs, cleanupTimeoutMs } = interactionTimeoutsOf(this.#config, this.#windows);
     let openedGiven = false;
     const audit = (progress: ProgressSignals | undefined): Promise<AuditInteractionOutcome> => this.#ports.auditInteraction({
       targetUrl: url,
@@ -4448,7 +4448,7 @@ export class PageAuditor {
    * 収まらない場合だけ、`null`（そこで止める）を返す。
    */
   #interactionCandidateDeadline(candidateStartedAtMs: number): number | null {
-    const { openEnded, navigationTimeoutMs, timeoutMs } = interactionTimeoutsOf(this.#config);
+    const { openEnded, navigationTimeoutMs, timeoutMs } = interactionTimeoutsOf(this.#config, this.#windows);
     // L5: 利用者が操作の期限を指定していなければ、候補の予算を置かない（Run の時間の上限だけ。見張りが終える）。
     if (openEnded) {
       return this.#openEndedAtMs();
@@ -5256,9 +5256,14 @@ const INTERACTION_COMPONENT_NAVIGATION_TIMEOUT_MS = 30_000;
 
 /**
  * L5（設計者の判断 2026-11-10）: 利用者が `crawl.interactionTimeoutMs` を指定していないときの、Interaction の後片付け（owner の close）の期限（ms）。BeakSight
- * 自身の処理の守り（Safety Ledger の不変条件の違反に結び付く）なので、操作の期限から切り離して残す（値は前の操作の期限の既定と同じ）。
+ * 自身の処理の守り（Safety Ledger の不変条件の違反に結び付く）なので、操作の期限から切り離して残す。
+ * Q12（B-02）: 値は今の閉じ方から決める（前の固定の 3 秒は L5 の時点の閉じ方の値で、最初の close の期限 1.5 秒が、その後に足した離れる手順と待ちだけで
+ * 尽きていた）。最初の close の期限（この半分。`auditInteraction`）に、ページを離れる移動の上限（`AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS`）、離れた後の待ち
+ * （観察の窓の `beforeClose.auditSendCloseSettleMs`。RB-4b・SD-2 で押す前の Context も待つ）、Context と page を閉じる処理の余裕
+ * （`INTERACTION_CLEANUP_ALLOWANCE_MS`）が収まる。
  */
-export const INTERACTION_CLEANUP_TIMEOUT_MS = 3_000;
+export const interactionCleanupTimeoutMs = (windows: ObservationWindows): number =>
+  2 * (AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS + windows.beforeClose.auditSendCloseSettleMs + INTERACTION_CLEANUP_ALLOWANCE_MS);
 
 /** Interaction の部品に渡す期限（`openEnded` は、利用者が操作の期限を指定していない＝期限を置かず、L0 の進みの見張りで終える）。 */
 export interface InteractionTimeouts {
@@ -5270,17 +5275,17 @@ export interface InteractionTimeouts {
 
 /**
  * Interaction の部品に渡す期限（読み込み・操作・後片付け）。L5（INV-LIMITS の表 A の T11・T21）: 利用者が `crawl.interactionTimeoutMs` を指定していないときは、
- * 操作と読み込みの期限を置かない（`OPEN_ENDED_STAGE_MS`。読み込みは `crawl.navigationTimeoutMs` を指定していればその値）。後片付けは `INTERACTION_CLEANUP_TIMEOUT_MS`。
- * 指定したときは、今までどおりその値で終える（後片付けも同じ値）。
+ * 操作と読み込みの期限を置かない（`OPEN_ENDED_STAGE_MS`。読み込みは `crawl.navigationTimeoutMs` を指定していればその値）。後片付けは
+ * `interactionCleanupTimeoutMs`（観察の窓の一式 `windows` から）。指定したときは、今までどおりその値で終える（後片付けも同じ値）。
  */
-export function interactionTimeoutsOf(config: AuditConfig): InteractionTimeouts {
+export function interactionTimeoutsOf(config: AuditConfig, windows: ObservationWindows): InteractionTimeouts {
   const { interactionTimeoutMs, navigationTimeoutMs } = config.crawl;
   if (interactionTimeoutMs === undefined) {
     return {
       openEnded: true,
       navigationTimeoutMs: navigationTimeoutMs ?? OPEN_ENDED_STAGE_MS,
       timeoutMs: OPEN_ENDED_STAGE_MS,
-      cleanupTimeoutMs: INTERACTION_CLEANUP_TIMEOUT_MS,
+      cleanupTimeoutMs: interactionCleanupTimeoutMs(windows),
     };
   }
   return {

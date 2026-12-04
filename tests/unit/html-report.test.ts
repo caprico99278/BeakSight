@@ -458,6 +458,8 @@ describe('renderHtmlReport: contents (plan Task 16 Step 4)', () => {
             frameClassificationFailureCount: 6,
             readNavigationFailureCount: 7,
             externalSchemeNavigationCount: 8,
+            // Q12（B-08）: 後片付けの不調の記号ごとの数（記録の段）。
+            ownerCleanupAnomaliesByCode: { INTERACTION_OWNER_CLOSE_TIMED_OUT: 9 },
           },
         },
       }),
@@ -475,7 +477,7 @@ describe('renderHtmlReport: contents (plan Task 16 Step 4)', () => {
     expect(safety).toContain(escapeHtml(text.lowerBoundNote));
     // OP-3: 送り方ごとの数と、安全の決まりに反したことの記号は、記録の段の安全の技術の記録。
     const record = sliceBetween(recordPartOf(html), toAnchorId('record', 'safety'), toAnchorId('record', 'pages'));
-    for (const value of ['POST', 'TEST_VIOLATION', escapeHtml(HOSTILE_TEXT)]) {
+    for (const value of ['POST', 'TEST_VIOLATION', escapeHtml(HOSTILE_TEXT), 'INTERACTION_OWNER_CLOSE_TIMED_OUT', escapeHtml(text.cleanupAnomaliesCaption)]) {
       expect(safety, value).not.toContain(value);
       expect(record, value).toContain(value);
     }

@@ -3089,8 +3089,8 @@ describe('isolated fail-closed interaction audit', () => {
     });
 
     expect(closeCalls).toBe(2);
-    expect(result.status).toBe('BLOCKED_BY_SAFETY');
-    expectReason(result, 'OWNER_CLOSE_SAFETY_FAILURE');
+    // Q12（B-02）: 違反でない不調では、結果は作業の結果のまま。
+    expectReason(result, 'EXECUTION_FAILED', 'fulfilled retry work failed');
     expect(result.work).toEqual({
       status: 'EXECUTION_FAILED',
       reason: 'EXECUTION_FAILED',
@@ -4464,7 +4464,8 @@ describe('C3 corrections (foundation corrections design 4.2-4.8, 5.5)', () => {
       });
 
       expect(closeCalls).toBe(1);
-      expect(result.status).toBe('BLOCKED_BY_SAFETY');
+      // Q12（B-02）: 違反でない不調では、結果は作業の結果のまま。
+      expect(result.status).toBe('EXECUTION_FAILED');
       expect(result.lifecycle).toEqual({
         status: 'CLOSED',
         reason: 'OWNER_CLOSE_NON_TERMINAL',

@@ -69,8 +69,9 @@ describe('DEF-417: an owner close that misses its deadline', () => {
     expect(result.safety.invariantViolationCount).toBe(0);
     expect(result.safety.ownerCleanupAnomalies?.events.map(({ code }) => code))
       .toEqual(['INTERACTION_OWNER_CLOSE_TIMED_OUT', 'INTERACTION_OWNER_CLOSED_LATE']);
-    // その押下の結果は、今の閉じる処理の不調の扱いのまま。
-    expect(result).toMatchObject({ status: 'BLOCKED_BY_SAFETY', reason: 'OWNER_CLOSE_SAFETY_FAILURE', lifecycle: { status: 'CLOSED', reason: 'OWNER_CLOSE_TIMED_OUT' } });
+    // Q12（B-02）: 違反がなければ、確かめの結果は作業の結果のまま（安全のために止めたことにしない）。閉じ方の遅れは lifecycle に残る。
+    expect(result).toMatchObject({ status: result.work.status, reason: result.work.reason, lifecycle: { status: 'CLOSED', reason: 'OWNER_CLOSE_TIMED_OUT' } });
+    expect(result.status).not.toBe('BLOCKED_BY_SAFETY');
   });
 
   it('is not a violation when it never closes (the Context is left unused)', async () => {
@@ -88,5 +89,6 @@ describe('DEF-417: an owner close that misses its deadline', () => {
       beforeRelease: () => ledger.recordPassedAuditSendRequest({ method: 'POST', url: `${TARGET}after` }),
     }).session);
     expect(result.safety.invariantViolations.map(({ code }) => code)).toContain('INTERACTION_OWNER_CLOSE_TIMED_OUT');
+    expect(result).toMatchObject({ status: 'BLOCKED_BY_SAFETY', reason: 'OWNER_CLOSE_SAFETY_FAILURE' });
   });
 });
