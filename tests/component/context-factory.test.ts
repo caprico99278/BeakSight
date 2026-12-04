@@ -1839,8 +1839,8 @@ const sharedWorkerViolationsOf = (ledger: SafetyLedger): readonly unknown[] => l
 
 /**
  * DEF-044（設計書 1.2 の fail-closed の自己検査）: factory は、Browser の CDP の session で target を見張り、Shared Worker の target
- * （`type === 'shared_worker'`）を見たら、起動の引数が効いていないとみなし、所有するすべての Context の Ledger に違反
- * `SHARED_WORKER_OBSERVED` を記録して、その Context を閉じる。引数を外した Chromium（テストの明示の選択 `sharedWorkers: 'allow'`）で、
+ * （`type === 'shared_worker'`）を見たら、起動の引数が効いていないとみなし、その Worker の Context の Ledger に違反
+ * `SHARED_WORKER_OBSERVED` を記録して、その Context を閉じる（B-07。対応づけられなければ所有するすべての Context）。引数を外した Chromium（テストの明示の選択 `sharedWorkers: 'allow'`）で、
  * テストの既定の headless shell と CLI の Chromium の両方で確かめる。
  */
 describe.each(chromiumRunsOf([
@@ -1860,7 +1860,7 @@ describe.each(chromiumRunsOf([
     await server?.close();
   });
 
-  it('records SHARED_WORKER_OBSERVED in the Ledger of every owned Context and closes them, when a page creates a Shared Worker', async () => {
+  it('records SHARED_WORKER_OBSERVED only in the Ledger of the Context of the worker and closes it, when a page creates a Shared Worker', async () => {
     const factory = new BrowserContextFactory(allowingBrowser, configFor(server.origin), () => new SafetyLedger(), TEST_FACTORY_OPTIONS);
     try {
       const context = await factory.createPassiveContext(viewport);
@@ -1872,13 +1872,13 @@ describe.each(chromiumRunsOf([
       await page.goto(`${server.origin}${sharedWorkerPostsPath('fetch')}`, { waitUntil: 'load' }).catch(() => undefined);
 
       await expect.poll(() => isPassiveRequestGuardClosed(context)).toBe(true);
-      await expect.poll(() => isPassiveRequestGuardClosed(idle)).toBe(true);
-      await expect.poll(() => session.isClosed()).toBe(true);
-      for (const ledger of [factory.getSafetyLedger(context), factory.getSafetyLedger(idle), session.ledger]) {
-        expect(sharedWorkerViolationsOf(ledger)).toHaveLength(1);
-      }
+      expect(sharedWorkerViolationsOf(factory.getSafetyLedger(context))).toHaveLength(1);
       expect(page.isClosed()).toBe(true);
-      expect(session.page.isClosed()).toBe(true);
+      // B-07: Worker の Context が分かるので、ほかの Context（page のない Context と、page のある確かめの session）には書かず、閉じない。
+      expect(sharedWorkerViolationsOf(factory.getSafetyLedger(idle))).toEqual([]);
+      expect(sharedWorkerViolationsOf(session.ledger)).toEqual([]);
+      expect(isPassiveRequestGuardClosed(idle)).toBe(false);
+      expect(session.isClosed()).toBe(false);
       // 持ち主の閉じる処理は、始まっている閉じる処理に合流する（失敗しない）。
       await expect(factory.closePassiveContext(context)).resolves.toBeUndefined();
       await expect(factory.closePassiveContext(idle)).resolves.toBeUndefined();
@@ -2000,8 +2000,8 @@ const browserOpeningServiceWorkerRegistration = (real: Browser): Browser => brow
 
 /**
  * DEF-049（fail-closed の自己検査）: factory は、Browser の CDP の session の auto-attach（`service_worker`）で Service Worker の target を
- * 見たら、Guard の初期化のスクリプト（登録の入口を塞ぐ主な防御）が効いていないとみなし、所有するすべての Context の Ledger に違反
- * `SERVICE_WORKER_OBSERVED` を記録して、その Context を直ちに閉じる。入口を塞ぐスクリプトだけを付けない Browser の Proxy（テストの明示の
+ * 見たら、Guard の初期化のスクリプト（登録の入口を塞ぐ主な防御）が効いていないとみなし、その Worker の Context の Ledger に違反
+ * `SERVICE_WORKER_OBSERVED` を記録して、その Context を直ちに閉じる（B-07。対応づけられなければ所有するすべての Context）。入口を塞ぐスクリプトだけを付けない Browser の Proxy（テストの明示の
  * 選択 `browserWithoutServiceWorkerRegistrationBlock`）で、テストの既定の headless shell と CLI の Chromium の両方で確かめる。
  * Playwright が Service Worker の target を再開させるので、止める保証はない（競争）。届いた要求の数は記録するが、条件にしない。
  * UPG-SW: Playwright 1.64.1（Chromium 156）の `serviceWorkers: 'block'` は、インスタンスではなく `ServiceWorkerContainer.prototype.register` を
@@ -2027,7 +2027,7 @@ describe.each(chromiumRunsOf([
     await server?.close();
   });
 
-  it('records SERVICE_WORKER_OBSERVED in the Ledger of every owned Context and closes them, when a page registers a Service Worker', async () => {
+  it('records SERVICE_WORKER_OBSERVED only in the Ledger of the Context of the worker and closes it, when a page registers a Service Worker', async () => {
     const unblocked = browserOpeningServiceWorkerRegistration(realBrowser);
     const factory = new BrowserContextFactory(unblocked, configFor(server.origin), () => new SafetyLedger(), TEST_FACTORY_OPTIONS);
     const window = openServerWindow(server);
@@ -2041,13 +2041,13 @@ describe.each(chromiumRunsOf([
       await page.goto(`${server.origin}${serviceWorkerBypassPath('prototype', 'top')}`, { waitUntil: 'load' }).catch(() => undefined);
 
       await expect.poll(() => isPassiveRequestGuardClosed(context)).toBe(true);
-      await expect.poll(() => isPassiveRequestGuardClosed(idle)).toBe(true);
-      await expect.poll(() => session.isClosed()).toBe(true);
-      for (const ledger of [factory.getSafetyLedger(context), factory.getSafetyLedger(idle), session.ledger]) {
-        expect(serviceWorkerViolationsOf(ledger)).toHaveLength(1);
-      }
+      expect(serviceWorkerViolationsOf(factory.getSafetyLedger(context))).toHaveLength(1);
       expect(page.isClosed()).toBe(true);
-      expect(session.page.isClosed()).toBe(true);
+      // B-07: Worker の Context が分かるので、ほかの Context（page のない Context と、page のある確かめの session）には書かず、閉じない。
+      expect(serviceWorkerViolationsOf(factory.getSafetyLedger(idle))).toEqual([]);
+      expect(serviceWorkerViolationsOf(session.ledger)).toEqual([]);
+      expect(isPassiveRequestGuardClosed(idle)).toBe(false);
+      expect(session.isClosed()).toBe(false);
       // 持ち主の閉じる処理は、始まっている閉じる処理に合流する（失敗しない）。
       await expect(factory.closePassiveContext(context)).resolves.toBeUndefined();
       await expect(factory.closePassiveContext(idle)).resolves.toBeUndefined();

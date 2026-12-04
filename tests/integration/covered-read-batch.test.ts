@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ensureElementPathEngine } from '../../src/browser/element-path-engine.js';
 import { discoverInteractionCandidates } from '../../src/interaction/discover-candidates.js';
 import { readCoveredCandidates, readCoveredCandidatesEach, type CoveredReadOptions, type UnpressableCandidate } from '../../src/interaction/isolated-auditor.js';
+import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 
@@ -56,7 +57,7 @@ const readOn = async (page: Page, kind: string, read: Read, atPress: boolean): P
   const reached: string[] = [];
   let fallbacks = 0;
   const options: CoveredReadOptions = {
-    keepPosition: atPress, ...(atPress ? {} : { appeared: ['#panel'] }),
+    keepPosition: atPress, ...(atPress ? {} : { appeared: ['#panel'] }), ledger: new SafetyLedger(),
     onReached: ({ candidate }) => { reached.push(candidate.accessibleName); }, onFallback: () => { fallbacks += 1; },
   };
   const startedAt = performance.now();

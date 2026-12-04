@@ -102,7 +102,7 @@ const openedViewOf = (
   candidates: () => candidatesOf(screen),
   view: () => ({
     collectDomEvidence: async () => dom(1, FAKE_PAGE.pageId, 'desktop', '本文').payload,
-    readCoveredCandidates: async (asked: readonly UnpressableCandidate[], _pressed: unknown, _deadline: number, options: CoveredReadOptions = {}) => {
+    readCoveredCandidates: async (asked: readonly UnpressableCandidate[], _pressed: unknown, _deadline: number, options: CoveredReadOptions) => {
       const atPress = options.keepPosition === true;
       if (!atPress) reads.onEndRead?.(asked);
       if (!atPress && reads.batchFallback === true) options.onFallback?.();

@@ -131,7 +131,7 @@ describe('DEF-387: a target with no visible area in any placement', () => {
       await page.goto(urlOf(name));
       const candidate = (await discoverInteractionCandidates(page)).candidates.find(({ accessibleName }) => accessibleName === 'target');
       if (candidate === undefined) throw new Error('no candidate');
-      return (await readCoveredCandidates(page, [{ candidate, reason }], candidate, Date.now() + OPEN_ENDED_MS)).length;
+      return (await readCoveredCandidates(page, [{ candidate, reason }], candidate, Date.now() + OPEN_ENDED_MS, { ledger: new SafetyLedger() })).length;
     };
     expect(await stillOf('a closed drawer on the left', 'TARGET_OUTSIDE_VIEWPORT')).toBe(1);
     expect(await stillOf('a closed drawer on the left', 'TARGET_COVERED_BY_OTHER')).toBe(0);

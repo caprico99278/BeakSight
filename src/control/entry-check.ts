@@ -10,7 +10,7 @@
 //   - 自動ログインの 3 つのセレクタ: 欄ごとに、候補がちょうど 1 つで一意な CSS があるときだけ。
 // - 埋めた値は保存されていない案（設計書 3 章）。利用者が確かめて保存したものだけが通る。
 import type { RunStatus } from '../core/contracts.js';
-import { deriveRunStatus } from '../core/status.js';
+import { jobEndReasonsOf, jobRunStatusOf } from '../core/job-end-reasons.js';
 import { hasRedactedPathSegment, redactValueLikePathSegments } from '../core/url-path-redaction.js';
 import { canonicalHttpOriginOf, isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
 import {
@@ -34,7 +34,7 @@ export const ENTRY_CHECK_ARTIFACT_SCHEMA_VERSION = 'entry-check-schema/1.0';
  * - `STOPPED`: 止める要求で、読み込む前に止まった。
  * - `SAFETY_VIOLATION`: Safety Ledger に不変条件の違反があった。
  */
-export const ENTRY_CHECK_END_REASONS = Object.freeze([
+export const ENTRY_CHECK_END_REASONS = jobEndReasonsOf([
   'READ',
   'LEFT_ALLOWED_ORIGINS',
   'READ_FAILED',
@@ -42,7 +42,7 @@ export const ENTRY_CHECK_END_REASONS = Object.freeze([
   'PREFLIGHT_FAILED',
   'STOPPED',
   'SAFETY_VIOLATION',
-] as const);
+]);
 export type EntryCheckEndReason = (typeof ENTRY_CHECK_END_REASONS)[number];
 
 /** 読む欄（ユーザー名、パスワード、送信の要素の順）。 */
@@ -137,27 +137,13 @@ export interface EntryCheckSummary {
 }
 
 /**
- * 終わり方の Run Status。終わり方を Run Status の入力に写して、唯一の判定 `deriveRunStatus`（`src/core/status.ts`）に任せる（判定を書き写さない）:
- * 違反 → `safetyInvariantViolations`、PREFLIGHT の失敗 → `preflightFailed`、止めた → 終わっていない（`executionComplete` が偽）、読み込みの失敗 →
- * `failedRequiredWork`、凍結できない・読めない → `incompleteCollectorCount`。結果: 違反は `ABORTED_BY_SAFETY`、PREFLIGHT の失敗は `FAILED`、読んだ・外へ
- * 移ったは `COMPLETE`、ほかは `PARTIAL`。
+ * 終わり方の Run Status。終わり方の写しは、ジョブの終わり方の owner `jobRunStatusOf`（`src/core/job-end-reasons.ts`。判定は `deriveRunStatus`）に任せ、
+ * ここでは数だけを渡す（A-06）: 読み込みの失敗 → `failed`、凍結できない・読めない → `incomplete`。結果: 違反は `ABORTED_BY_SAFETY`、PREFLIGHT の失敗は
+ * `FAILED`、読んだ・外へ移ったは `COMPLETE`、ほかは `PARTIAL`。
  */
-export const entryCheckRunStatusOf = (endReason: EntryCheckEndReason): RunStatus => deriveRunStatus({
-  preflightFailed: endReason === 'PREFLIGHT_FAILED',
-  safetyInvariantViolations: endReason === 'SAFETY_VIOLATION' ? 1 : 0,
-  safetyLedgerTruncated: false,
-  incompleteReasons: [],
-  unhandledFailures: 0,
-  crawlLimitReached: false,
-  requiredArtifactsValid: true,
-  executionComplete: endReason !== 'STOPPED',
-  skippedRequiredWork: 0,
-  blockedRequiredWork: 0,
-  timedOutRequiredWork: 0,
-  notObservedRequiredWork: 0,
-  notVerifiedRequiredWork: 0,
-  failedRequiredWork: endReason === 'NAVIGATION_FAILED' ? 1 : 0,
-  incompleteCollectorCount: endReason === 'READ_FAILED' ? 1 : 0,
+export const entryCheckRunStatusOf = (endReason: EntryCheckEndReason): RunStatus => jobRunStatusOf(endReason, {
+  failed: endReason === 'NAVIGATION_FAILED' ? 1 : 0,
+  incomplete: endReason === 'READ_FAILED' ? 1 : 0,
 });
 
 /**

@@ -3,10 +3,10 @@
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
-import { discoverInteractionCandidates } from '../../src/interaction/discover-candidates.js';
-import { auditInteraction, readCoveredCandidates, readSameCoverCandidates } from '../../src/interaction/isolated-auditor.js';
+import { discoverInteractionCandidates, ISOLATED_INTERACTION_CANDIDATE_READS, withInteractionCandidateReads } from '../../src/interaction/discover-candidates.js';
+import { auditInteraction, readCoveredCandidates, readCoveredCandidatesEach, readSameCoverCandidates } from '../../src/interaction/isolated-auditor.js';
 import type { CoverFacts, CoverMark } from '../../src/interaction/submission-probe.js';
-import { SafetyLedger } from '../../src/safety/safety-ledger.js';
+import { createAuditRunSafetyLedger, SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
@@ -68,7 +68,7 @@ const sameCoverIn = async (query: string, mark: CoverMark): Promise<boolean> => 
     await page.goto(urlOf(query));
     const candidate = (await discoverInteractionCandidates(page)).candidates.find(({ accessibleName }) => accessibleName === 'target');
     if (candidate === undefined) throw new Error('no candidate');
-    return (await readSameCoverCandidates(page, [{ candidate, mark }], candidate, Date.now() + OPEN_ENDED_MS)).length === 1;
+    return (await readSameCoverCandidates(page, [{ candidate, mark }], candidate, Date.now() + OPEN_ENDED_MS, new SafetyLedger())).length === 1;
   } finally {
     await context.close();
   }
@@ -82,7 +82,7 @@ const appearedCoverIn = async (query: string, appeared: readonly string[] | null
     await page.goto(urlOf(query));
     const candidate = (await discoverInteractionCandidates(page)).candidates.find(({ accessibleName }) => accessibleName === 'target');
     if (candidate === undefined) throw new Error('no candidate');
-    const read = await readCoveredCandidates(page, [{ candidate, reason: 'TARGET_COVERED_BY_OTHER' }], candidate, Date.now() + OPEN_ENDED_MS, { appeared });
+    const read = await readCoveredCandidates(page, [{ candidate, reason: 'TARGET_COVERED_BY_OTHER' }], candidate, Date.now() + OPEN_ENDED_MS, { appeared, ledger: new SafetyLedger() });
     return read.map(({ coverAppeared }) => coverAppeared === true);
   } finally {
     await context.close();
@@ -123,5 +123,40 @@ describe('DEF-421: a cover the press brought up', () => {
     expect(await appearedCoverIn('s=panel', ['#other'])).toEqual([false]);
     expect(await appearedCoverIn('s=panel', null)).toEqual([false]);
     expect(await appearedCoverIn('s=moving', ['#c'])).toEqual([false]);
+  });
+});
+
+describe('B-05: a handle the open-state reads cannot release', () => {
+  it('records the failure in the Ledger of the page as an internal trouble, and still reads', async () => {
+    const context = await browser.newContext({ viewport });
+    try {
+      const page = await context.newPage();
+      await page.goto(urlOf('s=header'));
+      const candidate = (await discoverInteractionCandidates(page)).candidates.find(({ accessibleName }) => accessibleName === 'target');
+      if (candidate === undefined) throw new Error('no candidate');
+      // 読みが解決した handle は、放すと失敗する（放すこと自体はする）。
+      withInteractionCandidateReads(page, {
+        ...ISOLATED_INTERACTION_CANDIDATE_READS,
+        handleOf: async (...args) => {
+          const handle = await ISOLATED_INTERACTION_CANDIDATE_READS.handleOf(...args);
+          if (handle === null) return null;
+          const release = handle.dispose.bind(handle);
+          return Object.assign(handle, { dispose: async () => { await release(); throw new Error('handle release failed'); } });
+        },
+      });
+      const ledger = createAuditRunSafetyLedger();
+      const mark: CoverMark = { tag: 'header', cover: [0, 0, 1280, 150], point: [640, 75], scroll: [0, 0], target: [100, 100, 160, 120] };
+      const deadlineAtMs = Date.now() + OPEN_ENDED_MS;
+
+      expect(await readSameCoverCandidates(page, [{ candidate, mark }], candidate, deadlineAtMs, ledger)).toHaveLength(0);
+      const covered = await readCoveredCandidatesEach(page, [{ candidate, reason: 'TARGET_COVERED_BY_OTHER' }], candidate, deadlineAtMs, { ledger });
+      expect(covered.map(({ reason }) => reason)).toEqual(['TARGET_COVERED_BY_OTHER']);
+
+      const failure = { code: 'INTERACTION_HANDLE_DISPOSE_FAILED', message: 'handle release failed' };
+      expect(ledger.snapshot().ownerCleanupAnomalies?.events).toEqual([failure, failure]);
+      expect(ledger.invariantViolationCount).toBe(0);
+    } finally {
+      await context.close();
+    }
   });
 });

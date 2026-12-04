@@ -21,7 +21,7 @@ import {
 } from '../core/contracts.js';
 import type { DiscoveryPageTimeBreakdown } from './page-time-breakdown.js';
 import type { SessionLossEvidence } from '../core/evidence-types.js';
-import { deriveRunStatus } from '../core/status.js';
+import { jobEndReasonsOf, jobRunStatusOf } from '../core/job-end-reasons.js';
 import { isSecretLikeText } from '../core/secret-like-text.js';
 import { compareCodeUnits, normalizeWhitespace } from '../core/text.js';
 import type { DiscoverySearchTriggerRecord } from './search-read-contracts.js';
@@ -99,7 +99,7 @@ export const DUPLICATE_IDENTITY_CONFLICT_REASON = 'DUPLICATE_IDENTITY_CONFLICT' 
  * - `SAFETY_VIOLATION`: Safety Ledger に不変条件の違反が記録された（Run Status は `ABORTED_BY_SAFETY`）。
  * - `PREFLIGHT_FAILED`: Run の前の確認（PREFLIGHT）が失敗し、画面を 1 つも読まなかった。
  */
-export const DISCOVERY_END_REASONS = Object.freeze([
+export const DISCOVERY_END_REASONS = jobEndReasonsOf([
   'COMPLETED',
   'MAX_PAGES_REACHED',
   'MAX_RUNTIME_REACHED',
@@ -109,7 +109,7 @@ export const DISCOVERY_END_REASONS = Object.freeze([
   'SITE_UNAVAILABLE',
   'SAFETY_VIOLATION',
   'PREFLIGHT_FAILED',
-] as const);
+]);
 export type DiscoveryEndReason = (typeof DISCOVERY_END_REASONS)[number];
 
 /**
@@ -131,14 +131,8 @@ export const DISCOVERY_UNREAD_REASONS = Object.freeze([
   'MAX_DEPTH_REACHED',
   'NAVIGATION_FAILED',
   'HTTP_ERROR_STATUS',
-  'MAX_PAGES_REACHED',
-  'MAX_RUNTIME_REACHED',
-  'STOPPED',
-  'AUTH_SESSION_LOST',
-  'SERVICE_REQUEST_LIMIT_REACHED',
-  'SITE_UNAVAILABLE',
-  'SAFETY_VIOLATION',
-  'PREFLIGHT_FAILED',
+  // A-06: 巡回の終わり方（`COMPLETED` を除く）は、終わり方の一覧から写す（書き写さない）。
+  ...DISCOVERY_END_REASONS.filter((reason): reason is Exclude<DiscoveryEndReason, 'COMPLETED'> => reason !== 'COMPLETED'),
   'SAME_TEMPLATE_PAGE_READ',
   'REBUILD_FAILED',
   'NO_PRESSABLE_ELEMENTS',
@@ -646,43 +640,24 @@ export const discoverySummaryOf = (
   });
 };
 
-/** 巡回の上限による終わり方（Run Status の入力の `crawlLimitReached`）。 */
-const CRAWL_LIMIT_END_REASONS: ReadonlySet<DiscoveryEndReason> = new Set<DiscoveryEndReason>(['MAX_PAGES_REACHED', 'MAX_RUNTIME_REACHED']);
-
 /**
- * 発見の Run Status（成果物の `runStatus`。ワーカーの終了コードと、ジョブの行の Run の状態になる）。判定は、Run Status の唯一の owner
- * `deriveRunStatus` に任せ、ここでは発見の事実を、その入力に写すだけにする（GATE-ARCH05）。
- * - 違反（終わり方 `SAFETY_VIOLATION`）→ 違反の件数。PREFLIGHT の失敗 → `preflightFailed`。
- * - 上限（読んだ画面の数、実行の時間、深さ）と、書かなかった読まなかった画面 → `crawlLimitReached`。
- * - 止める要求とセッションの切れ（読み切る前に止まった）→ `executionComplete` が偽。
- * - 読まなかった画面（設定どおりの除外 `EXCLUDED` を除く）→ `skippedRequiredWork`、読み込みの失敗 → `failedRequiredWork`、読み切れなかった
- *   画面 → `incompleteCollectorCount`。
+ * 発見の Run Status（成果物の `runStatus`。ワーカーの終了コードと、ジョブの行の Run の状態になる）。終わり方の写しは、ジョブの終わり方の owner
+ * `jobRunStatusOf`（`src/core/job-end-reasons.ts`。判定は `deriveRunStatus`）に任せ、ここでは発見の数だけを渡す（A-06）。
+ * - 終わり方: 違反は違反、PREFLIGHT の失敗は事前の確認の失敗、上限（読んだ画面の数、実行の時間）は上限、止める要求とセッションの切れなどは途中で止まった。
+ * - 深さの上限と、書かなかった読まなかった画面 → 上限（`limitReached`）。
+ * - 読まなかった画面（設定どおりの除外 `EXCLUDED` などを除く）→ `skipped`、読み込みの失敗 → `failed`、読み切れなかった画面 → `incomplete`。
  * 結果: 違反は `ABORTED_BY_SAFETY`、PREFLIGHT の失敗は `FAILED`、すべて読み切れて除外のほかに読まなかった画面がなければ `COMPLETE`、ほかは
  * `PARTIAL`。
  */
 export const discoveryRunStatusOf = (
   input: Pick<DiscoveryDocument, 'endReason' | 'pages' | 'omittedUnreadPages'>,
 ): RunStatus => {
-  const records = readRecordsOf(input.pages);
   const unreadReasons = input.pages.flatMap((page) => (page.state === 'NOT_READ' ? [page.reason] : []));
-  return deriveRunStatus({
-    preflightFailed: input.endReason === 'PREFLIGHT_FAILED',
-    safetyInvariantViolations: input.endReason === 'SAFETY_VIOLATION' ? 1 : 0,
-    safetyLedgerTruncated: false,
-    incompleteReasons: [],
-    unhandledFailures: 0,
-    crawlLimitReached: CRAWL_LIMIT_END_REASONS.has(input.endReason)
-      || unreadReasons.includes('MAX_DEPTH_REACHED')
-      || input.omittedUnreadPages > 0,
-    requiredArtifactsValid: true,
-    executionComplete: input.endReason === 'COMPLETED' || CRAWL_LIMIT_END_REASONS.has(input.endReason),
-    skippedRequiredWork: unreadReasons.filter((reason) => !EXPECTED_UNREAD_REASONS.has(reason)).length,
-    blockedRequiredWork: 0,
-    timedOutRequiredWork: 0,
-    notObservedRequiredWork: 0,
-    notVerifiedRequiredWork: 0,
+  return jobRunStatusOf(input.endReason, {
+    limitReached: unreadReasons.includes('MAX_DEPTH_REACHED') || input.omittedUnreadPages > 0,
+    skipped: unreadReasons.filter((reason) => !EXPECTED_UNREAD_REASONS.has(reason)).length,
     // DEF-136: エラーの状態の画面も、読み込みの失敗と同じく失敗した仕事に数える。
-    failedRequiredWork: unreadReasons.filter((reason) => reason === 'NAVIGATION_FAILED' || reason === 'HTTP_ERROR_STATUS').length,
-    incompleteCollectorCount: records.filter((record) => record.incompleteReasons.length > 0).length,
+    failed: unreadReasons.filter((reason) => reason === 'NAVIGATION_FAILED' || reason === 'HTTP_ERROR_STATUS').length,
+    incomplete: readRecordsOf(input.pages).filter((record) => record.incompleteReasons.length > 0).length,
   });
 };

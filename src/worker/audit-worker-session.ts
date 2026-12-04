@@ -477,24 +477,12 @@ const FAILURE_REASON: { readonly [Kind in CliFailureKind]: Kind & WorkerFailureR
 });
 
 /**
- * FM2d: 発見の終わり方から、まとめて実行の `FINISHED` に載せる未完了の理由のコードへの対応（成果物の一覧に値が増え、ここにないと型のエラーになる）。止める理由
- * の判定は親の決まり（`stage-chain-policy.ts`）。
+ * FM2d: 発見と READ の確かめの終わり方（ジョブの終わり方の語彙 `JOB_END_REASONS` から選んだもの）から、まとめて実行の `FINISHED` に載せる未完了の理由のコード
+ * への対応（A-06: 2 つのジョブで 1 つの表。成果物の一覧に値が増え、ここにないと型のエラーになる）。止める理由の判定は親の決まり（`stage-chain-policy.ts`）。
  */
-const DISCOVERY_END_REASON_CODES: { readonly [Reason in DiscoveryEndReason]: readonly IncompleteReasonCode[] } = Object.freeze({
+const JOB_END_REASON_CODES: { readonly [Reason in DiscoveryEndReason | ReadCheckEndReason]: readonly IncompleteReasonCode[] } = Object.freeze({
   COMPLETED: [],
   MAX_PAGES_REACHED: ['MAX_PAGES_REACHED'],
-  MAX_RUNTIME_REACHED: ['MAX_RUNTIME_REACHED'],
-  STOPPED: ['RUN_INTERRUPTED'],
-  AUTH_SESSION_LOST: ['AUTH_SESSION_LOST'],
-  SERVICE_REQUEST_LIMIT_REACHED: ['SERVICE_REQUEST_LIMIT_REACHED'],
-  SITE_UNAVAILABLE: ['SITE_UNAVAILABLE'],
-  SAFETY_VIOLATION: ['SAFETY_INVARIANT_VIOLATION'],
-  PREFLIGHT_FAILED: ['PREFLIGHT_FAILED'],
-});
-
-/** FM2d: READ の確かめの終わり方から、未完了の理由のコードへの対応（発見と同じ決まり）。 */
-const READ_CHECK_END_REASON_CODES: { readonly [Reason in ReadCheckEndReason]: readonly IncompleteReasonCode[] } = Object.freeze({
-  COMPLETED: [],
   MAX_RUNTIME_REACHED: ['MAX_RUNTIME_REACHED'],
   STOPPED: ['RUN_INTERRUPTED'],
   AUTH_SESSION_LOST: ['AUTH_SESSION_LOST'],
@@ -1434,7 +1422,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         type: 'FINISHED',
         ...toDiscoveryFinished(outcome, outputDirectory),
         // FM2d: まとめて実行の段は、未完了の理由のコードを載せる（Run を実行した結果だけ）。
-        ...chainReasonCodesPart(stageCarry !== undefined, () => (outcome.kind === 'RAN' ? DISCOVERY_END_REASON_CODES[outcome.endReason] : null)),
+        ...chainReasonCodesPart(stageCarry !== undefined, () => (outcome.kind === 'RAN' ? JOB_END_REASON_CODES[outcome.endReason] : null)),
       });
     }
     return outcome.exitCode;
@@ -1501,7 +1489,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         protocol: WORKER_PROTOCOL_VERSION,
         type: 'FINISHED',
         ...toReadCheckFinished(outcome, outputDirectory),
-        ...chainReasonCodesPart(stageCarry !== undefined, () => (outcome.kind === 'RAN' ? READ_CHECK_END_REASON_CODES[outcome.endReason] : null)),
+        ...chainReasonCodesPart(stageCarry !== undefined, () => (outcome.kind === 'RAN' ? JOB_END_REASON_CODES[outcome.endReason] : null)),
       });
     }
     return outcome.exitCode;
