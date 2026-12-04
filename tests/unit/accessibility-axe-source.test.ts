@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { readAxeMinifiedSourceFrom } from '../../src/evidence/accessibility-collector.js';
+import { readAxeMinifiedSourceFrom } from '../../src/browser/playwright/axe-source.js';
 
 let workDirectory: string | undefined;
 

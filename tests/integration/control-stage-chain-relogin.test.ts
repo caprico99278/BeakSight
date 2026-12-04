@@ -332,7 +332,7 @@ describe('DEF-200: the chained run signs in again after the sign-in is lost', ()
 
     await expectStoppedWithoutRelogin(jobManager, worker, probe);
     expect(waits).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not start the interval wait when the chain is stopped during the check before the re-login within the interval', async () => {
     const worker = fakeWorker({ runIds: RUN_IDS, sessionLosses: [1] });
@@ -342,7 +342,7 @@ describe('DEF-200: the chained run signs in again after the sign-in is lost', ()
 
     await expectStoppedWithoutRelogin(jobManager, worker, probe);
     expect(waits).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not sign in again when the chain is stopped during the check again after the interval wait', async () => {
     const worker = fakeWorker({ runIds: RUN_IDS, sessionLosses: [1] });
@@ -352,7 +352,7 @@ describe('DEF-200: the chained run signs in again after the sign-in is lost', ()
 
     await expectStoppedWithoutRelogin(jobManager, worker, probe);
     expect(waits).toEqual([START_TIME_MS + AUTO_LOGIN_MIN_INTERVAL_MS]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('signs in again twice per stage group and stops at the third loss of the audit stage (SESSION_LOST)', async () => {
     const worker = fakeWorker({ runIds: RUN_IDS, sessionLosses: [3] });

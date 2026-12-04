@@ -1065,7 +1065,7 @@ describe('audit jobs (DEF-146): the end of a worker that exited before its resul
     expect(exits).toEqual([{ jobId: job.jobId, jobKind: 'AUDIT', exitCode: 3, signal: null }]);
     // 送信の失敗は捨てずに、背後の処理の誤りとして渡す。
     expect(errors).toEqual([expect.objectContaining({ code: 'EPIPE' })]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not pass the end of a worker that sent its result', async () => {
     const exits: unknown[] = [];

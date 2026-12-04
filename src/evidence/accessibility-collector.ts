@@ -1,9 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
 import { AxeBuilder } from '@axe-core/playwright';
 import type { Page } from 'playwright';
 import { readDocumentScrollPosition } from '../browser/controlled-scroll.js';
+import { readAxeMinifiedSourceFrom } from '../browser/playwright/axe-source.js';
 import {
   ACCESSIBILITY_CHECK_GROUPS,
   type AccessibilityIncompleteReason,
@@ -48,16 +46,6 @@ let axeMinifiedSource: string | undefined;
  * Q21（C-10）: 注入する axe の本文。`@axe-core/playwright` が既定で注入する axe-core（lock で 1 つだけ）と同じパッケージの圧縮形（`axe.min.js`）。
  * 既定の本文は圧縮していない `axe.js` で、legacy の方式では 1 回の axe で 2 回注入するため、送る本文を小さくする。初めて使うときに 1 回だけ読む。
  */
-/**
- * Q21b: `from`（module の URL）から直接の依存の `@axe-core/playwright` を探し、その場所から axe-core を探して、圧縮形の本文を読む。
- * axe-core は `@axe-core/playwright` の依存なので、最上位に置かれず入れ子に置かれても、`@axe-core/playwright` が読むものと同じものを読む。
- */
-export const readAxeMinifiedSourceFrom = (from: string | URL): string => {
-  const axeBuilderEntry = createRequire(from).resolve('@axe-core/playwright');
-  const axeCoreMain = createRequire(axeBuilderEntry).resolve('axe-core');
-  return readFileSync(join(dirname(axeCoreMain), 'axe.min.js'), 'utf8');
-};
-
 const axeMinifiedSourceOf = (): string => {
   axeMinifiedSource ??= readAxeMinifiedSourceFrom(import.meta.url);
   return axeMinifiedSource;
