@@ -192,9 +192,15 @@ describe.each(LAUNCHERS)('DEF-236: the audit waits for the next load with the pr
       .toEqual({ endReason: 'COMPLETED', audited: PAGES });
     expect(paced.run.safety.invariantViolationCount).toBe(0);
 
+    // Q11 の候補 11（N05）: robots.txt と sitemap.xml の取得も、止める印を読み込みの記録の前に確かめるため、間隔を待ちの口で待つ（画面はなく、種類も
+    // 渡さない）。見せたままの待ちは、監査の最初の読み込み（次の画面）から後の呼び出しで数える。
+    const auditStart = paced.calls.findIndex(({ kind, load }) => kind === 'before' && load === 'NEXT_SCREEN');
+    expect(auditStart).toBeGreaterThan(0);
+    expect(paced.calls.slice(0, auditStart).filter(({ load }) => load !== undefined)).toEqual([]);
+    const auditCalls = paced.calls.slice(auditStart);
     // 待ちの口は、読み込みの境目ごとに 1 回（最後のページの後には呼ばない）。その間は、前の画面が開いたまま（Context は 1 つ）。
     const auditLoads = paced.pages.reduce((total, page) => total + 2 + page.stressWidths, 0);
-    const dues = paced.calls.filter((call): call is Extract<PacerCall, { kind: 'due' }> => call.kind === 'due');
+    const dues = auditCalls.filter((call): call is Extract<PacerCall, { kind: 'due' }> => call.kind === 'due');
     expect(dues).toHaveLength(auditLoads - 1);
     expect(dues.map((call) => [call.openAppPages, call.liveContexts])).toEqual(dues.map(() => [1, 1]));
     expect(dues.every((call) => call.activity)).toBe(true);

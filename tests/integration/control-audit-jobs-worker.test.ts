@@ -35,6 +35,7 @@ import { AUDIT_SEND_READ_ONLY } from '../../src/core/audit-send-policy.js';
 import { RUN_ARTIFACT_FILE_NAMES, artifactFilePath, isBundleFileName } from '../../src/core/artifact-layout.js';
 import { VIEWPORT_PROFILES, type RunSummary } from '../../src/core/contracts.js';
 import { isWorkerPresent } from '../../src/core/worker-presence.js';
+import { CHATGPT_BUNDLE_FILE_NAMES, type ChatGptBundleManifest } from '../../src/report/chatgpt-bundle.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { isJobEnded, waitForJob, type JobViewSource } from '../helpers/job-test-support.js';
 import { descendantsOf, listProcesses, waitUntilExited, type ProcessIdentity } from '../helpers/process-tree.js';
@@ -300,7 +301,11 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
       await expectSchemaValid({ run, pages: audit.pages, findings: audit.findings });
       const textOf = (file: ArtifactFileContent | undefined): string => Buffer.from(file?.bytes ?? new Uint8Array()).toString('utf8');
       expect(textOf(fileAt(`${bundleName}!/${RUN_ARTIFACT_FILE_NAMES.run}`))).toBe(textOf(fileAt(RUN_ARTIFACT_FILE_NAMES.run)));
-      const viewportShots = files.filter(({ path }) => new RegExp(`^${bundleName.replaceAll('.', '\\.')}!/pages/PAGE-\\d+/(desktop|mobile)/viewport\\.png$`, 'u').test(path));
+      // Q49: 同じ中身の画像は ZIP に 1 回だけ入れ、2 つ目からは manifest の sameContentFiles で ZIP の中のファイルを引く。
+      const inBundle = new Set(files.map(({ path }) => path).filter((path) => path.startsWith(`${bundleName}!/`)).map((path) => path.slice(bundleName.length + 2)));
+      const manifest = JSON.parse(textOf(fileAt(`${bundleName}!/${CHATGPT_BUNDLE_FILE_NAMES.manifest}`))) as ChatGptBundleManifest;
+      const reachable = [...inBundle, ...manifest.sameContentFiles.filter(({ sameAs }) => inBundle.has(sameAs)).map(({ path }) => path)];
+      const viewportShots = reachable.filter((path) => /^pages\/PAGE-\d+\/(desktop|mobile)\/viewport\.png$/u.test(path));
       expect(viewportShots).toHaveLength(audit.pages.length * VIEWPORT_PROFILES.length);
     } finally {
       await site.close();

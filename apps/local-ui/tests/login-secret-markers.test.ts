@@ -89,8 +89,11 @@ const POLL_MS = 250;
 const RELAY_POLL_MS = 100;
 /** フォーカスを Tab で動かす回数の上限。 */
 const MAX_TAB_PRESSES = 80;
-/** 手動のログインの監査のページの上限（管理画面、report、item、jump、second、frames のすべて。上限で止まると PARTIAL になるため）。 */
-const MANUAL_MAX_PAGES = 6;
+/**
+ * 手動のログインの監査のページの上限（管理画面、report、item、jump、second、frames と、DEF-324 の 303 の先の landing のすべて。上限で止まると PARTIAL に
+ * なるため）。
+ */
+const MANUAL_MAX_PAGES = 7;
 /** 自動ログインの監査のページの上限（管理画面、second、frames。L14: 3 は前の既定と同じ値で捨てられるので 4）。 */
 const AUTO_MAX_PAGES = 4;
 const FIRST_REVISION = 1;
