@@ -36,6 +36,7 @@ import {
   type LaneLoginArrival,
   type LaneLoginSite,
   type LaneLoginSiteOptions,
+  type LaneLoginVariant,
 } from '../helpers/lane-login-site.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { settleLateDeliveries } from '../helpers/loopback-server.js';
@@ -116,8 +117,21 @@ describe('PERF-AUTH T9: the authenticated audit stage in tabs of one Context (P=
     }
   };
 
+  /**
+   * Q27: P=1 のジョブは型ごとに 1 回だけ流し、2 つの場面で使い回す（下の場面の P=1 の確かめと、上の場面の比べの相手。同じサイト・同じ設定なので、
+   * 流し直しても同じ Run になる）。どちらの場面を単独で流しても、要る型を流す。
+   */
+  const serialRuns = new Map<LaneLoginVariant, ReturnType<typeof auditJob>>();
+  const serialOf = (variant: LaneLoginVariant): ReturnType<typeof auditJob> => {
+    const known = serialRuns.get(variant);
+    if (known !== undefined) return known;
+    const started = auditJob({ policy: 'multi', variant, refreshDelayMs: REFRESH_DELAY_MS }, 1);
+    serialRuns.set(variant, started);
+    return started;
+  };
+
   it('finishes the three rotation types at P=2 with the meaning of P=1, the gate and reads only', async () => {
-    const serial = await auditJob({ policy: 'multi', variant: 'ls-locks', refreshDelayMs: REFRESH_DELAY_MS }, 1);
+    const serial = await serialOf('ls-locks');
     note(`[PERF-AUTH T9] P=1 ls-locks ${JSON.stringify({ ...serial, meaning: undefined })}`);
     expect(serial.jobStates).toEqual(['AUDIT FINISHED COMPLETE']);
     const allowed = [
@@ -144,7 +158,7 @@ describe('PERF-AUTH T9: the authenticated audit stage in tabs of one Context (P=
   // DEF-338: 本番の認証つきの点検（並び 1。画面の中の読み込みは間隔を待たない）で、鍵の更新が二重にならない。
   it('never refreshes with a used key at P=1, where the loads within a screen do not wait', async () => {
     for (const variant of LANE_LOGIN_ROTATION_VARIANTS) {
-      const serial = await auditJob({ policy: 'multi', variant, refreshDelayMs: REFRESH_DELAY_MS }, 1);
+      const serial = await serialOf(variant);
       note(`[PERF-AUTH T9] P=1 ${variant} ${JSON.stringify({ ...serial, meaning: undefined })}`);
       expect({ jobStates: serial.jobStates, families: serial.families, refused: serial.refused, relogins: serial.relogins }, variant)
         .toEqual({ jobStates: ['AUDIT FINISHED COMPLETE'], families: ['ALIVE'], refused: 0, relogins: 0 });

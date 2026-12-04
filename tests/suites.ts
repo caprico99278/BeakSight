@@ -303,7 +303,7 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
  */
 export const SLOW_LONG_TEST_FILES: readonly string[] = Object.freeze([
   'tests/integration/arr-3-array-rows-write.test.ts', // 152 秒
-  'tests/integration/auth-tab-parallel.test.ts', // 188〜209 秒（PERF-AUTH T9: 点検の段だけのジョブ 4 回と、帰属・違反の直接の Run 2 回）
+  'tests/integration/auth-tab-parallel.test.ts', // 255 秒（Q27 の測り。1 ワーカー。PERF-AUTH T9: 点検の段だけのジョブ 6 回（P=1 は型ごとに 1 回を場面の間で使い回す）と、帰属・違反の直接の Run 2 回）
   'tests/integration/discovery-lane-login.test.ts', // 725〜800 秒（PERF-06 L7: 点検 → 操作のさがし → READ のまとめて実行を 11 回）
   'tests/integration/discovery-parallel.test.ts', // 165〜173 秒（PERF-06 D8: 公開の画面の組の操作のさがしを P=1・P=2・止めと再開で 4 回）
   'tests/integration/form-list-row-update-run.test.ts', // 130 秒
