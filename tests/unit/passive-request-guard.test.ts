@@ -40,7 +40,7 @@ import {
 } from '../helpers/canceled-evidence-diagnostic.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { createDeferred } from '../helpers/deferred.js';
-import { createFakeClock, type FakeClock } from '../helpers/fake-browser-port/fake-clock.js';
+import { createFakeClock, type FakeClock } from '../helpers/fake-clock.js';
 import { fakeFrame, fakePlaywrightRequest } from '../helpers/fake-playwright-request.js';
 import { adaptFakePage } from '../helpers/interaction-candidate-reads.js';
 import {

@@ -10,7 +10,7 @@ import {
   type NotificationDismissalPort,
   type NotificationFrameWithElements,
 } from '../../src/interaction/notification-overlay.js';
-import { createFakeClock } from '../helpers/fake-browser-port/fake-clock.js';
+import { createFakeClock } from '../helpers/fake-clock.js';
 
 /** 偽の枠。`onPress`: 押したときの動き（消える・残る・押せない・画面を移そうとして Guard に止められる）。 */
 interface FakeFrame {

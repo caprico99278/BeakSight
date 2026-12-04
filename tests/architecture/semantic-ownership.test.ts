@@ -690,6 +690,12 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
       'src/worker/discovery-run.ts',
       '発見のジョブの巡回（Task 27 の設計書 3 章、4.2）が、リンクの抽出の唯一の入口 `discoverLinks` を、発見と同じページで 1 回だけ呼ぶ',
     ],
+    // Q36: 本物の監査の読み込みの口（RB-10。Page Auditor から `src/browser/playwright/` へ移した adapter）は、Page Auditor が渡す collector の
+    // `discoverLinks` を page に結ぶだけ。呼ぶのは Page Auditor（`view.discoverLinks`）。
+    [
+      'src/browser/playwright/audit-load-ports.ts: discoverLinks',
+      '監査の読み込みの口の adapter が、Page Auditor の渡す collector の `discoverLinks` を page に結ぶ（呼ぶのは Page Auditor）',
+    ],
   ]),
   ARCH04: new Map([
     [
@@ -848,10 +854,6 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     [
       'src/evidence/screenshot-collector.ts: .screenshot({ path:',
       'スクリーンショットの PNG は、collector が Evidence の取得として直接書く（最終の JSON・HTML・バンドルの書き出しではない。設計書 4.4）',
-    ],
-    [
-      'src/browser/playwright/playwright-browser-port.ts: .screenshot({ path:',
-      'RB-1: ブラウザに頼む口の本物が、呼ぶ側の指定の先に Evidence の PNG を書く（collector の撮り方を口へ移す先。最終の書き出しではない）',
     ],
     [
       'src/orchestration/preflight.ts: writeFile(',
