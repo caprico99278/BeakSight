@@ -2,14 +2,12 @@ import { rm } from 'node:fs/promises';
 import type { BrowserContext, Page } from 'playwright';
 import { RuleEngine } from '../audit/rule-engine.js';
 import { focusCheckOutcomeOf, isHiddenFocusCheckOutcome } from '../audit/focus-check.js';
-import { revealTargetsOfLayout } from '../audit/overlap-pairs.js';
 import { AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS, ContextConstructionError, type BrowserContextFactory } from '../browser/context-factory.js';
 import type { MainFrameLoadObservation } from '../browser/main-frame-load.js';
 import { isHttpErrorOrNonStandardStatus } from '../core/http-status.js';
 import { playwrightAuditLoadPortsOf } from '../browser/playwright/audit-load-ports.js';
 import type { WorkContextFactory } from '../browser/work-context-factory.js';
 import type { TabContextOwner } from '../browser/tab-context-owner.js';
-import type { PageSettlingResult } from '../browser/page-settling.js';
 import type { AuditConfig, Viewport } from '../config/types.js';
 import { viewportSizeFor } from '../config/viewport-size.js';
 import { screenshotRelativePath } from '../core/artifact-layout.js';
@@ -32,7 +30,6 @@ import {
   type PartialFailureReason,
   type ViewportAuditResult,
   type ViewportAuditStatus,
-  type EvidenceStateId,
   type ViewportNotificationHandlingRecord,
   type ViewportProfile,
   type ViewportSettlingRecord,
@@ -50,7 +47,6 @@ import {
   pageAuditDepthOf,
   pageAuditStagesOf,
   RUN_TIME_LIMIT_SKIP_REASON,
-  stressWidthAbortOf,
   viewportSkipReasonOf,
   waitsWithPageShown,
   DOWNLOAD_RESPONSE_REASON,
@@ -63,11 +59,8 @@ import {
   PROGRESS_WATCH_QUIET_LIMIT_MS,
   progressWatchEndReason,
   watchProgress,
-  type ProgressSignalKind,
   type ProgressSignals,
   type ProgressWatchEnd,
-  type ProgressWatchOptions,
-  type WatchedOutcome,
 } from '../core/progress-watch.js';
 import {
   PAGE_SCHEMA_VERSION,
@@ -77,8 +70,6 @@ import {
   type ScreenshotEvidence,
   type ScrollEvidence,
   type SessionLossEvidence,
-  type LayoutCollectionResult,
-  type LayoutEvidence,
   type NotificationOverlayEvidence,
   type RevealTargetSpec,
   type OpenedStateEvidence,
@@ -90,7 +81,7 @@ import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { deepFreeze } from '../core/immutable.js';
 import { observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
 import {
-  AuditPressPhaseClock, DEBUG_TIMING_OFF, PhaseClock, type DebugTimingLog, type DebugTimingScope, type NoteAuditPressPhase, type StressWidthPhase,
+  AuditPressPhaseClock, DEBUG_TIMING_OFF, type DebugTimingLog, type DebugTimingScope, type NoteAuditPressPhase,
 } from '../core/debug-timing.js';
 import { CONTROLLED_SCROLL_PACING, INTERACTION_CLEANUP_ALLOWANCE_MS, INTERACTION_TIMEOUT_COUNT_PER_CANDIDATE } from '../core/limits.js';
 import {
@@ -118,7 +109,6 @@ import {
   identityFieldsOf,
   sameInteractionIdentity,
   type PressChangeNote,
-  type UnchangedInteractionCandidate,
 } from '../interaction/discover-candidates.js';
 import {
   type AbandonedInteractionSession,
@@ -162,22 +152,18 @@ import {
   type SafetyLedgerSnapshot,
 } from '../safety/safety-ledger.js';
 import {
-  AUTH_SESSION_LOST_SKIP_REASON,
   SESSION_LOSS_CHECK_POINTS,
   authSessionLostReason,
   sessionLossEvidenceOf,
   sessionLossStageDetailOf,
   sessionLostUrlAt,
   type SessionLossCheckPoint,
-  type SessionLossNavigationObserver,
-  type SessionLossNavigationRecord,
 } from './authenticated-run.js';
 import { createEvidenceRecord } from './evidence-builder.js';
 import type { IdAllocator } from './id-allocator.js';
 import { movedOutsideAuditScopeNavigation, navigationFailureDetail, type PageNavigationResult } from './page-navigation.js';
 import { auditScopeLeftUrl, type AuditScopeWatch } from '../safety/audit-scope-watch.js';
 import {
-  PassiveContextCloseDeadlineError,
   type PassiveSessionCloseFailure,
 } from './passive-session-close.js';
 import {
@@ -188,24 +174,18 @@ import {
 } from './passive-session-open.js';
 import {
   SITE_UNAVAILABLE_SKIP_REASON,
-  siteUnavailabilityOf,
   siteUnavailableDetail,
-  siteUnavailableStageDetail,
-  type SiteUnavailability,
   type SiteUnavailabilityStage,
 } from './site-availability.js';
 import { skippedPageResult } from './skipped-page.js';
-import { withoutPacingWaitEvents, type PacingWaitWindow } from './visible-pacing-wait.js';
-import { OPEN_ENDED_STAGE_MS, openEndedStageDeadline } from '../core/stage-deadline.js';
-import { sameStressLayoutFacts, stressWidthIncompleteReasonOf, stressWidthSessionCloser } from './stress-width-end.js';
+import { withoutPacingWaitEvents } from './visible-pacing-wait.js';
+import { OPEN_ENDED_STAGE_MS } from '../core/stage-deadline.js';
 import { openedPressKeyText, type OpenedPressKey } from './crawl-frontier.js';
 import { interactionIdentityShared, interactionReusable, interactionReuseKeyOf, ownAuditMemoryClaims, type AuditMemoryClaims, type InteractionReuseSource } from './run-audit-memory.js';
 import type {
   PageAuditCollectors,
   AuditView,
   AuditPassiveLoad,
-  AuditStressSession,
-  AuditStressLayoutOptions,
   AuditInteractionInput,
   AuditInteractionOutcome,
   InteractionCandidateOutcome,
@@ -213,7 +193,6 @@ import type {
   CaptureLocation,
 } from './page-audit/audit-ports.js';
 import {
-  type AttemptStage,
   type StageAttempt,
   STAGE_NOT_COMPLETED,
   type StageFailureReason,
@@ -222,9 +201,28 @@ import {
   StageRunner,
   signalsOf,
 } from './page-audit/stage-runner.js';
-import { PageScreenshots, stageCaptureOf, type RecordEvidence, type ShotRecord } from './page-audit/screenshots.js';
+import {
+  hiddenFrameCountOf, layoutResultWithHiddenFrameCount, markTargetsOf, PageScreenshots, revealTargetsOf, stageCaptureOf,
+} from './page-audit/screenshots.js';
 import { recheckAfterSettled, recheckRecordOf, type RecheckContext } from './page-audit/recheck.js';
-import { markTargetsOf, hiddenFrameCountOf, withHiddenFrameCount } from './page-audit/screenshots.js';
+import { AuditWatch } from './page-audit/audit-watch.js';
+import {
+  hasNotificationFacts,
+  notificationOverlayAfterTimeout,
+  NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED_REASON,
+  SAFETY_VIOLATION_ABORT_CODE,
+  ViewportSiteUnavailability,
+  type CollectionState,
+  type CoveredWhy,
+  type DeferredStressSweep,
+  type DetectedSiteUnavailability,
+  type PendingOpenedState,
+  type SessionLossLoad,
+  type ViewportAuthSessionLoss,
+  type ViewportNotification,
+  type ViewportSafetySources,
+} from './page-audit/viewport-state.js';
+import { sweepStressWidths, type StressScreenshotSink, type StressSweepContext } from './page-audit/stress-sweep.js';
 import { type PendingRecheck, settlingRecordOf } from './page-audit/recheck.js';
 
 /** page rule の評価をするもの（`RuleEngine`）。評価のたびに、採番器の Finding の連番から新しく作る（設計書 4.5.3）。 */
@@ -360,12 +358,6 @@ export interface PageAuditorDependencies {
 }
 
 /**
- * 違反を検出したため、始めなかった監査の理由のコード（Task 19 の前の整理の設計書 4.5。C18f）。
- * 幅の走査と Interaction の段階の理由の `detail` にも、同じ文字列を使う。
- */
-const SAFETY_VIOLATION_ABORT_CODE: Extract<IncompleteReasonCode, 'SAFETY_VIOLATION_ABORT'> = 'SAFETY_VIOLATION_ABORT';
-
-/**
  * サイトの不調を検知したことを表す理由のコード（サイトが応答しないときに Run を止める設計書 3.1）。始めなかったビューポートの理由
  * （`SITE_UNAVAILABLE_SKIP_REASON`。owner は `site-availability.ts`）のコードを使う。不調を検知したビューポートの理由と、幅の走査と
  * Interaction の段階を途中で止めた理由の `detail` にも、同じ文字列を使う。
@@ -378,61 +370,8 @@ const PAGE_NAVIGATION_LIMIT_INCOMPLETE_REASON: IncompleteReason = Object.freeze(
 });
 /** Passive の各ビューポートの読み込みの段階の名前（不調を検知した段階。`SITE_UNAVAILABILITY_STAGES` の1つ）。 */
 const PASSIVE_STAGE: Extract<SiteUnavailabilityStage, 'passive'> = 'passive';
-/** 幅の走査の各幅の読み込みの段階の名前（不調を検知した段階。`SITE_UNAVAILABILITY_STAGES` の1つ）。 */
-const STRESS_LAYOUT_STAGE: Extract<SiteUnavailabilityStage, 'stress-layout'> = 'stress-layout';
 /** Interaction の各候補の読み込みの段階の名前（不調を検知した段階。`SITE_UNAVAILABILITY_STAGES` の1つ）。 */
 const INTERACTION_STAGE: Extract<SiteUnavailabilityStage, 'interaction'> = 'interaction';
-
-/** 違反を検出したため、幅の走査の次の幅のセッションを作らなかったことを、段階の例外として伝える（C18f）。 */
-class SafetyViolationAbortError extends Error {
-  constructor() {
-    super('a safety invariant violation was recorded; the next stress sweep session was not started');
-    this.name = 'SafetyViolationAbortError';
-  }
-}
-
-/**
- * サイトの不調を検知したため、幅の走査の次の幅のセッションを作らなかったことを、段階の例外として伝える（サイトが応答しないときに Run を
- * 止める設計書 3.1。`SafetyViolationAbortError` と同じ形）。
- */
-class SiteUnavailableAbortError extends Error {
-  constructor() {
-    super('site unavailability was detected; the next stress sweep session was not started');
-    this.name = 'SiteUnavailableAbortError';
-  }
-}
-
-/**
- * 認証つきの Run で、セッションの切れを検知したため、幅の走査の次の幅のセッションを作らなかったことを、段階の例外として伝える（T25c。
- * `SiteUnavailableAbortError` と同じ形）。
- */
-class AuthSessionLostAbortError extends Error {
-  constructor() {
-    super('the authenticated session was lost; the next stress sweep session was not started');
-    this.name = 'AuthSessionLostAbortError';
-  }
-}
-
-/** セッションの切れを検知した理由のコード（`AUTH_SESSION_LOST_SKIP_REASON` のコード。幅の走査の段階の理由の `detail` にも使う）。 */
-const AUTH_SESSION_LOST_CODE = AUTH_SESSION_LOST_SKIP_REASON.code;
-
-/**
- * 1 つのビューポートで、セッションの切れを検知した段階（T25c）。最初の 1 つだけを持つ。DEF-138: `source` は、証拠を組み立てるための、判定した読み込みの
- * page と Context と経路の記録（Context を閉じた後に、factory が読んだ状態の名前と合わせて組み立てる）。
- * DF-3: `stage` は場所の印の段階の部分（`sessionLossStageDetailOf`。読み込みの直後は `passive`・`stress-layout`、後の時機は `passive:settled` など）。
- */
-interface ViewportAuthSessionLoss {
-  stage: string | null;
-  source: SessionLossSource | null;
-}
-
-/** DF-3: このビューポートで読み込んだ page（Passive と、幅の走査の各幅）。決めた時機に、セッションの切れを確かめ直すために、読み込んだ順に持つ。 */
-interface SessionLossLoad {
-  readonly stage: Extract<SiteUnavailabilityStage, 'passive' | 'stress-layout'>;
-  readonly view: AuditView;
-  /** DEF-138: 経路の記録（認証つきの Run だけ）。ビューポートの Context を閉じる前に外す。 */
-  readonly route: SessionLossNavigationObserver | null;
-}
 
 /**
  * DF-3: ビューポートの終わりの確かめの時機。最後のビューポートはページの監査の終わり（`pageEnd`）、ほかは次のビューポートの前（`beforeNextLoad`）。
@@ -440,12 +379,6 @@ interface SessionLossLoad {
 const viewportEndCheckPointOf = (profile: ViewportProfile): SessionLossCheckPoint => (
   profile === VIEWPORT_PROFILES[VIEWPORT_PROFILES.length - 1] ? SESSION_LOSS_CHECK_POINTS.pageEnd : SESSION_LOSS_CHECK_POINTS.beforeNextLoad
 );
-
-/** DEF-138: セッションの切れを判定した読み込みの、証拠の材料（値は持たない。page と Context は閉じた後に読む）。 */
-interface SessionLossSource {
-  readonly view: AuditView;
-  readonly navigation: SessionLossNavigationRecord | null;
-}
 
 /**
  * 再試行を区別する情報（DEF-007、Task 14〜17 の設計書 5.6.4）。Run Coordinator が `audit` に渡す。
@@ -520,70 +453,6 @@ interface ViewportAuditOutcome {
   readonly authSessionLoss: SessionLossEvidence | null;
 }
 
-/** 検知したサイトの不調（サイトが応答しないときに Run を止める設計書 3.1）。`detail` の組み立ては `site-availability.ts` が行う。 */
-interface DetectedSiteUnavailability {
-  /** 不調を検知した段階。 */
-  readonly stage: SiteUnavailabilityStage;
-  /** 判定の結果（`siteUnavailabilityOf` が返したもの）。 */
-  readonly unavailability: SiteUnavailability;
-}
-
-/**
- * 1つのビューポートで、最初に検知したサイトの不調を1つだけ持つ（サイトが応答しないときに Run を止める設計書 3.1）。
- * Passive、幅の走査、Interaction の読み込みの観測を受け取り、`siteUnavailabilityOf` で判定する（判定は site-availability.ts だけが持つ）。
- * 最初に検知したときだけ、ビューポートの理由 `SITE_UNAVAILABLE`（`detail` は `<段階>:<判定の詳細>`）を1件加える。後で検知した不調は
- * 記録しない（同じビューポートの理由は1件だけである）。
- */
-class ViewportSiteUnavailability {
-  readonly #reasons: IncompleteReason[];
-  #detected: DetectedSiteUnavailability | null = null;
-
-  constructor(reasons: IncompleteReason[]) {
-    this.#reasons = reasons;
-  }
-
-  /** 最初に検知した不調。検知していなければ `null`。 */
-  get detected(): DetectedSiteUnavailability | null {
-    return this.#detected;
-  }
-
-  /**
-   * `stage` の読み込みの観測を判定する。不調で、まだ検知していなければ、記録して理由を加える。この観測が不調なら真を返す。
-   */
-  observe(stage: SiteUnavailabilityStage, observation: MainFrameLoadObservation): boolean {
-    const unavailability = siteUnavailabilityOf(observation);
-    if (unavailability === null) {
-      return false;
-    }
-    if (this.#detected === null) {
-      this.#detected = Object.freeze({ stage, unavailability });
-      this.#reasons.push(Object.freeze({ code: SITE_UNAVAILABLE_CODE, detail: siteUnavailableStageDetail(stage, unavailability) }));
-    }
-    return true;
-  }
-}
-
-/**
- * 1つのビューポートの Safety の記録。Safety の Evidence は、この順に作る（設計書 4.5.2 の手順6）。
- * - `passiveLedgers`: Passive の Context の Ledger（Context を作れた場合だけ）
- * - `interactionSnapshots`: Interaction の候補ごとの、隔離した Context の Ledger の snapshot（Desktop だけ）。
- *   `auditInteraction` が Context を閉じた後に取ったものである。
- * - `stressLedgers`: 幅の走査のセッションの Ledger（Desktop だけ）
- * BN-a（設計書 `2026-10-23-beaksight-bundle-beaksight-block-noise-design.md` 3.1 の 4）: Interaction の snapshot は候補の番号（候補の発見の順で 0 から）と、
- * 幅の走査の Ledger はその幅と組にして持つ（safety の Evidence の読み込みの印 `load` に写す。Evidence の並びに頼らない）。
- */
-interface ViewportSafetySources {
-  readonly passiveLedgers: SafetyLedger[];
-  readonly interactionSnapshots: { readonly snapshot: SafetyLedgerSnapshot; readonly candidateIndex: number }[];
-  /** SWR: 大きさを変えて回した Context は、走査した幅の一覧（`widths`。走査の順に足す）も持つ。 */
-  readonly stressLedgers: { readonly ledger: SafetyLedger; readonly width: number; readonly widths?: readonly number[] }[];
-  /**
-   * DEF-236: 前の画面を見せたまま読み込みの間隔を待った Ledger の、待ちの範囲（Passive と幅の走査の Context）。その範囲の事象は、safety の Evidence には残すが、
-   * Rule の入力から除く（`withoutPacingWaitEvents`）。
-   */
-  readonly pacingWaits: Map<SafetyLedger, PacingWaitWindow>;
-}
-
 /** BN-a: ページの監査の読み込み（Desktop と Mobile の Passive の Context）の safety の Evidence の読み込みの印。 */
 const PAGE_AUDIT_LOAD: SafetyEvidenceLoad = Object.freeze({ kind: 'PAGE_AUDIT' });
 
@@ -643,10 +512,8 @@ export class PageAuditor {
    * 同じ枠の覆いの指摘をもう 1 回出しうる。限界）。
    */
   readonly #auditMemory: AuditMemoryClaims;
-  /** L0: Run の時間の上限の時刻（上限なしは `undefined`。LZ-1 で番兵の `Infinity` をやめた）。 */
-  readonly #runDeadlineAtMs: number | undefined;
-  /** L1: 進みの見張りの反応なしの長さ（ms）。 */
-  readonly #quietLimitMs: number;
+  /** L0・L1: 見張りと待ち（反応なしの長さ・Run の時間の上限・観察の窓）。 */
+  readonly #watch: AuditWatch;
   /** RB-2: 観察の窓の一式（落ち着きとスクロール）。 */
   readonly #windows: ObservationWindows;
   /** DBG-1: 測りの記録（切なら何もしない口）。 */
@@ -757,9 +624,13 @@ export class PageAuditor {
     if (runDeadlineAtMs !== undefined && (typeof runDeadlineAtMs !== 'number' || Number.isNaN(runDeadlineAtMs))) {
       throw new TypeError('PageAuditor runDeadlineAtMs must be a number when given');
     }
-    this.#runDeadlineAtMs = runDeadlineAtMs;
-    this.#quietLimitMs = resolveTimeoutMs(dependencies.progressWatchQuietLimitMs, PROGRESS_WATCH_QUIET_LIMIT_MS);
     this.#windows = observationWindowsOrProduction(dependencies.observationWindows);
+    this.#watch = new AuditWatch({
+      clock,
+      quietLimitMs: resolveTimeoutMs(dependencies.progressWatchQuietLimitMs, PROGRESS_WATCH_QUIET_LIMIT_MS),
+      runDeadlineAtMs,
+      windows: this.#windows,
+    });
     this.#debugTiming = dependencies.debugTiming ?? DEBUG_TIMING_OFF;
     this.#deadlines = resolvePassiveSessionDeadlines(dependencies.deadlines);
     this.#config = config;
@@ -867,7 +738,7 @@ export class PageAuditor {
         siteUnavailable: firstSiteUnavailableDetail !== null,
         sessionLost: authSessionLostDetail !== null,
         downloadResponse: outcomes.some((previous) => previous.result.incompleteReasons.some((reason) => reason.code === DOWNLOAD_RESPONSE_REASON.code)),
-        runTimeLimitPassed: () => this.#runTimeLimitPassed(),
+        runTimeLimitPassed: () => this.#watch.runTimeLimitPassed(),
       });
       // DUP（設計者の判断 2026-11-18）: 表示の中身が点検した画面と同じページは、Mobile を始めない（段の表の `viewport`。理由は同じ中身の画面のページの ID。
       // 途中で止まった理由ではない）。REV-DUP の M-2: 時間切れより先に当てる（省くビューポートを、時間切れの読み直しの候補にしない）。
@@ -1037,7 +908,7 @@ export class PageAuditor {
       // `sessionOpenTimeoutMs` 後と、Run の時間の上限の早い方である（L1: ページの期限は撤廃した）。
       const opened = await this.#ports.openPassive(
         viewportSize,
-        passiveSessionOpenDeadlineAtMs({ timeoutMs: this.#deadlines.sessionOpenTimeoutMs, notAfterMs: this.#runDeadlineOrUndefined() }),
+        passiveSessionOpenDeadlineAtMs({ timeoutMs: this.#deadlines.sessionOpenTimeoutMs, notAfterMs: this.#watch.runDeadlineAtMs }),
         this.#deadlines,
       );
       // 構築に失敗した Context の Ledger も、Safety の Evidence と違反の集計に含める（設計書 4.3、R14 の I2、R14r の Important-1）。
@@ -1074,7 +945,7 @@ export class PageAuditor {
         // REV-SD の I-1: 読み込みの後にページが自分で範囲の外へ移ったら、それ以降の操作をしない（判定は `audit-scope-watch.ts` の 1 か所）。
         const scope = activePage.watchAuditScope(this.#isOutsideAuditScope, url);
         scopeWatch = scope;
-        const watchPassive: PageWatch = (work, contentKinds) => this.#watchOnPage(activePage, work, contentKinds);
+        const watchPassive: PageWatch = (work, contentKinds) => this.#watch.onPage(activePage, work, contentKinds);
         const runner = new StageRunner(activePage, reasons, watchPassive);
         stages = runner;
         stopCrashWatch = activePage.onCrash(runner.onCrash);
@@ -1189,7 +1060,7 @@ export class PageAuditor {
           // 4. DOM の準備を待ち、controlled scroll を行う。
           const settlingStartedAtMs = this.#clock.now();
           const dataActivity = (): DataRequestActivity => (network === undefined ? NO_DATA_ACTIVITY : network.dataRequestActivity());
-          const settling = await attempt('settling', (signals) => this.#waitForSettled(activePage, signalsOf(signals), dataActivity));
+          const settling = await attempt('settling', (signals) => this.#watch.waitForSettled(activePage, signalsOf(signals), dataActivity));
           if (settling.ok && settling.value.status === 'PARTIAL') {
             reasons.push(Object.freeze({ code: 'DOM_READINESS_FAILED', detail: settling.value.reason }));
           }
@@ -1386,7 +1257,7 @@ export class PageAuditor {
       // DUP: 幅の走査をしない深さのページも、始めない（`DeferredStressSweep.sweep`）。
       const stressSweep = stages?.crashed === true || stages?.documentLeft === true || !pendingSweep.sweep
         ? null
-        : await this.#sweepStressWidths(url, pendingSweep, new StageRunner(closedView, reasons, (work, kinds) => this.#watchOnPage(closedView, work, kinds)), sweepState);
+        : await sweepStressWidths(this.#stressSweepContext(), url, pendingSweep, new StageRunner(closedView, reasons, (work, kinds) => this.#watch.onPage(closedView, work, kinds)), sweepState);
       for (const load of sessionLossLoads) {
         load.route?.dispose();
       }
@@ -1613,7 +1484,7 @@ export class PageAuditor {
     return nextLoadMayStart({
       siteUnavailable: siteUnavailability.detected !== null,
       sessionLost: authSessionLoss.stage !== null,
-      runTimeLimitPassed: () => this.#runTimeLimitPassed(),
+      runTimeLimitPassed: () => this.#watch.runTimeLimitPassed(),
       violationDetected: this.#safetyViolationDetected,
     });
   }
@@ -1677,7 +1548,7 @@ export class PageAuditor {
     signals.signal.addEventListener('abort', keepPartial, { once: true });
     try {
       keep(await view.dismissNotificationFrames({
-        deadlineAtMs: this.#openEndedAtMs(),
+        deadlineAtMs: this.#watch.openEndedAtMs(),
         pressMode: 'AUDIT',
         claimSeenDigest: this.#claimSeenNotificationDigestOf(profile),
         progress,
@@ -1692,57 +1563,6 @@ export class PageAuditor {
       signals.signal.removeEventListener('abort', keepPartial);
       await beforeHide.commit(notification.overlay?.frames ?? [], shots.record);
     }
-  }
-
-  /**
-   * AUD-3d（整理の文書 `2026-11-09-beaksight-audit-precision-triage.md` の AUD-3d）: 幅の走査の幅の layout を読んだ直後に、その幅の viewport の画像を撮る口。
-   * - 撮った画像の Evidence は、段 `stress-layout`・Desktop の読み込みの状態 ID で残す（その幅の layout の `capture` と同じ状態）。
-   * - 撮れなかった幅は、書きかけのファイルを消し、Evidence を残さない（幅の layout の結果は変えない。例外を投げない）。撮る数に上限は置かない。
-   */
-  #stressWidthScreenshot(
-    stateId: EvidenceStateId,
-    sink: StressScreenshotSink,
-    /** SWR: 読んだフォーカスの確かめを受ける口（照らし合わせの読み込み直しの幅）。 */
-    onFocusChecks?: (checks: FocusCheckEvidence) => void,
-    /** DEF-398 の追加: 幅の段に入ったことを知らせる口（測りの記録が入のときだけ数える）。 */
-    notePhase?: (phase: StressWidthPhase) => void,
-  ): (stressView: AuditView, width: number, layout: LayoutEvidence) => Promise<void> {
-    return async (stressView, width, layout) => {
-      notePhase?.('IMAGE');
-      if (sink.screenshots) {
-        const startedAt = this.#clock.date().toISOString();
-        const relativeArtifactPath = screenshotRelativePath(
-          sink.pageId, 'desktop', 'VIEWPORT', sink.retryAttempt, width, false, null, null, null, this.#shots.revisit,
-        );
-        const outputPath = this.#shots.fileOf(relativeArtifactPath);
-        try {
-          const screenshot = await stressView.captureViewportScreenshot(
-            { outputPath, relativeArtifactPath },
-            { pageId: sink.pageId, viewport: 'desktop', stressWidth: width, markTargets: markTargetsOf(layout) },
-          );
-          sink.record('screenshot', withHiddenFrameCount(screenshot, sink.hiddenFrameCountOf(width)), stageCaptureOf(this.#clock, stateId, 'stress-layout', startedAt));
-        } catch {
-          await rm(outputPath, { force: true }).catch(() => undefined);
-        }
-      }
-      // EV-2: その幅のセッションを閉じる前に、その幅の重なりと覆いの指摘の対象まで動かして撮る。
-      notePhase?.('REVEAL');
-      await this.#shots.revealTargets({
-        ...sink, view: stressView, targets: sink.screenshots ? revealTargetsOf(layout, false) : [], stateId, viewport: 'desktop', stressWidth: width, phase: 'stress-layout',
-      });
-      // AUD-4d: その幅の layout と画像の後（次の幅の読み込みの前）に、その幅のフォーカスの確かめを読む（その幅の最後の読み取り）。
-      notePhase?.('FOCUS');
-      const startedAt = this.#clock.date().toISOString();
-      // AUD-3（REV-AUD3 の後の判断）: 幅の走査の幅では、通常の Tab の確かめはしない（主の読み込みだけ）。
-      const checks = await stressView.collectFocusChecks({
-        stressWidth: width,
-        settleIntervalMs: this.#windows.scroll.stepWaitMs,
-        onFocused: this.#shots.focused({ ...sink, view: stressView, stateId, viewport: 'desktop', stressWidth: width }),
-      });
-      sink.record('focus', checks, stageCaptureOf(this.#clock, stateId, 'focus-check', startedAt));
-      onFocusChecks?.(checks);
-      notePhase?.('OTHER');
-    };
   }
 
   /**
@@ -1781,7 +1601,7 @@ export class PageAuditor {
     // DEF-403: 家族の鍵（同じ親の下の同じ作り。DOM・URL と候補の形の種類から作る。最上位の直下は `null`）。
     let familyKey: string | null = null;
     if (sameness !== undefined && dom.ok) {
-      const found = await attempt('interaction-discovery', () => view.discoverInteractionCandidates(undefined, this.#openEndedAtMs()));
+      const found = await attempt('interaction-discovery', () => view.discoverInteractionCandidates(undefined, this.#watch.openEndedAtMs()));
       templateKey = found.ok ? auditPageTemplateKeyOf(dom.value, state.url, found.value.candidates) : null;
       this.#pageTemplateKey = templateKey;
       // CSS と script の出どころは文書の中を読むだけ（読めなければ家族にしない）。
@@ -2004,471 +1824,6 @@ export class PageAuditor {
   }
 
   /**
-   * DEF-191（設計書 `2026-11-04-beaksight-login-session-design.md` 3.1 の 1）: Desktop の幅の走査（設計書 4.5.6）。Desktop の Context（D）を閉じた後に呼ぶ
-   * （D と幅の走査の Context が同時に生きない。サービスの Origin へ送れる Context は同時に 1 つ）。幅ごとの Context は順に開け閉めし、作るときに、最後に閉じた
-   * Context の状態を受け継ぐ（factory の決め方）。L1: 走査の期限（控えた残りの時間）は撤廃した。幅のセッションの作成の期限の上限は Run の時間の上限、collector に
-   * 渡す期限は切らない値（`openEndedStageDeadline`）。各幅の落ち着きの待ちと通知の枠の扱いは、その幅の page を進みの見張りで包む（`#watchOnPage`）。
-   * 段階の実行は `runner`（D の page の crash とは競わせない。見放さずに終わりを待つ）。幅の走査の結果を返す（段階が終わらなければ `null`）。
-   * 違反・サイトの不調・セッションの切れの確かめ、幅の Ledger と読み込みの一覧の記録は、前の順のときと同じ。
-   * SWR（設計者の判断 2026-11-17。案 B）: 幅が 2 つ以上なら、REVISIT の Context を 1 つだけ作り、一番広い幅で 1 回だけ読み込み、広い順に viewport の大きさだけを
-   * 変えて測る（一番狭い幅は、照らし合わせのために測るだけで、証拠を残さない）。その後に一番狭い幅を新しい REVISIT の Context で読み込み直して測り（今の幅ごと
-   * の読み込みと同じ）、その幅の事実（`sameStressLayoutFacts`）が大きさを変えて測ったものと違えば、大きさを変えて集めた幅の証拠を捨てて、残りの幅を今どおり
-   * 幅ごとに読み込み直す。大きさを変えて回す途中で幅が終わった（失敗・page を閉じた・見張りが静まらない幅を終えた）ときも、全部の幅を幅ごとに読み込み直す。
-   * 1 画面の幅の走査の読み込みは、ふだん 2 回、違いが出た画面は幅の数 + 1 回まで。違反・不調・セッションの切れの確かめは、大きさを変える前にも行う。
-   */
-  async #sweepStressWidths(
-    url: NormalizedHttpUrlEvidence,
-    pending: DeferredStressSweep,
-    runner: StageRunner,
-    state: Pick<CollectionState, 'reasons' | 'safety' | 'siteUnavailability' | 'authSessionLoss' | 'sessionLossLoads' | 'notification'> & {
-      /** AUD-3d・4d: 幅の画像とフォーカスの確かめを残す口。 */
-      readonly stressScreenshots: StressScreenshotSink;
-      /** fix round 3・SWR の 4: 押す期間に移動かポップアップを止めた幅（ここで足し、捨てた幅は除く）。 */
-      readonly pressBlockedWidths: Set<number>;
-    },
-  ): Promise<EvidencePayloadByType['layout']['stressSweep']> {
-    const { reasons, safety, siteUnavailability } = state;
-    const config = this.#config;
-    // 違反を検出した後は、幅の走査の次の幅を始めない（Task 19 の前の整理の設計書 4.5）。各幅の読み込みの間隔の待ちの前（DEF-209。セッションを作る前）に
-    // 確かめ、違反があれば待たず、作らずに段階を止める（理由は `stress-layout:SAFETY_VIOLATION_ABORT`）。始めた幅のセッションの Ledger は、今までどおり残る。
-    // 幅の走査のセッションの作成と終了も、期限付きで待つ（DEF-008）。作成の期限の上限は、走査の期限を、それまでに走査の中で待った時間の分だけ延ばしたもの
-    // である（幅の走査が自分の期限を延ばすのと同じ量）。上限は幅ごとに変わるので、幅ごとにセッションの factory を作る。期限の注入（R15r-4）も、そのまま渡す。
-    // 作ったセッションの Ledger は、作成の途中で失敗した場合も含めて、作った順に残す。
-    // サイトの不調を検知した後も、次の幅を始めない（サイトが応答しないときに Run を止める設計書 3.1。理由は `stress-layout:SITE_UNAVAILABLE`）。
-    // 読み込み中の幅の値（通知の枠の記録に付ける）。幅ごとの見張り（`watchWidth`）が、その幅の段を始めるときに入れる（SWR: 大きさを変えて回す幅も、
-    // 読み込み直す幅も、幅の段は 1 つずつ直列に行う）。
-    let loadingStressWidth: number | null = null;
-    // T25c: 読み込み中の幅のセッションの page と、DEF-138 の経路の記録（認証つきの Run だけ）。読み込みの後に、セッションの切れを確かめるため。
-    // DF-3: 読み込んだ幅は、このビューポートの読み込みの一覧（`state.sessionLossLoads`）にも加え、後の時機にも確かめ直す。
-    let loadingStressLoad: SessionLossLoad | null = null;
-    // DEF-247: 読み込み中の幅の session を閉じる口（1 回だけ閉じる。`stressWidthSessionCloser`）。
-    let loadingStressClose: (() => Promise<void>) | null = null;
-    // L1: 今の幅の進みの見張りの口（幅ごとに `#watchStressWidth` が作る）。
-    let widthSignals: ProgressSignals | null = null;
-    // DEF-398 の追加: 今の幅の段ごとの時間（測りの記録が入のときだけ、幅ごとに作る）。
-    let widthPhases: PhaseClock<StressWidthPhase> | null = null;
-    const noteWidthPhase = (phase: StressWidthPhase): void => widthPhases?.enter(phase);
-    /** L1: 今の幅の読み込みが終わったか（`afterNavigation` を受けたか）。 */
-    let widthNavigated = false;
-    // DEF-209: 次の幅を始めないかの確かめは、その幅の読み込みの間隔の待ち（`beforeNavigation`）の前に行う（待ちを移す前と同じく、始めない幅では待たない。
-    // 待ちの数を変えない）。当たれば、待たずに投げる（collector は、待ちの失敗をセッションの作成の失敗と同じく例外で返す）。
-    // SWR: 大きさを変える幅の前も、同じ確かめで次の幅を始めない（読み込まないので、間隔は待たない）。
-    const abortIfNextWidthMustNotStart = (): void => {
-      // 順は `stressWidthAbortOf`（違反 → 不調 → セッションの切れ）。DF-3（DEF-167）: 幅の走査の前と、各幅の前に、それまでに読み込んだ page（Passive と前の幅）を
-      // 確かめ直す。当たれば、この幅を始めない。
-      switch (stressWidthAbortOf({
-        violationRecorded: this.#safetyViolationRecorded,
-        siteUnavailable: siteUnavailability.detected !== null,
-        sessionLost: () => state.authSessionLoss.stage !== null || this.#detectSessionLoss(
-          SESSION_LOSS_CHECK_POINTS.beforeNextLoad,
-          state.sessionLossLoads,
-          state.authSessionLoss,
-          reasons,
-        ) !== null,
-      })) {
-        case 'SAFETY_VIOLATION_ABORT':
-          throw new SafetyViolationAbortError();
-        case 'SITE_UNAVAILABLE':
-          throw new SiteUnavailableAbortError();
-        case 'AUTH_SESSION_LOST':
-          throw new AuthSessionLostAbortError();
-        case null:
-          return;
-      }
-    };
-    const beforeStressNavigation = async (): Promise<number> => {
-      abortIfNextWidthMustNotStart();
-      // DBG-1: 幅の走査の読み込みの間隔の待ちを測る（切なら何もしない）。
-      return await this.#debugTiming.measure('PACING_WAIT', () => ({ pageId: state.stressScreenshots.pageId, part: 'stress-layout' }), () => this.#pacer.beforeNavigation());
-    };
-    // SWR の 3: 大きさを変えて回す Context は、Ledger 1 つに走査した幅の一覧（`sweptWidths`。走査の順に足す）を付ける。読み込み直す幅は `null`（今どおり幅ごと）。
-    const createSessionFor = (sweptWidths: number[] | null) => async (viewport: Viewport): Promise<AuditStressSession> => {
-      loadingStressWidth = viewport.width;
-      loadingStressLoad = null;
-      loadingStressClose = null;
-      // 幅の走査の Context は、ページの読み込み直しなので、役割は `REVISIT` である（負荷の制御の設計書 4.7）。
-      // DEF-209: セッションは、その幅の待ちの後に作るので、作成の期限の上限（`notAfterMs`）は、その幅の待ちも含めて延ばしたもの（collector がその幅の
-      // 読み込みに使う期限と同じ量）になる。
-      const sessions = this.#ports.stressSessions({
-        deadlines: this.#deadlines,
-        notAfterMs: this.#runDeadlineOrUndefined(),
-        role: 'REVISIT',
-      });
-      try {
-        const session = await sessions.createSession(viewport);
-        const shownView = session.view;
-        // PERF-04: その幅の許可を、その幅の Context に明示して結ぶ。
-        this.#pacer.bindNavigationPermit(shownView.navigationPermitSource());
-        // L1: その幅の page の自発の変化の印を、その幅の見張りに付ける（その幅のセッションを閉じると、page の事象も止まる）。
-        if (widthSignals !== null) {
-          shownView.attachProgressSignals(widthSignals);
-        }
-        // DEF-138: 読み込みの前に、経路の記録を付ける（認証つきの Run だけ）。
-        loadingStressLoad = {
-          stage: STRESS_LAYOUT_STAGE,
-          view: shownView,
-          route: this.#sessionLostPathPrefix === null ? null : shownView.observeSessionLossNavigation(),
-        };
-        state.sessionLossLoads.push(loadingStressLoad);
-        // DEF-236（設計書 3.1 の 5）: その幅の証拠を集め終えた後、閉じる前に、その幅の画面を見せたまま読み込みの間隔を待つ（幅の走査の後には、次の幅か Mobile が
-        // 続く。始めない条件のときは待たない）。待つ間も、その幅の見張りに中身の進みの印を付ける（BeakSight 自身の間隔は「反応なし」に数えない）。
-        // DEF-247: その幅の session を閉じる口（factory が持ち主として Context ごと閉じる）を、1 回だけ閉じる形にする。幅を早く終える所（外部スキームの記録・
-        // 見張りが終えた幅）と、collector の後片付けの両方が使う（page だけを閉じると、Guard が印のない session の切れを違反にする）。
-        const closeSession = stressWidthSessionCloser(() => session.close());
-        loadingStressClose = closeSession;
-        return Object.freeze({
-          view: shownView,
-          close: async (): Promise<void> => {
-            // PERF-03 の S6: 送らずに終えた幅の読み込みの許可を決着させる（見せたままの待ちより前。送った許可は決着済みなので何もしない）。
-            this.#pacer.releaseNavigationPermit();
-            if (!shownView.isClosed() && this.#nextLoadMayStart(siteUnavailability, state.authSessionLoss)) {
-              await this.#waitWithPageShown(shownView, safety, widthSignals);
-            }
-            await closeSession();
-          },
-        });
-      } catch (error) {
-        // PERF-03 の S6: その幅のセッションを作れなかった（読み込みを送らずに終えた）ので、許可を決着させる。
-        this.#pacer.releaseNavigationPermit();
-        throw error;
-      } finally {
-        // BN-a: 幅のセッションの Ledger を、その幅と組にして残す（safety の Evidence の読み込みの印）。SWR の 3: 大きさを変えて回す Context は、走査した幅の一覧も。
-        safety.stressLedgers.push(...sessions.ledgers().map((ledger) => (sweptWidths === null
-          ? { ledger, width: viewport.width }
-          : { ledger, width: viewport.width, widths: sweptWidths })));
-      }
-    };
-    // 走査は、自分で期限を守る（見放さない）。各幅の読み込みの前には、ページの読み込みの間隔を守る（負荷の制御の設計書 4.1）。
-    // セッションを閉じる処理の期限切れは、`stress-layout:CLOSE_DEADLINE_EXCEEDED` として記録する（RP18r の Minor-2）。幅のセッションの中で違反が起き、
-    // Guard がその Context を閉じた場合も、違反で止まったことが分かる `stress-layout:SAFETY_VIOLATION_ABORT` にする（C18i、RC18b の N2）。
-    // そのほかの失敗は、前の順（D の page が生きていた）と同じ `EVALUATION_FAILED`（D の page は閉じたので、page の状態からは決めない）。
-    // 各幅の読み込みの観測は、受け口で受け取り、サイトの不調を判定して記録する（設計書 2.1、3.1）。
-    // L1: 幅ごとに、その幅の読み込み・落ち着き・測りを進みの見張りで包む（幅の page の通信・画面の変化と、幅の区切りの印を、どれも中身の進みに数える。
-    // 幅の走査の期限は撤廃した）。見張りが幅を終えたら、理由を残し、止まった幅の page を閉じて、その幅を collector に失敗として返させる（それまでの幅の
-    // 記録を残す）。応答しない・Run の時間の上限なら、残りの幅は始めない。静まらないなら、次の幅へ進む。
-    // AUD-2b・2d の指示書の 3: 各幅の結果に、その幅を集めた状態と時刻を付ける（状態 ID は Desktop の読み込みのもの。位置は読まない）。
-    const withCapture = (results: StressSweepResults, startedAt: string): StressSweepResults => {
-      const capture: EvidenceCapture = Object.freeze({
-        stateId: pending.stateId,
-        phase: 'stress-layout',
-        startedAt,
-        finishedAt: this.#clock.date().toISOString(),
-        url: null,
-        scrollPosition: null,
-      });
-      // AUD-4: 幅の layout の状態の印に、その幅の今の記録の隠した通知の枠の数を足す（その幅の画像も同じ数を足す）。
-      return Object.freeze(results.map((result) => Object.freeze({
-        ...layoutResultWithHiddenFrameCount(result, state.stressScreenshots.hiddenFrameCountOf(result.width)),
-        capture,
-      })));
-    };
-    /**
-     * 1 つの幅の段を見張る（`run` が、その幅を読み込むか大きさを変えて測る）。`hardStop` は、応答しない・Run の時間の上限で、残りの幅を始めないこと。
-     * SWR: 大きさを変えた幅（`resized`）は、読み込み済みの page を続けて使う（読み込みは終わっている。その幅の見張りに page の印を付け直す）。押す期間の移動は、
-     * その幅の間に増えた数で決める（SWR の 4）。
-     */
-    // DBG-1: 幅の走査の幅ごとの時間を測る（切なら何もしない）。
-    const watchWidth = (
-      width: number,
-      resized: boolean,
-      run: () => Promise<StressSweepResults>,
-    ): Promise<{ readonly results: StressSweepResults; readonly hardStop: boolean }> => {
-      const phases = this.#debugTiming.enabled ? new PhaseClock<StressWidthPhase>(() => this.#clock.now()) : null;
-      return this.#debugTiming.measure('AUDIT_STRESS_WIDTH', () => ({
-        pageId: state.stressScreenshots.pageId, counts: { width }, ...(phases === null ? {} : { phases: phases.totals() }),
-      }), async () => {
-        widthPhases = phases;
-        try {
-          return await watchOneWidth(width, resized, run);
-        } finally {
-          widthPhases = null;
-        }
-      });
-    };
-    const watchOneWidth = async (
-      width: number,
-      resized: boolean,
-      run: () => Promise<StressSweepResults>,
-    ): Promise<{ readonly results: StressSweepResults; readonly hardStop: boolean }> => {
-      let running: Promise<StressSweepResults> | undefined;
-      widthNavigated = resized;
-      loadingStressWidth = width;
-      const widthStartedAt = this.#clock.date().toISOString();
-      if (!resized) {
-        loadingStressClose = null;
-      }
-      const loadBefore = resized ? loadingStressLoad as SessionLossLoad | null : null;
-      const pressesBefore = loadBefore?.view.pressNavigations() ?? 0;
-      // C（DEF-245 の続き。発見の側の `documentGoneOf` と同じ考え方）: その幅の page が外部スキームへ移ろうとした記録が入るか、読み込んだ後に文書が消えたら
-      // （誤りの画面に替わった・閉じた）、その幅の page を閉じて終える（collector は、その幅を失敗として返す）。Playwright の 1 手には期限を付けず、事実を
-      // 確かめの間隔ごとに見る。
-      let widthDocumentEnded = false;
-      const widthDocumentWatch = setInterval(() => {
-        const load = loadingStressLoad;
-        if (widthDocumentEnded || load === null) {
-          return;
-        }
-        // REV-SD の I-1: 読み込んだ後に範囲の外へ移った幅の page も、使うのをやめる。
-        if (load.view.documentLeftCause(widthNavigated) !== null || (widthNavigated && !this.#inAuditScope(load.view, url))) {
-          widthDocumentEnded = true;
-          // DEF-247: page だけを閉じず、その幅の session の口で Context ごと閉じる（collector の後片付けと共有する 1 回の閉じ）。
-          void loadingStressClose?.().catch(() => undefined);
-        }
-      }, this.#windows.pageSettle.pollIntervalMs);
-      const attached: { detach: (() => void) | null } = { detach: null };
-      let watched: WatchedOutcome<StressSweepResults>;
-      try {
-        watched = await watchProgress((signals) => {
-          widthSignals = signals;
-          if (loadBefore !== null) {
-            attached.detach = loadBefore.view.attachProgressSignals(signals);
-          }
-          running = run();
-          return running;
-        }, this.#watchOptions(PROGRESS_SIGNAL_KINDS));
-      } finally {
-        clearInterval(widthDocumentWatch);
-        attached.detach?.();
-      }
-      widthSignals = null;
-      if (watched.status === 'REJECTED') {
-        throw watched.reason;
-      }
-      const notePresses = (): void => {
-        const load = loadingStressLoad as SessionLossLoad | null;
-        if ((load?.view.pressNavigations() ?? 0) > (load === loadBefore ? pressesBefore : 0)) {
-          state.pressBlockedWidths.add(width);
-        }
-      };
-      if (watched.status === 'FULFILLED') {
-        notePresses();
-        return { results: withCapture(watched.value, widthStartedAt), hardStop: false };
-      }
-      reasons.push(progressWatchEndReason('stress-layout', watched.end));
-      // 読み込みの最中なら、読み込みは部品の中の期限（Playwright の既定。L2 の範囲）で終わり、時間切れの観測でサイトの不調を今までどおり判定するので、
-      // 閉じない。読み込みの後（落ち着き・測り）で止まったなら、その幅の page を閉じて終わらせる。
-      // DEF-247: page だけを閉じず、その幅の session の口で Context ごと閉じる（collector の後片付けと共有する 1 回の閉じ）。
-      // 閉じる口は、collector が作った幅の session で決まる（この関数の外の受け口で入れるので、型の絞り込みを外す）。
-      const closeStalled = loadingStressClose as (() => Promise<void>) | null;
-      if (widthNavigated) {
-        await closeStalled?.().catch(() => undefined);
-      }
-      const results = running === undefined ? Object.freeze([]) : withCapture(await running, widthStartedAt);
-      notePresses();
-      return { results, hardStop: watched.end !== 'STAGE_NEVER_QUIET' };
-    };
-    const stressOptions: AuditStressLayoutOptions = {
-        deadlineAtMs: this.#openEndedAtMs(),
-        beforeNavigation: async () => {
-          noteWidthPhase('PACING');
-          try {
-            return await beforeStressNavigation();
-          } finally {
-            noteWidthPhase('LOAD');
-          }
-        },
-        // T44 P1-5: 幅の走査の読み込みも、最初の読み込みと同じ落ち着きの待ち（`#waitForSettled`）の後に形を測る。L1: 期限は撤廃し、その幅の page を見張る
-        // （見張りが終えたら待ちをやめる）。結果は使わない。
-        settleBeforeLayout: async (stressView) => {
-          noteWidthPhase('SETTLE');
-          await this.#waitForSettledWatched(stressView);
-          noteWidthPhase('NOTIFICATION');
-          // L1: 幅の落ち着きの待ちが終わった（中身の進み）。
-          widthSignals?.mark('BROWSER_RESPONSE');
-          // DEF-210（設計書 3.2）: 幅の走査の各幅でも、測る前に通知の枠を閉じる（閉じられない枠は隠す）。閉じる前の layout は測らない。L1: 予算（15 秒）は撤廃し、
-          // その幅の page を見張る。見張りが終えたら、途中の結果を打ち切りの印つきで残す。
-          const width = loadingStressWidth;
-          const progress: NotificationDismissalProgress = { current: null };
-          // REV-SD の I-1: 範囲の外へ移った幅の page では押さず、その幅を測らない（その幅を失敗にする）。
-          const inAuditScope = (): boolean => this.#inAuditScope(stressView, url);
-          if (!inAuditScope()) {
-            throw new Error('the stress page moved out of the audit scope');
-          }
-          // AUD-2（5.2）: その幅で隠す前の画面の画像（隠したときだけ残す）。
-          const sink = state.stressScreenshots;
-          const shotStartedAt = this.#clock.date().toISOString();
-          const beforeHide = width === null
-            ? null
-            : this.#shots.beforeHide({ view: stressView, pageId: sink.pageId, profile: 'desktop', retryAttempt: sink.retryAttempt, stressWidth: width });
-          const handled = await this.#watchOnPage(stressView, () => stressView.dismissNotificationFrames({
-            deadlineAtMs: this.#openEndedAtMs(),
-            pressMode: 'AUDIT',
-            claimSeenDigest: this.#claimSeenNotificationDigestOf(STRESS_NOTIFICATION_SEEN_KEY),
-            progress,
-            inAuditScope,
-            ...(beforeHide === null ? {} : { beforeFirstHide: beforeHide.capture }),
-          }));
-          const overlay = handled.status === 'FULFILLED' ? handled.value : notificationOverlayAfterTimeout(progress);
-          await beforeHide?.commit(overlay.frames, (shot) => {
-            sink.record('screenshot', shot, stageCaptureOf(this.#clock, pending.stateId, 'stress-layout', shotStartedAt));
-          });
-          if (!inAuditScope()) {
-            throw new Error('the stress page moved out of the audit scope');
-          }
-          if (width !== null && hasNotificationFacts(overlay)) {
-            state.notification.stress.push(Object.freeze({ width, overlay }));
-          }
-          // fix round 2（設計書 3.2.1 の 4）: 閉じる押下で main frame の移動を試みた幅は、誤りの画面を測らない（理由を残し、その幅を失敗にする）。
-          if (overlay.navigated) {
-            if (!reasons.some((reason) => reason.code === NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED_REASON.code)) {
-              reasons.push(NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED_REASON);
-            }
-            throw new Error('the close press of a notification frame tried to move the page');
-          }
-          // DF-3（DEF-167）: 落ち着きを待った後にも確かめる（当たれば、次の幅を始めない）。
-          this.#detectSessionLoss(
-            SESSION_LOSS_CHECK_POINTS.settled,
-            state.sessionLossLoads.filter((load) => load.view === stressView),
-            state.authSessionLoss,
-            reasons,
-          );
-          noteWidthPhase('LAYOUT');
-        },
-        // AUD-3d: その幅の layout を読んだ直後に、その幅の viewport の画像を撮る（画像を撮る設定のときだけ）。
-        afterLayout: this.#stressWidthScreenshot(pending.stateId, state.stressScreenshots, undefined, noteWidthPhase),
-        afterNavigation: (observation) => {
-          // PERF-03 の S6: 幅の読み込みが終わった（送らずに終わった読み込みも）ので、許可を決着させる（送った許可は決着済みなので何もしない）。
-          this.#pacer.releaseNavigationPermit();
-          // T25c: セッションの切れを先に確かめる（当たれば、次の幅を始めない。サイトの不調とは取り違えない）。
-          const stressLoad = loadingStressLoad;
-          if (stressLoad === null || this.#detectSessionLoss(
-            SESSION_LOSS_CHECK_POINTS.navigation,
-            [stressLoad],
-            state.authSessionLoss,
-            reasons,
-          ) === null) {
-            siteUnavailability.observe(STRESS_LAYOUT_STAGE, observation);
-          }
-          // L1: 幅の読み込みが終わった（中身の進み）。
-          widthNavigated = true;
-          widthSignals?.mark('BROWSER_RESPONSE');
-        },
-    };
-    const afterStressLayout = stressOptions.afterLayout;
-    /** 幅ごとに読み込み直す（今の形）。`hardStop` なら、残りの幅を始めない。 */
-    const reloadWidths = async (
-      widths: readonly number[],
-      afterLayout = afterStressLayout,
-    ): Promise<{ readonly results: StressSweepResults; readonly hardStop: boolean }> => {
-      const results: StressSweepResults[number][] = [];
-      for (const width of widths) {
-        const outcome = await watchWidth(width, false, () => this.#ports.collectStressLayout(createSessionFor(null), url, [width], { ...stressOptions, afterLayout }));
-        results.push(...outcome.results);
-        if (outcome.hardStop) {
-          return { results: Object.freeze(results), hardStop: true };
-        }
-      }
-      return { results: Object.freeze(results), hardStop: false };
-    };
-    /** SWR: 大きさを変えて集めた幅の証拠（画像・フォーカスの確かめ・通知の枠の記録・押す期間の移動）を捨てる（読み込み直した幅で集め直す）。 */
-    const discardResizedWidths = async (widths: readonly number[]): Promise<void> => {
-      const discarded = new Set(widths);
-      await state.stressScreenshots.discardWidths(discarded);
-      for (const width of discarded) {
-        state.pressBlockedWidths.delete(width);
-      }
-      const { stress } = state.notification;
-      for (let index = stress.length - 1; index >= 0; index -= 1) {
-        if (discarded.has(stress[index]?.width ?? Number.NaN)) {
-          stress.splice(index, 1);
-        }
-      }
-    };
-    const sweepAllWidths = async (): Promise<StressSweepResults> => {
-      const widths = stressSweepWidths(config, pending.breakpointWidths);
-      const narrowest = widths.at(-1);
-      if (widths.length < 2 || narrowest === undefined) {
-        return (await reloadWidths(widths)).results;
-      }
-      // 1. 一番広い幅で 1 回だけ読み込み、広い順に大きさだけを変えて測る。一番狭い幅は、照らし合わせのために測るだけ（証拠は残さない）。
-      const sweptWidths: number[] = [];
-      const resizedState: { focus: FocusCheckEvidence | null; hardStop: boolean } = { focus: null, hardStop: false };
-      const resized = await this.#ports.collectResizedStressLayout(createSessionFor(sweptWidths), url, widths, {
-        ...stressOptions,
-        afterLayout: async (view, width, layout) => {
-          if (width === narrowest) {
-            noteWidthPhase('FOCUS');
-            resizedState.focus = await view.collectFocusChecks({ stressWidth: width, settleIntervalMs: this.#windows.scroll.stepWaitMs });
-            noteWidthPhase('OTHER');
-            return;
-          }
-          await afterStressLayout?.(view, width, layout);
-        },
-        aroundWidth: async (width, work) => {
-          const resizedWidth = width !== widths[0];
-          if (resizedWidth) {
-            abortIfNextWidthMustNotStart();
-          }
-          const outcome = await watchWidth(width, resizedWidth, async () => [await work()]);
-          sweptWidths.push(width);
-          resizedState.hardStop ||= outcome.hardStop;
-          const [result] = outcome.results;
-          if (result === undefined) {
-            throw new Error('the resized stress width produced no result');
-          }
-          return result;
-        },
-      });
-      // REV-SWR の M-1: 大きさを変えた Context の Ledger の `widths` は、大きさを変えて測り、結果を残した幅だけにする（`beaksight-block-relation` が、ほかの幅の
-      // 指摘を、この Context の止めた要求に結び付けないため）。
-      const keepSweptWidths = (kept: readonly StressSweepResults[number][]): void => {
-        sweptWidths.splice(0, sweptWidths.length, ...kept.map((result) => result.width));
-      };
-      if (resizedState.hardStop) {
-        // REV-SWR の M-2: 一番狭い幅は結果を残さないので、ほかの終わり方と同じく、その幅の記録を捨てる。
-        await discardResizedWidths([narrowest]);
-        const kept = resized.filter((result) => result.width !== narrowest);
-        keepSweptWidths(kept);
-        return Object.freeze(kept);
-      }
-      // 大きさを変えて回す途中で幅が終わったら、全部の幅を幅ごとに読み込み直す。
-      if (resized.length !== widths.length || resized.some((result) => result.status === 'FAILED')) {
-        await discardResizedWidths(widths);
-        keepSweptWidths([]);
-        return (await reloadWidths(widths)).results;
-      }
-      // 2. 一番狭い幅を読み込み直して測り（証拠は、ここで残す）、大きさを変えて測った事実と照らし合わせる。
-      await discardResizedWidths([narrowest]);
-      const loadedFacts: { focus: FocusCheckEvidence | null } = { focus: null };
-      const verified = await reloadWidths([narrowest], this.#stressWidthScreenshot(pending.stateId, state.stressScreenshots, (checks) => {
-        loadedFacts.focus = checks;
-      }, noteWidthPhase));
-      const others = resized.slice(0, -1);
-      keepSweptWidths(others);
-      const loadedLayout = verified.results[0]?.layout ?? null;
-      const resizedLayout = resized.at(-1)?.layout ?? null;
-      if (verified.hardStop || loadedLayout === null || (resizedLayout !== null && sameStressLayoutFacts(
-        { layout: resizedLayout, focus: resizedState.focus },
-        { layout: loadedLayout, focus: loadedFacts.focus },
-      ))) {
-        return Object.freeze([...others, ...verified.results]);
-      }
-      // 3. 違いが出たら、大きさを変えて集めた幅の証拠を捨てて、残りの幅を幅ごとに読み込み直す。
-      const otherWidths = others.map((result) => result.width);
-      await discardResizedWidths(otherWidths);
-      keepSweptWidths([]);
-      const reloaded = await reloadWidths(otherWidths);
-      return Object.freeze([...reloaded.results, ...verified.results]);
-    };
-    const swept = await runner.attempt(
-      'stress-layout',
-      sweepAllWidths,
-      false,
-      (error) => (this.#safetyViolationRecorded() ? SAFETY_VIOLATION_ABORT_CODE : stressSweepFailureReason(error) ?? STRESS_SWEEP_FAILED_REASON),
-    );
-    if (!swept.ok) {
-      return null;
-    }
-    // B（C18i）: 幅の結果が `PAGE_CLOSED` で違反が記録されていれば、Guard が違反でその幅の Context を閉じたので `SAFETY_VIOLATION_ABORT` にする（止めたことは
-    // 記録しない確かめ。止めるのは次を始めない所）。
-    const violationDetected = this.#safetyViolationDetected();
-    const sweepReasons = new Set(swept.value.flatMap((result) => (
-      result.status === 'COMPLETE' ? [] : [stressWidthIncompleteReasonOf(result.reason, violationDetected)])));
-    reasons.push(...[...sweepReasons].map((reason) => collectorIncompleteReason('stress-layout', reason)));
-    return swept.value;
-  }
-
-  /**
    * Interaction の段階（設計書 4.3.1、4.5.7、4.5.8）。Passive の page で候補を見つけ、除外されるものも含めて、
    * 見つけた順に `auditInteraction` に渡す（呼び出しの前に取り除かない。DEF-314: Passive の記録だけで押さないと決まる候補は、読み込み直さずに同じ形で
    * 記録する。`#auditOneInteraction`）。渡すのは、1ページの上限（`crawl.maxInteractionsPerPage`）
@@ -2484,7 +1839,7 @@ export class PageAuditor {
     // 候補の発見は Passive の page で行うので、Passive の段階と同じく、crash と競わせ、進みの見張りで待つ（L1）。読み取りの期限（部品の既定 10 秒）は、
     // 呼び出し側から切らない値を渡して外す（`maxDomWork` は部品の既定。件数の上限は L5）。
     const discovery = await attempt('interaction-discovery', async () => {
-      const found = await view.discoverInteractionCandidates(undefined, this.#openEndedAtMs());
+      const found = await view.discoverInteractionCandidates(undefined, this.#watch.openEndedAtMs());
       // DEF-390: 候補の場所（読めなければ、開いた状態の物と同じとは言わない）。
       return { ...found, places: await view.readCandidatePlaces(found.candidates).catch(() => null) };
     });
@@ -2528,7 +1883,7 @@ export class PageAuditor {
         this.#pacer.releaseNavigationPermit();
         // M-1: 自分の画面の違反・crash・範囲の外への移動でも、待ちを終える。
         await stages.waitWhileUsable(
-          awaitBeforeDeadline(this.#auditMemory.earlierInteractionChecksSettled(interactionKeyOf(state, target)), this.#runDeadlineAtMs),
+          awaitBeforeDeadline(this.#auditMemory.earlierInteractionChecksSettled(interactionKeyOf(state, target)), this.#watch.runDeadlineAtMs),
           this.#safetyViolationDetected,
         );
         if (!mayAudit(target.index, remaining)) {
@@ -3158,7 +2513,7 @@ export class PageAuditor {
   /** COV-4 の区切り 3: page の今の状態の、開いた状態の構造の鍵（DOM と、見つけた操作の候補の ID から。読み取りだけ）。 */
   async #openedStructureKeyOf(view: AuditView, pageId: PageId, url: NormalizedHttpUrlEvidence): Promise<string> {
     const dom = await view.collectDomEvidence(pageId);
-    const discovered = await view.discoverInteractionCandidates(undefined, this.#openEndedAtMs());
+    const discovered = await view.discoverInteractionCandidates(undefined, this.#watch.openEndedAtMs());
     return openedStateStructureKeyOf(dom, url, discovered.candidates.map(({ candidateId }) => candidateId));
   }
 
@@ -3218,10 +2573,10 @@ export class PageAuditor {
     const appearedParts = changes?.complete === true ? changes.selectors.filter((selector) => selector !== changes.pressed) : null;
     // DEF-393: 見張りが終えた後に遅れて進んだ監査は、段を替えない。
     let noting = notePhase;
-    const watched = await this.#watchOnPage(view, async (signals) => {
+    const watched = await this.#watch.onPage(view, async (signals) => {
       noting?.('OPENED_DOM');
       const dom = await view.collectDomEvidence(pageId);
-      openedCandidates = (await view.discoverInteractionCandidates(undefined, this.#openEndedAtMs())).candidates;
+      openedCandidates = (await view.discoverInteractionCandidates(undefined, this.#watch.openEndedAtMs())).candidates;
       // DEF-335 の I-1: 構造の鍵は、開く中身でも見分ける。押し直しの確かめ（`replayKey`）は、読み込みごとに替わりうる文を入れない今までの鍵。
       structureKey = openedStateStructureKeyOf(dom, url, openedCandidates.map(openedCandidateKeyOf));
       replayKey = openedStateStructureKeyOf(dom, url, openedCandidates.map(({ candidateId }) => candidateId));
@@ -3229,7 +2584,7 @@ export class PageAuditor {
       // REV-AUD2 の I-1（設計書 5.3 の「REV-AUD2 の後の判断」）: 開いた状態がモーダルなら、入れ子の点検の候補は小窓の中だけにする（背景は操作できない）。
       // 構造の鍵は、今までどおり全部の候補から作る。DEF-397: 印のないモーダルでも、押下で現れた画面いっぱいの幕の後ろの候補は除く（押下で変わった部分を読めた
       // ときだけ。押した要素は、変わっていなくても入るので除く）。
-      const insideModal = await view.readModalCandidateOrdinals(this.#openEndedAtMs(), appearedParts);
+      const insideModal = await view.readModalCandidateOrdinals(this.#watch.openEndedAtMs(), appearedParts);
       const found = openedCandidates;
       if (insideModal !== null) {
         openedCandidates = openedCandidates.filter(({ ordinal }) => insideModal.includes(ordinal));
@@ -3248,7 +2603,7 @@ export class PageAuditor {
       if (early.length > 0) {
         noting?.('OPENED_COVERED');
         const onReached = ({ candidate }: UnpressableCandidate): void => { reachedAtPress.add(candidate); };
-        for (const { candidate } of await view.readCoveredCandidates(early, after, this.#openEndedAtMs(), { keepPosition: true, onReached, onFallback, ledger: view.ledger() }).catch(() => [])) {
+        for (const { candidate } of await view.readCoveredCandidates(early, after, this.#watch.openEndedAtMs(), { keepPosition: true, onReached, onFallback, ledger: view.ledger() }).catch(() => [])) {
           coveredAtPress.add(candidate);
         }
       }
@@ -3392,8 +2747,8 @@ export class PageAuditor {
     if (watched.status === 'FULFILLED' && ask.length > 0) {
       let read: readonly CoveredCandidate[] = [];
       notePhase?.('OPENED_COVERED');
-      await this.#watchOnPage(view, async () => {
-        read = await view.readCoveredCandidates(ask, after, this.#openEndedAtMs(), { appeared: appearedParts, onFallback, ledger: view.ledger() });
+      await this.#watch.onPage(view, async () => {
+        read = await view.readCoveredCandidates(ask, after, this.#watch.openEndedAtMs(), { appeared: appearedParts, onFallback, ledger: view.ledger() });
       });
       notePhase?.('OTHER');
       unchanged = unchanged.map((item) => {
@@ -3419,8 +2774,8 @@ export class PageAuditor {
     if (watched.status === 'FULFILLED' && askSame.length > 0) {
       let same: readonly InteractionCandidate[] = [];
       notePhase?.('OPENED_COVERED');
-      await this.#watchOnPage(view, async () => {
-        same = await view.readSameCoverCandidates(askSame, after, this.#openEndedAtMs(), view.ledger());
+      await this.#watch.onPage(view, async () => {
+        same = await view.readSameCoverCandidates(askSame, after, this.#watch.openEndedAtMs(), view.ledger());
       });
       notePhase?.('OTHER');
       for (const candidate of same) {
@@ -3562,7 +2917,7 @@ export class PageAuditor {
     const watched = await watchProgress((signals) => {
       running = audit(signals);
       return running;
-    }, { ...this.#watchOptions(), runDeadlineAtMs: null });
+    }, { ...this.#watch.options(), runDeadlineAtMs: null });
     if (watched.status === 'FULFILLED') {
       return watched.value;
     }
@@ -3585,11 +2940,11 @@ export class PageAuditor {
     const { openEnded, navigationTimeoutMs, timeoutMs } = interactionTimeoutsOf(this.#config, this.#windows);
     // L5: 利用者が操作の期限を指定していなければ、候補の予算を置かない（Run の時間の上限だけ。見張りが終える）。
     if (openEnded) {
-      return this.#openEndedAtMs();
+      return this.#watch.openEndedAtMs();
     }
     const candidateBudgetMs = navigationTimeoutMs + timeoutMs * INTERACTION_TIMEOUT_COUNT_PER_CANDIDATE;
     const deadlineAtMs = candidateStartedAtMs + candidateBudgetMs;
-    return this.#runDeadlineAtMs === undefined || deadlineAtMs <= this.#runDeadlineAtMs ? deadlineAtMs : null;
+    return this.#watch.runDeadlineAtMs === undefined || deadlineAtMs <= this.#watch.runDeadlineAtMs ? deadlineAtMs : null;
   }
 
   /**
@@ -3615,105 +2970,34 @@ export class PageAuditor {
     }
   }
 
-  /**
-   * 落ち着きの待ち（T44R2 の M-5: 最初の読み込みと幅の走査の、唯一の呼び出しの形）。部品は `waitForPageSettled`、待ち方は `PAGE_SETTLING_PACING`。
-   * L1: 期限（`crawl.resourceSettlingTimeoutMs`）は撤廃し、進みの見張りの口（`signals`）を渡す（新しい高さを読んだときだけ中身の進み）。部品が期限の数を
-   * 必ず受け取るので、切らない値（`openEndedStageDeadline`）を渡す。
-   */
-  /** AUD-2d・2e: 確かめ直しの段の口（今のページの試行の撮影）。 */
-  #recheckContext(): RecheckContext {
-    return { clock: this.#clock, shots: this.#shots, waitForSettled: (view, signals, dataActivity) => this.#waitForSettled(view, signals, dataActivity) };
-  }
-
-  #waitForSettled(view: AuditView, signals: ProgressSignals, dataActivity?: () => DataRequestActivity): Promise<PageSettlingResult> {
-    return view.waitForSettled({
-      deadlineAtMs: this.#openEndedAtMs(),
-      pollIntervalMs: this.#windows.pageSettle.pollIntervalMs,
-      stableWindowMs: this.#windows.pageSettle.stableWindowMs,
-      openDataRequestQuietMs: this.#windows.pageSettle.openDataRequestQuietMs,
-      progress: signals,
-      // AUD-2b: 主の読み込みでは、データの要求（network の collector の数）が届いたことも、落ち着きの条件にする。
-      dataActivity,
-      // EV-3: 内容の規則を当てる読み取り（データの要求を渡す主の読み込みと確かめ直し）では、見える読み込み中の表示が消えたことも条件にする（残ったまま
-      // 何も動かなくなったら、準備が終わらないまま終えて、読み取りは続ける）。幅の走査は形だけを測るので、今のまま。
-      awaitLoadingIndicators: dataActivity !== undefined,
-    });
-  }
-
-  /** L1: 段の見張りの外（幅の走査の各幅）で落ち着きを待つ。その page を自分で見張り、見張りが終えたら待ちをやめる（結果は使わない）。 */
-  async #waitForSettledWatched(view: AuditView): Promise<void> {
-    await this.#watchOnPage(view, (signals) => this.#waitForSettled(view, signals));
-  }
-
-  /**
-   * L1: `page` を見張りながら `work` を待つ（`watchProgress`。ページの自発の変化の印は `attachPageProgressSignals`）。反応なしの長さと Run の時間の上限は、
-   * この Page Auditor のもの。`contentKinds` は、中身の進みに数える印（読み込みの段は全部）。
-   */
-  #watchOnPage<T>(
-    view: AuditView,
-    work: (signals: ProgressSignals) => Promise<T>,
-    contentKinds?: readonly ProgressSignalKind[],
-  ): Promise<WatchedOutcome<T>> {
-    return watchProgress(async (signals) => {
-      const detach = view.attachProgressSignals(signals);
-      try {
-        return await work(signals);
-      } finally {
-        detach();
-      }
-    }, this.#watchOptions(contentKinds));
-  }
-
-  /** L1: この Page Auditor の見張りの指定（反応なしの長さ・Run の時間の上限・中身の進みに数える印）。 */
-  #watchOptions(contentKinds?: readonly ProgressSignalKind[]): ProgressWatchOptions {
+  /** Q37b: 幅の走査の口（今のページの試行の撮影）。 */
+  #stressSweepContext(): StressSweepContext {
     return {
-      quietLimitMs: this.#quietLimitMs,
-      runDeadlineAtMs: this.#runDeadlineAtMs ?? null,
-      ...(contentKinds === undefined ? {} : { contentKinds }),
+      ports: this.#ports,
+      config: this.#config,
+      clock: this.#clock,
+      deadlines: this.#deadlines,
+      debugTiming: this.#debugTiming,
+      pacer: this.#pacer,
+      windows: this.#windows,
+      shots: this.#shots,
+      watch: this.#watch,
+      sessionLostPathPrefix: this.#sessionLostPathPrefix,
+      safetyViolationRecorded: this.#safetyViolationRecorded,
+      safetyViolationDetected: this.#safetyViolationDetected,
+      detectSessionLoss: (point, loads, loss, reasons) => this.#detectSessionLoss(point, loads, loss, reasons),
+      nextLoadMayStart: (siteUnavailability, authSessionLoss) => this.#nextLoadMayStart(siteUnavailability, authSessionLoss),
+      waitWithPageShown: (view, safety, signals) => this.#waitWithPageShown(view, safety, signals),
+      inAuditScope: (view, requestedUrl) => this.#inAuditScope(view, requestedUrl),
+      claimSeenNotificationDigestOf: (scope) => this.#claimSeenNotificationDigestOf(scope),
     };
   }
 
-  /** L1: 期限を撤廃した段で、期限の数を必ず受け取る部品に渡す値（Run の時間の上限より後にしない）。 */
-  #openEndedAtMs(): number {
-    return openEndedStageDeadline(this.#clock.now(), this.#runDeadlineAtMs);
-  }
-
-  /** L1: Run の時間の上限（期限の上限 `notAfterMs` に渡す形。上限なしは `undefined`）。 */
-  #runDeadlineOrUndefined(): number | undefined {
-    return this.#runDeadlineAtMs;
-  }
-
-  /** L0: Run の時間の上限を過ぎたか（上限なしなら偽）。 */
-  #runTimeLimitPassed(): boolean {
-    return this.#runDeadlineAtMs !== undefined && this.#clock.now() >= this.#runDeadlineAtMs;
+  /** AUD-2d・2e: 確かめ直しの段の口（今のページの試行の撮影）。 */
+  #recheckContext(): RecheckContext {
+    return { clock: this.#clock, shots: this.#shots, waitForSettled: (view, signals, dataActivity) => this.#watch.waitForSettled(view, signals, dataActivity) };
   }
 }
-
-/**
- * DEF-191: Desktop の Context を閉じた後に回す幅の走査の控え。`primary` は Desktop の主の形（layout の Evidence の `primary`）。L1: 走査に残す時間の控え
- * （`budgetMs`）は撤廃した。
- */
-interface DeferredStressSweep {
-  readonly primary: EvidencePayloadByType['layout']['primary'];
-  /** AUD-2a: 主の形を測った段の、集めた状態と時刻（幅の走査の後に包む layout の Evidence に付ける）。 */
-  readonly primaryCapture: EvidenceCapture | null;
-  /** AUD-2b・2d の指示書の 3: Desktop の読み込みの状態 ID（幅の走査の各幅の結果に付ける）。 */
-  readonly stateId: EvidenceStateId;
-  /** L14: Desktop の page の CSS の media query の境目の両側の幅（`breakpointSideWidthsOf`）。 */
-  readonly breakpointWidths: readonly number[];
-  /** DUP: 幅の走査をするか（偽なら、走査をせずに主の形だけを記録する。`pageAuditStagesOf`）。 */
-  readonly sweep: boolean;
-}
-
-/** DEF-210（設計書 3.2・3.3・3.6）: 1 つのビューポートの通知の枠の事実。 */
-interface ViewportNotification {
-  overlay: NotificationOverlayEvidence | null;
-  beforeDismissal: LayoutCollectionResult | null;
-  readonly stress: StressNotificationOverlayEvidence[];
-}
-
-/** fix round 2（設計書 3.2.1 の 4）: 閉じる押下の移動を止めたビューポートの理由。 */
-const NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED_REASON: IncompleteReason = Object.freeze({ code: 'NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED', detail: null });
 
 /** fix round 3（設計書 3.2.2 の 4）: 押す期間に移動を止めたビューポートで捨てる、画面を測った Evidence の種類（通信・console・安全の記録は残す）。 */
 const MEASURED_EVIDENCE_TYPES: ReadonlySet<EvidenceType> = new Set<EvidenceType>(['dom', 'layout', 'accessibility','performance', 'screenshot', 'scroll', 'focus']);
@@ -3731,20 +3015,6 @@ function discardMeasuredEvidence(evidence: EvidenceRecord[], types: ReadonlySet<
   }
 }
 
-/** fix round 2（設計書 3.2.1 の 6）: 期限で打ち切ったときの事実（途中の結果があれば、打ち切りの印つきで残す。なければ読めなかった）。 */
-const notificationOverlayAfterTimeout = (progress: NotificationDismissalProgress): NotificationOverlayEvidence =>
-  (progress.current === null ? UNREADABLE_NOTIFICATION_OVERLAY : Object.freeze({ ...progress.current, truncated: true }));
-
-/** DEF-210: 期限までに通知の枠の処理が戻らなかったときの事実（読めなかった）。 */
-const UNREADABLE_NOTIFICATION_OVERLAY: NotificationOverlayEvidence = Object.freeze({
-  readStatus: 'FAILED', frames: Object.freeze([]), pressCount: 0, navigated: false, truncated: false,
-});
-/** DEF-210: 幅の走査の、見た枠の digest の集合の鍵（ビューポートの種類と別に持つ）。 */
-const STRESS_NOTIFICATION_SEEN_KEY = 'stress-sweep';
-
-/** 記録する事実があるか（読めなかったか、枠を見つけた）。読めて枠がなければ、Evidence に項目を足さない（前の Evidence の形のまま）。 */
-const hasNotificationFacts = (overlay: NotificationOverlayEvidence): boolean => overlay.readStatus === 'FAILED' || overlay.frames.length > 0;
-
 /** layout の Evidence の payload（DEF-210: 通知の枠の事実は、あるときだけ足す）。 */
 function layoutPayloadOf(
   primary: EvidencePayloadByType['layout']['primary'],
@@ -3760,155 +3030,8 @@ function layoutPayloadOf(
   };
 }
 
-/** DEF-191: D の Context を閉じた後の幅の走査の、決まった理由のない失敗の理由（前の順で D の page が生きていたときの `pageFailureReason` と同じ値）。 */
-const STRESS_SWEEP_FAILED_REASON = 'EVALUATION_FAILED';
-
-interface CollectionState {
-  readonly url: NormalizedHttpUrlEvidence;
-  readonly pageId: PageId;
-  readonly profile: ViewportProfile;
-  /** RB-10: 監査する page（口の page）。 */
-  readonly view: AuditView;
-  readonly viewportSize: Viewport;
-  readonly allowedQueryParameters: ReadonlySet<string>;
-  readonly performanceInstalled: boolean;
-  readonly network: NetworkCollectorHandle;
-  /** 再試行の前の試行なら、その試行の番号（スクリーンショットを `retry-<番号>` に置く。DEF-007）。そうでなければ `null`。 */
-  readonly screenshotRetryAttempt: number | null;
-  readonly reasons: IncompleteReason[];
-  /** このビューポートの Evidence（`record` が末尾に足す。DEF-327: Interaction の段が、後に回した候補の記録を候補の順に並べ直す）。 */
-  readonly evidence: EvidenceRecord[];
-  readonly safety: ViewportSafetySources;
-  /** このビューポートで最初に検知したサイトの不調。幅の走査と Interaction の読み込みの観測も、ここで判定して記録する（設計書 3.1）。 */
-  readonly siteUnavailability: ViewportSiteUnavailability;
-  /** このビューポートで最初に検知したセッションの切れ（T25c）。幅の走査の各幅の読み込みの後にも確かめて記録する。 */
-  readonly authSessionLoss: ViewportAuthSessionLoss;
-  /** DF-3: このビューポートで読み込んだ page（Passive と、幅の走査の各幅。読み込んだ順）。幅の走査は、読み込んだ幅を加える。 */
-  readonly sessionLossLoads: SessionLossLoad[];
-  /** DEF-191: Desktop の幅の走査を、Context を閉じた後に回すための控え（`#collect` が書き、`#auditViewport` が閉じた後に読む）。 */
-  readonly deferredStressSweep: { value: DeferredStressSweep | null };
-  /** DEF-210: このビューポートの通知の枠の事実（`#auditViewport` が作り、閉じる処理と幅の走査が書き、layout の Evidence に入れる）。 */
-  readonly notification: ViewportNotification;
-  /** AUD-6c: 収集の前に、scroll の段でページを縦に動かして確かめたか（性能の記録の、測る前の操作）。 */
-  readonly scrolled: boolean;
-  /** EV-1: scroll の段の前に読んだ LCP（読まなかった・読めなかったときは `undefined`）。 */
-  readonly lcpBeforeScroll?: Awaited<ReturnType<AuditView['readLcpBeforeScroll']>>;
-  /** Evidence を包んで残す。AUD-2a: `capture` を省略すると、直前に終えた段の集めた状態と時刻を付ける。 */
-  readonly record: RecordEvidence;
-  /** 段階を実行する（`AttemptStage`）。 */
-  readonly attempt: AttemptStage;
-  readonly stages: StageRunner;
-  /** AUD-2a: 直前に終えた段の、集めた状態と時刻（`attempt` が残す。段を始めていなければ `null`）。 */
-  readonly currentCapture: () => EvidenceCapture | null;
-  /** AUD-2d: 落ち着いた後の確かめ直しの結果（`#collect` が書き、Rule の評価の後に `#auditViewport` が指摘と比べる）。 */
-  readonly recheck: { value: PendingRecheck | null };
-  /** COV-4 の区切り 3: このビューポートで監査した開いた状態（Rule の評価の段で、開いた状態ごとに評価する）。 */
-  readonly openedStates: PendingOpenedState[];
-  /** AUD-2a: この読み込みの状態 ID。 */
-  readonly stateId: EvidenceStateId;
-}
-
-/** AUD-2d: Rule の評価の前の、確かめ直しの結果（指摘の印は、Rule の評価の後に決める）。 */
-/** AUD-3d・4d: 幅の走査の幅の viewport の画像とフォーカスの確かめを残す口（ページ・試行の番号・画像を撮るか、Evidence を残す関数）。 */
-interface StressScreenshotSink {
-  readonly pageId: PageId;
-  readonly retryAttempt: number | null;
-  readonly screenshots: boolean;
-  readonly record: ShotRecord;
-  /** SWR: その幅の画像とフォーカスの確かめの Evidence を捨てる（大きさを変えて集め、読み込み直しに戻した幅）。 */
-  readonly discardWidths: (widths: ReadonlySet<number>) => Promise<void>;
-  /** AUD-4: その幅の、今の記録の隠した通知の枠の数（状態の印に足す）。 */
-  readonly hiddenFrameCountOf: (width: number) => number;
-}
-
-/** DEF-390 の 2・DEF-421: 開いた状態で覆われていると読めた候補の、記録のなぜ（DEF-389 の `why`。DTIME で数える）。 */
-type CoveredWhy = 'COVERED_READ' | 'COVERED_READ:PRESS_APPEARED';
-
-/** COV-4 の区切り 3: 監査した開いた状態（Rule の評価の段で、その状態の記録だけで評価し、操作の記録の除いた数を書き直す）。 */
-interface PendingOpenedState {
-  /** その状態の確かめ直し（AUD-2d・2e。集めなかったら `null`）。 */
-  readonly recheck: PendingRecheck | null;
-  /** 入れ子の開いた状態: 読み込みの後、この状態まで押す押下の並び（この状態を開いた押下を含む）。 */
-  readonly trail: readonly InteractionPressStep[];
-  /** 入れ子の開いた状態: この状態の中で見つけた操作の候補（幅優先で広げる。同じ構造の状態は空）。 */
-  readonly candidates: readonly InteractionCandidate[];
-  /** DEF-374: この状態を開いた押下が変えなかった候補。 */
-  readonly unchanged: readonly UnchangedInteractionCandidate[];
-  /** DEF-389: 変わらない候補に入れなかったわけ（測りの記録が切なら、ない）。 */
-  readonly pressChanges?: readonly PressChangeNote[];
-  /** DEF-335 の I-1: 押し直した後に同じ状態かを確かめる鍵（開く中身の digest を入れない）。 */
-  readonly replayKey: string;
-  /** DEF-335 の I-1: この状態の読み込みで、押す前からあった、開く中身の分からない候補の `aria-controls`。 */
-  readonly loadedControls: ReadonlySet<string>;
-  /** DEF-390: 見つけた候補の場所（読めなければ `null`）と、監査の最後に、ほかの表示に覆われていると読めた候補。 */
-  readonly places: ReadonlyMap<string, string> | null;
-  /** DEF-421: 値は、記録のなぜ（DEF-389。覆いが押下で現れた物として記録した物は `COVERED_READ:PRESS_APPEARED`）。 */
-  readonly covered: ReadonlyMap<InteractionCandidate, CoveredWhy>;
-  /** DEF-341: この状態までの押した並びの開いた状態（この状態を含む）。 */
-  readonly trailStates: readonly OpenedTrailState[];
-  /** その状態を開いた操作の記録の ID。 */
-  readonly interactionEvidenceId: EvidenceId;
-  readonly openedState: OpenedStateEvidence;
-  /** その状態の記録の ID（DOM・layout・axe・フォーカスの確かめ・画像）。 */
-  readonly evidenceIds: readonly EvidenceId[];
-}
-
 /** ページの期限を過ぎた段階の理由（`COLLECTOR_INCOMPLETE` の `detail` の `<段階>:DEADLINE_EXCEEDED`。設計書 4.5.7）。 */
 const DEADLINE_EXCEEDED_REASON: Extract<PartialFailureReason, 'DEADLINE_EXCEEDED'> = 'DEADLINE_EXCEEDED';
-
-/**
- * 幅の走査のセッションを閉じる処理が期限を過ぎた段階の理由（`COLLECTOR_INCOMPLETE` の `detail` の `stress-layout:CLOSE_DEADLINE_EXCEEDED`。
- * RP18r の Minor-2）。新しい理由のコードは加えず、既存のコードの `detail` で表す。
- */
-const CLOSE_DEADLINE_EXCEEDED_REASON = 'CLOSE_DEADLINE_EXCEEDED';
-
-/** 閉じる処理の期限切れ（Context）を、例外そのものか、`AggregateError` の中（入れ子を含む）に含むか。 */
-function includesCloseDeadline(error: unknown): boolean {
-  if (error instanceof PassiveContextCloseDeadlineError) {
-    return true;
-  }
-  return error instanceof AggregateError && Array.isArray(error.errors) && error.errors.some(includesCloseDeadline);
-}
-
-/**
- * 幅の走査の段階の例外から、理由を決める（RP18r の Minor-2、C18f）。
- * - 違反を検出したため、次の幅のセッションを作らなかった: `SAFETY_VIOLATION_ABORT`
- * - サイトの不調を検知したため、次の幅のセッションを作らなかった: `SITE_UNAVAILABLE`（サイトが応答しないときに Run を止める設計書 3.1）
- * - 認証つきの Run で、セッションの切れを検知したため、次の幅のセッションを作らなかった: `AUTH_SESSION_LOST`（T25c）
- * - セッションを閉じる処理の期限切れを含む: `CLOSE_DEADLINE_EXCEEDED`
- * - そのほか: `null`（既定の `pageFailureReason(page)`）
- */
-const stressSweepFailureReason: StageFailureReason = (error) => {
-  if (error instanceof SafetyViolationAbortError) {
-    return SAFETY_VIOLATION_ABORT_CODE;
-  }
-  if (error instanceof SiteUnavailableAbortError) {
-    return SITE_UNAVAILABLE_CODE;
-  }
-  if (error instanceof AuthSessionLostAbortError) {
-    return AUTH_SESSION_LOST_CODE;
-  }
-  return includesCloseDeadline(error) ? CLOSE_DEADLINE_EXCEEDED_REASON : null;
-};
-
-/** L1: 幅の走査の結果（幅ごとの Evidence の並び）。 */
-type StressSweepResults = NonNullable<EvidencePayloadByType['layout']['stressSweep']>;
-
-/** L1: 見張る段階（`StageRunner.attempt` の `watched`）が受け取る、進みの印の口（見張る段階では必ずある）。 */
-/**
- * EV-2: layout の事実から、対象まで動かして撮る対象（判定は `revealTargetsOfLayout` の 1 か所）。layout がない・事実の形が壊れていて選べないときは、空（動かさない。
- * 撮れなかった指摘は、画像の参照の側で保留の理由になる）。
- */
-function revealTargetsOf(layout: LayoutEvidence | null, primary: boolean): readonly RevealTargetSpec[] {
-  if (layout === null) {
-    return [];
-  }
-  try {
-    return revealTargetsOfLayout(layout, primary);
-  } catch {
-    return [];
-  }
-}
 
 /** EV-4: axe の `scrollable-region-focusable` の要素（キーボードの実操作を試す領域。axe の要素の順）。axe を流さなかったら空。 */
 function scrollableRegionTargetsOf(accessibility: EvidencePayloadByType['accessibility'] | null): readonly ScrollableRegionTarget[] {
@@ -3943,12 +3066,6 @@ function notificationHandlingRecordOf(overlay: NotificationOverlayEvidence | nul
     hiddenCount: frames.filter((frame) => frame.hidden).length,
     digests: Object.freeze(frames.map((frame) => frame.digest)),
   });
-}
-
-/** AUD-4: layout の収集の結果（幅の結果を含む）の layout の状態の印に、隠した通知の枠の数を足す（layout か印がなければそのまま）。 */
-function layoutResultWithHiddenFrameCount<T extends { readonly layout: LayoutEvidence | null }>(result: T, count: number): T {
-  const { layout } = result;
-  return layout?.stateMark === undefined ? result : Object.freeze({ ...result, layout: withHiddenFrameCount(layout, count) });
 }
 
 /** S-03a: 幅の走査で隠した枠の数（digest で数える）を、主の読み込みの数と分けて足す（幅の走査で枠を見なければ足さない）。 */
@@ -4010,16 +3127,6 @@ export function interactionTimeoutsOf(config: AuditConfig, windows: ObservationW
     timeoutMs: interactionTimeoutMs,
     cleanupTimeoutMs: interactionTimeoutMs,
   };
-}
-
-/**
- * 幅の走査で調べる幅。設定の `stressWidths`（この順）に、L14 で media query の境目の両側の幅（`breakpointWidths`。小さい順。設定にある幅は重ねない）を
- * 足し、主要な2つのビューポートの幅を除く（設計書 4.5.6）。SWR: 広い順に並べる（狭い幅で開いた枠を、広い幅へ持ち越さない）。
- */
-function stressSweepWidths(config: AuditConfig, breakpointWidths: readonly number[]): readonly number[] {
-  const primaryWidths = new Set(VIEWPORT_PROFILES.map((profile) => viewportSizeFor(config, profile).width));
-  const widths = [...new Set([...config.viewports.stressWidths, ...breakpointWidths])];
-  return widths.filter((width) => !primaryWidths.has(width)).sort((left, right) => right - left);
 }
 
 /**

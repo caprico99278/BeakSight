@@ -5,6 +5,7 @@
 
 import { rm } from 'node:fs/promises';
 import { focusCheckOutcomeOf, isHiddenFocusCheckOutcome } from '../../audit/focus-check.js';
+import { revealTargetsOfLayout } from '../../audit/overlap-pairs.js';
 import { artifactFilePath, beforeHideScreenshotRelativePath, screenshotRelativePath } from '../../core/artifact-layout.js';
 import type {
   EvidenceCapture,
@@ -410,4 +411,25 @@ export function screenshotCapturePaths(
     viewportCapture: capture('VIEWPORT'),
     fullPageCapture: capture('FULL_PAGE'),
   };
+}
+
+/**
+ * EV-2: layout の事実から、対象まで動かして撮る対象（判定は `revealTargetsOfLayout` の 1 か所）。layout がない・事実の形が壊れていて選べないときは、空（動かさない。
+ * 撮れなかった指摘は、画像の参照の側で保留の理由になる）。
+ */
+export function revealTargetsOf(layout: LayoutEvidence | null, primary: boolean): readonly RevealTargetSpec[] {
+  if (layout === null) {
+    return [];
+  }
+  try {
+    return revealTargetsOfLayout(layout, primary);
+  } catch {
+    return [];
+  }
+}
+
+/** AUD-4: layout の収集の結果（幅の結果を含む）の layout の状態の印に、隠した通知の枠の数を足す（layout か印がなければそのまま）。 */
+export function layoutResultWithHiddenFrameCount<T extends { readonly layout: LayoutEvidence | null }>(result: T, count: number): T {
+  const { layout } = result;
+  return layout?.stateMark === undefined ? result : Object.freeze({ ...result, layout: withHiddenFrameCount(layout, count) });
 }
