@@ -1,7 +1,7 @@
 // SLIM-1: 流すテストを選ぶ判断（台帳・通る部品の印・速い組と遅い組）。
 import { describe, expect, it } from 'vitest';
 import { COMPONENT_TEST_LEDGER } from '../component-test-ledger.js';
-import { builtProductTestsFor, coversOf, ledgerSelectionOf, splitByGroup } from '../related-selection.js';
+import { WINDOWS_COMMAND_LINE_LIMIT, batchesWithinCommandLine, builtProductTestsFor, coversOf, ledgerSelectionOf, splitByGroup } from '../related-selection.js';
 
 const LEDGER = [
   { component: 'src/safety/redact.ts', tests: ['tests/unit/redact.test.ts', 'tests/integration/secrets.test.ts'] },
@@ -46,5 +46,18 @@ describe('SLIM-1: the selection of the related tests', () => {
     ['BeakSight.cmd', 'tests/architecture/root-launcher-files.test.ts'],
   ])('a change of %s selects %s by the ledger', (changed, test) => {
     expect(ledgerSelectionOf([changed], COMPONENT_TEST_LEDGER).tests).toContain(test);
+  });
+
+  // N15b: 選んだテストが多くても、Vitest を起こす命令は Windows のコマンドの長さの上限に収め、選んだテストを順を保って全部流す。
+  it('splits many selected test files into batches whose command lines fit the Windows limit, keeping every file in order', () => {
+    const fixed = ['C:/Program Files/nodejs/node.exe', 'C:/repo/node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=1'];
+    const files = Array.from({ length: 700 }, (_, index) => `C:/work/BeakSight/tests/integration/selected-related-${index}.test.ts`);
+    const lineLength = (args: readonly string[]): number => args.map((arg) => (/\s/u.test(arg) ? arg.length + 2 : arg.length)).reduce((sum, length) => sum + length, args.length - 1);
+    expect(lineLength([...fixed, ...files])).toBeGreaterThan(WINDOWS_COMMAND_LINE_LIMIT);
+    const batches = batchesWithinCommandLine(fixed, files);
+    expect(batches.length).toBeGreaterThan(1);
+    expect(batches.flat()).toEqual(files);
+    expect(batches.filter((batch) => lineLength([...fixed, ...batch]) >= WINDOWS_COMMAND_LINE_LIMIT)).toEqual([]);
+    expect(batchesWithinCommandLine(fixed, files.slice(0, 3))).toEqual([files.slice(0, 3)]);
   });
 });

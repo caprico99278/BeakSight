@@ -26,6 +26,7 @@ import {
   CONTRACT_PORT_TEST_FILES,
   SAFETY_TEST_FILES,
 } from './suites.ts';
+import { batchesWithinCommandLine } from './related-selection.ts';
 import { changedFilesOf, selectRelatedTests } from './related-tests.mjs';
 import { BOTH_CHROMIUM_RUN_ENVIRONMENT, CLI_CHROMIUM_RUN_ENVIRONMENT, FULL_TEST_TIER_RUN_ENVIRONMENT } from './helpers/test-run-environment.ts';
 
@@ -103,8 +104,28 @@ process.on('SIGINT', () => {
   interrupted = true;
 });
 
+/** 回の Vitest の引数（`files` は、選んだテストのファイル。`related` の回だけが持つ）。 */
+const vitestArgumentsOf = (step, extra) => [VITEST_ENTRY, step.command ?? 'run', ...step.args, ...(step.files ?? []), ...argumentsForStep(extra, step.id)];
+
+/**
+ * N15b: 選んだテストのファイルが多く、Vitest を起こす命令が Windows のコマンドの長さの上限を超えるときは、上限に収まる束に分けて、束ごとの回にする
+ * （順に流し、結果は束ごとに 1 行。どれかが落ちれば 1 で終わる）。収まるときは、回をそのまま使う。
+ */
+function splitByCommandLine(step, extra) {
+  if (step.files === undefined) {
+    return [step];
+  }
+  const batches = batchesWithinCommandLine([process.execPath, ...vitestArgumentsOf({ ...step, files: [] }, extra)], step.files);
+  return batches.length <= 1 ? [step] : batches.map((files, index) => ({
+    ...step,
+    id: `${step.id}-${index + 1}`,
+    label: `${step.label}（束 ${index + 1}/${batches.length}、${files.length} 件）`,
+    files,
+  }));
+}
+
 function runStep(step, extra) {
-  const args = [VITEST_ENTRY, step.command ?? 'run', ...step.args, ...argumentsForStep(extra, step.id)];
+  const args = vitestArgumentsOf(step, extra);
   return new Promise((resolvePromise) => {
     const child = spawn(process.execPath, args, { cwd: REPOSITORY_ROOT, env: environmentForStep(step.environment), stdio: 'inherit' });
     child.on('error', (error) => {
@@ -180,12 +201,12 @@ async function relatedSteps(args) {
   }
   const absolute = (paths) => paths.map((path) => resolve(REPOSITORY_ROOT, path).replaceAll('\\', '/'));
   const stepsOf = (id, label, group) => [
-    ...(group.root.length > 0 ? [{ id: `${id}-root`, label: `${label}（ルート。既定の Chromium）`, args: absolute(group.root), environment: {} }] : []),
-    ...(group.ui.length > 0 ? [{ id: `${id}-ui`, label: `${label}（画面）`, args: [...absolute(group.ui), '--config', UI_CONFIG], environment: {} }] : []),
+    ...(group.root.length > 0 ? [{ id: `${id}-root`, label: `${label}（ルート。既定の Chromium）`, args: [], files: absolute(group.root), environment: {} }] : []),
+    ...(group.ui.length > 0 ? [{ id: `${id}-ui`, label: `${label}（画面）`, args: ['--config', UI_CONFIG], files: absolute(group.ui), environment: {} }] : []),
   ];
   // SLIM-GROUP: 両方に広げる回では、選ばれた Chromium の版を上げるときの束も、遅い組のルートの回に足す。
   const slowGroup = bothChromium ? { root: [...selection.slow.root, ...selection.upgrade], ui: selection.slow.ui } : selection.slow;
-  const slowSteps = [...stepsOf('related-slow', '関係する遅い組', slowGroup), ...(cliFiles.length > 0 ? [{ ...CLI_RUN, id: 'related-cli', args: cliFiles }] : [])];
+  const slowSteps = [...stepsOf('related-slow', '関係する遅い組', slowGroup), ...(cliFiles.length > 0 ? [{ ...CLI_RUN, id: 'related-cli', args: [], files: cliFiles }] : [])];
   const steps = runSlow ? (bothChromium ? withEnvironment(BOTH_CHROMIUM_RUN_ENVIRONMENT, slowSteps) : slowSteps) : stepsOf('related-fast', '関係する速い組', selection.fast);
   // N15: 0 件は、黙って通さず 1 行で出す（終了コードは 0。テストのないファイルだけの変更や、遅い組のない変更でも同じ形で使えるように）。
   if (steps.length === 0) {
@@ -197,14 +218,15 @@ async function relatedSteps(args) {
 const [suiteName, ...arguments_] = process.argv.slice(2);
 const isRelated = suiteName === 'related';
 const extra = isRelated ? arguments_.filter((argument) => argument.startsWith('--') && !RELATED_FLAGS.includes(argument)) : arguments_;
-const steps = isRelated ? await relatedSteps(arguments_) : SUITES[suiteName];
-if (steps === undefined) {
+const suiteSteps = isRelated ? await relatedSteps(arguments_) : SUITES[suiteName];
+if (suiteSteps === undefined) {
   console.error(`[run-suite] 組の名前が違います: ${suiteName ?? '(なし)'}（${[...Object.keys(SUITES), 'related'].join('・')} のどれか）`);
   process.exit(2);
 }
-if (steps.length === 0) {
+if (suiteSteps.length === 0) {
   process.exit(0);
 }
+const steps = suiteSteps.flatMap((step) => splitByCommandLine(step, extra));
 
 const results = [];
 for (const step of steps) {
