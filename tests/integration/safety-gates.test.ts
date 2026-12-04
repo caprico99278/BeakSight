@@ -128,8 +128,6 @@ import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.j
 import { roundsOf } from '../helpers/test-rounds.js';
 
 const viewport: Viewport = Object.freeze({ width: 900, height: 700 });
-/** 実際の Run（Run Coordinator と CLI）のテストの上限。 */
-const RUN_TEST_TIMEOUT_MS = 120_000;
 /** 凍結を待つ上限として注入する、短い期限（ms。製品の既定 `CONTEXT_CLOSE_TIMEOUT_MS` を待たない）。 */
 const SHORT_FREEZE_TIMEOUT_MS = 300;
 
@@ -656,7 +654,7 @@ describe('GATE-S03: navigations to external schemes by the page are recorded (no
     // サーバの境界: GET・HEAD 以外のリクエストは届かない。
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
     expect(window.count('GET', EXTERNAL_SCHEME_NAVIGATION_PAGE)).toBeGreaterThan(0);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });
 
 // C18g（RC18a の指摘1・3。Task 19 の前の整理の設計書 4.2「サーバのリダイレクトは、たどる前に止める」、4.2.1）: サーバのリダイレクト
@@ -741,7 +739,7 @@ describe('GATE-S03: server redirects to external schemes are stopped before they
     expect(recorded.every((event) => event.reason === 'EXTERNAL_SCHEME_REDIRECT_BLOCKED')).toBe(true);
     expect(window.count('GET', EXTERNAL_SCHEME_REDIRECT_PATH)).toBeGreaterThan(0);
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 
   it('GATE-S03 CLI Run (headless): the page with the iframe redirect keeps the stopped redirect in the written page.json, and the Run is not ABORTED_BY_SAFETY', async () => {
     const key = 'custom';
@@ -772,7 +770,7 @@ describe('GATE-S03: server redirects to external schemes are stopped before they
     // サーバの境界: リダイレクトの元のリクエストは届き、GET・HEAD 以外のリクエストは届かない。
     expect(window.count('GET', EXTERNAL_SCHEME_REDIRECT_PATH)).toBeGreaterThan(0);
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });
 
 // GATE-S03（C18i。RC18b の N1）: 別のプロセスの iframe（OOPIF）の中で始まった移動の、外部スキームへのサーバのリダイレクトも、
@@ -1460,7 +1458,7 @@ describe('GATE-S09: sensitive headers never enter the written artifacts', () => 
     const image = await fetch(urlOf('/__broken-image.png'));
     expect(image.headers.get('x-api-key')).toBe('fixture-response-secret');
     await Promise.all([redirect.body?.cancel(), image.body?.cancel()]);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });
 
 function escapeRegExp(text: string): string {
@@ -1500,7 +1498,7 @@ describe('GATE-S10: when the Guard cannot be initialized, the target site is nev
     expect(cliRun.run.safety.invariantViolations.map((violation) => violation.code)).toContain('GUARD_INSTALLATION_FAILED');
     expect(cliRun.run.auditedPageCount).toBe(0);
     expectLastRunBrowsersClosed();
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 
   it('GATE-S10 CLI: a Context creation failure without a violation ends with FAILED and exit code 1, with no request to the server', async () => {
     const window = openServerWindow(server);
@@ -1513,7 +1511,7 @@ describe('GATE-S10: when the Guard cannot be initialized, the target site is nev
     expect(cliRun.run.incompleteReasons).toContainEqual({ code: 'PREFLIGHT_FAILED', detail: 'PASSIVE_GUARD' });
     expect(cliRun.run.safety.invariantViolationCount).toBe(0);
     expectLastRunBrowsersClosed();
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 
   it('GATE-S10 control: with an unmodified Browser, the same CLI Run reaches the server and exits with the code of its Run Status', async () => {
     const window = openServerWindow(server);
@@ -1524,5 +1522,5 @@ describe('GATE-S10: when the Guard cannot be initialized, the target site is nev
     expect(cliRun.run.runStatus).not.toBe('ABORTED_BY_SAFETY');
     expect(cliRun.code).toBe(exitCodeForRunStatus(cliRun.run.runStatus));
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });

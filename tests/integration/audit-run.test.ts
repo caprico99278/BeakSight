@@ -149,7 +149,7 @@ describe('T24a: executeAuditRun with the real Run Coordinator and headless Chrom
     expect(outcome.runStatus).toBe(run.runStatus);
     expect(outcome.exitCode).toBe(exitCodeForRunStatus(run.runStatus));
     expect(observed.pagesFinished).toEqual(Array.from({ length: outcome.summary.coverage.audited }, (_, index) => index + 1));
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('stops the Run with the stop signal (PARTIAL), and resumes the same Run with the RESUME decision', async () => {
     const config = configFor('stop-and-resume');
@@ -168,7 +168,7 @@ describe('T24a: executeAuditRun with the real Run Coordinator and headless Chrom
     expect(second.observed.started).toEqual([{ runId: stopped.runId, runDirectory: stopped.runDirectory, resumeDecision }]);
     expect(await Promise.all(second.observed.lockHeldWhenStarted)).toEqual([true]);
     expect((await readRun(resumed.runDirectory)).executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL', 'COMPLETED']);
-  }, SUITE_TIMEOUT_MS);
+  });
   // 観測の口がすべて例外を投げても監査を続けることは、偽の Run Coordinator の `tests/unit/audit-run.test.ts`（SLIM-GROUP で結合の 2 回の Run を外した）。
 });
 
@@ -277,5 +277,5 @@ describe('SU3c: the site stops responding after the k-th page (design 3.1, 3.2, 
     } finally {
       await relay.close();
     }
-  }, SUITE_TIMEOUT_MS);
+  });
 });

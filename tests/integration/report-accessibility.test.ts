@@ -94,6 +94,6 @@ describe('the audit report HTML: accessibility (PL-R)', () => {
       } finally {
         await context.close();
       }
-    }, TEST_TIMEOUT_MS);
+    });
   });
 });

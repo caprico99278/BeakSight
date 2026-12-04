@@ -446,7 +446,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-10: the list row API update write 
     expect(after.filter(({ id }) => id !== TARGET_ID).map(({ name }) => name)).toEqual(['item one', 'item three']);
     // 行を選ぶ値は記録に出ない（`values` と同じ扱いの値は、送った欄のほかに書かない）。
     expect(JSON.stringify(run)).not.toContain(code);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // K3: 照合の READ の行の確かめ。新しい値が、選んだ行のほかの行にもある（含む行がちょうど 1 つでない）ときは、送ったが確かめられない（`VERIFIED` にしない）。
   it(`does not claim the verification when the new value is not only in the chosen row (${label})`, async () => {
@@ -457,7 +457,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-10: the list row API update write 
     expect(run).toMatchObject({ submission: 'SENT', responseJudgement: 'SUCCESS', readVerification: { result: 'UNDETERMINED' } });
     expect(run.result).not.toBe('VERIFIED');
     expect(run.update?.updateEvidence?.fields).toEqual([expect.objectContaining({ fieldName: CHANGED_FIELD, role: 'CHANGED', matched: null })]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // LU-SFIX2-B（LU-SREV2 の Important-1 の S7・S8）: 照合の READ の Context には、書き込みの段の前の世代の localStorage を渡す。ページが窓の名前を localStorage に
   // 保存し、一覧を開くとその名前を行に描く場面で、サーバが PATCH で状態を変えなければ `VERIFIED` にしない（localStorage を使わない対照と同じ）。サーバが
@@ -480,7 +480,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-10: the list row API update write 
     } else {
       expect(run).toMatchObject({ readVerification: { result: 'MATCHED' }, result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED' });
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // LU-SFIX5（LU-SREV4 の Important-1）: 一覧の画面のスクリプトが、最初に開かれた時刻を localStorage か HttpOnly でない cookie に記録し、一定の時間より後に開かれた
   // ときだけ、窓で入れた名前を行に描く。サーバは PATCH を受けても変えない。書き込みのジョブの中のどの Context でページが書いた値も次へ渡さないので、`VERIFIED` に
@@ -495,7 +495,6 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-10: the list row API update write 
       expect(run.readVerification?.result).not.toBe('MATCHED');
       expect(site.writeItems().find(({ id }) => id === TARGET_ID)?.name).toBe('item two');
     },
-    TEST_TIMEOUT_MS,
   );
 
   // LU-SFIX4（LU-REV の I-1）: 対象の行の変える欄が、もう新しい値を語として含む（`<新しい値> old`）。サーバは PATCH を受けても変えない。送る前の READ が、選んだ行に
@@ -507,7 +506,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-10: the list row API update write 
       expected: () => [],
     });
     expect(run).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', precheckDetail: 'VALUE_ALREADY_PRESENT', result: 'BLOCKED' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-14a: 開き手を押した時（窓の前。N2）のページの送信の扱いは、ここでは確かめない。サイトの下書きの POST を通すことは、ずれの確かめの通り道の代表が、
   // 承認した送信先・その下・表の一覧の path を止めることは guard-api-write-stage（LU-5・N2・LU-SFIX1）が確かめる。SD-2: ページ自身の DELETE は届き、BeakSight が削除の操作をしないことは `destructive-action-guard` が確かめる。
@@ -518,7 +517,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-10: the list row API update write 
   ])(`sends nothing for %s (ROW_NOT_UNIQUE, ${label})`, async (_name, items) => {
     const { run } = await runCase('A_FILTER', { items, expected: () => [] });
     expect(run).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', precheckDetail: 'ROW_NOT_UNIQUE', result: 'BLOCKED' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it(`does not press an icon-only opener without a name and sends nothing (OPENER_UNNAMED, ${label})`, async () => {
     // D3: 開始の指定が名前のないアイコンの識別を持っていても（下書きの確かめは作らない形。ワーカーの守りを確かめる）、押さない。下書きの POST も届かない。
@@ -531,14 +530,14 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-10: the list row API update write 
       expected: () => [],
     });
     expect(run).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', precheckDetail: 'OPENER_UNNAMED', result: 'BLOCKED' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it(`sends nothing when the kept value on the page differs from the ledger (KNOWN_KEPT_VALUE_MISMATCH, ${label})`, async () => {
     // 台帳の値（行を選ぶ値）は、ページの値の一部（BeakSight の外で値が変わった行）。行は見つかるが、窓の保つ欄の値が台帳の値と違う。
     // LU-SFIX2-A: 行の選び方は区切りのある一致なので、ページの値は、台帳の値の後に空白の区切りで語を足した形にする（`-` で続けると、別の値として行に当たらない）。
     const { run } = await runCase('A_FILTER', { items: (code) => itemsFor('changed', `${code} changed`), expected: () => [] });
     expect(run).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', precheckDetail: 'KNOWN_KEPT_VALUE_MISMATCH', result: 'BLOCKED' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 条件 4: 照合へ回す送信先（`apiWriteCheckPathOf`）を作れない期待（filter も path の番号もない更新）は、Context を作る前に止める。番号の形の誤りは、IPC と
   // 記録のスキーマが同じ形（`isUsableRecordId`）で拒むので、ここでは filter の名前を外した開始の指定で確かめる（ワーカーの守りを確かめる）。
@@ -551,5 +550,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-10: the list row API update write 
     expect(run).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', precheckDetail: 'TARGET_RECORD_UNUSABLE', result: 'BLOCKED' });
     // 一覧の画面も読まない（書き込みの段の Context を作らない）。
     expect(site.requests.slice(since).filter(({ origin }) => origin === 'app')).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

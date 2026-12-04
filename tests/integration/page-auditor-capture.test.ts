@@ -26,7 +26,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 3 * 60_000;
 
 /** 隅の通知の枠（閉じるボタンを押すと消える。一般の文言）。 */
 const NOTICE = '<div style="position: fixed; inset: 0; z-index: 40; pointer-events: none;">'
@@ -149,7 +148,7 @@ describe('AUD-2c: the order of the collection with the collectors that record th
         ['VIEWPORT', 'recheck'],
       ]);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-2a: the state and the time range of each Evidence', () => {
@@ -183,7 +182,7 @@ describe('AUD-2a: the state and the time range of each Evidence', () => {
       expect(captureOf(records, 'dom')?.url).toBe(outcome.result.pageUrl);
       expect(captureOf(records, 'screenshot', 'VIEWPORT')?.scrollPosition).toEqual({ x: 0, y: 0 });
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AUD-2b・2d の指示書の 3（AUD-2a の限界）: 幅の走査の各幅の結果にも、集めた状態と時刻を付ける。
   it('gives each width of the stress sweep the state ID of the Desktop load and its own time range', async () => {
@@ -195,7 +194,7 @@ describe('AUD-2a: the state and the time range of each Evidence', () => {
     expect(Date.parse(sweep[0]?.capture?.startedAt ?? '')).toBeLessThanOrEqual(Date.parse(sweep[0]?.capture?.finishedAt ?? ''));
     // 主の形の測りより後。
     expect(Date.parse(layout?.capture?.finishedAt ?? '')).toBeLessThanOrEqual(Date.parse(sweep[0]?.capture?.startedAt ?? ''));
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records the result of the settling and the handling of the notification frames in the viewport record', async () => {
     const outcome = await audit('/notice');
@@ -210,5 +209,5 @@ describe('AUD-2a: the state and the time range of each Evidence', () => {
       expect(record.notificationHandling).toMatchObject({ dismissedCount: 1, hiddenCount: 0 });
       expect(record.notificationHandling?.digests).toHaveLength(1);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });

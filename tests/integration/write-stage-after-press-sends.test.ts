@@ -29,7 +29,6 @@ const VIEWPORT: Viewport = Object.freeze({ width: 1280, height: 800 });
 const PAGE_DONE_TIMEOUT_MS = 15_000;
 /** 全部の送信の後に、遅れて届く要求を見逃さないために待つ時間（ms）。 */
 const LATE_DELIVERY_SETTLE_MS = 1_500;
-const TEST_TIMEOUT_MS = 90_000;
 const NAME_VALUE = '山田 太郎';
 const MEMO_VALUE = 'メモ';
 /** 予期しない読み取りでない送信の数（同じ Origin の POST・ほかの Origin の POST・PUT の 1 件ずつ。読み取りは別に 1 件）。 */
@@ -218,7 +217,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('L12a: the page sends after the press in 
     expect(passed.every(({ reason, timing }) => reason === 'AUDIT_SEND_PASSED' && timing === 'AFTER_PRESS')).toBe(true);
     expect(passed.reduce((sum, row) => sum + row.count, 0)).toBe(3);
     expect(ledger.snapshot().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 文書の WebSocket は、書き込みの段の CSP（`WORKER_CONNECT_POLICY`。`ws:` を許さない）で、Guard の route に来る前に止まる（L12a の報告の限界）。ここでは数えない。
   it(`delivers ${String(UNEXPECTED_SENDS)} unexpected page sends and a read after the press (another Origin included)`, async () => {
@@ -234,7 +233,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('L12a: the page sends after the press in 
     expect(reached.filter((line) => line === 'A POST /members')).toHaveLength(1);
     expect(monitor.submissionReport()).toMatchObject({ sendAttempts: 1, responseReceived: true });
     expect(ledger.snapshot().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SD-2（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.4）: 押した後のページの削除（DELETE、DELETE の上書き、削除の語）も届く。
   it('delivers the page deletes after the press (DELETE, the DELETE override and the delete word) with the other send', async () => {
@@ -243,7 +242,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('L12a: the page sends after the press in 
     console.info(`SD-2 delete: ${JSON.stringify({ reached })}`);
     expect(reached).toEqual(['A POST /members', 'A DELETE /members/1', 'A POST /members/2', 'A POST /items/3/delete', 'A POST /events/ok']);
     expect(ledger.snapshot().blockedRequests).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('blocks the body that the page rewrote at the press, and the resend to the same endpoint does not reach the server either', async () => {
     const { monitor } = await pressOnce('rewrite');
@@ -251,7 +250,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('L12a: the page sends after the press in 
     expect(nonReads()).toEqual([]);
     expect(monitor.submissionReport()).toMatchObject({ submission: 'NOT_SENT', sendAttempts: 0 });
     expect(Object.values(monitor.snapshot().blockedByPayloadReason).reduce((sum, count) => sum + count, 0)).toBeGreaterThan(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // L12b（L12a の限界 5）: 書き込みの段には、ほかの Origin への事前確認の送り手はない。事前確認は Guard が返し、本番の送信（POST と PUT）がほかの Origin に届く。
   it('delivers the sends to another Origin that need a CORS preflight after the press (L12b)', async () => {
@@ -260,7 +259,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('L12a: the page sends after the press in 
     console.info(`L12b cors: ${JSON.stringify({ reached, all: requests })}`);
     expect(reached).toEqual(expect.arrayContaining(['B POST /api/json', 'B PUT /api/json']));
     expect(ledger.snapshot().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps blocking the page sends after the press when the send policy is READ_ONLY (no policy)', async () => {
     const { monitor } = await pressOnce('many', false);
@@ -268,5 +267,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('L12a: the page sends after the press in 
     console.info(`L12a read only: ${JSON.stringify({ reached })}`);
     expect(reached).toEqual(['A POST /members']);
     expect(monitor.submissionReport()).toMatchObject({ sendAttempts: 1, responseReceived: true });
-  }, TEST_TIMEOUT_MS);
+  });
 });

@@ -9,7 +9,6 @@ import { launchHeadlessChromium } from '../helpers/chromium.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { runDiscoveryOnPlainSite, type PlainSiteRun } from '../helpers/plain-discovery-site-run.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 const FRAME_BUTTONS = 4;
 const SAME_FRAME_PAGES = ['/a/p1', '/a/p2', '/a/p3'] as const;
 const OTHER_FRAME_PAGE = '/a/p4';
@@ -52,5 +51,5 @@ describe('DEF-208-4 and SLK-1: the shared layout buttons (the default test Chrom
     expect(sameFrames.filter((frame) => frame.every((line) => line.endsWith('SHARED_LAYOUT_PRESSED')))).toHaveLength(SAME_FRAME_PAGES.length - 1);
     expect(pressedAll(probesOf(run, OTHER_FRAME_PAGE).frame)).toBe(true);
     expect(run.seen.filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

@@ -32,7 +32,6 @@ import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 import { PRODUCTION_OBSERVATION_WINDOWS } from '../../src/core/observation-windows.js';
 
-const TEST_TIMEOUT_MS = 3 * 60_000;
 /** 遅れて返すデータの待ち（ms。開いた要求を「届いた」とみなす長さより短い）。 */
 const DATA_DELAY_MS = 1_500;
 const HEADING_RULE_ID = 'A11Y_PAGE_HAS_HEADING_ONE';
@@ -261,7 +260,7 @@ describe('AUD-2b: waits for the data that arrives late into a fixed-height skele
       const dom = outcome.result.evidence.find((record) => record.viewport === viewport && record.type === 'dom');
       expect((dom?.payload as { readonly headings: readonly { readonly text: string }[] }).headings.map(({ text }) => text)).toEqual(['届いた見出し']);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-2d: the recheck after the page settled', () => {
@@ -276,7 +275,7 @@ describe('AUD-2d: the recheck after the page settled', () => {
       // 見出しを読み直した: 後から出た見出しは `LATE`。
       expect(recheck?.headings).toEqual([{ level: 1, text: '見出し', state: 'LATE' }]);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AUD-2d の直し: 確かめ直しで新しく出た問題も、`LATE` の印つきで Finding にする（見落とさないため）。
   it('makes a LATE finding for the element that appears after the first axe run', async () => {
@@ -295,7 +294,7 @@ describe('AUD-2d: the recheck after the page settled', () => {
     // 採番は重ならない。
     const ids = outcome.result.findings.map(({ findingId }) => findingId);
     expect(new Set(ids).size).toBe(ids.length);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AUD-2b の直し: 1 秒ごとに文字が入れ替わる告知のある画面でも、落ち着きの判定と確かめ直しの待ちが、数秒で終わる（反応なしの長さまで待たない）。
   it('finishes the settling and the recheck in a few seconds with a rotating notice', async () => {
@@ -309,7 +308,7 @@ describe('AUD-2d: the recheck after the page settled', () => {
       expect(record.recheck?.settling).toMatchObject({ status: 'SETTLED', watchEnd: null });
       expect(record.recheck?.settling?.elapsedMs, viewport).toBeLessThan(ROTATING_SETTLE_LIMIT_MS);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('marks the heading finding PERSISTENT when the page never has a heading', async () => {
     const outcome = await audit('/no-heading');
@@ -319,7 +318,7 @@ describe('AUD-2d: the recheck after the page settled', () => {
       // EV-3: 完成した画面の本当の欠けは、保留にしない。
       expect(holdReasonsOf(outcome, viewport), viewport).toEqual([null]);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /** そのビューポートの見出しの指摘の、保留の理由（表示用モデルの値）。 */
@@ -391,7 +390,7 @@ describe('AUD-2e: the recheck runs all the axe rules and the layout rules', () =
     }
     const ids = outcome.result.findings.map(({ findingId }) => findingId);
     expect(new Set(ids).size).toBe(ids.length);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('makes a LATE layout finding for a fixed cover that appears after the first pass', async () => {
     const outcome = await audit('/late-overlay');
@@ -402,7 +401,7 @@ describe('AUD-2e: the recheck runs all the axe rules and the layout rules', () =
     }
     const ids = outcome.result.findings.map(({ findingId }) => findingId);
     expect(new Set(ids).size).toBe(ids.length);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 確かめ直しの段でも viewport の画像を撮り、確かめ直しの layout から出た指摘（`LATE`）は、その画像を参照する（後から出た覆いが写っている）。
   it('takes the viewport image at the recheck, and points the LATE layout finding at it', async () => {
@@ -431,7 +430,7 @@ describe('AUD-2e: the recheck runs all the axe rules and the layout rules', () =
       }
       expect(readPngPixels(artifactFilePath(lastScreenshotRoot, first.payload.relativePath)).rgbAt(...center), viewport).not.toEqual(COVER_RGB);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('marks the layout finding PERSISTENT when the fixed cover is always there', async () => {
     const outcome = await audit('/persistent-overlay');
@@ -442,5 +441,5 @@ describe('AUD-2e: the recheck runs all the axe rules and the layout rules', () =
       expect(evidenceOfFinding(outcome, viewport, OCCLUSION_RULE_ID, 'PERSISTENT')).toMatchObject({ type: 'layout', viewport });
       expect(evidenceOfFinding(outcome, viewport, OCCLUSION_RULE_ID, 'PERSISTENT')?.capture?.phase).not.toBe('recheck');
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });

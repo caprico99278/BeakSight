@@ -23,7 +23,6 @@ const LAUNCHERS: readonly (readonly [string, () => Promise<Browser>])[] = chromi
 const INTERVAL_MS = 1_500;
 /** 待ちの間の通信の後、止めた DELETE の記録が残るまでの間（テストの包みが待ちの中で待つ）。 */
 const ACTIVITY_SETTLE_MS = 300;
-const TEST_TIMEOUT_MS = 90_000;
 
 type PacerCall = { readonly kind: 'before' | 'due'; readonly shown: readonly string[]; readonly waitedMs: number };
 
@@ -120,5 +119,5 @@ describe.each(LAUNCHERS)('DEF-236: a guarded page visit waits with the previous 
     expect(ledgers.flatMap((ledger) => ledger.snapshot().blockedRequests).filter((event) => event.method === 'DELETE').map((event) => event.phase))
       .toEqual(['CLOSING']);
     expect(visited(first).pageLoad).toEqual(visited(second).pageLoad);
-  }, TEST_TIMEOUT_MS);
+  });
 });

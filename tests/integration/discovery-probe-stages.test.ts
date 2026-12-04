@@ -29,7 +29,6 @@ import type { SeenRequest } from '../helpers/staged-probe-site.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { TEST_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 /** 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。 */
 const NAVIGATION_INTERVAL_MS = 200;
 /** 全部の後に、遅れて届く要求を待つ時間（ms）。 */
@@ -101,7 +100,7 @@ describe('COV-1 and COV-3: the stages of the submission probe (the default test 
     expect(kind?.changed.filter(({ newStage }) => newStage).map(({ optionIndex }) => optionIndex)).toEqual([2]);
     expect(pageLoadsOf(seen, '/opt/kind')).toBe(2);
     expect(nonReadsOf(seen)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('COV-3 radio: makes the stage of the free text field that the last option of the radio group shows', async () => {
     const { document, seen } = await discover(optionSiteHandler, '/opt/radio');
@@ -112,7 +111,7 @@ describe('COV-1 and COV-3: the stages of the submission probe (the default test 
     expect(shapeOf(candidates, '/opt/radio/api/apply')).toMatchObject({ method: 'POST' });
     expect(pageLoadsOf(seen, '/opt/radio')).toBe(2);
     expect(nonReadsOf(seen)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('COV-3 change: lets the read of the option through and stops its POST', async () => {
     const { document, seen } = await discover(optionSiteHandler, '/opt/change');
@@ -123,5 +122,5 @@ describe('COV-1 and COV-3: the stages of the submission probe (the default test 
     expect(nonReadsOf(seen)).toEqual([]);
     // 構造の変わる選択肢がないので、読み込み直さない。
     expect(pageLoadsOf(seen, '/opt/change')).toBe(1);
-  }, TEST_TIMEOUT_MS);
+  });
 });

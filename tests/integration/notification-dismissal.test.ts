@@ -32,7 +32,6 @@ import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { countRgbPixels } from '../helpers/png-pixels.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 /** 閉じた後に遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
 /** 通知の枠の背景の色（写しの中で数える。ほかの所に使わない色）。 */
@@ -400,7 +399,7 @@ describe('NO-2: the new Rules show in the report without changing the report cod
     } finally {
       await rm(outputDirectory, { recursive: true, force: true });
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('NO-2: closing notification frames before the audit', () => {
@@ -436,7 +435,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('reports and hides a frame that stays after the press and a large frame without a close button', async () => {
     const session = await openAuditSession();
@@ -468,7 +467,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 1: presses the close button of a full modal too, and AUD-2: reports a full modal that stays after the press but keeps it open', async () => {
     const session = await openAuditSession();
@@ -494,7 +493,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('AUD-2: audits a modal dialog without a close word open, does not report its blocked background, and reports a cover inside the dialog', async () => {
     const session = await openAuditSession();
@@ -548,7 +547,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('RB-14a (X11): sends of a close press go to the current rules, and a send with a credential in the URL does not reach the site', async () => {
     const session = await openAuditSession();
@@ -567,7 +566,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-9: 押す名前とリンクの見分け（fix round 2 の I-1〜I-5・M-3、fix round 3 の R-I1、fix round 4 の N-I2）は、notification-overlay の結合の読み取りの
   // 場面と、見分けの単体で確かめる。押した後の輪（fix round 2 の I-7、fix round 6）は、偽の口の単体（notification-dismissal-steps）で確かめる。
@@ -594,7 +593,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 3 (R-M1, R-M3): moves in the same document are not counted, and a close button in a dialog form is pressed without sends', async () => {
     const session = await openAuditSession();
@@ -615,7 +614,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 4 (N-I1): a late move to the login page in the press period is judged as the end of the session', async () => {
     const session = await openAuditSession({ sessionLostPathPrefix: '/login' });
@@ -627,7 +626,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 5 (F4-M2): a late move to the login page of another Origin in the press period is not judged as the end of the session', async () => {
     const session = await openAuditSession({ sessionLostPathPrefix: '/login' });
@@ -642,7 +641,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 5 (F4-I1): does not press the sending buttons in a dialog form, and does not count them as moves', async () => {
     const session = await openAuditSession();
@@ -662,7 +661,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 7 (F5-I1): decides a dialog form by the method the browser decides, not by the attribute text', async () => {
     const session = await openAuditSession();
@@ -682,5 +681,5 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });

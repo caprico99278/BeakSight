@@ -118,5 +118,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-057: two overlapping starts on th
     if (after.kind === 'ACQUIRED') {
       await after.release();
     }
-  }, SUITE_TIMEOUT_MS);
+  });
 });

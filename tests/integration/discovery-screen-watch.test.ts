@@ -298,7 +298,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('L6/L3-1: the discovery reads a slow p
       await closePassiveResources({ factory, context });
       await factory.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /**
@@ -373,7 +373,7 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     const document = await run('/slow-press', INJECTED_QUIET_LIMIT_MS);
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('ends a page that does not respond at all as STAGE_UNRESPONSIVE, keeps the earlier press, and finishes the run', async () => {
     const since = seen.length;
@@ -388,7 +388,7 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     expect(probeOf(document, '登録')).toMatchObject({ result: 'NOT_OBSERVED', reason: 'STAGE_UNRESPONSIVE' });
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // L6/L3-1 の続き（設計者の判断 A の案 A1）: モーダルの窓の後ろの「編集」は、押す前の hit-test で覆われていると分かるので押さず（待ち続けない）、窓の中の
   // 「保存」を押して型を取る。見張りの長さは本番の既定のまま（前は、窓の後ろの「編集」の押す 1 手が返らず、見張りの長さで画面を終えていた）。
@@ -402,7 +402,7 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     expect(page?.state === 'READ' ? page.record.incompleteReasons : ['NOT_READ']).not.toContain('STAGE_UNRESPONSIVE');
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // L6/L3-1 の続き（A1）: 中心だけが覆われたボタンは、届く四隅の点を押して型を取る（中心の 1 点だけで判定すると、押さなくなる）。
   it('presses a save button whose centre only is covered, at a corner that the press reaches', async () => {
@@ -411,7 +411,7 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     expect(document.endReason).toBe('COMPLETED');
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 押す的が覆われた画面（ページは応答する）を、待ち続けずに終える。L6/L3-1 では、見張りの長さで終えることを確かめた（見回りを進みに数えると、待ち続けた）。
   // 案 A1 の後は、押す前の hit-test が覆われた的を押さないので、見張りの長さを待たずに終える。
@@ -426,7 +426,7 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     // 進みに数えない直しそのものは、単体テスト（`tests/unit/discovery-screen-watch.test.ts`）で確かめる。
     expect(probeOf(document, '登録')).toMatchObject({ result: 'NOT_OBSERVED', reason: 'COVERED_BY_OTHER' });
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // DEF-289（DQ の案 1・2・3）: 押す 1 手が返らなくなる画面でも、押下を見届ける。サーバに届くのは読み取りだけ（安全の確かめなので、両方の Chromium）。

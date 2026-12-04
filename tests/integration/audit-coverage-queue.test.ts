@@ -12,7 +12,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createRunLauncher, runWithCoordinator } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
-const RUN_TEST_TIMEOUT_MS = 300_000;
 const LIST_LAST_PAGE = 3;
 
 const html = (title: string, body: string): string => '<!doctype html><html lang="ja"><head><meta charset="utf-8"><link rel="icon" href="data:,">'
@@ -93,5 +92,5 @@ describe('COV-4: the audit run reads the site by the coverage queue', () => {
     ]);
     expect(result.pages.some((page) => page.pageUrl.endsWith('/calendar?day=3'))).toBe(false);
     expect(result.run.crawlLimits).toEqual({ maxPagesReached: false, maxDepthReached: false, maxRuntimeReached: false });
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });

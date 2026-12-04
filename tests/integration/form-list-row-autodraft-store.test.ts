@@ -73,7 +73,6 @@ import { PROBE_FACTORY_OPTIONS, createTestConfig } from '../helpers/test-config.
 import { sampleAction, sampleField, sampleForm } from '../unit/discovery-candidate-samples.js';
 import { TEST_ORIGIN, TEST_TARGET_PATH, resolveTestContext, testWriteProfile } from './control-profile-fixtures.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 /** 押した後に静まるまで待つ時間（ms。本番の既定より短い、テストの値）。 */
 const SHORT_QUIET_WAIT_MS = 300;
 /** 読んだ後に、遅れて届く要求を待つ時間（ms）。 */
@@ -336,7 +335,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-11: a list row form from the real 
     store = await openStore(site.origin, discoveryOf([create, record], site.origin));
     const ledgerId = createLedger(store);
     draftSaveAndApproveUpdate(store, ledgerId, editors[0]?.identityDigest ?? '');
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('LU-11: a list row form without the opener of its row (synthetic discovery)', () => {

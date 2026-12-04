@@ -1440,7 +1440,7 @@ const REDISCOVERY_LOST_REASONS: ReadonlySet<InteractionReasonCode> = new Set<Int
 export function interactionRediscoveryLost(
   result: Pick<InteractionAuditResult, 'status' | 'reason' | 'lifecycle'> & { readonly safety: Pick<SafetyLedgerSnapshot, 'invariantViolationCount'> },
 ): boolean {
-  return result.status === 'NOT_VERIFIABLE' && REDISCOVERY_LOST_REASONS.has(result.reason)
+  return result.status === NOT_VERIFIABLE_STATUS && REDISCOVERY_LOST_REASONS.has(result.reason)
     && result.lifecycle.reason === null
     && result.safety.invariantViolationCount === 0;
 }

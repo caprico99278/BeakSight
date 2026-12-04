@@ -23,7 +23,6 @@ import {
 } from '../helpers/credential-leak-site.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 /** 送信の後に結果を待つ時間（ms。テストを速くする）。 */
 const RESULT_TIMEOUT_MS = 10_000;
 const CREDENTIAL_REVISION = 1;
@@ -104,19 +103,18 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36R-fix: the carried-over state of the 
       expect(result).toMatchObject({ kind: 'AUTH_RESULT_UNKNOWN', submitted: 'YES' });
       expect('state' in result).toBe(false);
     },
-    TEST_TIMEOUT_MS,
   );
 
   it.each<LeakSiteScenario>(['none', 'usernameRead', 'usernameStash'])('M-8: authenticates with %s (the user name is not compared on reads and in the state)', async (scenario) => {
     const result = await runStage(scenario);
     expect(result.kind).toBe('AUTHENTICATED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('authenticates on the login page without a form element (no leak)', async () => {
     const { result, carrying } = await runStageOn('none', { formless: true });
     expect(result.kind).toBe('AUTHENTICATED');
     expect(carrying).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each<readonly [string, LeakSiteScenario, NonNullable<StageOptions['credentials']>]>([
     ['C-1: a header of the registered side request', 'hdrSide', CREDENTIALS],
@@ -126,5 +124,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36R-fix: the carried-over state of the 
     expect(result).toMatchObject({ kind: 'AUTH_RESULT_UNKNOWN', submitted: 'YES' });
     expect(result.scriptLogin?.blockedByReason.LOGIN_CREDENTIAL_IN_REQUEST).toBeGreaterThan(0);
     expect(carrying).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });

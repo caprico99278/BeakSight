@@ -27,7 +27,6 @@ import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
 
 const QUIET_LIMIT_MS = 4_000;
-const TEST_TIMEOUT_MS = 3 * 60_000;
 
 const PAGES: Readonly<Record<string, string>> = Object.freeze({
   '/plain': '<!doctype html><html lang="en"><head><title>plain</title></head><body><main><h1>plain</h1><p>text</p></main></body></html>',
@@ -157,7 +156,7 @@ describe('L1b: one progress watch for a stage and its collector, keeping the rec
       });
     }
     await expectPageSchema(outcome);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('L9: keeps the partial scroll record of a page that freezes while scrolling, with one watch reason', async () => {
     const { origin } = await startServer();
@@ -176,7 +175,7 @@ describe('L1b: one progress watch for a stage and its collector, keeping the rec
       expect(scroll[0]?.observations.length, viewport).toBeGreaterThan(0);
     }
     await expectPageSchema(outcome);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the viewport capture and its file when the full-page capture never returns, with one watch reason', async () => {
     const { origin } = await startServer();
@@ -195,5 +194,5 @@ describe('L1b: one progress watch for a stage and its collector, keeping the rec
       await expect(access(artifactFilePath(root, screenshots[0]?.relativePath ?? ''))).resolves.toBeUndefined();
     }
     await expectPageSchema(outcome);
-  }, TEST_TIMEOUT_MS);
+  });
 });

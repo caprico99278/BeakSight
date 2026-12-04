@@ -22,7 +22,6 @@ import {
 import { runDiscoveryOnSite } from '../helpers/discovery-site-run.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 /** 読む画面の数より大きい上限。 */
 const ENOUGH_PAGES = 10;
 /** 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。 */
@@ -69,5 +68,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27R2 C1: a page polling its own orig
     // `discovery.json` の安全の記録: どの画面も、遮断の数が 0。
     expect(readPages.map(({ url, blockedRequests }) => [new URL(url).pathname, blockedRequests]).sort())
       .toEqual([...DISCOVERY_SITE_POLLING_PAGES].sort().map((path) => [path, NO_BLOCKED_REQUESTS]));
-  }, TEST_TIMEOUT_MS);
+  });
 });

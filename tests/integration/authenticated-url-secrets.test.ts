@@ -42,7 +42,6 @@ import { createTestConfig } from '../helpers/test-config.js';
 const MAX_PAGES = 6;
 /** セッションの切れの場面の上限（管理画面、report、item の 1 つ目で止まる）。 */
 const SESSION_LOST_MAX_PAGES = 4;
-const TEST_TIMEOUT_MS = 240_000;
 
 /** ディレクトリの下のすべてのファイルの中身（ZIP は展開した中身も）。 */
 async function readAllFiles(directory: string): Promise<{ readonly path: string; readonly bytes: Uint8Array }[]> {
@@ -175,7 +174,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25f: the URL secrets of an authenticate
     for (const expected of [`token=${REDACTED}&page=2`, `access_token=${REDACTED}`, `code=${REDACTED}&state=${REDACTED}`]) {
       expect(pageFiles.some(({ bytes }) => containsBytes(bytes, expected)), expected).toBe(true);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops with AUTH_SESSION_LOST without any secret in the notice or the checkpoint, and resumes with a new login', async () => {
     const started = await startSite({ rotate: true, expireFirstSessionAtPath: AUTH_SITE_TOKEN_PATHS.item });
@@ -209,7 +208,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25f: the URL secrets of an authenticate
     const allMarkers = [...new Set([...markers, ...secondAuthentication.secrets, ...started.secretValues()])];
     expect(leakedFiles(await readAllFiles(resumed.runDirectory), allMarkers)).toEqual([]);
     expect(nonReadRequests(started)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T44g（Task 44 の設計書 P4-1。案 2）: 公開監査（認証の指定なし）も、同じ書き手で伏せる（今までは目印がそのまま残っていた）。
   it('redacts the public audit too: the secret query values are replaced without the authentication', async () => {
@@ -227,5 +226,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25f: the URL secrets of an authenticate
       expect(files.filter(({ bytes }) => containsBytes(bytes, value)).map(({ path }) => path), value).toEqual([]);
     }
     expect(files.some(({ bytes }) => containsBytes(bytes, `token=${REDACTED}`))).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 });

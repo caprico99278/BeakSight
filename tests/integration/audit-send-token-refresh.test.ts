@@ -36,7 +36,6 @@ import {
   type SpaAuthSite,
 } from '../helpers/spa-auth-site-fixture.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 const LATE_REQUEST_WAIT_MS = 1_000;
 /** 監査する画面の数（管理画面と、会員の登録と更新の画面。どれも開くたびに token を更新する）。 */
 const MAX_PAGES = 3;
@@ -113,5 +112,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('AS-c: the token refresh and the state
     expect(run.safety.auditSend?.passedRequests).toBeGreaterThanOrEqual(site.refreshes);
     // token・API の鍵・資格情報は、保存と run.json を含む成果物に出ない（ZIP の中身も）。
     expect(placesWithMarkers(filesUnder(runDirectory), site.secretValues())).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

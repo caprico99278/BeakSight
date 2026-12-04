@@ -42,8 +42,6 @@ const viewport: Viewport = Object.freeze({ width: 800, height: 600 });
 const OOPIF_OVER_LIMIT_COUNT = 65;
 /** 1件ずつ加えて外す OOPIF の数（Guard の上限 64 を超える数。外した OOPIF の登録が消えることの確かめ）。 */
 const OOPIF_CHURN_COUNT = 66;
-/** 多くの OOPIF を扱うテストの上限（ms）。 */
-const MANY_OOPIF_TEST_TIMEOUT_MS = 120_000;
 
 let browser: Browser;
 let server: FixtureServer;
@@ -337,7 +335,7 @@ describe('C18i: the OOPIF sessions are bounded, and a closed OOPIF releases its 
       expect(isPassiveRequestGuardClosed(context)).toBe(false);
       expect(ledger.snapshot().invariantViolations).toEqual([]);
     });
-  }, MANY_OOPIF_TEST_TIMEOUT_MS);
+  });
 
   it(`adding and removing OOPIFs one at a time (${OOPIF_CHURN_COUNT} times) does not reach the limit and is not a violation`, async () => {
     await withGuardedPassivePage(headlessFactory, viewport, async (page, context, ledger) => {
@@ -358,7 +356,7 @@ describe('C18i: the OOPIF sessions are bounded, and a closed OOPIF releases its 
       expect(ledger.snapshot().invariantViolations).toEqual([]);
       expect(isPassiveRequestGuardClosed(context)).toBe(false);
     });
-  }, MANY_OOPIF_TEST_TIMEOUT_MS);
+  });
 });
 
 /** CDPX: 子の OOPIF が要求をまとめて出した直後に消える iframe を、くり返し作る頁（`kind` は `read` か `nonread`）。終えたら題が `done` になる。 */

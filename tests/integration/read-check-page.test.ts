@@ -44,7 +44,6 @@ import {
   type SpaAuthSiteOptions,
 } from '../helpers/spa-auth-site-fixture.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 /** 各ジョブの後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
 const MAX_PAGES = 4;
@@ -172,7 +171,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T37d: the READ check of a page path on t
     expect(document.authentication?.otherNonReadBlocked).toBeGreaterThan(0);
     await wait(LATE_REQUEST_WAIT_MS);
     expect(unexpectedNonReads(site, [])).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37d: the READ check of a page path on the SPA fixture with %s', (_label, launch) => {
@@ -195,7 +194,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37d: the READ check of a page path o
     expect(document.authentication?.otherNonReadBlocked).toBeGreaterThan(0);
     await wait(LATE_REQUEST_WAIT_MS);
     expect(unexpectedNonReads(site, TENANT_READS)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-11: 前の上限（20）より多い定義も 1 定義 1 回ずつ読む段の輪（L4）は、偽の段の口の単体（`tests/unit/read-check-loop.test.ts`）が確かめる。
 
@@ -208,7 +207,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37d: the READ check of a page path o
     expect(outcomesOf(document)).toEqual({ 'read-list': 'NOT_MATCHED/EXPECTATIONS_EVALUATED', 'read-detail': 'NOT_MATCHED/EXPECTATIONS_EVALUATED' });
     await wait(LATE_REQUEST_WAIT_MS);
     expect(unexpectedNonReads(site, [])).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-233（設計書 `2026-11-09-beaksight-discovery-token-refresh-design.md` 2.3）: 401 で描けなかった画面は、セッションの切れ（`SERVICE_UNAUTHORIZED`）にする
   // （判定せず、残りの定義は読まない。DEF-200 のログインし直しへ回す）。
@@ -226,7 +225,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37d: the READ check of a page path o
     expect(document.runStatus).toBe('PARTIAL');
     await wait(LATE_REQUEST_WAIT_MS);
     expect(unexpectedNonReads(site, [])).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-233 fix round 1（設計書 2.3 の 4）: 手動のログインのプロファイルは止めず、今のとおり `UNDETERMINED/SERVICE_READ_REFUSED` で残りの定義も読む。
   it('says UNDETERMINED/SERVICE_READ_REFUSED and goes on to the next definition for a manual login profile on a 401 of the service', async () => {
@@ -242,7 +241,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37d: the READ check of a page path o
     expect(document.runStatus).toBe('PARTIAL');
     await wait(LATE_REQUEST_WAIT_MS);
     expect(unexpectedNonReads(site, [])).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // 今の候補の READ（GET の form の候補）: READ の URL の画面が、承認したサービスの Origin から 2 件を読んで描く。2 件とも読めたときだけ一覧を描く。
@@ -394,5 +393,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T37d: the UNDETERMINED rule of the RE
     serviceStatus = HTTP_OK;
     await wait(LATE_REQUEST_WAIT_MS);
     expect(nonReadsSince(start)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

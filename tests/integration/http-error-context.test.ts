@@ -26,7 +26,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 5 * 60_000;
 const SECRET_VALUE = 'abcdef0123456789';
 /** 遅いデータの画面: データの要求を始めるまでの待ちと、サーバが応答を返すまでの時間（LCP・FCP が poor の境界を超える長さ）。 */
 const SLOW_START_MS = 1_500;
@@ -218,7 +217,7 @@ describe('AUD-7: the context of the HTTP error responses', () => {
     expect(model.summary.httpErrorsNotCounted.responses).toEqual(expect.arrayContaining([
       expect.objectContaining({ pageId: recovered.pageId, viewport: 'desktop', status: 401, recovered: true, retryStatuses: [200], errorDisplay: 'NOT_SHOWN' }),
     ]));
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('turns the 401 of the approved service origin into COLLECTION_CAUSED (DEF-206)', async () => {
     const origin = await startSite();
@@ -232,7 +231,7 @@ describe('AUD-7: the context of the HTTP error responses', () => {
     const view = model.findings.find(({ finding: value }) => value.findingId === finding?.findingId);
     expect(view?.beaksightBlockRelation).toMatchObject({ relation: 'POSSIBLE', reason: 'APPROVED_SERVICE_UNAUTHORIZED' });
     expect(view?.verification.httpError?.errorClass).toBe('COLLECTION_CAUSED');
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-6b: the link checks from the facts of the crawl', () => {
@@ -256,7 +255,7 @@ describe('AUD-6b: the link checks from the facts of the crawl', () => {
     });
     expect(byHref.get('/unread')).toMatchObject({ status: 'UNVERIFIED', unverified: { reason: 'TARGET_NOT_AUDITED' } });
     expect(linkChecks.counts).toMatchObject({ navigated: 1, unverified: 1 });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-6c: the observation scope of the performance values', () => {
@@ -277,5 +276,5 @@ describe('AUD-6c: the observation scope of the performance values', () => {
     expect(observation?.breakdown?.firstDataRequest?.url).toBe(`${origin}/api/slow`);
     expect(observation?.breakdown?.waitUntilFirstDataRequestMs).toBeGreaterThanOrEqual(SLOW_START_MS);
     expect(observation?.breakdown?.firstDataRequest?.communicationMs).toBeGreaterThanOrEqual(SLOW_RESPONSE_MS - 100);
-  }, TEST_TIMEOUT_MS);
+  });
 });

@@ -22,7 +22,6 @@ import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.j
 const RESULT_TIMEOUT_MS = 30_000;
 /** 遅れて届く要求を待つ時間（数え直す）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
-const TEST_TIMEOUT_MS = 120_000;
 /** サイトが自動で送る 3 種。 */
 const SITE_SENDS = [LOGIN_PASS_SITE_PATHS.functionCall, LOGIN_PASS_SITE_PATHS.dataApi, LOGIN_PASS_SITE_PATHS.procedure] as const;
 /** 守りが残る要求の、ページの結果の名前。 */
@@ -145,7 +144,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-193: the automated login stage passe
     // 中継は、Guard が通した要求の写しで通した（中継が拒んだ記録も、違反もない）。
     expect(outcome.ledger.blockedInteractionRequests).toEqual([]);
     expect(outcome.ledger.invariantViolationCount).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the site sends and the token refresh blocked when the person chose READ_ONLY (the form before DEF-193)', async () => {
     const outcome = await signIn('READ_ONLY');
@@ -155,5 +154,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-193: the automated login stage passe
     expect(outcome.monitor.scriptRequest.tokenRequestsAllowed).toBe(1);
     expect(outcome.monitor.passedRequests.requests).toEqual([]);
     expect(outcome.ledger.invariantViolationCount).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });

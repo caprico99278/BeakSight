@@ -37,7 +37,6 @@ import { forwardingNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 /** Interaction の候補が1つ（aria-expanded を切り替えるボタン）だけのページ。リンクはない。 */
 const TOGGLE_PAGE = '/page-auditor-interaction-toggle.html';
 /**
@@ -355,7 +354,7 @@ describe('Navigation pacing of the stress sweep (DEF-209)', () => {
     expect(outcome.result.viewports.desktop).toMatchObject({ status: 'AUDITED', incompleteReasons: [] });
     // サーバに届いた文書の要求は、4 回の読み込みの分だけ。
     expect(server.getRequestObservations().filter(({ pathname }) => pathname === TOGGLE_PAGE)).toHaveLength(4);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // L2（設計書 4.1）: Run で1つの pacer が、robots.txt と sitemap.xml も含めた、すべての読み込みの前で待つ（本番の待ちを使う）。
@@ -427,7 +426,7 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
     expectPacedRequests(pageStarts, requests.slice(2));
     expect(result.pages.summaries().map((page) => page.status)).toEqual(['AUDITED']);
     expect(result.run.incompleteReasons.filter(({ code }) => code === 'DEADLINE_EXCEEDED')).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the intervals at which robots.txt, sitemap.xml and the first document of the page reach the server at least the interval (DEF-100), and waits for none within the page (DEF-338)', async () => {
     const server = await startTimedTogglePageServer();
@@ -457,5 +456,5 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
     const withinPageMs = received.slice(3).map((request, index) => request.atMs - (received[index + 2]?.atMs ?? Number.NaN));
     expect(Math.min(...withinPageMs)).toBeLessThan(ARRIVAL_INTERVAL_MS);
     expect(result.pages.summaries().map((page) => page.status)).toEqual(['AUDITED']);
-  }, TEST_TIMEOUT_MS);
+  });
 });

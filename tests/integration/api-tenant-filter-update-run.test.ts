@@ -64,7 +64,6 @@ import {
 } from '../helpers/spa-auth-site-fixture.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
-const TEST_TIMEOUT_MS = 600_000;
 /** 押した後に静まるまで待つ時間（ms。発見のテストの値）。 */
 const SHORT_QUIET_WAIT_MS = 500;
 const SHA256_HEX_LENGTH = 64;
@@ -371,5 +370,5 @@ describe.each(UPDATE_SHAPES)('%s: create and then update the created row through
     }
     expect(backendRequests('PATCH')).toBe(1);
     expect(backendRequests('DELETE')).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });

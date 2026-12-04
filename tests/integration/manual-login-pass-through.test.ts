@@ -32,7 +32,6 @@ import {
 import { TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 const UI_TIMEOUT_MS = 15_000;
 const LATE_REQUEST_WAIT_MS = 1_000;
 const LOGIN_STAGE_TIMEOUT_MS = 30_000;
@@ -145,7 +144,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('ML-a: the manual login stage passes t
     expect(rows.find(({ path }) => path === SPA_BACKEND_PATHS.rpcResolveTenant)?.beforeToken).toBe(true);
     expect(rows.find(({ path }) => path === SPA_BACKEND_PATHS.token)?.beforeToken).toBeUndefined();
     expectNoSecretsInRecords(site, result);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('ends with the login confirmation when the success condition does not match', async () => {
     const site = await startSite();
@@ -156,7 +155,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('ML-a: the manual login stage passes t
       ? result.state.origins.filter(({ origin }) => origin === site.appOrigin).flatMap(({ localStorage }) => localStorage.map(({ name }) => name))
       : []).toEqual([SPA_AUTH_STORAGE_KEY]);
     expectNoSecretsInRecords(site, result);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SLIM L-3: スクリプトの指定のない設定（T44e）と、そのときの承認したサービスの Origin の読み取り（T44R M-1）は、単体 `request-policy-manual-login.test.ts`
   // （T44R M-1 の判定）・`login-stage-script-login.test.ts`（送信の許しを持たない口）・`manual-login-registration.test.ts`（空の欄の登録）へ任せた。
@@ -214,5 +213,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('ML-a: the manual login stage passes t
     expect(snapshot.scriptRequest.blockedByScriptReason.TOKEN_REQUEST_OVER_LIMIT).toBe(1);
     expect(snapshot.scriptRequest.blockedByScriptReason.UNREGISTERED_NON_READ).toBeGreaterThanOrEqual(1);
     expect(snapshot.passedRequests.requests).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
