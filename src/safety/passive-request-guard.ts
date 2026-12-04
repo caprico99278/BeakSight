@@ -165,7 +165,7 @@ import {
   type WriteSubmissionOptions,
   type WriteSubmissionOutcome,
 } from './write-submission-sender.js';
-import { SYSTEM_CLOCK } from '../core/clock.js';
+import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
 type BlockDecision = Extract<PassiveRequestDecision, { readonly action: 'BLOCK' }>;
 /** Guard の段階（CC-050 の `decideGuardRequest` の入力）。 */
@@ -444,6 +444,11 @@ export interface PassiveRequestGuardOptions {
    * `PROGRESS_WATCH_QUIET_LIMIT_MS`。factory が、Run の見張りの長さ（`progressWatchQuietLimitMs`）の指定を渡す（テストが短くする口）。
    */
   readonly drainQuietLimitMs?: number | undefined;
+  /**
+   * Q20: 取り消しの証拠とダウンロードの記録の待ち（`CANCELED_DOCUMENT_EVIDENCE_WAIT_MS`・`PASSIVE_DOWNLOAD_EVIDENCE_WAIT_MS`）の時計。省略すると本物の時計
+   * （`SYSTEM_CLOCK`）。本番の入口は渡さない（テストが偽の時計で待ちを進める口）。
+   */
+  readonly clock?: Clock | undefined;
 }
 
 /**
@@ -2915,6 +2920,11 @@ function settleAfterReceivedEvents(isDecided: () => boolean, settle: () => void)
 export class PassiveDownloadRegistry {
   readonly #entries = new WeakMap<Page, { readonly url: string }[]>();
   readonly #waiters = new WeakMap<Page, Set<() => void>>();
+  readonly #clock: Clock;
+
+  constructor(clock: Clock = SYSTEM_CLOCK) {
+    this.#clock = clock;
+  }
 
   record(page: Page, url: string, _now: number): void {
     const live = [...(this.#entries.get(page) ?? [])];
@@ -2931,12 +2941,10 @@ export class PassiveDownloadRegistry {
     return new Promise<boolean>((resolve) => {
       const waiters = this.#waiters.get(page) ?? new Set<() => void>();
       this.#waiters.set(page, waiters);
-      let timer: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
       const finish = (consumed: boolean): void => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
         waiters.delete(check);
         resolve(consumed);
       };
@@ -2944,7 +2952,7 @@ export class PassiveDownloadRegistry {
         if (!settled && this.#consume(page, url)) finish(true);
       };
       waiters.add(check);
-      timer = setTimeout(() => settleAfterReceivedEvents(() => settled, () => finish(this.#consume(page, url))), waitMs);
+      void this.#clock.sleep(waitMs).then(() => settleAfterReceivedEvents(() => settled, () => finish(this.#consume(page, url))));
     });
   }
 
@@ -3061,6 +3069,8 @@ function eventRequestId(event: unknown): string | null {
  *   （設計書 2.1.1 の限界）。
  */
 export class CanceledDocumentRegistry {
+  /** 待ちの時計（Q20。省略すると本物の時計）。 */
+  readonly #clock: Clock;
   /** 証拠の `requestId` と、その `errorText`。 */
   readonly #evidence = new Map<string, CanceledDocumentEvidence>();
   /** 証拠を待っている扱い（`requestId` ごと。証拠を受けたとき、session を閉じたときに呼ぶ）。 */
@@ -3077,6 +3087,10 @@ export class CanceledDocumentRegistry {
   /** DEF-052（設計書 2.2）: 上限のために覚えなかった証拠の数の累計（ID を覚えきれなかったものも数える）。 */
   #droppedAtCapacityCount = 0;
   #cleared = false;
+
+  constructor(clock: Clock = SYSTEM_CLOCK) {
+    this.#clock = clock;
+  }
 
   /** 同じ session の `Network.loadingFailed` を受けたとき。文書の要求の取り消しなら覚え、その要求の証拠を待っている扱いを起こす。 */
   recordLoadingFailed(event: unknown, _now: number): void {
@@ -3117,20 +3131,17 @@ export class CanceledDocumentRegistry {
     return new Promise<boolean>((resolve) => {
       const waiters = this.#waiters.get(networkId) ?? new Set<() => void>();
       this.#waiters.set(networkId, waiters);
-      let timer: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
       const settle = (): void => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
         waiters.delete(settle);
         if (waiters.size === 0 && this.#waiters.get(networkId) === waiters) this.#waiters.delete(networkId);
         resolve(this.#hasEvidence(networkId));
       };
       waiters.add(settle);
-      timer = setTimeout(
+      void this.#clock.sleep(waitMs).then(
         () => settleAfterReceivedEvents(() => settled || this.#cleared || this.#hasEvidence(networkId), settle),
-        waitMs,
       );
     });
   }
@@ -3239,9 +3250,10 @@ export class CanceledDocumentRegistry {
       return Promise.resolve(state === 'CONFIRMED');
     }
     return new Promise<boolean>((resolve) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let settled = false;
       const finish = (confirmed: boolean): void => {
-        clearTimeout(timer);
+        if (settled) return;
+        settled = true;
         this.#mainFrameWaiters.delete(check);
         resolve(confirmed);
       };
@@ -3250,7 +3262,7 @@ export class CanceledDocumentRegistry {
         if (current !== 'PENDING') finish(current === 'CONFIRMED');
       };
       this.#mainFrameWaiters.add(check);
-      timer = setTimeout(() => finish(this.#settleMainFrameCancellation(request) === 'CONFIRMED'), waitMs);
+      void this.#clock.sleep(waitMs).then(() => finish(this.#settleMainFrameCancellation(request) === 'CONFIRMED'));
     });
   }
 
@@ -3456,6 +3468,7 @@ async function settlePausedDocumentCommand(
   canceledDocuments: CanceledDocumentRegistry,
   networkId: string | null,
   closing: () => boolean,
+  clock: Clock,
 ): Promise<void> {
   try {
     await send();
@@ -3464,7 +3477,7 @@ async function settlePausedDocumentCommand(
     if (!isInvalidInterceptionIdFailure(message)) {
       throw error;
     }
-    const failedAt = SYSTEM_CLOCK.now();
+    const failedAt = clock.now();
     if (networkId === null) {
       throw new Error(canceledEvidenceDiagnosticMessage(message, {
         reason: CANCELED_DOCUMENT_EVIDENCE_MISSING_REASON.NETWORK_ID_MISSING,
@@ -3477,7 +3490,7 @@ async function settlePausedDocumentCommand(
     if (await canceledDocuments.awaitCancellation(networkId, waitMs)) {
       return;
     }
-    const decidedAt = SYSTEM_CLOCK.now();
+    const decidedAt = clock.now();
     throw new Error(canceledEvidenceDiagnosticMessage(message, {
       reason: canceledDocuments.missingEvidenceReason(networkId, waitMs, decidedAt),
       waitedMs: waitMs,
@@ -6651,7 +6664,9 @@ export async function installPassiveRequestGuard(
   const pendingTasks = new Set<Promise<void>>();
   const expectedCdpFailures = new ExpectedCdpFailureRegistry(ledger);
   // DEF-225: 凍結の前に Guard が止めたダウンロードの記録（main frame の読み取りの移動の失敗と 1 対 1 に対応付ける）。
-  const passiveDownloads = new PassiveDownloadRegistry();
+  // Q20: 証拠の待ちの時計（本番の入口は渡さないので、本物の時計）。
+  const clock = options.clock ?? SYSTEM_CLOCK;
+  const passiveDownloads = new PassiveDownloadRegistry(clock);
   const expectedRouteFailures = new WeakSet<Request>();
   const recordedFrozenPopups = new WeakSet<Page>();
   const guardState: GuardState = {
@@ -6778,12 +6793,12 @@ export async function installPassiveRequestGuard(
           // への命令（`Fetch.continueRequest`、`Fetch.failRequest`）の結果は、すべて `settlePausedDocumentCommand` で、一時停止の通知の
           // `networkId` と証拠を対応付けて決める。
           // DEF-027: page の session では、main frame の文書の要求の記録も持つ（`CanceledDocumentRegistry` の DEF-027 の部分）。
-          const canceledDocuments = new CanceledDocumentRegistry();
+          const canceledDocuments = new CanceledDocumentRegistry(clock);
           const closingForCommands = (): boolean => isClosingOrInvalidatingPhase(guardState.phase) || ownerClosingPages.has(page);
           const pausedDocumentCommands = (event: PausedDocumentEvent): PausedDocumentCommands => {
             const networkId = typeof event.networkId === 'string' && event.networkId.length > 0 ? event.networkId : null;
             const settle = (send: () => Promise<unknown>): Promise<void> =>
-              settlePausedDocumentCommand(send, canceledDocuments, networkId, closingForCommands);
+              settlePausedDocumentCommand(send, canceledDocuments, networkId, closingForCommands, clock);
             return {
               continueRequest: () => settle(async () => {
                 await channel.send('Fetch.continueRequest', { requestId: event.requestId });
@@ -6823,7 +6838,7 @@ export async function installPassiveRequestGuard(
           const writeSubmissionCommands = (event: PausedDocumentEvent, monitor: WriteStageMonitor): WriteSubmissionCommands => {
             const networkId = typeof event.networkId === 'string' && event.networkId.length > 0 ? event.networkId : null;
             const settle = (send: () => Promise<unknown>): Promise<void> =>
-              settlePausedDocumentCommand(send, canceledDocuments, networkId, closingForCommands);
+              settlePausedDocumentCommand(send, canceledDocuments, networkId, closingForCommands, clock);
             return {
               fulfillRequest: async (response) => {
                 let failure: unknown;
