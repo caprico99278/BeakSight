@@ -99,7 +99,9 @@ import { isOriginInAllowedOrigins, normalizeUrl } from '../core/normalize-url.js
 import { readAuditStageLinks, readAuditStagePages } from '../core/audit-stage-links.js';
 import { createDebugTimingLog, DEBUG_TIMING_OFF, type DebugTimingLog, type DebugTimingSwitch } from '../core/debug-timing.js';
 import { isCreatePageLink } from '../discovery/classify.js';
+import { checkpointJournalTableLines, type CheckpointJournalLine, type CheckpointJournalPosition } from '../core/checkpoint-journal.js';
 import {
+  COVERAGE_QUEUE_JOURNAL_TABLES,
   CoverageQueue,
   markerCarryingQueryNamesOf,
   unfrozenLoadRefusalOf,
@@ -133,6 +135,7 @@ import { createPageTimeRecorder, type PageTimeRecorder } from '../discovery/page
 import { createDataEndpointMemory, discoverySettlePolicyOf, type DiscoverySettlePolicy } from '../browser/discovery/settle.js';
 import {
   DISCOVERY_ARTIFACT_SCHEMA_VERSION,
+  DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS,
   discoveryRunStatusOf,
   discoverySummaryOf,
   externalSchemeProbesOf,
@@ -435,9 +438,8 @@ export interface DiscoveryCrawlCheckpoint {
   readonly pagesFromAuditStage?: number;
 }
 
-/** DEF-200: 状態の保存のファイルの全体（巡回の部分と、続きにしてよいかを確かめる値）。 */
-export interface DiscoveryCheckpointDocument extends DiscoveryCrawlCheckpoint {
-  readonly schemaVersion: typeof DISCOVERY_CHECKPOINT_SCHEMA_VERSION;
+/** DEF-200: 続きにしてよいかを確かめる値（状態の保存に、毎回そのまま書く）。 */
+export interface DiscoveryCheckpointIdentity {
   readonly runId: RunId;
   readonly jobId: string;
   readonly authenticationSha256: string;
@@ -445,8 +447,82 @@ export interface DiscoveryCheckpointDocument extends DiscoveryCrawlCheckpoint {
   readonly startedAt: string;
 }
 
-/** DEF-200: 状態の保存の版。COV-2: 待ち行列を `CoverageQueue` の書き出しにしたので 2.0（1.0 の保存は読まない。続きにできず止まる）。 */
-const DISCOVERY_CHECKPOINT_SCHEMA_VERSION = 'discovery-checkpoint-schema/2.0';
+/**
+ * DEF-200: 状態の保存の全体（巡回の部分と、続きにしてよいかを確かめる値。読む口 `readDiscoveryCheckpoint` が返す形）。Q54a: journal を使う保存は、journal を
+ * 読み直した値を巡回の部分に入れ、journal の位置（`journal`）を添える（続きの最初の保存が、ここから足す）。全体を書いた前の版（2.0）は `journal` を持たない。
+ */
+export interface DiscoveryCheckpointDocument extends DiscoveryCrawlCheckpoint, DiscoveryCheckpointIdentity {
+  readonly schemaVersion: (typeof DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS)[number];
+  readonly journal?: CheckpointJournalPosition;
+}
+
+/**
+ * DEF-200: 状態の保存の版。COV-2: 待ち行列を `CoverageQueue` の書き出しにしたので 2.0（1.0 の保存は読まない。続きにできず止まる）。Q54a（C-12）: 待ち行列と
+ * 画面ごとに増える一覧を journal に置いたので 3.0（全体を書いた 2.0 の保存も読む）。
+ */
+const DISCOVERY_CHECKPOINT_SCHEMA_VERSION = DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS[1];
+
+/** Q54a（C-12）: journal（`checkpoint/discovery-state.jsonl`）に置く値（待ち行列と、画面ごとに増える一覧）。ほかの値は状態の保存に毎回書く。 */
+type DiscoveryCheckpointJournalValue = Pick<DiscoveryCrawlCheckpoint, 'coverage' | 'readPages' | 'unreadReasons' | 'excluded' | 'uncountedStateIds'>;
+
+/** Q54a: 位置を鍵にする表（足すだけの一覧）。 */
+const keyByPosition = (_value: unknown, index: number): string => String(index);
+
+/**
+ * Q54a: journal の表（場所と鍵）。待ち行列の表は、その持ち主（`COVERAGE_QUEUE_JOURNAL_TABLES`）が決める。読んだ画面・除外・数えない状態は足すだけなので位置を、
+ * 読まなかった理由は状態の ID を鍵にする（同じ状態の理由を置き換えても、位置は変わらない）。
+ */
+const DISCOVERY_CHECKPOINT_JOURNAL_TABLES = Object.freeze([
+  ...COVERAGE_QUEUE_JOURNAL_TABLES.map(({ name, keyOf }) => ({ at: ['coverage', name], keyOf })),
+  { at: ['readPages'], keyOf: keyByPosition },
+  { at: ['unreadReasons'], keyOf: (value: unknown): string => (value as DiscoveryCrawlCheckpoint['unreadReasons'][number]).stateId },
+  { at: ['excluded'], keyOf: keyByPosition },
+  { at: ['uncountedStateIds'], keyOf: keyByPosition },
+] as const satisfies readonly { readonly at: readonly string[]; readonly keyOf: (value: unknown, index: number) => string }[]);
+
+/** Q54a: journal に置く値の、`at` の場所の表。 */
+const journalTableAt = (value: DiscoveryCheckpointJournalValue, at: readonly string[]): readonly unknown[] =>
+  at.reduce<unknown>((node, part) => (node as Record<string, unknown>)[part], value) as readonly unknown[];
+
+/**
+ * Q54a（C-12。中断した Run の再開の設計書 4.3.3 と同じ形）: 前に保存した値（`previous`。`null` は journal の始まり）から、今の値（`next`）にする journal の行。
+ * 表ごとに、前と今の同じ値（`CoverageQueue.snapshot` が使い回す凍結した記録・同じ画面の記録）を `===` で飛ばすので、行は、その画面で変わった分だけになる。
+ */
+const discoveryCheckpointJournalLines = (previous: DiscoveryCheckpointJournalValue | null, next: DiscoveryCheckpointJournalValue): CheckpointJournalLine[] => {
+  const lines: CheckpointJournalLine[] = previous === null
+    ? [{
+      at: [],
+      value: { coverage: { format: next.coverage.format, states: [], pending: [], pressed: [], closedChains: [] }, readPages: [], unreadReasons: [], excluded: [], uncountedStateIds: [] },
+    }]
+    : [];
+  for (const { at, keyOf } of DISCOVERY_CHECKPOINT_JOURNAL_TABLES) {
+    lines.push(...checkpointJournalTableLines(at, previous === null ? [] : journalTableAt(previous, at), journalTableAt(next, at), keyOf));
+  }
+  return lines;
+};
+
+/**
+ * Q54a（C-12。設計書 4.3.3 の書く順）: 1 画面ごとの状態の保存の口。前に書けた保存から変わった分を journal に足して確定し（`appendDiscoveryCheckpointJournal`）、
+ * その位置と、待ち行列などを除いた値を状態の保存に書く（`writeDiscoveryCheckpoint`）。前に書けた保存は、両方が書けたときだけ置き換える（状態の保存を書けなければ、
+ * 次の保存は、前の位置に切り詰めて、前の値から足し直す）。`saved` は続きの元の保存（journal を使う保存なら、その位置から足す。全体を書いた前の版と `null` は、
+ * 最初の保存で全部を journal の始まりの行に書く）。
+ */
+export function createDiscoveryCheckpointSaver(
+  writer: Pick<ArtifactWriter, 'appendDiscoveryCheckpointJournal' | 'writeDiscoveryCheckpoint'>,
+  runDirectory: string,
+  identity: DiscoveryCheckpointIdentity,
+  saved: DiscoveryCheckpointDocument | null,
+): (state: DiscoveryCrawlCheckpoint) => Promise<void> {
+  let previous: { readonly value: DiscoveryCheckpointJournalValue; readonly position: CheckpointJournalPosition } | null =
+    saved?.journal === undefined ? null : { value: saved, position: saved.journal };
+  return async (state) => {
+    const { coverage, readPages, unreadReasons, excluded, uncountedStateIds, ...rest } = state;
+    const value: DiscoveryCheckpointJournalValue = { coverage, readPages, unreadReasons, excluded, uncountedStateIds };
+    const position = await writer.appendDiscoveryCheckpointJournal(runDirectory, previous?.position ?? null, discoveryCheckpointJournalLines(previous?.value ?? null, value));
+    await writer.writeDiscoveryCheckpoint(runDirectory, { schemaVersion: DISCOVERY_CHECKPOINT_SCHEMA_VERSION, ...identity, ...rest, journal: position });
+    previous = { value, position };
+  };
+}
 
 /**
  * DEF-200: 状態の保存と続きの指定（ワーカーだけが渡す）。`identity` は、続きにしてよいかを確かめる値（`START` の認証の設定の SHA-256 と、ターゲット設定の
@@ -922,6 +998,17 @@ async function crawl(
      * DEF-200: 1 画面を終えるごとに、状態を保存する（セッションの切れた画面は、読んでいる途中（`READING`）のまま保存し、続きで待ち行列が先頭から渡す）。保存の
      * 失敗は発見を止めない（続きにできないだけ。続きの側は、使えない保存なら新しい Run を始めずに止める。SFIX-1104 の M-2）。
      */
+    /** Q54a: 読まなかった理由の記録（状態と理由が変わらない間は同じ凍結した値を渡す。保存の変わった分の見分けを軽くする）。 */
+    const unreadRecords = new Map<string, DiscoveryCrawlCheckpoint['unreadReasons'][number]>();
+    const unreadRecordOf = (stateId: string, reason: DiscoveryUnreadReason): DiscoveryCrawlCheckpoint['unreadReasons'][number] => {
+      const kept = unreadRecords.get(stateId);
+      if (kept?.reason === reason) {
+        return kept;
+      }
+      const record = Object.freeze({ stateId, reason });
+      unreadRecords.set(stateId, record);
+      return record;
+    };
     const persist = async (): Promise<void> => {
       // SLIM（設計書 `2026-11-25-beaksight-discovery-input-check-slim-design.md` 2.3 (a)）: 測りの記録を画面 1 枚ごとに書き出す（読んだ画面も読まなかった
       // 画面もここを通る。切なら何もしない。途中で止まった Run でも、終えた画面の行が残る）。
@@ -935,7 +1022,7 @@ async function crawl(
           coverage: queue.snapshot(),
           allocator: allocator.snapshot(),
           readPages: [...readPages],
-          unreadReasons: [...unreadReasons].map(([stateId, reason]) => ({ stateId, reason })),
+          unreadReasons: Array.from(unreadReasons, ([stateId, reason]) => unreadRecordOf(stateId, reason)),
           excluded: [...excluded],
           uncountedStateIds: [...uncounted],
           crawledPages,
@@ -948,10 +1035,10 @@ async function crawl(
     };
     const startedAtMs = now();
     const runtimeReached = (): boolean => maxRuntimeMs !== undefined && now() - startedAtMs >= maxRuntimeMs;
-    /** COV-2: 待ち行列の状態の数（見つけた画面の数）と、読み終えた状態の数（進み具合）。 */
+    /** COV-2: 待ち行列の状態の数（見つけた画面の数）と、読み終えた状態の数（進み具合）。Q54a: 写しを作らずに数える。 */
     const queueCounts = (): { readonly discovered: number; readonly finished: number } => {
-      const states = queue.snapshot().states;
-      return { discovered: states.length, finished: states.filter(({ status }) => status === 'READ').length };
+      const { discovered, read } = queue.progressCounts();
+      return { discovered, finished: read };
     };
     /** DEF-195: 終えた画面の数（読んだ画面と、読めなかった画面。続きなら前の実行の分から。監査の `pagesFinished` と同じ数え方）。 */
     let pagesFinished = queueCounts().finished;
@@ -2421,21 +2508,16 @@ export async function executeDiscoveryRun(request: DiscoveryRunRequest, observer
     return run;
   }
   const { runId, runDirectory, startedAt } = run;
-  // DEF-200: 1 画面ごとの状態の保存（ワーカーが続きの値を渡したときだけ）。
+  // DEF-200: 1 画面ごとの状態の保存（ワーカーが続きの値を渡したときだけ）。Q54a: 待ち行列などは、変わった分だけを journal に足す。
   const saveCheckpoint = checkpointOptions === undefined
     ? null
-    : async (state: DiscoveryCrawlCheckpoint): Promise<void> => {
-      const document: DiscoveryCheckpointDocument = {
-        schemaVersion: DISCOVERY_CHECKPOINT_SCHEMA_VERSION,
-        runId,
-        jobId: request.jobId,
-        authenticationSha256: checkpointOptions.identity.authenticationSha256,
-        targetConfigSha256: checkpointOptions.identity.targetConfigSha256,
-        startedAt: formatCompactUtcTimestamp(startedAt, DISCOVERY_TIME_SUBJECT),
-        ...state,
-      };
-      await writer.writeDiscoveryCheckpoint(runDirectory, document);
-    };
+    : createDiscoveryCheckpointSaver(writer, runDirectory, {
+      runId,
+      jobId: request.jobId,
+      authenticationSha256: checkpointOptions.identity.authenticationSha256,
+      targetConfigSha256: checkpointOptions.identity.targetConfigSha256,
+      startedAt: formatCompactUtcTimestamp(startedAt, DISCOVERY_TIME_SUBJECT),
+    }, resumed === null ? null : saved);
   try {
     // 知らせの口の例外でも、監査中の印を離す（finally の `endWorkerRun`。REV-SPEC2 第 2 回の M-6）。
     observer.onRunStarted({ runId, runDirectory });

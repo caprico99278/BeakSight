@@ -12,6 +12,7 @@ export type ArtifactSchemaName =
   | 'checkpoint-journal'
   | 'discovery'
   | 'discovery-checkpoint'
+  | 'discovery-checkpoint-journal'
   | 'read-evidence'
   | 'action-run'
   | 'action-evidence'
@@ -69,6 +70,8 @@ const schemaIdByName: Readonly<Record<ArtifactSchemaName, string>> = {
   discovery: 'urn:beaksight:schema:discovery:1.0',
   // DEF-200: 操作さがしの続きのための状態の保存（`checkpoint/discovery-state.json`）。
   'discovery-checkpoint': 'urn:beaksight:schema:discovery-checkpoint:1.0',
+  // Q54a（C-12）: 操作さがしの状態の保存の journal（`checkpoint/discovery-state.jsonl`）の、1 回の保存で足す行の並び（`checkpoint-journal` と同じ形）。
+  'discovery-checkpoint-journal': 'urn:beaksight:schema:discovery-checkpoint-journal:1.0',
   // READ の確かめのジョブの成果物 `read-evidence.json`（Task 27 の設計書 4.5。T27e）。
   'read-evidence': 'urn:beaksight:schema:read-evidence:1.0',
   // 書き込みのジョブの記録 `action-run.json`（Task 30 の設計書 3 章の「記録」。T30a）。公開監査の `run.json` のスキーマは変えない。

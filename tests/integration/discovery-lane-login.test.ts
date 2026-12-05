@@ -9,15 +9,16 @@
 //   生で出ない。
 // 1 つの場面が流すまとめて実行は 1 回（P=1 は型ごとに 1 回だけ流し、P=1 の場面と比べの場面で使い回す。Q27b）。
 // テストの既定の Chromium（`BEAKSIGHT_TEST_DEFAULT_CHROMIUM=cli` で CLI の起動の設定）。ブラウザは同時に 1 本。
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { DISCOVERY_ARTIFACT_FILE_NAME, DISCOVERY_CHECKPOINT_RELATIVE_PATH, artifactFilePath } from '../../src/core/artifact-layout.js';
+import { DISCOVERY_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import type { CoverageQueueSnapshot } from '../../src/discovery/coverage-queue.js';
 import type { DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import { launchHeadlessChromium } from '../helpers/chromium.js';
+import { discoveryCheckpointTextOf, readDiscoveryCheckpointDocument } from '../helpers/discovery-checkpoint-files.js';
 import { discoveryMeaningDifferences, discoveryMeaningOf, type DiscoveryMeaning } from '../helpers/discovery-meaning.js';
 import { runLaneLoginChain, type LaneLoginChainRun } from '../helpers/lane-login-chain.js';
 import { oncePerKey } from '../helpers/once-per-key.js';
@@ -68,11 +69,11 @@ async function chainOn(site: LaneLoginSite, siteOptions: LaneLoginSiteOptions, l
     const run = await chain.finally(() => running.delete(chain));
     const runDirectory = run.discoveryRunDirectory;
     if (runDirectory === null) throw new Error(`the discovery stage did not run: ${JSON.stringify(run.jobStates)}`);
-    const checkpointFile = artifactFilePath(runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH);
     const documentText = readFileSync(artifactFilePath(runDirectory, DISCOVERY_ARTIFACT_FILE_NAME), 'utf8');
-    const checkpointText = existsSync(checkpointFile) ? readFileSync(checkpointFile, 'utf8') : '{}';
+    const savedText = discoveryCheckpointTextOf(runDirectory);
+    const checkpointText = savedText ?? '{}';
     const document = JSON.parse(documentText) as DiscoveryDocument & { readonly discoveryLanes?: { readonly decision: string } };
-    const checkpoint = JSON.parse(checkpointText) as { readonly coverage: CoverageQueueSnapshot; readonly sharedLayoutDigests?: readonly string[] };
+    const checkpoint = savedText === null ? {} as { readonly coverage: CoverageQueueSnapshot } : await readDiscoveryCheckpointDocument(runDirectory);
     const meaning = discoveryMeaningOf({ document, checkpoint });
     const serviceArrivals = site.arrivals.filter(({ origin }) => origin === 'service');
     return {

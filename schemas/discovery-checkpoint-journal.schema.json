@@ -1,0 +1,108 @@
+{
+  "$id": "urn:beaksight:schema:discovery-checkpoint-journal:1.0",
+  "description": "Q54a (C-12; the same form as checkpoint-journal.schema.json): the lines that one discovery checkpoint save appends to checkpoint/discovery-state.jsonl (src/core/checkpoint-journal.ts). A line puts the whole value with empty tables (at is empty), or puts or removes one record of a table by its key. The records use the definitions of discovery-checkpoint.schema.json.",
+  "type": "array",
+  "items": {
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at", "value"],
+        "properties": {
+          "at": { "const": [] },
+          "value": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["coverage", "readPages", "unreadReasons", "excluded", "uncountedStateIds"],
+            "properties": {
+              "coverage": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/properties/coverage" },
+              "readPages": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/properties/readPages" },
+              "unreadReasons": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/properties/unreadReasons" },
+              "excluded": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/properties/excluded" },
+              "uncountedStateIds": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/properties/uncountedStateIds" }
+            }
+          }
+        }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": { "at": { "const": ["coverage", "states"] }, "value": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/$defs/state" } }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": { "at": { "const": ["coverage", "pending"] }, "value": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/$defs/digest" } }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": {
+          "at": { "const": ["coverage", "pressed"] },
+          "value": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/properties/coverage/properties/pressed/items" }
+        }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": {
+          "at": { "const": ["coverage", "closedChains"] },
+          "value": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/properties/coverage/properties/closedChains/items" }
+        }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": { "at": { "const": ["readPages"] }, "value": { "$ref": "urn:beaksight:schema:discovery:1.0#/$defs/page" } }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": {
+          "at": { "const": ["unreadReasons"] },
+          "value": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/properties/unreadReasons/items" }
+        }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": { "at": { "const": ["excluded"] }, "value": { "$ref": "urn:beaksight:schema:discovery:1.0#/$defs/url" } }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": { "at": { "const": ["uncountedStateIds"] }, "value": { "$ref": "urn:beaksight:schema:discovery-checkpoint:1.0#/$defs/digest" } }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at", "key", "remove"],
+        "properties": {
+          "at": { "$ref": "#/$defs/tablePath" },
+          "key": { "type": "string" },
+          "remove": { "const": true }
+        }
+      }
+    ]
+  },
+  "$defs": {
+    "put": {
+      "type": "object",
+      "required": ["at", "key", "value"],
+      "properties": { "at": true, "key": { "type": "string" }, "value": true },
+      "additionalProperties": false
+    },
+    "tablePath": {
+      "anyOf": [
+        { "const": ["coverage", "states"] },
+        { "const": ["coverage", "pending"] },
+        { "const": ["coverage", "pressed"] },
+        { "const": ["coverage", "closedChains"] },
+        { "const": ["readPages"] },
+        { "const": ["unreadReasons"] },
+        { "const": ["excluded"] },
+        { "const": ["uncountedStateIds"] }
+      ]
+    }
+  }
+}

@@ -191,6 +191,11 @@ describe('CoverageQueue', () => {
     const json = JSON.parse(JSON.stringify(snapshot)) as unknown;
     const restored = CoverageQueue.restore(json);
     expect(restored.snapshot()).toEqual(snapshot);
+    // Q54a: 数える口は、書き出しから数えた値と同じ（読み戻した後も）。
+    const countedFrom = ({ states }: ReturnType<CoverageQueue['snapshot']>): object =>
+      ({ discovered: states.length, read: states.filter(({ status }) => status === 'READ').length });
+    expect(original.progressCounts()).toEqual(countedFrom(snapshot));
+    expect(restored.progressCounts()).toEqual(countedFrom(snapshot));
     expect(restored.hasPressed({ structureKey: S1, candidateIdentityDigest: CANDIDATE, ordinal: 2 })).toBe(true);
     expect(restored.enqueue(link('/a')).status).toBe('KNOWN');
     const order: string[] = [];

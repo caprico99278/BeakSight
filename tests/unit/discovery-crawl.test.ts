@@ -20,6 +20,7 @@ import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-
 import { createSha256Fingerprint } from '../../src/core/ids.js';
 import { createNavigationPacer, NavigationPacerHaltedError, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import { recordingLoadsWithoutWaiting } from '../helpers/navigation-pacer.js';
+import { discoveryCheckpointTextOf, readDiscoveryCheckpointDocument } from '../helpers/discovery-checkpoint-files.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import type { DiscoveryDocument, DiscoveryReadPageRecord } from '../../src/discovery/discovery-result.js';
@@ -215,13 +216,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     const document = JSON.parse(readFileSync(artifactFilePath(outcome.runDirectory, DISCOVERY_ARTIFACT_FILE_NAME), 'utf8')) as DiscoveryDocument;
     const validation = await validateArtifact('discovery', document);
     expect(validation.ok ? [] : validation.errors).toEqual([]);
-    let checkpointText: string | null = null;
-    try {
-      checkpointText = readFileSync(artifactFilePath(outcome.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH), 'utf8');
-    } catch {
-      checkpointText = null;
-    }
-    return { outcome, document, checkpointText, sessionLost };
+    return { outcome, document, checkpointText: discoveryCheckpointTextOf(outcome.runDirectory), sessionLost };
   };
 
   const readPaths = (document: DiscoveryDocument | null): readonly string[] =>
@@ -405,7 +400,8 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     expect(sends).toEqual(['halted']);
     expect(result.document?.endReason).toBe('AUTH_SESSION_LOST');
     expect(notRead(result.document)).toEqual(['/a AUTH_SESSION_LOST', '/b AUTH_SESSION_LOST']);
-    const saved = JSON.parse(result.checkpointText ?? '{}') as { coverage: { states: { url: string; status: string }[]; pressed: unknown[] } };
+    if (result.outcome.kind !== 'RAN') throw new Error('the crawl did not run');
+    const saved = await readDiscoveryCheckpointDocument(result.outcome.runDirectory);
     expect(saved.coverage.states.filter(({ status }) => status === 'READING').map((state) => pathOf(state.url))).toEqual(['/a', '/b']);
     expect(saved.coverage.pressed).toEqual([]);
   });
@@ -843,8 +839,10 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
       expect(refused.opens).toEqual([]);
     }
     // 待ち行列の状態の URL が場所の鍵と合わない保存（スキーマには通る）も、口を開かずに止める（SFIX-1104-2）。
+    // Q54a: 全体を書いた前の版（2.0）の形にして書く（journal の行を直すと要約が合わなくなるので）。
     const checkpointFile = artifactFilePath(firstRun.outcome.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH);
-    const saved = JSON.parse(readFileSync(checkpointFile, 'utf8')) as { coverage: { states: { url: string }[] } };
+    const { journal: _journal, ...whole } = structuredClone(await readDiscoveryCheckpointDocument(firstRun.outcome.runDirectory));
+    const saved = { ...whole, schemaVersion: 'discovery-checkpoint-schema/2.0' } as unknown as { coverage: { states: { url: string }[] } };
     const [state] = saved.coverage.states;
     if (state === undefined) throw new Error('the checkpoint has no state');
     state.url = `${state.url}?changed=1`;

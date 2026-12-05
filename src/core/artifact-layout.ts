@@ -77,6 +77,12 @@ export const DISCOVERY_ARTIFACT_FILE_NAME = 'discovery.json';
 export const DISCOVERY_CHECKPOINT_RELATIVE_PATH = 'checkpoint/discovery-state.json';
 
 /**
+ * Q54a（C-12。中断した Run の再開の設計書 4.3.3 と同じ形）: 操作さがしの状態の保存の、足すだけの journal（待ち行列・読んだ画面などの、前の保存から変わった分の行）の、
+ * Run のディレクトリからの相対パス。状態の保存（`DISCOVERY_CHECKPOINT_RELATIVE_PATH`）は、この journal の長さと SHA-256 を持つ。
+ */
+export const DISCOVERY_CHECKPOINT_JOURNAL_RELATIVE_PATH = 'checkpoint/discovery-state.jsonl';
+
+/**
  * READ の確かめのジョブ（Task 27。T27e）の Run のディレクトリの直下の成果物の名前。発見のジョブと同じく、監査の Run の成果物とは別に置く。
  */
 export const READ_EVIDENCE_ARTIFACT_FILE_NAME = 'read-evidence.json';
