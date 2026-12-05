@@ -183,7 +183,7 @@ import {
   operationRequiresAuthSetup,
 } from '../execution-policy.js';
 import { isAcceptedTargetConfigPath, validateSiteProfile, type ProfileValidationContext } from '../profile-policy.js';
-import { CURRENT_AUTH_SETUP_FRESHNESS, getAuthSetup, type StoredAuthSetup } from '../store/auth-setup-store.js';
+import { getAuthSetup, type StoredAuthSetup } from '../store/auth-setup-store.js';
 import type { ControlDatabase } from '../store/control-database.js';
 import { getProfile, readProfileDisplaySettings, type ProfileDisplaySettings, type StoredProfile } from '../store/profile-store.js';
 import { ACTIVE_PROFILE_STATUS } from '../store/profile-records.js';
@@ -347,8 +347,11 @@ import {
   concurrencyRejectionOf,
   profileStartCheckOf,
   startAuthSetupOf,
+  startBlockerOf,
   usesNoLoginAuthentication,
   workerStartAuthenticationOf,
+  type AuditStartConcurrencyBlocker,
+  type StartBlockerFacts,
   type StartJobKind,
 } from './manager/start-checks.js';
 import { finishedEndingOf, isRecordableAutoLoginReport, loginStageOf, workerStartMessageOf } from './manager/worker-messages.js';
@@ -479,8 +482,8 @@ export interface AuditJobManagerOptions {
   readonly discoveryLaneLogin?: boolean;
 }
 
-/** PAR-c: 開始の画面の押す前の確かめで出す、サイトごとに同時に 1 つの決まりの理由（`startConcurrencyBlockerOf`）。 */
-export type AuditStartConcurrencyBlocker = Extract<AuditJobStartRejectionReason, 'SITE_ALREADY_ACTIVE' | 'MACHINE_MEMORY_LOW'>;
+/** PAR-c: 開始の画面の押す前の確かめで出す、サイトごとに同時に 1 つの決まりの理由（`startConcurrencyBlockerOf`。D-11: 定義は `start-checks.ts`）。 */
+export type { AuditStartConcurrencyBlocker };
 
 /** DEF-146: 結果の前に終わったワーカーの終わり方（値と秘密は持たない）。 */
 export interface AuditJobWorkerExit {
@@ -1359,42 +1362,49 @@ class JobManager implements AuditJobManager {
     const { stored } = profileCheck;
     // T27e: READ の確かめの定義（取り消していない、人が作った定義）。RCA-6: 始められるかは、検索の確かめの組と合わせて、出力先を決めた後に確かめる。
     const readCheckDefinitions: readonly ReadCheckView[] = jobKind === WORKER_READ_CHECK_JOB_KIND ? standaloneReadChecksOf(this.#database, profileId) : [];
+    // D-11: 始められない理由の順は `startBlockerOf`（開始の画面と同じ 1 つの関数）。読みながら事実を足して呼び、拒んだら後ろを読まない。
+    let facts: StartBlockerFacts = { status: stored.status, operationRejection: null };
     // T25d: 認証つきの監査は、保存した認証の設定が、今のプロファイルの改訂に結びつくとき（`CURRENT`）だけ始める（ターゲット設定を読む前に
     // 確かめる）。設定の中身は、下でターゲット設定を読み直した後に `validateAuthSetup` で検証し直す。
     // T43c: 認証の設定が要るかは、操作ごとの判定（`operationRequiresAuthSetup`）。入口の確かめはログインをしないので、どのモードでも要らない
     // （認証の指定のない `START`）。ほかの操作は、操作の行で受けたモードでは今までの `requiresAuthSetup` と同じ。
-    let storedSetup: StoredAuthSetup | null = null;
-    if (operationRequiresAuthSetup(jobKind, stored.profile.mode, stored.profile.auth)) {
-      storedSetup = getAuthSetup(this.#database, profileId);
-      if (storedSetup === null) {
-        return startRejected('AUTH_SETUP_MISSING');
-      }
-      if (storedSetup.freshness !== CURRENT_AUTH_SETUP_FRESHNESS) {
-        return startRejected('AUTH_SETUP_STALE');
-      }
+    const authSetupRequired = operationRequiresAuthSetup(jobKind, stored.profile.mode, stored.profile.auth);
+    const storedSetup: StoredAuthSetup | null = authSetupRequired ? getAuthSetup(this.#database, profileId) : null;
+    facts = { ...facts, authSetup: { required: authSetupRequired, stored: storedSetup } };
+    const setupBlocker = startBlockerOf(facts);
+    if (setupBlocker !== null) {
+      return startRejected(setupBlocker);
     }
 
     // 2. ターゲット設定を読み直して、プロファイルを検証し直す（パスを確かめてから読む）。
     const { targetConfigPath } = stored.profile;
-    if (!isAcceptedTargetConfigPath(targetConfigPath)) {
-      return startRejected('TARGET_PATH_INVALID');
+    facts = { ...facts, pathAccepted: isAcceptedTargetConfigPath(targetConfigPath) };
+    const pathBlocker = startBlockerOf(facts);
+    if (pathBlocker !== null) {
+      return startRejected(pathBlocker);
     }
     // 読み直す前と後の内容の SHA-256 が同じときだけ受け、その値を `START` で渡す（T24h-1 の M3。ワーカーは同じ値と比べる）。
     const digestBefore = await this.#targetConfigDigest(targetConfigPath);
     const context = await validationContextOf(this.#resolveContext, targetConfigPath);
     const digestAfter = await this.#targetConfigDigest(targetConfigPath);
-    if (context === undefined || digestBefore === null || digestBefore !== digestAfter) {
-      return startRejected('TARGET_CONFIG_UNAVAILABLE');
+    facts = { ...facts, targetConfigReadable: context !== undefined && digestBefore !== null && digestBefore === digestAfter };
+    const configBlocker = startBlockerOf(facts);
+    if (configBlocker !== null || context === undefined || digestBefore === null) {
+      return startRejected(configBlocker ?? 'TARGET_CONFIG_UNAVAILABLE');
     }
     const validation = validateSiteProfile(stored.profile, context);
-    if (!validation.ok) {
-      return startRejected('PROFILE_INVALID', validation.errors);
+    facts = { ...facts, profileValid: validation.ok };
+    const profileBlocker = startBlockerOf(facts);
+    if (profileBlocker !== null || !validation.ok) {
+      return startRejected(profileBlocker ?? 'PROFILE_INVALID', validation.ok ? NO_ERRORS : validation.errors);
     }
     const startAuthentication = await this.#startAuthenticationOf(jobKind, stored, storedSetup, validation.profile, context, chainStages);
     if ('ok' in startAuthentication) {
       return startAuthentication;
     }
     const { authentication } = startAuthentication;
+    // 認証の設定の検証と自動ログインの開始の前の確かめは、`#startAuthenticationOf` が拒む理由に誤りや次の時刻を添えて返す（ここまで来たら通った）。
+    facts = { ...facts, authSetupValid: true, autoLoginRejection: null };
     // T27d: 出力先は、読み直したターゲット設定の値を、ワーカーの cwd（リポジトリの root）から解決する（ワーカーと同じ場所。結果を読む）。
     const outputDirectory = resolve(this.#repositoryRoot, context.targetConfig.output.directory);
     // T27e: READ の確かめの定義の一覧（対象の候補の画面は、候補を最後に見た発見の成果物から決める）。
@@ -1408,8 +1418,10 @@ class JobManager implements AuditJobManager {
         startUrl: context.targetConfig.site.startUrl, allowedOrigins: context.targetConfig.site.allowedOrigins, authentication,
       })
       : null;
-    if (jobKind === WORKER_READ_CHECK_JOB_KIND && (readChecks?.length ?? 0) + (searchChecks?.length ?? 0) === 0) {
-      return startRejected('READ_CHECK_DEFINITIONS_MISSING');
+    facts = { ...facts, readCheckCount: readChecks === null || searchChecks === null ? null : readChecks.length + searchChecks.length };
+    const readCheckBlocker = startBlockerOf(facts);
+    if (readCheckBlocker !== null) {
+      return startRejected(readCheckBlocker);
     }
     // OP-2: 書き込みのモードのプロファイルだけ、チェックした画面（承認した登録のシナリオ）を書き込みの段の対象にする。Q19b（D-02）: 一覧でチェックした行が
     // 持つ承認だけ（どの開始の口もここを通る）。

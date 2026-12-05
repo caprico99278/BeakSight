@@ -1,6 +1,8 @@
 // D-04（Q39）: ジョブの開始の「始められない理由」のうち、管理データを読んだ後の値だけで決まる判定（ジョブの管理 `../audit-job-manager.ts` の `#start` から
 // 分けた。判定の順と中身は同じ）。入出力のない関数にしてあり、後の D-11（開始の判定の順を 1 つの関数にする）の材料になる。
 // Q39b: `START` の認証の指定の組み立て（`workerStartAuthenticationOf`）も、同じく値だけで決まるので、ここに置く。
+// D-11（Q34c）: 開始の「始められない理由」の順（`startBlockerOf`）。ジョブの管理の `#start` と、開始の画面の確かめ（`apps/local-ui/src/server/audit-start-check.ts`）が
+// 同じ関数を呼ぶ。
 import type { AuditPageScopeKind } from '../../../core/audit-page-scope.js';
 import { deepFreeze } from '../../../core/immutable.js';
 import { concurrentSiteKeysOf } from '../../../core/normalize-url.js';
@@ -13,8 +15,10 @@ import {
   AUTH_SETUP_REQUIRED_AUDIT_MODES,
   profileOperationRejectionOf,
   type ProfileOperation,
+  type ProfileOperationRejection,
 } from '../../execution-policy.js';
-import { ACTIVE_PROFILE_STATUS } from '../../store/profile-records.js';
+import { CURRENT_AUTH_SETUP_FRESHNESS, type StoredAuthSetup } from '../../store/auth-setup-store.js';
+import { ACTIVE_PROFILE_STATUS, type ProfileStatus } from '../../store/profile-records.js';
 import type { StoredProfile } from '../../store/profile-store.js';
 import {
   workerAuthenticationDigestOf,
@@ -23,10 +27,98 @@ import {
   type WorkerStartAutomatedLogin,
   type WorkerWriteJobKind,
 } from '../../worker-protocol.js';
+import type { AutoLoginPreflightRejectionReason } from '../auto-login-preflight.js';
 import type { AuditJobKind, AuditJobStartRejectionReason } from '../job-records.js';
 import type { ActiveJobRow } from '../job-store.js';
+import type { SearchCheckDestinationContext } from './read-check-launch.js';
 import { hasMemoryForAnotherJob } from '../machine-memory.js';
 import { chainStagesOf } from '../stage-chain-policy.js';
+
+/** PAR-c: 開始の画面の押す前の確かめで出す、サイトごとに同時に 1 つの決まりの理由（ジョブの管理の `startConcurrencyBlockerOf`）。 */
+export type AuditStartConcurrencyBlocker = Extract<AuditJobStartRejectionReason, 'SITE_ALREADY_ACTIVE' | 'MACHINE_MEMORY_LOW'>;
+
+/** D-11: 開始の画面とジョブの管理が共有する、始められない理由（ロック・改訂の衝突・書き込みの OK・閉じている最中は、ジョブの管理だけ）。 */
+export type StartBlocker =
+  | Extract<
+    AuditJobStartRejectionReason,
+    | 'PROFILE_RETIRED'
+    | 'MODE_NOT_EXECUTABLE'
+    | 'AUTH_STRATEGY_NOT_EXECUTABLE'
+    | 'AUTH_SETUP_MISSING'
+    | 'AUTH_SETUP_STALE'
+    | 'TARGET_PATH_INVALID'
+    | 'TARGET_CONFIG_UNAVAILABLE'
+    | 'PROFILE_INVALID'
+    | 'AUTH_SETUP_INVALID'
+    | 'READ_CHECK_DEFINITIONS_MISSING'
+  >
+  | AutoLoginPreflightRejectionReason
+  | AuditStartConcurrencyBlocker;
+
+/**
+ * D-11: 始められない理由を決める事実（読んだ値）。`status` のほかは、読んだ順に足す。省略した事実の所で判定を止める（`null` を返す）ので、
+ * ジョブの管理は、読みながら同じ関数を呼び、前の理由で拒んだときは後ろを読まない。開始の画面は、全部を渡す。
+ */
+export interface StartBlockerFacts {
+  readonly status: ProfileStatus;
+  /** 今のモードと認証の方式で、その操作を拒む理由（`profileOperationRejectionOf`。まとめて実行は、どの段も）。 */
+  readonly operationRejection?: ProfileOperationRejection | null;
+  /** 認証の設定が要るか（`operationRequiresAuthSetup`）と、保存してある設定（要らなければ `null`）。 */
+  readonly authSetup?: { readonly required: boolean; readonly stored: Pick<StoredAuthSetup, 'freshness'> | null };
+  /** ターゲット設定のパスを受けるか（`isAcceptedTargetConfigPath`）。 */
+  readonly pathAccepted?: boolean;
+  /** ターゲット設定を読めたか。 */
+  readonly targetConfigReadable?: boolean;
+  /** プロファイルの検証を通ったか（`validateSiteProfile`）。 */
+  readonly profileValid?: boolean;
+  /** 認証の設定の検証を通ったか（`validateAuthSetup`。認証の設定を使わないときは真）。 */
+  readonly authSetupValid?: boolean;
+  /** 自動ログインの開始の前の確かめで拒む理由（`checkAutoLoginStart`。当てないときは `null`）。 */
+  readonly autoLoginRejection?: AutoLoginPreflightRejectionReason | null;
+  /** READ の確かめで読む数（人の定義と検索の確かめの組の合計。READ の確かめでない・数を見ないときは `null`）。 */
+  readonly readCheckCount?: number | null;
+  /** サイトごとに同時に 1 つの決まりで拒む理由。 */
+  readonly concurrencyRejection?: AuditStartConcurrencyBlocker | null;
+}
+
+/** 事実の 1 つを確かめる段（事実がなければ `undefined` で、そこで止める）。 */
+type StartBlockerStep = (facts: StartBlockerFacts) => StartBlocker | null | undefined;
+
+const blockedUnless = (passed: boolean | undefined, blocker: StartBlocker): StartBlocker | null | undefined =>
+  (passed === undefined ? undefined : passed ? null : blocker);
+
+/** D-11: 始められない理由の順（ここだけに書く）。 */
+const START_BLOCKER_STEPS: readonly StartBlockerStep[] = [
+  ({ status }) => blockedUnless(status === ACTIVE_PROFILE_STATUS, 'PROFILE_RETIRED'),
+  ({ operationRejection }) => operationRejection,
+  ({ authSetup }) => authSetup && (authSetup.required && authSetup.stored === null
+    ? 'AUTH_SETUP_MISSING'
+    : blockedUnless(authSetup.stored === null || authSetup.stored.freshness === CURRENT_AUTH_SETUP_FRESHNESS, 'AUTH_SETUP_STALE')),
+  ({ pathAccepted }) => blockedUnless(pathAccepted, 'TARGET_PATH_INVALID'),
+  ({ targetConfigReadable }) => blockedUnless(targetConfigReadable, 'TARGET_CONFIG_UNAVAILABLE'),
+  ({ profileValid }) => blockedUnless(profileValid, 'PROFILE_INVALID'),
+  ({ authSetupValid }) => blockedUnless(authSetupValid, 'AUTH_SETUP_INVALID'),
+  ({ autoLoginRejection }) => autoLoginRejection,
+  ({ readCheckCount }) => (readCheckCount === undefined || readCheckCount === null ? readCheckCount : blockedUnless(readCheckCount > 0, 'READ_CHECK_DEFINITIONS_MISSING')),
+  ({ concurrencyRejection }) => concurrencyRejection,
+];
+
+/**
+ * D-11: 最初の始められない理由（なければ `null`）。順は、取り消し → モードと方式 → 認証の設定がない・古い → パス → 読めない → プロファイルの検証 →
+ * 認証の設定の検証 → 自動ログインの開始の前の確かめ → READ の確かめで読むものがない → 同時に 1 つ。省略した事実の所で止める（`StartBlockerFacts`）。
+ */
+export const startBlockerOf = (facts: StartBlockerFacts): StartBlocker | null => {
+  for (const step of START_BLOCKER_STEPS) {
+    const blocker = step(facts);
+    if (blocker === undefined) {
+      return null;
+    }
+    if (blocker !== null) {
+      return blocker;
+    }
+  }
+  return null;
+};
 
 /** `#start` が始めるジョブの種類（書き込みの段は、まとめて実行の最後の段としてだけ始まる。SLIM W-1）。 */
 export type StartJobKind = Exclude<Extract<AuditJobKind, ProfileOperation>, WorkerWriteJobKind>;
@@ -50,33 +142,43 @@ export const profileStartCheckOf = (
   if (stored === null) {
     return { ok: false, reason: 'PROFILE_NOT_FOUND' };
   }
-  if (stored.status !== ACTIVE_PROFILE_STATUS) {
-    return { ok: false, reason: 'PROFILE_RETIRED' };
+  const retired = startBlockerOf({ status: stored.status });
+  if (retired !== null) {
+    return { ok: false, reason: retired };
   }
   if (stored.profile.revision !== expectedRevision) {
     return { ok: false, reason: 'PROFILE_REVISION_CONFLICT' };
   }
+  const operationRejection = operationRejectionOf(stored.profile, jobKind, chainStages, pageScope);
+  const blocker = startBlockerOf({ status: stored.status, operationRejection });
+  return blocker === null ? { ok: true, stored } : { ok: false, reason: blocker };
+};
+
+/** 開始の 1 のうち、今のモードと認証の方式でその操作（まとめて実行は、どの段も）を拒む理由（受けるときは `null`）。 */
+const operationRejectionOf = (
+  profile: SiteProfile,
+  jobKind: StartJobKind,
+  chainStages: WorkerChainStageSequence | null,
+  pageScope: AuditPageScopeKind | null,
+): ProfileOperationRejection | null => {
   // T28b: ジョブの種類ごとに許すモードと認証の方式は、`execution-policy.ts` の閉じた一覧だけで決める（T26d-2 のログインの検証は自動ログインの
   // プロファイルだけ、T27d・T27e の発見と READ の確かめは認証の設定のあるモードだけ。MI-5 から、書き込みのモードでも監査を許す。監査のジョブの送信の
   // 扱いは、モードでなくジョブの種類で決まり、読み取りだけのまま）。
-  const operationRejection = profileOperationRejectionOf(jobKind, stored.profile.mode, stored.profile.auth);
-  if (operationRejection !== null) {
-    return { ok: false, reason: operationRejection };
+  const operationRejection = profileOperationRejectionOf(jobKind, profile.mode, profile.auth);
+  if (operationRejection !== null || chainStages === null) {
+    return operationRejection;
   }
   // FM2d: まとめて実行は、モードの段の並び（`chainStagesOfMode`）と同じ並びで、どの段の操作もそのモードで許されるときだけ始める。
-  if (chainStages !== null) {
-    const expected = chainStagesOf(stored.profile.mode, pageScope);
-    if (expected !== chainStages) {
-      return { ok: false, reason: 'MODE_NOT_EXECUTABLE' };
-    }
-    for (const stageKind of chainStages) {
-      const stageRejection = profileOperationRejectionOf(stageKind, stored.profile.mode, stored.profile.auth);
-      if (stageRejection !== null) {
-        return { ok: false, reason: stageRejection };
-      }
+  if (chainStagesOf(profile.mode, pageScope) !== chainStages) {
+    return 'MODE_NOT_EXECUTABLE';
+  }
+  for (const stageKind of chainStages) {
+    const stageRejection = profileOperationRejectionOf(stageKind, profile.mode, profile.auth);
+    if (stageRejection !== null) {
+      return stageRejection;
     }
   }
-  return { ok: true, stored };
+  return null;
 };
 
 /** 同時に始める判定に使う、ジョブの管理の事実（読んだ終わっていないジョブの行と、この管理のジョブ）。 */
@@ -140,6 +242,21 @@ export const usesNoLoginAuthentication = (operation: ProfileOperation, profile: 
  */
 export const startAuthSetupOf = (checked: AuthSetup, profile: SiteProfile, jobKind: StartJobKind): AuthSetup =>
   (manualLoginEveryTimeApplies(profile, jobKind) && checked.automatedLogin !== null ? { ...checked, automatedLogin: null } : checked);
+
+/**
+ * D-11: 検索の確かめの組の行き先の確かめに渡す認証の指定（`START` の認証の指定のうち、行き先の確かめが読む部分）。ジョブの管理は `START` の指定
+ * そのもの（`#startAuthenticationOf`）を渡す。開始の画面は、同じ決め方のここで作る（検証を通った認証の設定。ないときは `null`）。
+ */
+export const searchCheckAuthenticationOf = (
+  checked: AuthSetup | null,
+  profile: SiteProfile,
+  jobKind: StartJobKind,
+): SearchCheckDestinationContext['authentication'] => {
+  if (checked === null && !usesNoLoginAuthentication(jobKind, profile)) {
+    return null;
+  }
+  return { setup: checked === null ? null : startAuthSetupOf(checked, profile, jobKind), approvedTestOrigins: [...profile.approvedTestOrigins] };
+};
 
 /**
  * T25d: `START` で渡す認証の指定。検証を通った認証の設定の写し（ログインなしは `null`。NL-2）と、プロファイルの許可 Origin と、その SHA-256（ワーカーは

@@ -28,11 +28,14 @@ export const standaloneReadChecksOf = (database: ControlDatabase, profileId: str
     && (definition.targetPagePath === undefined || !isReadCheckPageTemplatePath(definition.targetPagePath)));
 };
 
-/** DEF-300: 検索の確かめの組の行き先を確かめる文脈（ターゲット設定の開始の URL と許可 Origin、ワーカーに渡す認証の指定）。 */
+/**
+ * DEF-300: 検索の確かめの組の行き先を確かめる文脈（ターゲット設定の開始の URL と許可 Origin、ワーカーに渡す認証の指定のうち行き先の確かめが読む部分。
+ * D-11: 開始の画面は、同じ決め方の `searchCheckAuthenticationOf` で作る）。
+ */
 export interface SearchCheckDestinationContext {
   readonly startUrl: string | null;
   readonly allowedOrigins: readonly string[];
-  readonly authentication: WorkerStartAuthentication | null;
+  readonly authentication: Pick<WorkerStartAuthentication, 'setup' | 'approvedTestOrigins'> | null;
 }
 
 /**
@@ -109,9 +112,12 @@ export async function readCheckLaunchesOf(
  * `discovery.json` から、始める前に作る（組の数が進み具合の分母）。ジョブがない・Run のディレクトリがない・成果物を読めない・合わないときは空。例外を投げない。
  */
 export async function searchChecksOf(database: ControlDatabase, profileId: string, outputDirectory: string, destination: SearchCheckDestinationContext): Promise<readonly WorkerStartSearchCheck[]> {
-  const latest = await latestDiscoveryDocumentOf(database, profileId, outputDirectory);
-  return latest === null ? [] : searchCheckPlanOf(latest, searchCheckExcludedPathOf(destination)).combos;
+  return searchCheckCombosOf(await latestDiscoveryDocumentOf(database, profileId, outputDirectory), destination);
 }
+
+/** 最新の操作さがしの成果物から作る検索の確かめの組（行き先が読まない path に当たる組は除く。成果物がなければ空。D-11: 開始の画面も、読んだ成果物で呼ぶ）。 */
+export const searchCheckCombosOf = (latest: DiscoveryDocument | null, destination: SearchCheckDestinationContext): readonly WorkerStartSearchCheck[] =>
+  (latest === null ? [] : searchCheckPlanOf(latest, searchCheckExcludedPathOf(destination)).combos);
 
 /** プロファイルの最新の操作さがしのジョブの成果物 `discovery.json`（ジョブがない・Run のディレクトリがない・読めない・合わないときは null。例外を投げない）。 */
 export async function latestDiscoveryDocumentOf(database: ControlDatabase, profileId: string, outputDirectory: string): Promise<DiscoveryDocument | null> {

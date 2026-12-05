@@ -16,6 +16,11 @@ import type { CredentialMetadata } from '../../../src/control/credentials/creden
 import { decideAutoLoginStart } from '../../../src/control/job/auto-login-limits.js';
 import type { StoredAuthSetup } from '../../../src/control/store/auth-setup-store.js';
 import { createTestConfig } from '../../../tests/helpers/test-config.js';
+import { sampleAction, sampleField, sampleForm } from '../../../tests/unit/discovery-candidate-samples.js';
+import { classifyCandidate } from '../../../src/discovery/classify.js';
+import type { DiscoveryDocument } from '../../../src/discovery/discovery-result.js';
+import { computeCandidateDigests } from '../../../src/discovery/fingerprint.js';
+import { searchCheckPlanOf } from '../../../src/discovery/search-check-plan.js';
 import { auditStartCheckOf, startRejectionViewOf, type AuditStartCheckInput, type AutoLoginStartInputs } from '../src/server/audit-start-check';
 
 const TEST_ORIGIN = 'https://app.example.invalid';
@@ -327,5 +332,33 @@ describe('T28b: the start check of a write mode profile', () => {
       .toEqual({ blocker: null, errorCodes: [], authRequired: true, authSetupErrors: [], nextAllowedAt: null });
     expect(check({ profile: writeAutomatedProfile, jobKind: 'LOGIN_CHECK', storedSetup: stored({ setup: writeAutomatedSetup }), autoLogin: { ...ready, credential: null } }).blocker)
       .toBe('CREDENTIAL_MISSING');
+  });
+});
+
+// D-11（Q34c。ユーザーの判断「画面をジョブの管理に合わせる」）: READ の確かめの「定義がない」は、ジョブの管理と同じく、人の定義と検索の確かめの組を
+// 合わせて数え、自動ログインの確かめの後に当てる。
+describe('D-11: the READ check blocker of the start screen is the one of the job manager', () => {
+  const writeProfile = { ...authProfile, mode: 'TEST_APPROVED_WRITE' } satisfies SiteProfile;
+  const searchForm = sampleForm({
+    page: { origin: TEST_ORIGIN, path: '/admin/items' }, formMethod: 'GET', action: sampleAction('/admin/items', [], TEST_ORIGIN), submitterText: '検索',
+    fields: [sampleField('q', 'search')],
+  });
+  const searchCandidate = {
+    ...searchForm, ...classifyCandidate(searchForm, { allowedOrigins: new Set([TEST_ORIGIN]) }), ...computeCandidateDigests(searchForm),
+  };
+  const latestDiscovery = {
+    pages: [{
+      url: `${TEST_ORIGIN}/admin/items`, state: 'READ', blockedRequests: 0,
+      record: { location: { origin: TEST_ORIGIN, path: '/admin/items' }, incompleteReasons: [], candidates: [searchCandidate] },
+    }],
+  } as unknown as DiscoveryDocument;
+
+  it('starts a READ check without a definition when the last discovery has search checks', () => {
+    expect(searchCheckPlanOf(latestDiscovery).combos.length).toBeGreaterThan(0);
+    expect(check({ profile: writeProfile, jobKind: 'READ_CHECK', readCheckDefinitionCount: 0, latestDiscovery }).blocker).toBeNull();
+  });
+
+  it('stops at the missing setup before the missing definitions', () => {
+    expect(check({ profile: writeProfile, jobKind: 'READ_CHECK', readCheckDefinitionCount: 0, storedSetup: null }).blocker).toBe('AUTH_SETUP_MISSING');
   });
 });

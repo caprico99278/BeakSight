@@ -42,6 +42,7 @@ import {
 // PRE42-CC 組 3（N4-8b）: 終わったジョブの状態は、owner の `job-records.ts` の名前つきの定数から読む。
 import { FINISHED_AUDIT_JOB_STATE } from '../../../../src/control/job/job-records.js';
 import { readProfileJobs } from '../../../../src/control/job/job-store.js';
+import { standaloneReadChecksOf } from '../../../../src/control/job/manager/read-check-launch.js';
 import {
   cancelReadCheck,
   createReadCheck,
@@ -423,8 +424,14 @@ export const readCheckPageFn = createServerFn({ method: 'GET' })
     const { profileId } = stored.profile;
     const database = localUiStore();
     const definitions = listReadChecks(database, profileId);
-    const check = auditStartCheckOf({ ...reading.checkInput, jobKind: WORKER_READ_CHECK_JOB_KIND, readCheckDefinitionCount: definitions.length });
     const { index, latest } = await readDiscoveryDocuments(profileId);
+    // D-11: 始められるかは、ジョブの管理と同じく、単独の定義と最新の操作さがしの検索の確かめの組を合わせて数える。
+    const check = auditStartCheckOf({
+      ...reading.checkInput,
+      jobKind: WORKER_READ_CHECK_JOB_KIND,
+      readCheckDefinitionCount: standaloneReadChecksOf(database, profileId).length,
+      latestDiscovery: latest,
+    });
     const eligible = isProfileOperationAllowed('READ_CHECK', stored.profile.mode, stored.profile.auth);
     return {
       profile: discoveryProfileViewOf(stored),

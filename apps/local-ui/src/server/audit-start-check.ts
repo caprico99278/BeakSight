@@ -1,60 +1,49 @@
 /**
  * 開始の画面に出す、開始できない理由の確かめ（Task 24 の設計書 4.8 の T24f で `audit-job-functions.ts` の中に作り、T25e で認証の設定の確かめを
  * 足して、入出力を持たない部品に切り出した）。
- * - 判断の順と判定は、ジョブの管理の開始の直前の確かめ（`startAuditJob`）と同じ: 取り消し → 今実行できるモード → 今実行できる認証の方式 →
- *   認証の設定がない → 古い（`STALE`）→ ターゲット設定のパス → 読めない → プロファイルの検証 → 認証の設定の検証。判定は、それぞれの owner
- *   （`execution-policy.ts`、`isAcceptedTargetConfigPath` は呼び出し側、`validateSiteProfile`、`validateAuthSetup`）を呼ぶだけ。
+ * - D-11（Q34c）: 理由の順は、ジョブの管理の開始（`#start`）と同じ 1 つの関数 `src/control/job/manager/start-checks.ts` の `startBlockerOf` が決める。
+ *   ここは、読んだ値から事実を作って渡すだけ。一つひとつの判定は、それぞれの owner（`execution-policy.ts`、`isAcceptedTargetConfigPath` は呼び出し側、
+ *   `validateSiteProfile`、`validateAuthSetup`、`checkAutoLoginStart`）を呼ぶ。ロック・改訂の衝突・書き込みの OK・閉じている最中・トランザクションの中の
+ *   確かめ直しは、ジョブの管理だけが確かめる。
  * - 画面の表示の確かめは補助だけ。開始を受けるかどうかは、ジョブの管理が開始の直前に決める（I08）。
  * - 管理データもファイルも読まない（呼び出し側が、読んだ値を渡す）。
  * - T25e round 1: ジョブの管理の開始の拒否（`AuditJobStartResult`）を、画面に返す値にする部品（`startRejectionViewOf`）も置く。
  *   `AUTH_SETUP_INVALID` のときは、ジョブの管理が返した認証の設定の検証の誤りを、コードと項目と行にする（英語の詳細は返さない）。
- * - T26e（Task 26 の設計書 4.5、4.6。T26d-2 の発見事項 3）: 自動ログインのプロファイルでは、認証の設定の検証の後に、ジョブの管理と同じ開始の前の
- *   確かめ（資格情報のメタデータ、暗号化が使えるか、上限）を行う（判定は `checkAutoLoginStart`。上限の判定 `decideAutoLoginStart` の結果は呼び出し側
- *   が読んで渡す。値は読まない）。ログインの確かめ（`LOGIN_CHECK`）の画面では、ジョブの管理と同じく、自動ログインでないプロファイルを
- *   `AUTH_STRATEGY_NOT_EXECUTABLE` で止める。上限で止めるときは、次に始められる日時（ISO 8601）も返す。
- * - T27f（Task 27 の設計書 4.7）: 操作の候補の発見（`DISCOVERY`）と READ の確かめ（`READ_CHECK`）の画面では、ジョブの管理と同じく、認証の設定が
- *   要るモードでないプロファイルを `MODE_NOT_EXECUTABLE` で止め、READ の確かめは、取り消していない定義が 0 件なら `READ_CHECK_DEFINITIONS_MISSING`
- *   で止める（認証の設定の確かめの前。定義の数は呼び出し側が読んで渡す）。
- * - T28b（Task 28 の設計書 4.5）: モードと認証の方式の確かめを、ジョブの管理と同じ 1 つの判定（`execution-policy.ts` の
- *   `profileOperationRejectionOf`）にした。書き込みのモード（`TEST_APPROVED_WRITE`）のプロファイルでも、発見・READ の確かめ・（自動ログインなら）
- *   ログインの確かめは、認証つきの読み取りの監査と同じ確かめになる。MI-5 から、書き込みのモードの監査も同じ確かめになる（前は
- *   `MODE_NOT_EXECUTABLE`。監査のジョブは、モードにかかわらず読み取りだけ）。
- * - PAR-c（設計書 `2026-11-17-beaksight-parallel-site-audits-design.md` 3 章）: 開始の画面では、最後に、サイトごとに同時に 1 つの決まりの理由（同じサイトの
- *   別の設定が点検中・パソコンの空きが足りない）も当てる（呼び出し側がジョブの管理から読んで渡す）。
+ * - T26e: 自動ログインのプロファイルでは、認証の設定の検証の後に、ジョブの管理と同じ開始の前の確かめ（資格情報のメタデータ、暗号化が使えるか、上限）を
+ *   行う（上限の判定 `decideAutoLoginStart` の結果は呼び出し側が読んで渡す）。上限で止めるときは、次に始められる日時（ISO 8601）も返す。
+ * - T27f・D-11: READ の確かめ（`READ_CHECK`）は、ジョブの管理と同じく、単独の定義（`standaloneReadChecksOf`）の数と、最新の操作さがしの成果物から
+ *   作る検索の確かめの組（`searchCheckCombosOf`）の数の合計が 0 なら、自動ログインの確かめの後に `READ_CHECK_DEFINITIONS_MISSING` で止める
+ *   （定義の数と成果物は呼び出し側が読んで渡す）。
+ * - T28b: モードと認証の方式の確かめは、ジョブの管理と同じ 1 つの判定（`execution-policy.ts` の `profileOperationRejectionOf`）。
+ * - PAR-c: 開始の画面では、最後に、サイトごとに同時に 1 つの決まりの理由も当てる（呼び出し側がジョブの管理から読んで渡す）。
  */
 import { validateAuthSetup } from '../../../../src/control/auth/auth-setup-policy.js';
 import type { ProfileValidationErrorCode, SiteProfile } from '../../../../src/control/contracts.js';
 import type { CredentialMetadata, CredentialProtectionState } from '../../../../src/control/credentials/credential-store.js';
 import { operationRequiresAuthSetup, profileOperationRejectionOf } from '../../../../src/control/execution-policy.js';
-import type { AuditJobStartResult, AuditStartConcurrencyBlocker } from '../../../../src/control/job/audit-job-manager.js';
+import type { AuditJobStartResult } from '../../../../src/control/job/audit-job-manager.js';
 import type { AutoLoginLimitDecision } from '../../../../src/control/job/auto-login-limits.js';
-import { checkAutoLoginStart, type AutoLoginPreflightRejectionReason } from '../../../../src/control/job/auto-login-preflight.js';
+import { checkAutoLoginStart } from '../../../../src/control/job/auto-login-preflight.js';
+import { searchCheckCombosOf } from '../../../../src/control/job/manager/read-check-launch.js';
+import {
+  searchCheckAuthenticationOf,
+  startBlockerOf,
+  type AuditStartConcurrencyBlocker,
+  type StartBlocker,
+} from '../../../../src/control/job/manager/start-checks.js';
 import { manualLoginEveryTimeApplies } from '../../../../src/control/auth/automated-login-switch.js';
 import type { AuditJobKind, AuditJobStartRejectionReason } from '../../../../src/control/job/job-records.js';
 import { WORKER_AUDIT_JOB_KIND, WORKER_READ_CHECK_JOB_KIND } from '../../../../src/control/worker-protocol.js';
 import { validateSiteProfile, type ProfileValidationContext } from '../../../../src/control/profile-policy.js';
 // PRE42-CC 組 UI-K2（CC-113）: 認証の設定の新しさは、owner の名前つきの定数と比べる（文字列で比べない）。
 import { CURRENT_AUTH_SETUP_FRESHNESS, type StoredAuthSetup } from '../../../../src/control/store/auth-setup-store.js';
-import { ACTIVE_PROFILE_STATUS, type ProfileStatus } from '../../../../src/control/store/profile-records.js';
+import type { ProfileStatus } from '../../../../src/control/store/profile-records.js';
+import type { DiscoveryDocument } from '../../../../src/control/discovery-view.js';
 import { authSetupErrorViewsOf, type AuthSetupErrorView } from './auth-setup-errors';
 import { isoTimestampOrNull } from './timestamps';
 
-/** 開始の画面に出す、開始できない理由（開始の直前のジョブの管理の判断と同じ理由の値）。 */
-export type AuditStartBlocker = Extract<
-  AuditJobStartRejectionReason,
-  | 'PROFILE_RETIRED'
-  | 'MODE_NOT_EXECUTABLE'
-  | 'AUTH_STRATEGY_NOT_EXECUTABLE'
-  | 'AUTH_SETUP_MISSING'
-  | 'AUTH_SETUP_STALE'
-  | 'TARGET_PATH_INVALID'
-  | 'TARGET_CONFIG_UNAVAILABLE'
-  | 'PROFILE_INVALID'
-  | 'AUTH_SETUP_INVALID'
-  | 'READ_CHECK_DEFINITIONS_MISSING'
-  | AutoLoginPreflightRejectionReason
-  | AuditStartConcurrencyBlocker
->;
+/** 開始の画面に出す、開始できない理由（開始の直前のジョブの管理の判断と同じ理由の値。D-11: `startBlockerOf` の理由）。 */
+export type AuditStartBlocker = StartBlocker;
 
 
 /** 自動ログインの開始の前の確かめに要る、呼び出し側が読んだ値（T26e。値を含まない）。 */
@@ -79,8 +68,10 @@ export interface AuditStartCheckInput {
   readonly jobKind?: AuditJobKind;
   /** 自動ログインの開始の前の確かめの値（T26e。自動ログインの設定のときだけ使う。`null` か省略なら、この確かめをしない）。 */
   readonly autoLogin?: AutoLoginStartInputs | null;
-  /** 取り消していない READ の確かめの定義の数（T27f。`READ_CHECK` の確かめだけで使う。省略は 0）。 */
+  /** 単独の READ の確かめで読む定義の数（T27f・D-11。`standaloneReadChecksOf`。`READ_CHECK` の確かめだけで使う。省略は 0）。 */
   readonly readCheckDefinitionCount?: number;
+  /** D-11: プロファイルの最新の操作さがしの成果物（検索の確かめの組を作る。`READ_CHECK` の確かめだけで使う。省略か `null` なら組は 0）。 */
+  readonly latestDiscovery?: DiscoveryDocument | null;
   /**
    * FM2R の I-1: READ の確かめの定義が要るか（省略は要る）。まとめて実行の READ の段は偽（0 件は「行わなかった」で、止める理由にしない。ジョブの管理も、
    * 連鎖の READ の段では件数を開始の確かめに入れない）。
@@ -127,26 +118,28 @@ export const auditStartCheckOf = (input: AuditStartCheckInput): AuditStartCheck 
     && autoLogin !== null && !manualLoginEveryTimeApplies(validation.profile, jobKind)
     ? checkAutoLoginStart({ profile: validation.profile, authSetup: setupCheck.setup, ...autoLogin })
     : null;
-  // T28b: ジョブの種類ごとに許すモードと認証の方式は、ジョブの管理と同じ判定（`execution-policy.ts` の `profileOperationRejectionOf`）だけで決める
-  // （T26e のログインの確かめは自動ログインだけ、T27f の発見と READ の確かめは認証の設定が要るモードだけ。MI-5 から、書き込みのモードの監査も受ける）。READ の
-  // 確かめは、取り消していない定義が 0 件なら、認証の設定の確かめの前に `READ_CHECK_DEFINITIONS_MISSING`。
-  const operationRejection = profileOperationRejectionOf(jobKind, profile.mode, profile.auth);
-  // T27f: 取り消していない定義が 0 件なら、READ の確かめのジョブは始めない。
+  // T27f・D-11: READ の確かめは、単独の定義と検索の確かめの組を合わせて数える（ジョブの管理と同じ）。組の行き先の確かめは、検証を通った認証の設定で行う。
   const readCheck = jobKind === WORKER_READ_CHECK_JOB_KIND && input.readCheckDefinitionsRequired !== false;
-  const checks: readonly (readonly [boolean, AuditStartBlocker])[] = [
-    [status !== ACTIVE_PROFILE_STATUS, 'PROFILE_RETIRED'],
-    ...(operationRejection === null ? [] : [[true, operationRejection] as const]),
-    [readCheck && (input.readCheckDefinitionCount ?? 0) === 0, 'READ_CHECK_DEFINITIONS_MISSING'],
-    [authRequired && storedSetup === null, 'AUTH_SETUP_MISSING'],
-    [storedSetup !== null && storedSetup.freshness !== CURRENT_AUTH_SETUP_FRESHNESS, 'AUTH_SETUP_STALE'],
-    [!pathAccepted, 'TARGET_PATH_INVALID'],
-    [context === undefined, 'TARGET_CONFIG_UNAVAILABLE'],
-    [validation !== null && !validation.ok, 'PROFILE_INVALID'],
-    [setupCheck !== null && !setupCheck.ok, 'AUTH_SETUP_INVALID'],
-    ...(preflight === null || preflight.ok ? [] : [[true, preflight.reason] as const]),
-    ...(input.concurrencyBlocker === undefined || input.concurrencyBlocker === null ? [] : [[true, input.concurrencyBlocker] as const]),
-  ];
-  const blocker = checks.find(([blocked]) => blocked)?.[1] ?? null;
+  const searchChecks = readCheck && context !== undefined && validation !== null && validation.ok && (storedSetup === null || (setupCheck !== null && setupCheck.ok))
+    ? searchCheckCombosOf(input.latestDiscovery ?? null, {
+      startUrl: context.targetConfig.site.startUrl,
+      allowedOrigins: context.targetConfig.site.allowedOrigins,
+      authentication: searchCheckAuthenticationOf(setupCheck !== null && setupCheck.ok ? setupCheck.setup : null, validation.profile, WORKER_READ_CHECK_JOB_KIND),
+    })
+    : [];
+  const blocker = startBlockerOf({
+    status,
+    // T28b: ジョブの種類ごとに許すモードと認証の方式は、ジョブの管理と同じ判定（`execution-policy.ts` の `profileOperationRejectionOf`）だけで決める。
+    operationRejection: profileOperationRejectionOf(jobKind, profile.mode, profile.auth),
+    authSetup: { required: authRequired, stored: storedSetup },
+    pathAccepted,
+    targetConfigReadable: context !== undefined,
+    profileValid: validation === null || validation.ok,
+    authSetupValid: setupCheck === null || setupCheck.ok,
+    autoLoginRejection: preflight === null || preflight.ok ? null : preflight.reason,
+    readCheckCount: readCheck ? (input.readCheckDefinitionCount ?? 0) + searchChecks.length : null,
+    concurrencyRejection: input.concurrencyBlocker ?? null,
+  });
   return {
     blocker,
     errorCodes: validation !== null && !validation.ok ? validation.errors.map((error) => error.code) : [],
