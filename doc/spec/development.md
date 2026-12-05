@@ -15,7 +15,7 @@ BeakSight を開発する人のための、npm のスクリプト、ローカル
 | `npm run test:integration` | 結合のテストのうち、重い組でないものを実行します。 |
 | `npm run test:heavy` | 結合のテストのうち、重い組を実行します。 |
 | `npm run test:safety` | 安全の一覧を既定の Chromium で実行し、続けて CLI の回の一覧を CLI の Chromium で実行します。 |
-| `npm run test:preship` | 出す前の組を実行します。速い組の全部（unit の project）、安全の CLI の回（`CLI_CHROMIUM_TEST_FILES` を CLI の Chromium で）、本番のビルドの 7 本（`SLOW_BUILT_PRODUCT_TEST_FILES`）を順に流します。Chromium を起こす 2 回は、ファイルを 1 本ずつ流します。先に `build`・`build:ui` をしなくてかまいません。 |
+| `npm run test:preship` | 出す前の組を実行します。速い組の全部（unit の project）、安全の一覧の回（`SAFETY_DEFAULT_RUN` を既定の Chromium で）、安全の CLI の回（`CLI_CHROMIUM_TEST_FILES` を CLI の Chromium で）、本番のビルドの 7 本（`SLOW_BUILT_PRODUCT_TEST_FILES`）を順に流します。Chromium を起こす 3 回は、ファイルを 1 本ずつ流します。先に `build`・`build:ui` をしなくてかまいません。 |
 | `npm run test:full` | 全部の組（ルートの全部、CLI の回、画面のテスト）を順に実行します（`build` と `build:ui` の後）。 |
 | `npm run verify` | `typecheck`、`build`、`build:ui`、`typecheck:ui`、`test:full` を順に実行します（全部を確かめます）。 |
 | `npm run build:ui` | 管理画面を、同じ形でビルドします（`apps/local-ui/builds/<版>/`）。 |
@@ -72,7 +72,7 @@ fixture の全体の監査のテスト（このファイルの最初の場面）
 | --- | --- | --- |
 | `test:fast` | 単体の系（unit の project: `tests/unit`、`tests/component`、`tests/architecture`） | いつも（変更のたび） |
 | `test:safety` | 安全の一覧（`SAFETY_TEST_FILES`。Guard・Context・中継・ブラウザ自身の通信の検査など 32 ファイル）を既定の Chromium で流し、続けて CLI の回の一覧（`CLI_CHROMIUM_TEST_FILES`）を CLI の Chromium で流します。2 つの Chromium の組は、両方の Chromium に広げます | 安全に関わる変更のとき |
-| `test:preship` | 速い組の全部、安全の CLI の回、本番のビルドの 7 本を順に流します。Chromium を起こす 2 回は `--no-file-parallelism` でファイルを 1 本ずつ流します（約 14 分。2026-12-05 の測り。メモリの最大 62.9%） | 版を作るたび（本番の監査と同じ端末で流せる） |
+| `test:preship` | 速い組の全部、安全の一覧の回、安全の CLI の回、本番のビルドの 7 本を順に流します。Chromium を起こす 3 回は `--no-file-parallelism` でファイルを 1 本ずつ流します（時間は測った後に書く） | 版を作るたび（本番の監査と同じ端末で流せる） |
 | `test:integration` | 結合（`tests/integration`）のうち、重い組でないもの（integration の project） | 変えた所に関係するものを、ファイルを指定して流す |
 | `test:heavy` | 結合のうち、重い組（`HEAVY_TEST_FILES`。heavy の project） | 全部の組の中で |
 | `test:ui` | 画面とそのサーバのテスト（`apps/local-ui/tests/`。3 つのファイルを同時に流します） | 全部の組の中で。画面を変えたときは関係するファイルだけ |

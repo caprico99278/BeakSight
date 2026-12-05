@@ -1330,7 +1330,7 @@ const updateLedgerRejectionIn = (
     return 'SCENARIO_UPDATE_PATH_NOT_BOUND_TO_LEDGER_ID';
   }
   // T41b（Task 41 の設計書 3.2）: API の UPDATE も、台帳の今の登録の ID の取り方に、filter の名前と更新の画面の path の型が結び付くかを確かめ直す
-  // （下書きの確かめと同じ唯一の判定 `apiUpdateLedgerBindingRejectionOf`。外れれば何も書かない）。T41e-2: 開始の画面と同じ部品（`apiUpdateLedgerRejectionIn`）。
+  // （下書きの確かめと同じ唯一の判定 `apiUpdateLedgerBindingRejectionOf`。外れれば何も書かない）。
   return apiUpdateLedgerRejectionIn(connection, profileId, scenario, facts);
 };
 
@@ -1699,21 +1699,6 @@ export const readUsedCumulativeWrites = (database: ControlDatabase, scenarioId: 
     const openGrants = connection.prepare(SELECT_SCENARIO_OPEN_GRANTS_SQL).all(scenarioId) as unknown as GrantRow[];
     const reservations = (connection.prepare(SELECT_SCENARIO_RESERVATIONS_SQL).all(scenarioId) as unknown as ReservationRow[]).map(reservationViewOf);
     return usedCumulativeWrites(reservations, expiredOpenGrantIdsOf(openGrants.map((grant) => expiringGrantIn(connection, grant)), now));
-  });
-
-/**
- * T41e-2（Task 41 の設計書 3.2）: API の UPDATE のシナリオの、台帳の結び付きの誤り（画面の開始の確かめに出す。読むだけ）。発行の確かめ直しと同じ部品
- * （`apiUpdateLedgerRejectionIn`）で、許可を出さない理由を先に示す。API の UPDATE でない・結び付く・シナリオがないときは null。
- */
-const readApiUpdateLedgerBindingRejection = (
-  database: ControlDatabase,
-  scenarioId: string,
-): ReturnType<typeof apiUpdateLedgerBindingRejectionOf> =>
-  withReadTransaction(database, (connection) => {
-    const row = scenarioRowOf(connection, scenarioId);
-    return row === undefined
-      ? null
-      : apiUpdateLedgerRejectionIn(connection, row.profile_id, revisionViewOf(revisionRowOf(connection, row.scenario_id, row.revision)).scenario);
   });
 
 /**

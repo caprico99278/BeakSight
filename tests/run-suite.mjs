@@ -62,10 +62,12 @@ const SUITES = {
     SAFETY_DEFAULT_RUN,
     CLI_RUN,
   ]),
-  // Q42（E-01）: 版を作るたびに流す「出す前の組」。速い組の全部と、安全の CLI の回と、本番のビルドの回。本番のビルドの回は、自分で一時ビルドを
-  // 作るので、先に `npm run build`・`build:ui` をしなくてよい。Chromium を起こす 2 回は、本番の監査と同じ端末で流せるよう、ブラウザを同時に 1 本にする。
+  // Q42（E-01）: 版を作るたびに流す「出す前の組」。速い組の全部と、安全の一覧と、安全の CLI の回と、本番のビルドの回。本番のビルドの回は、自分で
+  // 一時ビルドを作るので、先に `npm run build`・`build:ui` をしなくてよい。Chromium を起こす回は、本番の監査と同じ端末で流せるよう、ブラウザを同時に
+  // 1 本にする。Q44: 安全の一覧（既定の Chromium）を、速い組の後、CLI の回の前に流す。
   preship: [
     { id: 'unit', label: '速い組（unit の project）', args: ['--project', UNIT_PROJECT_NAME], environment: {} },
+    { ...SAFETY_DEFAULT_RUN, args: [...SAFETY_DEFAULT_RUN.args, ONE_BROWSER_AT_A_TIME] },
     { ...CLI_RUN, args: [...CLI_RUN.args, ONE_BROWSER_AT_A_TIME] },
     { id: 'built-product', label: '本番のビルドの回（既定の Chromium）', args: [...SLOW_BUILT_PRODUCT_TEST_FILES, ONE_BROWSER_AT_A_TIME], environment: {} },
   ],

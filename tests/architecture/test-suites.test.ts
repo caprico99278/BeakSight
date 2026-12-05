@@ -571,4 +571,16 @@ describe('TS-a: the npm scripts do not copy the suite lists', () => {
     expect(scripts['verify']).toContain('npm run test:full');
     expect(scripts['verify:all']).toContain('npm run verify');
   });
+
+  it('the preship suite runs the fast group, the safety list, the CLI run and the built product in this order, one browser at a time (Q44)', () => {
+    const launcher = scanSource(readLfTextFile(RUN_SUITE_FILE)).code;
+    const start = launcher.indexOf('preship:');
+    const runs = launcher.slice(start, launcher.indexOf('\n  ],', start)).split('\n').map((line) => line.trim()).filter((line) => line.startsWith('{'));
+    expect(runs).toEqual([
+      expect.stringMatching(/^\{\s*id:\s*'unit',.*args:\s*\['--project',\s*UNIT_PROJECT_NAME\]/u),
+      '{ ...SAFETY_DEFAULT_RUN, args: [...SAFETY_DEFAULT_RUN.args, ONE_BROWSER_AT_A_TIME] },',
+      '{ ...CLI_RUN, args: [...CLI_RUN.args, ONE_BROWSER_AT_A_TIME] },',
+      expect.stringMatching(/^\{\s*id:\s*'built-product',.*args:\s*\[\.\.\.SLOW_BUILT_PRODUCT_TEST_FILES,\s*ONE_BROWSER_AT_A_TIME\]/u),
+    ]);
+  });
 });

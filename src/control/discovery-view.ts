@@ -24,11 +24,7 @@ export type {
   MethodOverride,
 } from '../discovery/candidate-contracts.js';
 
-export {
-  // OP-2 の修正の 1 回目（判断 2）: 一覧の行の名前（読んだ画面の見出し → 題）。
-  discoveryPageScreenNameOf,
-  discoverySummaryOf,
-} from '../discovery/discovery-result.js';
+export { discoverySummaryOf } from '../discovery/discovery-result.js';
 export type {
   DiscoveryDocument,
   DiscoveryEndReason,

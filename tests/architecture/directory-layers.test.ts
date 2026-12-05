@@ -7,14 +7,19 @@
  * - 層の順に置いていないフォルダ（新しく作ったフォルダ）は、置き場所を決めるまで誤りにする。
  * - 例外は、`<参照するファイル> -> <参照されるファイル（拡張子なし）>` か、ファイルのすべての参照を除く `<参照するファイル>` の閉じた一覧（理由と
  *   行き先つき）。使われなくなった例外も誤りにする。
+ * - Q44: 同じフォルダの中のファイルの循環（import の輪）も止める（層は、フォルダの間の循環しか止めない）。数えるのは実行時に読み込む参照だけ
+ *   （型だけの import と export（`import type`・`export type`）は数えない。実行時には消え、読み込みの順の誤りを起こさないため）。今ある輪は、
+ *   輪のファイルの閉じた一覧（理由と行き先つき）にする。輪が変われば（ファイルが増える・減る）誤りにし、使われなくなった例外も誤りにする。
  * - 判定は、`fs`、正規表現、文字列の走査だけで行う（`source-scan.ts` の走査を共用する）。近似の検査である。
  */
 import { describe, expect, it } from 'vitest';
 import {
+  findModuleReferences,
   findModuleSpecifiers,
   loadLocalUiSourceFiles,
   loadSourceFiles,
   MAX_GATE_MS,
+  resolveImportTarget,
   resolveRelativeSpecifier,
   scanSource,
   startCpuStopwatch,
@@ -127,6 +132,82 @@ const judge = (rules: LayerRules, files: readonly SourceFile[]): { readonly viol
   };
 };
 
+/** 輪のファイルの鍵（名前の順に `, ` でつなぐ）。 */
+const cycleKeyOf = (paths: readonly string[]): string => [...paths].sort().join(', ');
+
+/**
+ * 今あるファイルの輪（Q44。輪のファイルの鍵 → 理由と行き先）。どちらも、関数を別のファイルに移さないと解けない（ファイルの置き場所だけでは解けない）。
+ */
+const FILE_CYCLE_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze({
+  [cycleKeyOf([
+    'src/browser/page-progress-signals.ts',
+    'src/browser/discovery/isolated-read.ts',
+    'src/browser/discovery/cdp-session.ts',
+    'src/browser/discovery/screen-watch.ts',
+  ])]:
+    '画面の進み具合の印（page-progress-signals）が隔離した世界の読み取り（isolated-read）を使い、読み取りの CDP のセッション（cdp-session）が画面の見張り' +
+    '（screen-watch）を使い、見張りが進み具合の印を付ける。行き先: 隔離した世界の読み取りの最小の口か、見張りの付け方を別のファイルに分ける（後続）',
+  [cycleKeyOf(['src/browser/discovery/read-executor.ts', 'src/browser/discovery/discover-page.ts'])]:
+    'READ の実行（read-executor）が 1 画面の候補の発見（discoverPageCandidates）を使い、発見が一覧の行の判定（isInsideListRow・listRowOfFormPath・' +
+    'readListRowPaths）を read-executor から読む。行き先: 一覧の行の判定を別のファイルに分ける（後続）',
+});
+
+/** 実行時に読み込む参照（型だけの import と export を除く）の、ファイルの輪（2 つ以上のファイルの強連結成分と、自分を読むファイル）の鍵。 */
+const fileCyclesOf = (files: readonly SourceFile[]): readonly string[] => {
+  const byPath = new Map(files.map((file) => [file.path, file]));
+  const edges = new Map(files.map((file) => [file.path, [...new Set(findModuleReferences(file.code)
+    .filter((reference) => !reference.typeOnly)
+    .flatMap((reference) => resolveImportTarget(byPath, file.path, reference.specifier) ?? []))]]));
+  // Tarjan の強連結成分。
+  const order = new Map<string, number>();
+  const lowest = new Map<string, number>();
+  const stack: string[] = [];
+  const onStack = new Set<string>();
+  const cycles: string[] = [];
+  const visit = (path: string): void => {
+    const index = order.size;
+    order.set(path, index);
+    lowest.set(path, index);
+    stack.push(path);
+    onStack.add(path);
+    const targets = edges.get(path) ?? [];
+    for (const target of targets) {
+      if (!order.has(target)) {
+        visit(target);
+        lowest.set(path, Math.min(lowest.get(path) ?? 0, lowest.get(target) ?? 0));
+      } else if (onStack.has(target)) {
+        lowest.set(path, Math.min(lowest.get(path) ?? 0, order.get(target) ?? 0));
+      }
+    }
+    if (lowest.get(path) !== order.get(path)) {
+      return;
+    }
+    const component: string[] = [];
+    for (let member = stack.pop(); member !== undefined; member = member === path ? undefined : stack.pop()) {
+      onStack.delete(member);
+      component.push(member);
+    }
+    if (component.length > 1 || targets.includes(path)) {
+      cycles.push(cycleKeyOf(component));
+    }
+  };
+  for (const file of files) {
+    if (!order.has(file.path)) {
+      visit(file.path);
+    }
+  }
+  return cycles.sort();
+};
+
+/** 例外の外の輪と、使われなくなった例外。 */
+const judgeCycles = (files: readonly SourceFile[]): { readonly cycles: readonly string[]; readonly unusedExceptions: readonly string[] } => {
+  const found = fileCyclesOf(files);
+  return {
+    cycles: found.filter((cycle) => FILE_CYCLE_EXCEPTIONS[cycle] === undefined),
+    unusedExceptions: unusedExclusionsOf(Object.keys(FILE_CYCLE_EXCEPTIONS), found),
+  };
+};
+
 describe('directory layer detector', () => {
   it('detects references to the same or an upper layer and unplaced folders, and allows lower layers and its own folder', () => {
     const upward = (path: string, line: string): readonly string[] => upwardReferencesOf(SOURCE_RULES, path, scanSource(line).code);
@@ -139,18 +220,39 @@ describe('directory layer detector', () => {
   });
 });
 
+describe('file cycle detector', () => {
+  it('detects runtime import cycles in the same folder, and does not count type-only imports (control)', () => {
+    const file = (path: string, code: string): SourceFile => ({ ...scanSource(code), path, content: code });
+    expect(fileCyclesOf([
+      file('src/a/x.ts', "import { y } from './y.js';"),
+      file('src/a/y.ts', "import { z } from './z.js';"),
+      file('src/a/z.ts', "export { x } from './x.js';"),
+      file('src/a/p.ts', "import type { Q } from './q.js';"),
+      file('src/a/q.ts', "import { p } from './p.js';"),
+      file('src/a/s.ts', "import { s } from './s.js';"),
+    ])).toEqual(['src/a/s.ts', 'src/a/x.ts, src/a/y.ts, src/a/z.ts']);
+  });
+});
+
 describe('directory layers (Q26)', () => {
+  const sourceFiles = loadSourceFiles();
+  const localUiFiles = loadLocalUiSourceFiles();
+
   it('src/ folders reference only lower layers, except the closed list', () => {
-    const files = loadSourceFiles();
     const stopwatch = startCpuStopwatch();
-    expect(judge(SOURCE_RULES, files)).toEqual({ violations: [], unusedExceptions: [] });
+    expect(judge(SOURCE_RULES, sourceFiles)).toEqual({ violations: [], unusedExceptions: [] });
     expect(stopwatch.elapsedMs()).toBeLessThan(MAX_GATE_MS);
   });
 
   it('apps/local-ui/src/ folders reference only lower layers, except the closed list', () => {
-    const files = loadLocalUiSourceFiles();
     const stopwatch = startCpuStopwatch();
-    expect(judge(LOCAL_UI_RULES, files)).toEqual({ violations: [], unusedExceptions: [] });
+    expect(judge(LOCAL_UI_RULES, localUiFiles)).toEqual({ violations: [], unusedExceptions: [] });
+    expect(stopwatch.elapsedMs()).toBeLessThan(MAX_GATE_MS);
+  });
+
+  it('src/ and apps/local-ui/src/ files have no runtime import cycle, except the closed list (Q44)', () => {
+    const stopwatch = startCpuStopwatch();
+    expect(judgeCycles([...sourceFiles, ...localUiFiles])).toEqual({ cycles: [], unusedExceptions: [] });
     expect(stopwatch.elapsedMs()).toBeLessThan(MAX_GATE_MS);
   });
 });

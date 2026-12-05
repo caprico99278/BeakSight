@@ -13,14 +13,10 @@
 //   （値はサーバの Server Function が返す。ここから読み込む部品は Node の部品を使う）。
 
 export {
-  SCENARIO_KINDS,
-  SIDE_EFFECT_CONFIRMATIONS,
   WRITE_AUDIT_MODE,
   // CC-106（FM2b）: シナリオの種類の値の名前つきの定数（画面のサーバに `'CREATE' satisfies ScenarioKind` を書き写さない）。
   CREATE_SCENARIO_KIND,
   UPDATE_SCENARIO_KIND,
-  // FM2R の Minor 13: 下書きの状態の名前つきの定数。
-  DRAFT_SCENARIO_STATE,
   // T40R-fix-B（M-2）: 送り方の値の名前つきの定数（画面のサーバが使う）。
   API_SCENARIO_TRANSPORT,
   FORM_SCENARIO_TRANSPORT,
@@ -30,8 +26,6 @@ export {
   scenarioTransportOf,
   // DEF-147: API のシナリオの公開の状態にあたる鍵（承認の画面と作成の画面の注意の印）。
   scenarioApiPublicationStateKeysOf,
-  // OP-2: 更新のシナリオの台帳（チェックの保存が、画面の登録と更新を結ぶ）。
-  updateLedgerScenarioIdOf,
 } from './approval/scenario-contracts.js';
 export type {
   ApprovalReceiptKind,
@@ -67,11 +61,7 @@ export {
 export type { ScenarioDraftContext, ScenarioDraftRejectionReason } from './approval/scenario-policy.js';
 
 // FM2a（手を減らす段 2 の設計書 3A.2 の「共通化」）: API のシナリオの下書きの案（作成の画面と自動の下書きが共用する純粋な部品）。
-export {
-  apiScenarioFormOf,
-  // LU-13 fix round 1（D3）: サイトの画面の一覧が、名前のない開き手だけの更新の画面を見分ける。
-  isUnnamedOpenerUpdateOf,
-} from './approval/api-scenario-draft.js';
+export { apiScenarioFormOf } from './approval/api-scenario-draft.js';
 export type { ApiScenarioLedgerOption } from './approval/api-scenario-draft.js';
 
 // FM2b（手を減らす段 2 の設計書 3A.2。案 2）: シナリオの下書きをボタン 1 回で作る決まり（作る順、`recordId.key` の推し、台帳の結び付けの判定、照合の READ の
@@ -84,7 +74,6 @@ export {
   autoDraftReadCheckChoiceOf,
   autoDraftReadVerificationOf,
   isAutoDraftListPageChoice,
-  isSameTableApiUpdateOf,
   sameTableEditPageTemplatesOf,
   autoDraftScenarioIdOf,
 } from './approval/api-scenario-autodraft.js';
@@ -104,7 +93,7 @@ export type {
 export type { DraftValue, DraftValueGround, DraftValueOrigin } from './approval/draft-value-origin.js';
 
 // PL-6b（設計書 `2026-10-26-beaksight-plain-ui-design.md` 8 章、8.1）: フォームの形の自動の下書き、API の形と共通の決まり、書き換えの検証の指定の台帳からの写し。
-export { formRecordIdFromUpdateOf, formAnswerReadChoiceOf, formAnswerReadVerificationOf, formAutoDraftPlanOf } from './approval/form-scenario-autodraft.js';
+export { formAnswerReadChoiceOf, formAnswerReadVerificationOf, formAutoDraftPlanOf } from './approval/form-scenario-autodraft.js';
 export type { FormAutoDraftCreatePlan, FormAutoDraftGap, FormAutoDraftUpdatePlan } from './approval/form-scenario-autodraft.js';
 export {
   // OP-F（M-3）: 行の「知らせを送ることがある」の 1 行と、更新の知らせをチェックが確かめたかの判定（1 か所）。
@@ -115,8 +104,6 @@ export {
 } from './approval/autodraft-shared.js';
 export type { UpdateVerificationCopyUnavailableReason } from './approval/update-verification-copy.js';
 
-// DEF-356・DEF-357: 最後の発見で確かめられなかっただけの承認は、取り消さない（一覧の行と、まとめて実行の始めの守りが使う）。
-export { isApprovalOnlyNotSeen } from './approval/approval-validity.js';
 export type { ApprovalInvalidityReason, ApprovalValidity } from './approval/approval-validity.js';
 
 export type { ApprovalDigestItem } from './approval/approval-digest.js';
@@ -127,8 +114,6 @@ export {
   readScenario,
   readScenarioApprovalStatus,
   readUpdateVerificationRejection,
-  readUpdateVerificationRejections,
-  scenarioApprovalStatusReader,
   // T38f: 下書きの確かめの文脈（作成の画面が、保存と同じ文脈で選べる項目と候補の誤りを求める）。
   readScenarioDraftContext,
   readScenarioRevisions,
@@ -155,10 +140,8 @@ export {
   autoDraftScenarioFactsOf,
   draftUpdateForCreate,
   formUpdateAutoDraftOf,
-  humanRulesAttachedOf,
   replaceHumanRules,
   approveUpdateForChain,
-  updateForCreateStateReader,
   updatesToRedraftOf,
 } from './approval/update-autodraft.js';
 export type { UpdateAutoDraftFacts, UpdateAutoDraftOutcome } from './approval/update-autodraft.js';
@@ -171,4 +154,4 @@ export {
   writeScreenBasesOf,
   writeScreenRowsOf,
 } from './approval/write-screen-listing.js';
-export type { ApprovalStanding, CheckedApprovals, WriteScreenBasis, WriteScreenRowFacts, WriteScreenRowState } from './approval/write-screen-listing.js';
+export type { ApprovalStanding, WriteScreenBasis, WriteScreenRowFacts, WriteScreenRowState } from './approval/write-screen-listing.js';
