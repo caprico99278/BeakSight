@@ -23,9 +23,9 @@ const moduleUrl = (path: string): string => new URL(path, import.meta.url).href;
 /** 子 process の本文。保存を書いてから、再開の入力として読み、測った値を 1 行の JSON で書く。 */
 const CHILD_SCRIPT = `
 ${TYPESCRIPT_SOURCE_RESOLVE_HOOK}
-const [writerUrl, coordinatorUrl, checkpointUrl, samplesUrl, fixtureModuleUrl, ledgerUrl, outputDirectory, pageCountText, textLengthText] = process.argv.slice(1);
+const [writerUrl, restoredPagesUrl, checkpointUrl, samplesUrl, fixtureModuleUrl, ledgerUrl, outputDirectory, pageCountText, textLengthText] = process.argv.slice(1);
 const { ArtifactWriter } = await import(writerUrl);
-const { restoredRunPagesCollector } = await import(coordinatorUrl);
+const { restoredRunPagesCollector } = await import(restoredPagesUrl);
 const { createRunCheckpoint, createRunCheckpointPage, checkRunCheckpointConsistency, checkRunCheckpointPageConsistency } = await import(checkpointUrl);
 const { sampleCrawl, sampleIdleLoad, sampleQuietProgress } = await import(samplesUrl);
 const { dom, fixtureUrl, interaction, page, runSummary, FIXTURE_RUN_ID } = await import(fixtureModuleUrl);
@@ -161,7 +161,7 @@ const measure = (pageCount: number): ChildMeasure => {
     '-e',
     CHILD_SCRIPT,
     moduleUrl('../../src/report/artifact-writer.ts'),
-    moduleUrl('../../src/orchestration/run-coordinator.ts'),
+    moduleUrl('../../src/orchestration/run-crawl/restored-run-pages.ts'),
     moduleUrl('../../src/orchestration/run-checkpoint.ts'),
     moduleUrl('../helpers/run-checkpoint-samples.ts'),
     moduleUrl('../helpers/audit-run-fixture.ts'),

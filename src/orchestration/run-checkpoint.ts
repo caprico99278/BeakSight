@@ -28,6 +28,7 @@ import type { SiteMetadataResult } from './site-metadata.js';
 import type { SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
 import { CrawlFrontier, type CrawlFrontierSnapshot, type CrawlUrlEntry } from './crawl-frontier.js';
 import { IdAllocator, type IdAllocatorSnapshot } from './id-allocator.js';
+import { RunSafetyTotals } from './run-aggregation.js';
 
 // 中断した Run の再開のための保存（チェックポイント）の内容の作成、整合の確かめ、再開できるかの判定、設定と版の比べ、再開する Run の選び方、
 // 実行の終わり方と保存の終わり方の判定（中断した Run の再開の設計書 3.2、4.1、4.2、4.3.2、4.7、4.7.1、4.8、5章。この意味の owner）。
@@ -256,6 +257,162 @@ export function createRunCheckpointPage(input: RunCheckpointPageInput): RunCheck
     retryEvidence: input.retryEvidence,
     safetyLedgerSnapshots: input.safetyLedgerSnapshots,
   }));
+}
+
+/**
+ * 状態の保存の中身のうち、Run の値（状態、保存の時刻、実行の記録を除いたもの）。途中の状態の保存（`inProgressRunCheckpoint`）と、最後の状態の
+ * 保存（Run Coordinator の保存の終わり方。設計書 4.3.2）は、これに状態、保存の時刻、実行の記録を加えて、`createRunCheckpoint` で作る。
+ */
+export type RunCheckpointContent = Omit<RunCheckpointInput, 'state' | 'savedAt' | 'executions'>;
+
+/** 状態の保存に書く、Run を見分ける値（Run Coordinator が `run()` で組み立てる）。 */
+export interface RunCheckpointIdentity {
+  readonly runId: RunId;
+  readonly toolVersion: string;
+  /** Run の開始の時刻（最初の実行の開始。ISO 8601）。 */
+  readonly startedAt: string;
+  /** 保存に記録する Run の種類（T25g-2。認証つきの Run だけ。公開監査では `null` で、保存に項目を書かない）。 */
+  readonly authentication: RunCheckpointAuthentication | null;
+  /** WSO: 保存に記録する点検の範囲（「チェックした画面だけ」の Run だけ。サイトの全部の画面では `null` で、保存に項目を書かない）。 */
+  readonly pageScope: RunPageScopeRecord | null;
+}
+
+/** 巡回の値（Run Coordinator の巡回の中のもの）。状態の保存の中身にする。 */
+export interface RunCheckpointCrawlRecord {
+  readonly frontier: CrawlFrontier;
+  readonly allocator: IdAllocator;
+  /**
+   * 監査を始めたページの数（サイトの不調のため捨てたページは数えない。サイトが応答しないときに Run を止める設計書 3.2）。Q11 の候補 5: 保存の時点で
+   * `AUDITING` の、確定も捨てもしていない作業は数えない（再開で `QUEUED` に戻り、取り直すときに数える）。
+   */
+  readonly pagesStarted: number;
+  /**
+   * ページの外で作った Safety Ledger の snapshot（再開した Run では、前の回までの分を含む）。サイトの不調のため捨てたページの Ledger の
+   * snapshot も、ここに入る（サイトが応答しないときに Run を止める設計書 3.2）。
+   */
+  readonly outsidePageSnapshots: readonly SafetyLedgerSnapshot[];
+  /** 監査を終え、ページの保存を書いたページの ID（終わった順）。 */
+  readonly completedPageIds: readonly PageId[];
+  /** EV-5: 時間切れの後の再開で読み直しを終えたページの ID（読み直した順。前の回までの分を含む）。 */
+  readonly revisitedPageIds: readonly PageId[];
+}
+
+/** 状態の保存の中身に写す、Run の途中の値（Run Coordinator の `RunProgress` の一部。写す時点で読む）。 */
+export interface RunCheckpointProgressSource extends Omit<RunCheckpointProgress, 'pagesStarted'> {
+  /** この実行で作ったすべての Safety Ledger（巡回を始めなかった場合だけ、ページの外の Ledger として写す）。 */
+  readonly safetyLedgers: readonly { snapshot(): SafetyLedgerSnapshot }[];
+  readonly metadata: RunCheckpointSiteMetadata | null;
+}
+
+/**
+ * この時点の Run の値から、状態の保存の中身（状態、保存の時刻、実行の記録を除いたもの）を写す（中断した Run の再開の設計書 4.1、4.3.2）。
+ * 巡回の記録、採番器、理由、再試行の記録、各フラグ、未処理の失敗の件数、監査を始めたページの数、ページの外の Ledger の snapshot、robots.txt と
+ * sitemap.xml の Evidence、負荷の記録（`load` を写す時点で呼ぶ）、終わったページの ID を、この時点の値で写す（後で値が変わっても、写した中身は変わらない）。
+ * Safety Ledger は、ページの外で作ったものの snapshot（`crawl.outsidePageSnapshots`。再開した Run では、前の回までの分を含む）だけを入れる。
+ * robots.txt と sitemap.xml は、`metadata` の Evidence だけを入れる（取得しなかった場合は `null`）。
+ * 新しい Run で巡回を始めなかった場合（`crawl` が `null`。PREFLIGHT の失敗など。設計書 4.3.2）は、巡回の記録と採番器を、新しい採番器と、
+ * それで作った巡回の記録の値（空）にし、監査を始めたページの数を 0、終わったページを空、robots.txt と sitemap.xml を `null` にして、
+ * ページの外の Ledger の snapshot を、この実行のすべての Ledger の snapshot にする。再開した実行で PREFLIGHT に失敗した場合は、保存から
+ * 作り直した巡回の値（`crawl`）を渡す（設計書 4.10 の DEF-022）。
+ */
+export function runCheckpointContent(input: {
+  readonly config: EffectiveAuditConfig;
+  readonly identity: RunCheckpointIdentity;
+  readonly progress: RunCheckpointProgressSource;
+  readonly load: () => RunCheckpointLoad;
+  readonly crawl: RunCheckpointCrawlRecord | null;
+}): RunCheckpointContent {
+  const { config, identity, progress, crawl } = input;
+  const crawlSnapshots = (): Pick<RunCheckpointContent, 'frontier' | 'allocator'> => {
+    if (crawl !== null) {
+      return { frontier: crawl.frontier.snapshot(), allocator: crawl.allocator.snapshot() };
+    }
+    const allocator = new IdAllocator();
+    return { frontier: new CrawlFrontier(config.crawl.maxDepth, allocator).snapshot(), allocator: allocator.snapshot() };
+  };
+  return {
+    runId: identity.runId,
+    toolVersion: identity.toolVersion,
+    startedAt: identity.startedAt,
+    effectiveConfig: config,
+    ...crawlSnapshots(),
+    progress: {
+      reasons: [...progress.reasons],
+      retries: [...progress.retries],
+      safetyViolationDetected: progress.safetyViolationDetected,
+      stoppedBySafetyViolation: progress.stoppedBySafetyViolation,
+      unhandledFailures: progress.unhandledFailures,
+      guardEnabled: progress.guardEnabled,
+      preflightFailed: progress.preflightFailed,
+      pagesStarted: crawl === null ? 0 : crawl.pagesStarted,
+    },
+    safetyLedgerSnapshots: crawl === null ? progress.safetyLedgers.map((ledger) => ledger.snapshot()) : [...crawl.outsidePageSnapshots],
+    siteMetadata: crawl === null || progress.metadata === null ? null : { records: progress.metadata.records },
+    load: input.load(),
+    completedPageIds: crawl === null ? [] : [...crawl.completedPageIds],
+    // EV-5: 読み直しを終えたページがあるときだけ（ない保存の形は変えない）。
+    ...(crawl === null || crawl.revisitedPageIds.length === 0 ? {} : { revisitedPageIds: [...crawl.revisitedPageIds] }),
+    // T25g-2: 認証つきの Run だけ、Run の種類を記録する（公開監査の保存の形は変えない）。
+    ...(identity.authentication === null ? {} : { authentication: identity.authentication }),
+    // WSO: 「チェックした画面だけ」の Run だけ、範囲を記録する（サイトの全部の画面の保存の形は変えない）。
+    ...(identity.pageScope === null ? {} : { pageScope: identity.pageScope }),
+  };
+}
+
+/**
+ * 途中の状態の保存（`checkpoint/state.json` の値。中断した Run の再開の設計書 4.1）を、`createRunCheckpoint` で作る。保存の状態は `IN_PROGRESS`（最後の状態は、
+ * CLI がセッションの `finish` で書く。設計書 4.3.1）。保存の時刻は `savedAt`（呼び出し側が、中身を写す前に時計で読む。R4b1）。
+ */
+export function inProgressRunCheckpoint(
+  content: RunCheckpointContent,
+  savedAt: string,
+  executions: RunCheckpoint['executions'],
+): RunCheckpoint {
+  return createRunCheckpoint({ ...content, state: 'IN_PROGRESS', savedAt, executions });
+}
+
+/** 状態の保存から、状態の保存の中身（`schemaVersion`、状態、保存の時刻、実行の記録を除いたもの）を取る（最後に書けた保存の値。設計書 4.3.2）。 */
+export function runCheckpointContentOf(checkpoint: RunCheckpoint): RunCheckpointContent {
+  const { schemaVersion: _schemaVersion, state: _state, savedAt: _savedAt, executions: _executions, ...content } = checkpoint;
+  return content;
+}
+
+/**
+ * 再開の入力の状態の保存から、Run の途中の値のうち保存から作り直すもの（理由、再試行の記録、違反のフラグ、未処理の失敗の件数、保存した Safety Ledger の
+ * 足し込み）を作る（中断した Run の再開の設計書 4.1、4.2）。新しい Run（保存なし）では空の値。保存した Safety Ledger の足し込みは、ページの外の Ledger のもの
+ * （状態の保存）を先に、終わったページの Ledger のもの（`pageSafety`。ページの保存を終わった順に足し込んだもの）をその後に足す（並べていたときと同じ順）。
+ */
+export function restoredRunCheckpointProgress(
+  checkpoint: RunCheckpoint | undefined,
+  pageSafety: RunSafetyTotals,
+): Pick<RunCheckpointProgress, 'safetyViolationDetected' | 'stoppedBySafetyViolation' | 'unhandledFailures'> & {
+  readonly reasons: IncompleteReason[];
+  readonly retries: RunRetryRecord[];
+  readonly savedSafety: RunSafetyTotals;
+} {
+  if (checkpoint === undefined) {
+    return {
+      reasons: [],
+      retries: [],
+      savedSafety: new RunSafetyTotals(),
+      safetyViolationDetected: false,
+      stoppedBySafetyViolation: false,
+      unhandledFailures: 0,
+    };
+  }
+  const savedSafety = new RunSafetyTotals();
+  for (const snapshot of checkpoint.safetyLedgerSnapshots) {
+    savedSafety.add(snapshot);
+  }
+  savedSafety.addTotals(pageSafety);
+  return {
+    reasons: [...checkpoint.progress.reasons],
+    retries: [...checkpoint.progress.retries],
+    savedSafety,
+    safetyViolationDetected: checkpoint.progress.safetyViolationDetected,
+    stoppedBySafetyViolation: checkpoint.progress.stoppedBySafetyViolation,
+    unhandledFailures: checkpoint.progress.unhandledFailures,
+  };
 }
 
 /** 監査を終えた URL の状態（`CrawlFrontier.markFinished` が付ける状態）。 */

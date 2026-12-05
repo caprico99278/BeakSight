@@ -70,12 +70,12 @@ import {
   type RunCheckpointSessionStart,
   type RunCheckpointSessionStartOptions,
 } from './run-checkpoint-session.js';
+import { restoredRunPagesCollector } from './run-crawl/restored-run-pages.js';
 import {
   RunCoordinator,
   RunDirectoryUnavailableError,
   RunResumeUnavailableError,
   excludedCrawlCandidateOf,
-  restoredRunPagesCollector,
   type RunCoordinatorCheckpointConclusion,
   type RunCoordinatorDependencies,
   type RunCoordinatorResumeInput,
