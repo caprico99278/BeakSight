@@ -1405,7 +1405,7 @@ export const auditStartSummaryFn = createServerFn({ method: 'GET' })
       configError,
       authRequired: check.authRequired,
       approvedScenarioCount: await approvedScenarioCountOf(stored),
-      writesOnCheckedScreens: chain !== null && localUiAuditJobs().checkedWriteScreenCountOf(profile.profileId) > 0,
+      writesOnCheckedScreens: chain !== null && await localUiAuditJobs().checkedWriteScreenCountOf(profile.profileId) > 0,
       jobBrowserShown: readProfileDisplaySettings(localUiStore(), profile.profileId).showJobBrowser,
       authSetup: storedSetup === null
         ? null
@@ -1479,8 +1479,9 @@ const CHECKED_SCREEN_GUARD_REJECTION = 'WRITE_GRANT_REJECTED' satisfies AuditJob
  * 出る）。
  * OP-T（DEF-184）: ジョブの管理に渡す前に、チェックした画面の手順の作り直しを確かめる（書き込みの段の対象は、ジョブの管理が開始のときに承認から決めるため、
  * その前。1 つの画面の作り直しの誤りでは止めない。中身は `redraftCheckedScreensOnChainStart`）。
- * OP-T fix round 2（I-1・Minor 2）: 一覧にチェックとして出ない承認の取り消しの守りを終えられなかったときは、ジョブの管理に渡さずに開始を拒む（fail-closed。
- * 文は今ある開始の失敗の文 `CHECKED_SCREEN_GUARD_REJECTION`）。
+ * OP-T fix round 2（I-1・Minor 2）: 一覧にチェックとして出ない承認の取り消しを終えられなかったときは、ジョブの管理に渡さずに開始を拒む（fail-closed。
+ * 文は今ある開始の失敗の文 `CHECKED_SCREEN_GUARD_REJECTION`）。Q19b（D-02）: 「一覧でチェックした画面だけに書く」守りは、ジョブの管理が書き込みの段の対象を
+ * 決めるときに行う（どの開始の口も通る）。ここの取り消しは、管理データの承認を一覧の見え方にそろえる片付け。
  */
 export const startStageChainFn = createServerFn({ method: 'POST' })
   .validator(requestOf<AuditJobStartRequest>('ui-audit-job-start'))

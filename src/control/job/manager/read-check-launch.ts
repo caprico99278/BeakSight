@@ -109,13 +109,17 @@ export async function readCheckLaunchesOf(
  * `discovery.json` から、始める前に作る（組の数が進み具合の分母）。ジョブがない・Run のディレクトリがない・成果物を読めない・合わないときは空。例外を投げない。
  */
 export async function searchChecksOf(database: ControlDatabase, profileId: string, outputDirectory: string, destination: SearchCheckDestinationContext): Promise<readonly WorkerStartSearchCheck[]> {
+  const latest = await latestDiscoveryDocumentOf(database, profileId, outputDirectory);
+  return latest === null ? [] : searchCheckPlanOf(latest, searchCheckExcludedPathOf(destination)).combos;
+}
+
+/** プロファイルの最新の操作さがしのジョブの成果物 `discovery.json`（ジョブがない・Run のディレクトリがない・読めない・合わないときは null。例外を投げない）。 */
+export async function latestDiscoveryDocumentOf(database: ControlDatabase, profileId: string, outputDirectory: string): Promise<DiscoveryDocument | null> {
   const { latestJobId } = readDiscoveryIndex(database, profileId);
   const runDirectory = latestJobId === null ? null : readJob(database, latestJobId)?.runDirectory ?? null;
   if (runDirectory === null) {
-    return [];
+    return null;
   }
   const value = await readRunArtifact(outputDirectory, runDirectory, DISCOVERY_ARTIFACT_FILE_NAME, 'discovery');
-  return value === null || (value as DiscoveryDocument).jobId !== latestJobId
-    ? []
-    : searchCheckPlanOf(value as DiscoveryDocument, searchCheckExcludedPathOf(destination)).combos;
+  return value === null || (value as DiscoveryDocument).jobId !== latestJobId ? null : value as DiscoveryDocument;
 }

@@ -19,25 +19,25 @@ import { createServerFn, createServerOnlyFn } from '@tanstack/react-start';
 import {
   approveForCheck,
   approveUpdateForChain,
+  boundUpdatesOf,
+  checkedApprovalsOf,
   CREATE_SCENARIO_KIND,
-  DRAFT_SCENARIO_STATE,
   UPDATE_SCENARIO_KIND,
-  humanRulesAttachedOf,
-  isApprovalOnlyNotSeen,
   listScenarios,
-  missingVerificationItemsOf,
   readScenario,
   readUpdateVerificationRejection,
-  readUpdateVerificationRejections,
-  scenarioApprovalStatusReader,
   updatesToRedraftOf,
-  updateLedgerScenarioIdOf,
   updateNotifyConfirmedByCheckOf,
+  VERIFICATION_SPEC_MISSING_ROW_REASON,
+  verificationMissingOf,
   writeScreenMayNotifyOf,
   writeScreenRowKeyOf,
+  writeScreenRowsOf,
   WRITE_AUDIT_MODE,
-  type ScenarioApprovalStatus,
+  type ApprovalStanding,
   type ScenarioView,
+  type WriteScreenRowFacts,
+  type WriteScreenRowState,
 } from '../../../../src/control/approval-view.js';
 import { readWriteResults } from '../../../../src/control/actions/write-result-facts.js';
 import { NOT_SENT_SUBMISSION_STATE, PRECHECK_FAILED_BLOCK_REASON } from '../../../../src/control/actions/action-contracts.js';
@@ -72,9 +72,6 @@ import { nowCompactTimestamp } from './timestamps';
 import { localUiWriteModeSwitchDependencies, switchToWriteMode } from './write-mode-switch';
 import { writePrecheckDetailOfJob } from './write-results';
 
-/** 行のチェックの状態（閉じた一覧。文言はカタログ `LOCAL_UI_WRITE_SCREENS_TEXT.states`）。 */
-export const WRITE_SCREEN_ROW_STATES = Object.freeze(['CHECKED', 'CHECKABLE', 'RECHECK_NEEDED', 'NOT_CHECKABLE'] as const);
-export type WriteScreenRowState = (typeof WRITE_SCREEN_ROW_STATES)[number];
 
 /** チェックの保存を拒む理由（閉じた一覧。文言はカタログ `LOCAL_UI_WRITE_SCREENS_TEXT.rejections`）。 */
 export const WRITE_SCREEN_CHECK_REJECTIONS = Object.freeze([
@@ -100,6 +97,7 @@ export interface WriteScreenRowView {
   readonly screenName: string | null;
   /** 判断 1: メール・SMS などを送ることがある画面（行に 1 行を出す。チェックがその確認を兼ねる）。 */
   readonly mayNotify: boolean;
+  /** 行のチェックの状態（閉じた一覧。文言はカタログ `LOCAL_UI_WRITE_SCREENS_TEXT.states`。持ち主は `src/control/approval/write-screen-listing.ts`）。 */
   readonly state: WriteScreenRowState;
   /** チェックできない行の理由の鍵（今の下書きの理由。なければ null）。 */
   readonly notCheckableReason: string | null;
@@ -174,53 +172,13 @@ const updateAwaitsNotifyCheckOf = (create: ScenarioView, update: ScenarioView): 
   create.state === 'APPROVED' && update.state !== 'APPROVED'
   && !updateNotifyConfirmedByCheckOf(writeScreenMayNotifyOf(create.evidence, []), update.evidence);
 
-/** 登録の台帳に結ぶ更新のシナリオ（すべて。一覧の順）。 */
-const boundUpdatesOf = (scenarios: readonly ScenarioView[], createScenarioId: string): readonly ScenarioView[] =>
-  scenarios.filter((scenario) => scenario.current.kind === UPDATE_SCENARIO_KIND && updateLedgerScenarioIdOf(scenario.current) === createScenarioId);
-
-/**
- * OP-T fix round 2（I-2）: 行が対象にする更新のシナリオ（1 つ）。最後の操作さがしで既にある更新のうち、台帳に結ぶ最初のもの（チェックの保存が既にある更新を
- * 選ぶ順と同じ）。なければ、台帳に結ぶ承認済みの最初のもの（書き込みの段の対象の選び方 `chainWriteTargetsOf` と同じ）、なければ最初のもの。DEF-351: 確かめられる
- * 更新があれば、その中から選ぶ（確かめられない更新には許可が出ない）。
- */
-const rowUpdateOf = (
-  scenarios: readonly ScenarioView[],
-  rejections: ReadonlyMap<string, unknown>,
-  createScenarioId: string,
-  existingUpdateScenarioIds: readonly string[],
-): ScenarioView | null => {
-  const all = boundUpdatesOf(scenarios, createScenarioId);
-  const verifiable = all.filter(({ scenarioId }) => !rejections.has(scenarioId));
-  const bound = verifiable.length > 0 ? verifiable : all;
-  return existingUpdateScenarioIds.map((id) => bound.find(({ scenarioId }) => scenarioId === id)).find((scenario) => scenario !== undefined)
-    ?? bound.find(({ state }) => state === 'APPROVED') ?? bound[0] ?? null;
-};
-
-/** OP-G（E2）: 確かめの指定がそろわない行の理由の鍵（許可の発行が拒む理由と同じ名前）。 */
-const VERIFICATION_SPEC_MISSING_ROW_REASON = 'VERIFICATION_SPEC_MISSING';
-
-/** OP-G（E2）: 登録の手順の確かめの指定（番号の取り方・答え合わせ）がそろわないか（判定は許可の発行と同じ `missingVerificationItemsOf`）。 */
-const verificationMissingOf = (scenario: ScenarioView): boolean => missingVerificationItemsOf(scenario.current.verification, scenario.current).length > 0;
-
-/** 手順の承認の今の様子（`NOT_SEEN`: 最後の操作さがしで確かめられなかったことだけで無効。`INVALID`: 承認していない・読めない・そのほかの理由で無効）。 */
-type ApprovalStanding = 'VALID' | 'NOT_SEEN' | 'INVALID';
-
-/**
- * 承認の今の様子。SPEC-4: 外した規則の画面で人が保存した規則を付けた手順は無効（その規則は使わない。行は「もう一度チェックが要る」になり、まとめて実行の始めに
- * 承認を取り消す。チェックし直すと、推した規則に替えて承認する `approveForCheck`）。
- */
-const approvalStandingOf = (status: ScenarioApprovalStatus | null): ApprovalStanding => {
-  if (status === null || status.scenario.state !== 'APPROVED' || humanRulesAttachedOf(localUiStore(), status.scenario)) {
-    return 'INVALID';
-  }
-  return status.validity.approved ? 'VALID' : isApprovalOnlyNotSeen(status.validity) ? 'NOT_SEEN' : 'INVALID';
-};
-
 /** 一覧の行と、その行の登録と更新の手順（OP-T fix round 1・2: 行に結び付く手順を、まとめて実行の始めが知るため。画面には返さない）。 */
 interface WriteScreenEntry {
   readonly row: WriteScreenEntryRow;
+  /** Q19b（D-02）: 行の判定の事実（一覧でチェックした行が持つ承認 `checkedApprovalsOf` に渡す）。 */
+  readonly facts: WriteScreenRowFacts;
   readonly createScenarioId: string | null;
-  /** 行が対象にする更新の手順（`rowUpdateOf`。なければ null）。 */
+  /** 行が対象にする更新の手順（`WriteScreenRowFacts.update`。なければ null）。 */
   readonly updateScenarioId: string | null;
   /** DEF-356: 行が対象にする更新の承認の今の様子（更新がなければ `INVALID`）。 */
   readonly updateStanding: ApprovalStanding;
@@ -234,41 +192,29 @@ interface WriteScreenListing {
   readonly external: Awaited<ReturnType<typeof approvalExternalFactsOf>>;
 }
 
-/** 一覧の行と手順を求める（書き込みを試せないサイト・操作さがしがないサイトは null）。 */
+/**
+ * 一覧の行と手順を求める（書き込みを試せないサイト・操作さがしがないサイトは null）。Q19b（D-02）: 行の状態の判定は、ジョブの管理の書き込みの段の対象と同じ
+ * 1 か所（`writeScreenRowsOf`）。ここは、行の見せ方（更新の 1 行・前の点検の結果）を足すだけ。
+ */
 const writeScreenListingOf = async (profileId: string): Promise<WriteScreenListing | null> => {
   const stored = getProfile(localUiStore(), profileId);
   if (stored === null || stored.status !== ACTIVE_PROFILE_STATUS) {
     return null;
   }
-  const allScreens = await scenarioAutoDraftScreensOf(profileId);
-  if (allScreens === null) {
+  const screens = await scenarioAutoDraftScreensOf(profileId);
+  if (screens === null) {
     return null;
   }
-  const scenarios = listScenarios(localUiStore(), profileId);
   const external = await approvalExternalFactsOf(stored);
-  // REV-WRITE1 の I-3: 行ごとに読み直さないように、確かめられない更新と、承認の判定の読み出しを 1 回だけ用意する（承認の様子は、シナリオごとに 1 回だけ求める）。
-  const rejections = readUpdateVerificationRejections(localUiStore(), profileId);
-  const statusOf = external === null ? () => null : scenarioApprovalStatusReader(localUiStore(), profileId, external, new Date());
-  const standings = new Map<string, ApprovalStanding>();
-  const standingOf = (scenario: Pick<ScenarioView, 'scenarioId'> | null): ApprovalStanding => {
-    if (scenario === null) {
-      return 'INVALID';
-    }
-    const known = standings.get(scenario.scenarioId) ?? approvalStandingOf(statusOf(scenario.scenarioId));
-    standings.set(scenario.scenarioId, known);
-    return known;
-  };
-  // DEF-357: 最後の操作さがしの登録の画面にない承認した手順は、確かめられなかっただけのときだけ行に残す（形が変わったものなどは、今のとおり行に出ない）。
-  const screens = allScreens.filter(({ listed, scenarioId }) => listed || (scenarioId !== null && standingOf({ scenarioId }) === 'NOT_SEEN'));
-  const rowOf = async (screen: (typeof screens)[number], update: ScenarioView | null): Promise<WriteScreenEntryRow> => {
-    const create = screen.scenarioId === null ? null : scenarios.find(({ scenarioId }) => scenarioId === screen.scenarioId) ?? null;
-    const createStanding = standingOf(create);
-    const updateStanding = standingOf(update);
+  const rows = writeScreenRowsOf({ database: localUiStore(), profileId, screens, external, now: new Date() });
+  const rowOf = async (facts: WriteScreenRowFacts): Promise<WriteScreenEntryRow> => {
+    const { screen, create, update, createStanding, updateStanding } = facts;
     // DEF-351: チェックした画面の更新を、許可の確かめで必ず拒まれる（確かめる方法がない）ために試さないか。
     const notVerifiable = create?.state === 'APPROVED'
-      && (update === null ? screen.updatePossible : rejections.has(update.scenarioId) && updateStanding !== 'NOT_SEEN')
+      && (update === null ? screen.updatePossible : facts.updateRejected && updateStanding !== 'NOT_SEEN')
       && screen.updateNotVerifiable();
-    const base = {
+    const lastResult = create === null ? null : { create: await lastResultOf(create.scenarioId), update: await lastResultOf(update?.scenarioId ?? null) };
+    return {
       rowKey: screen.rowKey, screenWord: writeScreenWordOf(screen.pagePath), screenName: screen.screenName, mayNotify: screen.mayNotify,
       updateOpenerUnnamedOnly: screen.updateOpenerUnnamedOnly,
       updateState: (notVerifiable ? 'NOT_VERIFIABLE' : update !== null
@@ -277,46 +223,28 @@ const writeScreenListingOf = async (profileId: string): Promise<WriteScreenListi
           : createStanding === 'INVALID' || updateStanding === 'VALID' ? null : updateStanding === 'NOT_SEEN' ? 'NOT_SEEN' : 'RECHECK_NEEDED'
         : screen.updatePossible ? null : screen.updateFound ? 'NOT_DECIDABLE' : 'NEXT_INSPECTION') as WriteScreenUpdateState | null,
       createNotSeen: createStanding === 'NOT_SEEN',
+      state: facts.state,
+      notCheckableReason: facts.notCheckableReason,
+      notCheckableKind: facts.notCheckableReason === null ? null
+        // OP-G（E2）: 確かめの指定がそろわない行は、答え合わせの理由の 1 行。
+        : facts.notCheckableReason === VERIFICATION_SPEC_MISSING_ROW_REASON ? 'ANSWER_CHECK' : writeScreenNotCheckableKindOf(facts.notCheckableReason),
+      lastResult,
     };
-    const lastResult = create === null ? null : { create: await lastResultOf(create.scenarioId), update: await lastResultOf(update?.scenarioId ?? null) };
-    // OP-G（設計書 4.1.4 の E2）: 作ったデータの番号の取り方か答え合わせのしかたを決められなかった画面は、送らない（許可が出ない）ので、チェックできない行にして理由の
-    // 1 行を出す（守り `VERIFICATION_SPEC_MISSING` は変えない）。
-    if (create !== null && verificationMissingOf(create)) {
-      return { ...base, state: 'NOT_CHECKABLE', notCheckableReason: VERIFICATION_SPEC_MISSING_ROW_REASON, notCheckableKind: 'ANSWER_CHECK', lastResult };
-    }
-    if (screen.notCheckableReason !== null) {
-      return {
-        ...base, state: 'NOT_CHECKABLE', notCheckableReason: screen.notCheckableReason,
-        notCheckableKind: writeScreenNotCheckableKindOf(screen.notCheckableReason), lastResult,
-      };
-    }
-    // OP-T（DEF-184）: 承認した後に、承認していない新しい版になった手順（まとめて実行の始めの作り直しで、送る中身が変わった）は、チェックを外した形で、もう一度
-    // チェックを求める（自動で承認し直さない。R3 と同じ表示）。
-    if (create !== null && create.state === DRAFT_SCENARIO_STATE && create.lastApprovalReceiptId !== null) {
-      return { ...base, state: 'RECHECK_NEEDED', notCheckableReason: null, notCheckableKind: null, lastResult };
-    }
-    if (create === null || create.state !== 'APPROVED') {
-      return { ...base, state: 'CHECKABLE', notCheckableReason: null, notCheckableKind: null, lastResult };
-    }
-    // R3: 登録の承認が無効になった行は、自動で承認し直さない（チェックを外した形で、もう一度チェックを求める）。DEF-356: 更新だけが無効なら、登録は残す。
-    return { ...base, state: createStanding === 'INVALID' ? 'RECHECK_NEEDED' : 'CHECKED', notCheckableReason: null, notCheckableKind: null, lastResult };
   };
-  const entries = await Promise.all(screens.map(async (screen) => {
-    const update = screen.scenarioId === null ? null : rowUpdateOf(scenarios, rejections, screen.scenarioId, screen.existingUpdateScenarioIds);
-    return {
-      row: await rowOf(screen, update),
-      createScenarioId: screen.scenarioId,
-      updateScenarioId: update?.scenarioId ?? null,
-      updateStanding: standingOf(update),
-      sendShape: { screen: screen.pagePath, sendShape: screen.sendShapeDigest },
-    };
-  }));
+  const entries = await Promise.all(rows.map(async (facts) => ({
+    row: await rowOf(facts),
+    facts,
+    createScenarioId: facts.screen.scenarioId,
+    updateScenarioId: facts.update?.scenarioId ?? null,
+    updateStanding: facts.updateStanding,
+    sendShape: { screen: facts.screen.pagePath, sendShape: facts.screen.sendShapeDigest },
+  })));
   return { entries, external };
 };
 
 /**
  * 一覧の値を求める（書き込みを試せないサイト・操作さがしがないサイトは null）。WDEDUP: 同じ画面の同じ送信の形の行は、一覧の順で最初の行にまとめて数を添える
- * （見せ方だけ。まとめる前の行と手順 `writeScreenListingOf` は、まとめて実行の始めの守りがそのまま使う）。`writeScreensFn` の中身（入力の確かめの後）。
+ * （見せ方だけ。まとめる前の行と手順 `writeScreenListingOf` は、まとめて実行の始めの片付けがそのまま使う）。`writeScreensFn` の中身（入力の確かめの後）。
  */
 export const writeScreensOf = createServerOnlyFn(async (profileId: string): Promise<WriteScreensView | null> => {
   const listing = await writeScreenListingOf(profileId);
@@ -486,23 +414,23 @@ const redraftUnverifiableUpdate = async (
 };
 
 /**
- * OP-T fix round 1・2: 一覧にチェックとして出ない承認済みの手順の承認を取り消す。書き込みの段の対象は承認した登録（と、その台帳に結ぶ承認済みの更新）から
- * 決まるので、「一覧でチェックした画面だけに書き込む」を保つ。
+ * OP-T fix round 1・2: 一覧にチェックとして出ない承認済みの手順の承認を取り消す（一覧でチェックした行が持つ承認 `checkedApprovalsOf` の外のもの）。
+ * Q19b（D-02）: 「一覧でチェックした画面だけに書き込む」守りは、ジョブの管理が書き込みの段の対象を決めるときに、同じ `checkedApprovalsOf` で行う（どの開始の
+ * 口も通る）。ここは、管理データの承認を一覧の見え方にそろえる片付けだけ（判定は持たない）。
  * - 登録: どの `CHECKED` の行にも結び付かないもの（送る中身の形が変わって別の画面の扱いになった古い手順・手で作った手順など）。
- * - 更新（I-2）: `CHECKED` の行が対象にする更新（`rowUpdateOf`）でないもの（同じ登録に結ぶ、ほかの承認済みの更新も含む）。
+ * - 更新（I-2）: `CHECKED` の行が対象にする更新でないもの（同じ登録に結ぶ、ほかの承認済みの更新も含む）。
  *   DEF-356: 行が対象にする更新でも、中身が変わったなどで無効なものは取り消す（登録は残す）。最後の操作さがしで確かめられなかっただけのものは残す。
  * 取り消したら、理由のコードだけをログに残す。すべて取り消せたかを返す（取り消しの口が拒んだら偽）。行は今の決まりのとおりに出る（`CHECKABLE` か
  * `RECHECK_NEEDED`）。
  */
 const revokeUnlistedApprovals = (profileId: string, entries: readonly WriteScreenEntry[]): boolean => {
-  const checked = entries.filter(({ row }) => row.state === 'CHECKED');
-  const listedCreates = new Set(checked.flatMap(({ createScenarioId }) => (createScenarioId === null ? [] : [createScenarioId])));
-  const listedUpdates = new Set(checked.flatMap(({ updateScenarioId, updateStanding }) =>
-    (updateScenarioId === null || updateStanding === 'INVALID' ? [] : [updateScenarioId])));
+  const checked = checkedApprovalsOf(entries.map(({ facts }) => facts));
   let allRevoked = true;
   for (const scenario of listScenarios(localUiStore(), profileId)) {
     const { kind } = scenario.current;
-    const unlisted = kind === CREATE_SCENARIO_KIND ? !listedCreates.has(scenario.scenarioId) : kind === UPDATE_SCENARIO_KIND && !listedUpdates.has(scenario.scenarioId);
+    const unlisted = kind === CREATE_SCENARIO_KIND
+      ? !checked.createScenarioIds.has(scenario.scenarioId)
+      : kind === UPDATE_SCENARIO_KIND && !checked.updateScenarioIds.has(scenario.scenarioId);
     if (scenario.state !== 'APPROVED' || !unlisted) {
       continue;
     }
@@ -524,7 +452,7 @@ const entriesWithFactsOf = async (profileId: string): Promise<readonly WriteScre
   return listing.external === null ? null : listing.entries;
 };
 
-/** 取り消しの守りの中身（守りを終えたか）。 */
+/** 作り直しと取り消しの片付けの中身（片付けを終えたか）。 */
 const guardCheckedScreens = async (profileId: string): Promise<boolean> => {
   const stored = getProfile(localUiStore(), profileId);
   // 書き込みの段がない（書き込みのモードでない・使えるサイトでない）か、承認済みの手順がなければ、守るものはない（開始の判断はジョブの管理に任せる）。
@@ -569,8 +497,9 @@ const guardCheckedScreens = async (profileId: string): Promise<boolean> => {
  * OP-T（DEF-184）: まとめて実行を始める前に、そのサイトの一覧でチェックした画面（`CHECKED`）の手順の作り直しを確かめる（一覧を開く GET では行わない。GET で
  * 承認を変えないため）。チェックの保存（`saveWriteScreenCheckFn`）の振る舞いは変えない。作り直しの誤りで始める処理を止めない（その画面は今の版のまま。理由の
  * コードだけをログに残す）。OP-T fix round 1: その後に、一覧にチェックとして出ない承認済みの手順の承認を取り消す（`revokeUnlistedApprovals`）。
- * OP-T fix round 2（I-1・Minor 2）: 取り消しの守りを終えられなかったとき（承認の判定の事実を読めない、一覧の読み出しや取り消しの誤り、取り消しの口が拒んだ）は、
- * 偽を返す（呼ぶ側が開始を拒む。fail-closed）。理由のコードだけをログに残す。
+ * OP-T fix round 2（I-1・Minor 2）: 取り消しを終えられなかったとき（承認の判定の事実を読めない、一覧の読み出しや取り消しの誤り、取り消しの口が拒んだ）は、
+ * 偽を返す（呼ぶ側が開始を拒む。fail-closed）。理由のコードだけをログに残す。Q19b（D-02）: 書き込みの段の対象の守りはジョブの管理にある（ここは片付け）。
+ * 開始を拒むのは、今までの画面の振る舞い（一覧の見え方と管理データの承認がそろわないまま始めない）を変えないため。
  */
 export const redraftCheckedScreensOnChainStart = createServerOnlyFn(async (profileId: string): Promise<boolean> => {
   try {

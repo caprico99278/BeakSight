@@ -162,3 +162,13 @@ export {
   updatesToRedraftOf,
 } from './approval/update-autodraft.js';
 export type { UpdateAutoDraftFacts, UpdateAutoDraftOutcome } from './approval/update-autodraft.js';
+// Q19b（D-02）: 一覧の行のもとと行のチェックの状態、一覧でチェックした行が持つ承認（画面のサーバとジョブの管理が共有する 1 か所）。
+export {
+  VERIFICATION_SPEC_MISSING_ROW_REASON,
+  boundUpdatesOf,
+  checkedApprovalsOf,
+  verificationMissingOf,
+  writeScreenBasesOf,
+  writeScreenRowsOf,
+} from './approval/write-screen-listing.js';
+export type { ApprovalStanding, CheckedApprovals, WriteScreenBasis, WriteScreenRowFacts, WriteScreenRowState } from './approval/write-screen-listing.js';

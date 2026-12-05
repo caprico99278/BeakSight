@@ -2,9 +2,19 @@
 // `../audit-job-manager.ts` から分けた。振る舞いは同じ）。連鎖の値はジョブの管理だけが持ち、ここは受けた値を書き換えるか、値を返すだけ。段の行を作る・
 // ワーカーを置き換える・`NEXT_STAGE` と `CHAIN_END` を送るのは、ジョブの管理に残す。
 import type { CandidateLocation } from '../../../discovery/candidate-contracts.js';
+import type { DiscoveryDocument } from '../../../discovery/discovery-result.js';
 import { UPDATE_SCENARIO_KIND } from '../../../core/scenario-kind.js';
 import { updateLedgerScenarioIdOf } from '../../approval/scenario-contracts.js';
 import { listScenarios, readScenario } from '../../approval/scenario-store.js';
+import type { ApprovalExternalFacts } from '../../approval/scenario-facts.js';
+import type { AutoDraftClock } from '../../approval/update-autodraft.js';
+import {
+  checkedApprovalsOf,
+  NO_CHECKED_APPROVALS,
+  writeScreenBasesOf,
+  writeScreenRowsOf,
+  type CheckedApprovals,
+} from '../../approval/write-screen-listing.js';
 import { WRITE_AUDIT_MODE, type SiteProfile } from '../../contracts.js';
 import type { ControlDatabase } from '../../store/control-database.js';
 import { ACTIVE_PROFILE_STATUS } from '../../store/profile-records.js';
@@ -45,11 +55,12 @@ export interface ChainRunStart {
   readonly startUrl: string | null;
   readonly crawlLimited: boolean;
   readonly writeTargets: readonly ChainWriteTarget[];
+  readonly checkedApprovals: CheckedApprovals;
   readonly checkedScreenPages: readonly CandidateLocation[] | null;
 }
 
 /** FM2d: まとめて実行の親の側の状態（メモリの中だけ）。最初の段は今始めるジョブ。 */
-export const chainRunOf = ({ jobId, profileId, profileRevision, stages, startUrl, crawlLimited, writeTargets, checkedScreenPages }: ChainRunStart): ChainRun => ({
+export const chainRunOf = ({ jobId, profileId, profileRevision, stages, startUrl, crawlLimited, writeTargets, checkedApprovals, checkedScreenPages }: ChainRunStart): ChainRun => ({
   chainId: jobId,
   profileId,
   profileRevision,
@@ -63,6 +74,7 @@ export const chainRunOf = ({ jobId, profileId, profileRevision, stages, startUrl
   stopReason: null,
   stopRequested: false,
   writeTargets,
+  checkedApprovals,
   checkedScreenPages,
   updatesPrepared: false,
   writeNotTried: false,
@@ -147,18 +159,47 @@ export const chainAwaitsParent = (
   // DEF-200: 自動ログインの連鎖で、ログインし直す段の種類の段がセッションの切れで終えたら、最後の段でもワーカーは親の指定を待つ（ワーカーの待ち方と同じ条件）。
   job.chainStageIndex < chain.stages.length - 1 || chain.writeTargets.length > 0 || workerAwaitsRelogin(job);
 
+/** Q19b（D-02）: 一覧でチェックした行が持つ承認を求める事実（最新の操作さがしの文書・承認の判定の事実は、呼ぶ側が読んで渡す）。 */
+export interface CheckedApprovalsFacts {
+  readonly latest: DiscoveryDocument | null;
+  readonly external: ApprovalExternalFacts | null;
+  readonly now: Date;
+  readonly clock: AutoDraftClock;
+}
+
+/**
+ * Q19b（D-02）: 書き込みのモードのプロファイルで、一覧でチェックした行が持つ承認（判定は画面の一覧と同じ 1 か所 `checkedApprovalsOf`）。一覧を出さないサイト・
+ * 最新の操作さがしの文書か承認の判定の事実を読めないときは、どの行もチェックした行にならないので、何もない（fail-closed）。
+ */
+export const checkedApprovalsFor = (database: ControlDatabase, stored: StoredProfile, { latest, external, now, clock }: CheckedApprovalsFacts): CheckedApprovals => {
+  const screens = stored.profile.mode === WRITE_AUDIT_MODE ? writeScreenBasesOf({ database, stored, latest, clock }) : null;
+  return screens === null || external === null
+    ? NO_CHECKED_APPROVALS
+    : checkedApprovalsOf(writeScreenRowsOf({ database, profileId: stored.profile.profileId, screens, external, now }));
+};
+
+/** 書き込みのモードで、承認した手順があるか（なければ、一覧を求めなくても書き込みの段の対象はない）。 */
+export const hasApprovedScenario = (database: ControlDatabase, profileId: string, mode: SiteProfile['mode']): boolean =>
+  mode === WRITE_AUDIT_MODE && listScenarios(database, profileId).some(({ state }) => state === 'APPROVED');
+
 /**
  * OP-2: 書き込みの段の対象（チェックした画面）。書き込みのモードのプロファイルの、承認した登録のシナリオと、その台帳に結ぶ承認した更新のシナリオ（決まりは
- * `chainWriteTargetsOf`）。ほかのモードは空。
+ * `chainWriteTargetsOf`）。Q19b（D-02）: 承認は、一覧でチェックした行が持つもの（`checked`）だけを見る。ほかのモードは空。
  */
-export const chainWriteTargets = (database: ControlDatabase, profileId: string, mode: SiteProfile['mode']): readonly ChainWriteTarget[] => {
+export const chainWriteTargets = (
+  database: ControlDatabase,
+  profileId: string,
+  mode: SiteProfile['mode'],
+  checked: CheckedApprovals,
+): readonly ChainWriteTarget[] => {
   if (mode !== WRITE_AUDIT_MODE) {
     return [];
   }
+  const checkedIds = (kind: string): ReadonlySet<string> => (kind === UPDATE_SCENARIO_KIND ? checked.updateScenarioIds : checked.createScenarioIds);
   return chainWriteTargetsOf(listScenarios(database, profileId).map((scenario) => ({
     scenarioId: scenario.scenarioId,
     kind: scenario.current.kind,
-    approved: scenario.state === 'APPROVED',
+    approved: scenario.state === 'APPROVED' && checkedIds(scenario.current.kind).has(scenario.scenarioId),
     ledgerScenarioId: updateLedgerScenarioIdOf(scenario.current),
   })));
 };

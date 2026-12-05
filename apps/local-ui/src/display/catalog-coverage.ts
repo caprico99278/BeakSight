@@ -231,7 +231,8 @@ import type { AutomatedLoginSetupRejectionReason, AutomatedLoginSetupRollback } 
 // FM2e: 自動ログインにする画面の文言（型だけ。理由と戻しの一覧の網羅）。
 import type { LOCAL_UI_AUTOMATED_LOGIN_SETUP_TEXT } from '../../../../src/presentation/messages.js';
 import type { LOCAL_UI_UNUSABLE_PROFILE_TEXT, LOCAL_UI_WRITE_SCREENS_TEXT } from '../../../../src/presentation/messages.js';
-import type { WriteScreenCheckRejection, WriteScreenRowState } from '../server/write-screen-functions';
+import type { WriteScreenCheckRejection } from '../server/write-screen-functions';
+import type { WriteScreenRowState } from '../../../../src/control/approval-view.js';
 import type { InspectionWriteOutcome, WriteScreenNotCheckableKind, WriteScreenUpdateState } from './write-screen-values';
 import type { UnusableProfileReason } from '../../../../src/control/unusable-profile.js';
 // MI-3: 入口の確かめの後の認証の設定の状態の一覧（型だけ）。

@@ -312,6 +312,7 @@ import {
   chainWriteAdvanceDecisionOf,
   nextChainWriteStepOf,
   type ChainWriteStep,
+  type ChainWriteTarget,
   // PRE42-CC 組 UI-K3（CC-113）: 連鎖と段の状態の名前つきの定数（文字列で比べない）。組 Z: 代入とオブジェクトの値も定数で書く。
   DONE_CHAIN_STAGE_STATE,
   NOT_NEEDED_CHAIN_STAGE_STATE,
@@ -340,7 +341,8 @@ import {
   type WorkerPhase,
   type WriteJobState,
 } from './manager/job-state.js';
-import { readCheckLaunchesOf, searchChecksOf, standaloneReadChecksOf } from './manager/read-check-launch.js';
+import { latestDiscoveryDocumentOf, readCheckLaunchesOf, searchChecksOf, standaloneReadChecksOf } from './manager/read-check-launch.js';
+import { NO_CHECKED_APPROVALS, type CheckedApprovals } from '../approval/write-screen-listing.js';
 import {
   concurrencyRejectionOf,
   profileStartCheckOf,
@@ -364,7 +366,9 @@ import {
   chainProfileOf,
   chainRunOf,
   chainWriteTargets,
+  checkedApprovalsFor,
   checkedScreenPages,
+  hasApprovedScenario,
   closeChain,
   closeChainAtExit,
 } from './manager/chain-run.js';
@@ -617,10 +621,10 @@ export interface AuditJobManager {
   /** FM2d: そのジョブを段に持つまとめて実行の表示（メモリの中だけ。なければ `null`）。 */
   getStageChainOfJob(jobId: string): StageChainView | null;
   /**
-   * OP-G（指示書の 5）: 次の点検（まとめて実行）が書き込みの段の対象にする、チェックした画面の数（決め方は連鎖の書き込みの段の対象と同じ 1 か所 `#chainWriteTargets`。
-   * 書き込みのモードでないプロファイル・ないプロファイルは 0）。開始の画面の「何が起きるか」の文に使う。
+   * OP-G（指示書の 5）: 次の点検（まとめて実行）が書き込みの段の対象にする、チェックした画面の数（決め方は連鎖の書き込みの段の対象と同じ 1 か所
+   * `#writeTargetsAtStart`。書き込みのモードでないプロファイル・ないプロファイルは 0）。開始の画面の「何が起きるか」の文に使う。
    */
-  checkedWriteScreenCountOf(profileId: string): number;
+  checkedWriteScreenCountOf(profileId: string): Promise<number>;
   /**
    * PAR-c: 開始の画面の押す前の確かめ（読むだけ。開始を受けるかは開始の直前の確かめが決める）。そのプロファイル（許可 Origin は `siteOrigins`）を今始めると、
    * 同じサイトのほかの設定のジョブが動いている（`SITE_ALREADY_ACTIVE`）か、端末の空きメモリが足りない（`MACHINE_MEMORY_LOW`）で拒むか。どちらでもなければ
@@ -1407,8 +1411,11 @@ class JobManager implements AuditJobManager {
     if (jobKind === WORKER_READ_CHECK_JOB_KIND && (readChecks?.length ?? 0) + (searchChecks?.length ?? 0) === 0) {
       return startRejected('READ_CHECK_DEFINITIONS_MISSING');
     }
-    // OP-2: 書き込みのモードのプロファイルだけ、チェックした画面（承認した登録のシナリオ）を書き込みの段の対象にする。
-    const writeTargets = chainStages === null ? [] : chainWriteTargets(this.#database, profileId, stored.profile.mode);
+    // OP-2: 書き込みのモードのプロファイルだけ、チェックした画面（承認した登録のシナリオ）を書き込みの段の対象にする。Q19b（D-02）: 一覧でチェックした行が
+    // 持つ承認だけ（どの開始の口もここを通る）。
+    const { checkedApprovals, writeTargets } = chainStages === null
+      ? { checkedApprovals: NO_CHECKED_APPROVALS, writeTargets: [] }
+      : await this.#writeTargetsAtStart(stored, outputDirectory);
     // WSO: 「チェックした画面だけ」の点検は、チェックした画面と関係する画面を読む画面にする。チェックした画面か読む画面がなければ始めない（書き込みの OK を
     // 使えなかったのと同じ理由。利用者向けの文は足さない）。
     const checkedPages = pageScope === null
@@ -1490,6 +1497,7 @@ class JobManager implements AuditJobManager {
         startUrl: context.targetConfig.site.startUrl,
         crawlLimited: context.targetConfig.crawl.maxPages !== undefined || context.targetConfig.crawl.maxRuntimeMs !== undefined,
         writeTargets,
+        checkedApprovals,
         checkedScreenPages: checkedPages,
       });
     if (chain !== null) {
@@ -2691,8 +2699,10 @@ class JobManager implements AuditJobManager {
    * - 承認は、共有の部品（`approveForCheck`。`approveScenario` を `confirmSideEffects: true` で呼ぶ）。チェックの意味が「その画面で登録と更新を試す」なので、
    *   チェックの範囲の中で行う。承認の有効さの判定は変えない（版・digest・今の事実は承認の口が確かめ直す）。許可は、ここでは出さない（次の段の前に今どおり発行する）。
    * - 作れない・承認できない画面は、更新をしない（登録だけ）。誤りは知らせて、点検は続ける。
+   * - Q19b（D-02）: 対象は、連鎖を始めた時に一覧でチェックした行の登録だけ。承認した更新のシナリオの ID を返す（書き込みの段の対象に足す）。
    */
-  async #prepareChainUpdates(job: TrackedJob, chain: ChainRun): Promise<void> {
+  async #prepareChainUpdates(job: TrackedJob, chain: ChainRun): Promise<readonly string[]> {
+    const approved: string[] = [];
     try {
       const stored = chainProfileOf(this.#database, chain);
       // WSO: 「チェックした画面だけ」の点検は、操作さがしの段がない（更新の下書きは作らない）。
@@ -2700,16 +2710,17 @@ class JobManager implements AuditJobManager {
       const discoveryJobId = discoveryStage < 0 ? null : chain.stageStates[discoveryStage]?.jobId ?? null;
       if (stored === null || stored.profile.mode !== WRITE_AUDIT_MODE
         || discoveryJobId === null || readDiscoveryIndex(this.#database, chain.profileId).latestJobId !== discoveryJobId) {
-        return;
+        return approved;
       }
       const scenarios = listScenarios(this.#database, chain.profileId);
       const bound = new Set(scenarios.flatMap(({ current }) => {
         const ledger = current.kind === 'UPDATE' ? updateLedgerScenarioIdOf(current) : null;
         return ledger === null ? [] : [ledger];
       }));
-      const creates = scenarios.filter(({ scenarioId, current, state }) => current.kind === 'CREATE' && state === 'APPROVED' && !bound.has(scenarioId));
+      const creates = scenarios.filter(({ scenarioId, current, state }) => current.kind === 'CREATE' && state === 'APPROVED' && !bound.has(scenarioId)
+        && chain.checkedApprovals.createScenarioIds.has(scenarioId));
       if (creates.length === 0) {
-        return;
+        return approved;
       }
       const external = await approvalExternalFactsOf(stored, {
         database: this.#database, repositoryRoot: this.#repositoryRoot, credentialStore: this.#credentials(),
@@ -2717,7 +2728,7 @@ class JobManager implements AuditJobManager {
       const runDirectory = readJob(this.#database, discoveryJobId)?.runDirectory ?? null;
       const value = runDirectory === null ? null : await readRunArtifact(job.outputDirectory, runDirectory, DISCOVERY_ARTIFACT_FILE_NAME, 'discovery');
       if (job.processExited || external === null || value === null || (value as DiscoveryDocument).jobId !== discoveryJobId) {
-        return;
+        return approved;
       }
       const facts = { database: this.#database, profileId: chain.profileId, discovery: value as DiscoveryDocument, clock: (): string => this.#timestamp() };
       for (const { scenarioId } of creates) {
@@ -2726,14 +2737,15 @@ class JobManager implements AuditJobManager {
           continue;
         }
         const updateScenarioId = draftUpdateForCreate(facts, scenarioId);
-        if (updateScenarioId !== null) {
-          // OP-F（M-3）: 更新の画面の知らせを、チェックが確かめていなければ承認しない（行に 1 行が出る）。
-          approveUpdateForChain(this.#database, scenarioId, updateScenarioId, external, facts.clock);
+        // OP-F（M-3）: 更新の画面の知らせを、チェックが確かめていなければ承認しない（行に 1 行が出る）。
+        if (updateScenarioId !== null && approveUpdateForChain(this.#database, scenarioId, updateScenarioId, external, facts.clock).ok) {
+          approved.push(updateScenarioId);
         }
       }
     } catch (error) {
       this.#onBackgroundError(error);
     }
+    return approved;
   }
 
 
@@ -2812,11 +2824,17 @@ class JobManager implements AuditJobManager {
     if (!chain.updatesPrepared) {
       // OP-2 の修正の 3 回目（R1）: 最初の書き込みの段の前に 1 回だけ、この点検の操作さがしの結果で、更新がまだない画面の更新の下書きと承認を行い、対象を求め直す。
       chain.updatesPrepared = true;
-      await this.#prepareChainUpdates(job, chain);
+      const updates = await this.#prepareChainUpdates(job, chain);
       if (job.processExited) {
         return;
       }
-      chain.writeTargets = chainWriteTargets(this.#database, chain.profileId, getProfile(this.#database, chain.profileId)?.profile.mode ?? WRITE_AUDIT_MODE);
+      chain.checkedApprovals = Object.freeze({
+        createScenarioIds: chain.checkedApprovals.createScenarioIds,
+        updateScenarioIds: new Set([...chain.checkedApprovals.updateScenarioIds, ...updates]),
+      });
+      chain.writeTargets = chainWriteTargets(
+        this.#database, chain.profileId, getProfile(this.#database, chain.profileId)?.profile.mode ?? WRITE_AUDIT_MODE, chain.checkedApprovals,
+      );
     }
     // OP-F（安全のレビューの M-1）: 止める要求（画面の「やめる」）は、親が書き込みの段を準備している間にも届く。許可の発行の前と `NEXT_STAGE` の前に見直す。
     const stopRequested = (): boolean => job.stopRequested || chain.stopRequested;
@@ -3278,9 +3296,37 @@ class JobManager implements AuditJobManager {
     return rejection === 'SITE_ALREADY_ACTIVE' || rejection === 'MACHINE_MEMORY_LOW' ? rejection : null;
   }
 
-  checkedWriteScreenCountOf(profileId: string): number {
+  async checkedWriteScreenCountOf(profileId: string): Promise<number> {
     const stored = getProfile(this.#database, profileId);
-    return stored === null || stored.status !== ACTIVE_PROFILE_STATUS ? 0 : chainWriteTargets(this.#database, profileId, stored.profile.mode).length;
+    if (stored === null || stored.status !== ACTIVE_PROFILE_STATUS || !hasApprovedScenario(this.#database, profileId, stored.profile.mode)) {
+      return 0;
+    }
+    // 出力先は、開始と同じく、ターゲット設定の値をリポジトリの root から解決する（読めなければ、操作さがしの文書を読めないので 0）。
+    const context = await validationContextOf(this.#resolveContext, stored.profile.targetConfigPath);
+    return context === undefined
+      ? 0
+      : (await this.#writeTargetsAtStart(stored, resolve(this.#repositoryRoot, context.targetConfig.output.directory))).writeTargets.length;
+  }
+
+  /**
+   * Q19b（D-02）: 連鎖を始める時の、一覧でチェックした行が持つ承認（`checkedApprovalsFor`。最新の操作さがしの文書と承認の判定の事実は、ここで読む）と、
+   * 書き込みの段の対象。承認した手順がなければ、一覧を求めない。
+   */
+  async #writeTargetsAtStart(
+    stored: StoredProfile,
+    outputDirectory: string,
+  ): Promise<{ readonly checkedApprovals: CheckedApprovals; readonly writeTargets: readonly ChainWriteTarget[] }> {
+    const { profileId, mode } = stored.profile;
+    if (!hasApprovedScenario(this.#database, profileId, mode)) {
+      return { checkedApprovals: NO_CHECKED_APPROVALS, writeTargets: [] };
+    }
+    const checkedApprovals = checkedApprovalsFor(this.#database, stored, {
+      latest: await latestDiscoveryDocumentOf(this.#database, profileId, outputDirectory),
+      external: await approvalExternalFactsOf(stored, { database: this.#database, repositoryRoot: this.#repositoryRoot, credentialStore: this.#credentials() }),
+      now: this.#now(),
+      clock: (): string => this.#timestamp(),
+    });
+    return { checkedApprovals, writeTargets: chainWriteTargets(this.#database, profileId, mode, checkedApprovals) };
   }
 
   getStageChainOfJob(jobId: string): StageChainView | null {

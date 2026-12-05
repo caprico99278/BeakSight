@@ -32,9 +32,12 @@ import {
 } from '../../src/control/actions/action-contracts.js';
 import { readWriteResult, readWriteResults } from '../../src/control/actions/write-result-facts.js';
 import { approvalExternalFactsOf } from '../../src/control/approval-external-facts.js';
+import { approveForCheck } from '../../src/control/approval/update-autodraft.js';
+import { readLatestRuleSet, saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
 import {
   approveScenario,
   consumeExecutionGrant,
+  createScenario,
   issueExecutionGrant,
   readExecutionGrant,
   readScenario,
@@ -70,20 +73,29 @@ import { validateArtifact } from '../../src/core/schema-validator.js';
 import { dateOfCompactUtcTimestamp, formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 import { createActionBundle } from '../../src/report/action-bundle.js';
 import { sampleApiSummary, verifiedCreateDocuments } from '../helpers/action-report-samples.js';
-import { chainWriteWorkerValues, runWriteChain, writeStagesOf, type WriteChainResult } from '../helpers/chain-write-support.js';
+import { chainWriteWorkerValues, recordFinishedDiscoveryJob, runWriteChain, writeStagesOf, type WriteChainResult } from '../helpers/chain-write-support.js';
 import { writeFakeWorker, type FakeWorker, type FakeWorkerValues } from '../helpers/fake-audit-worker.js';
 import { createCountingFork } from '../helpers/worker-fork.js';
 import { awaitWorkersExit, createFakeWorkerJobManager, withOutputDirectory } from '../helpers/job-test-support.js';
-import { CREATE_CANDIDATE, UPDATE_CANDIDATE, UPDATE_TEMPLATED_IDENTITY_DIGEST } from '../unit/approval-samples.js';
+import { ALL_CONFIRMED, CREATE_CANDIDATE, UPDATE_CANDIDATE, UPDATE_TEMPLATED_IDENTITY_DIGEST, candidateOf } from '../unit/approval-samples.js';
+import { SAMPLE_ORIGIN, sampleAction, sampleField, sampleForm } from '../unit/discovery-candidate-samples.js';
+import type { ScenarioUpdateDraft, ScenarioVerification } from '../../src/control/approval/scenario-contracts.js';
+import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
+import { discoveryReadPagePaths, mergeDiscoveryCandidates } from '../../src/discovery/discovery-result.js';
 import { TEST_ORIGIN, TEST_TARGET_PATH, resolveTestContext } from './control-profile-fixtures.js';
 import {
   APPROVED_AT,
+  CREATED_AT,
+  DISCOVERED_AT,
   DISCOVERY_JOB_ID,
   GRANT_PROFILE_ID,
   discoveryDocumentOf,
   prepareGrantProfile,
   prepareScenario,
   prepareUpdateScenario,
+  ruleSetIdOf,
+  UPDATE_ACTION_PATH_TEMPLATE,
+  UPDATE_FORM_PATH_TEMPLATE,
   VERIFICATION_SPEC,
 } from './execution-grant-fixtures.js';
 
@@ -325,14 +337,13 @@ const externalFacts = async (): Promise<ApprovalExternalFacts> => {
 /** シナリオを作り、規則の参照を付け、本物の事実で承認する。 */
 const prepareApproved = async (ruleContent?: RuleSetContent): Promise<void> => {
   const latest = prepareGrantProfile(database);
+  recordFinishedDiscoveryJob(database, {
+    profileId: GRANT_PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, outputDirectory: resolve(workDirectory, OUTPUT_DIRECTORY), document: latest, at: DISCOVERED_AT,
+  });
   expect(saveAuthSetup(database, SETUP, { resolveContext: resolveTestContext }).ok).toBe(true);
-  const scenario = prepareScenario(database, latest, 'scenario-1', { approve: false, ...(ruleContent === undefined ? {} : { ruleContent }) });
+  prepareScenario(database, latest, 'scenario-1', { approve: false, ...(ruleContent === undefined ? {} : { ruleContent }) });
   facts = await externalFacts();
-  const status = readScenarioApprovalStatus(database, 'scenario-1', facts, dateOfCompactUtcTimestamp(APPROVED_AT));
-  expect(approveScenario(database, {
-    scenarioId: 'scenario-1', expectedRevision: scenario.revision, expectedApprovalDigest: status?.approvalDigest ?? '', receiptId: 'receipt-1',
-    external: facts, at: APPROVED_AT,
-  }).ok).toBe(true);
+  expect(approveForCheck(database, ['scenario-1'], facts, () => APPROVED_AT)).toEqual({ ok: true });
 };
 
 beforeEach(async () => {
@@ -354,11 +365,25 @@ afterEach(async () => {
 
 const reservationOf = (grantId: string): string | undefined => readExecutionGrant(database, grantId)?.reservation.state;
 
+/**
+ * Q19b: 段のジョブの管理が、送る前に記録した値（準備で生成した値。締めでは書き換えない）。記録がなければ投げる（期待を空の値どうしで通さない）。
+ */
+const preparedValuesOf = (jobId: string): Readonly<Record<string, string>> => {
+  const values = readWriteResult(database, jobId)?.submittedValues;
+  if (values === undefined || typeof values['name'] !== 'string') {
+    throw new Error(`no values recorded before the send: ${jobId}`);
+  }
+  return values;
+};
+
 describe('write stages of the inspection (T30e): the preparation', () => {
   it('runs a write stage: issues and consumes the grant, records the attempt before NEXT_STAGE, sends the write specification, and settles the result once', async () => {
-    const ended = await runCreateStage('verified', writeOf({ actionRunText: JSON.stringify(actionRunOf()), report: WRITE_REPORT }));
+    const ended = await runCreateStage('verified', writeOf({ actionRunText: JSON.stringify(actionRunOf({ submittedValues: SENT_VALUES_MARK as never })),
+      report: WRITE_REPORT }));
     const { jobId, grantId } = ended;
     const start = ended.run.stages[0];
+    // Q19b: 送る値は、チェックの保存で推した規則が作る。ジョブの管理が送る前に記録した名前（準備で知った値）を、偽のワーカーが受けた値と照らす。
+    const preparedName = preparedValuesOf(jobId)['name'];
     // T32e（T32d の申し送り）: 親が組み立てた承認の要約の事実（書き込みの指定）を、偽のワーカーが書いた `approval-summary.json` で明示に確かめる。
     await expectApprovalSummaryOfParent({ jobId, grantId, kind: 'CREATE', scenarioId: 'scenario-1', runId: FAKE_RUN_ID, stage: start });
     expect(ended.run.chain).toMatchObject({ state: 'FINISHED', stopReason: null, writeStageJobIds: [jobId] });
@@ -366,7 +391,7 @@ describe('write stages of the inspection (T30e): the preparation', () => {
     expect(readExecutionGrant(database, grantId)).toMatchObject({ jobId, consumedAt: MANAGER_NOW, reservation: { state: 'COMMITTED' } });
     const result = readWriteResult(database, jobId);
     expect(result).toMatchObject({ grantId, submission: 'SENT', result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED', reservationState: 'COMMITTED',
-      submittedValues: { name: '試験一郎' } });
+      submittedValues: { name: preparedName } });
     expect(ended.run.stages).toHaveLength(1);
     expect(start).toMatchObject({
       jobId,
@@ -376,10 +401,10 @@ describe('write stages of the inspection (T30e): the preparation', () => {
         grantId,
         request: { formMethod: 'POST', path: '/members' },
         candidate: { identityDigest: CREATE_CANDIDATE.identityDigest, ruleDigest: CREATE_CANDIDATE.ruleDigest },
-        values: { name: '試験一郎' },
+        values: { name: preparedName },
         verification: { resultJudgement: VERIFICATION_SPEC.resultJudgement, recordId: VERIFICATION_SPEC.recordId },
         readVerification: { readCheckId: 'rc-verify', readCheckRevision: 1, targetPage: null,
-          definition: { parameters: { q: '試験一郎' }, expectations: [{ kind: 'ROW_COUNT_EQUALS', count: 1 }] } },
+          definition: { parameters: { q: preparedName }, expectations: [{ kind: 'ROW_COUNT_EQUALS', count: 1 }] } },
       },
     });
     // 送る値は、送る前の記録と同じ（送る前に記録した）。
@@ -395,13 +420,14 @@ describe('write stages of the inspection (T30e): the preparation', () => {
     expect(readWriteResult(database, jobId)?.result).toBe('VERIFIED');
   });
 
-  // T31f: 生成の履歴は、同じ台帳の UPDATE で送った値を含む。前の UPDATE が、CREATE の規則の唯一の値（`試験一郎`）をレコードに送ったので、CREATE の生成は
+  // T31f: 生成の履歴は、同じ台帳の UPDATE で送った値を含む。前の UPDATE が、CREATE の規則の唯一の値をレコードに送ったので、CREATE の生成は
   // その値を使った値として扱い、値を作れない（`WRITE_DATA_NOT_GENERATED`）。その段は送らず、予約を返し、更新の段も試さずに、試せなかった理由で終える。
+  // Q19b: 規則はチェックの保存で推した規則（選択肢が 1 つの欄だけを送る台帳。唯一の値は `ONLY_CREATE_CHOICE`）。
   it('does not send a stage whose data cannot be generated (the values sent by an update of the ledger), and ends with WRITE_NOT_TRIED', async () => {
-    registerTarget();
-    prepareUpdateApproved();
-    recordEarlierUpdate('試験一郎');
-    const run = await runInspection('create-after-update', writeOf(), { candidates: CREATE_AND_UPDATE });
+    prepareChoiceLedger(true);
+    registerTarget(UPDATE_TARGET, REGISTERED_AT, CHOICE_LEDGER);
+    recordEarlierUpdate(ONLY_CREATE_CHOICE, CHOICE_LEDGER);
+    const run = await runInspection('create-after-update', writeOf(), { candidates: CHOICE_CANDIDATES });
     expect(run.chain).toMatchObject({ state: 'STOPPED', stopReason: 'WRITE_NOT_TRIED', writeStageJobIds: [] });
     expect(run.stages).toEqual([]);
     expect(run.writeJobs.map(({ jobKind, state, failureReason }) => [jobKind, state, failureReason])).toEqual([['WRITE_CREATE', 'FAILED', 'WRITE_GRANT_REJECTED']]);
@@ -425,6 +451,31 @@ describe('write stages of the inspection (T30e): the preparation', () => {
     expect(run.stages).toEqual([]);
     expect(run.writeJobs.map(({ state, failureReason }) => [state, failureReason])).toEqual([['FAILED', 'WRITE_GRANT_REJECTED']]);
     expect(readWriteResult(database, run.writeJobs[0]?.jobId ?? '')).toMatchObject({ submission: 'NOT_SENT', result: 'BLOCKED', reservationState: 'RELEASED' });
+  });
+});
+
+// Q19b（D-02）: 「一覧でチェックした画面だけに書く」守りは、ジョブの管理が書き込みの段の対象を決めるところにある（画面のサーバの開始の口を通らない
+// `startStageChain` も通る）。人が保存した規則で、チェックの保存を通さずに承認した登録は、一覧では「もう一度チェックが要る」で、チェックした画面ではない。
+describe('write stages of the inspection (Q19b): only the screens checked on the list', () => {
+  it('does not take an approved create that the list does not show as checked into the write stages of startStageChain', async () => {
+    const scenario = readScenario(database, 'scenario-1');
+    expect(revokeScenarioApproval(database, { scenarioId: 'scenario-1', expectedRevision: scenario?.revision ?? 0, receiptId: 'revoke-q19b', at: APPROVED_AT }).ok)
+      .toBe(true);
+    const saved = saveRuleSetAndAttach(database, {
+      ruleSetId: ruleSetIdOf('scenario-1'), scenarioId: 'scenario-1', expectedRevision: readLatestRuleSet(database, 'scenario-1')?.reference.revision ?? null,
+      content: FIXED_CONTENT, expectedScenarioRevision: readScenario(database, 'scenario-1')?.revision ?? 0, at: APPROVED_AT,
+    });
+    const revision = saved.attachment?.ok === true ? saved.attachment.scenario.revision : 0;
+    const status = readScenarioApprovalStatus(database, 'scenario-1', facts, dateOfCompactUtcTimestamp(APPROVED_AT));
+    expect(approveScenario(database, {
+      scenarioId: 'scenario-1', expectedRevision: revision, expectedApprovalDigest: status?.approvalDigest ?? '', receiptId: 'receipt-human', external: facts,
+      at: APPROVED_AT,
+    }).ok).toBe(true);
+
+    const run = await runInspection('unchecked', writeOf({ actionRunText: JSON.stringify(actionRunOf()) }));
+    expect(run.chain).toMatchObject({ state: 'FINISHED', writeStageJobIds: [] });
+    expect(run.writeJobs).toEqual([]);
+    expect(run.stages).toEqual([]);
   });
 });
 
@@ -480,7 +531,7 @@ describe('write stages of the inspection (OP-F M-1): the stop while the parent p
       }
     };
     try {
-      return await runInspection(name, writeOf({ actionRunText: JSON.stringify(actionRunOf()) }), { onStarted: (id) => {
+      return await runInspection(name, writeOf({ actionRunText: JSON.stringify(choiceCreateActionRunOf()) }), { candidates: CHOICE_CREATE_CANDIDATES, onStarted: (id) => {
         chainId = id;
       } });
     } finally {
@@ -488,9 +539,11 @@ describe('write stages of the inspection (OP-F M-1): the stop while the parent p
       expect(stopped).toMatchObject({ ok: true });
     }
   };
-  const writeResultCount = (): number => readWriteResults(database, 'scenario-1').length;
+  const writeResultCount = (): number => readWriteResults(database, CHOICE_LEDGER.createScenarioId).length;
 
   it('does not start the write stage after the stop, then creates with the same value, and ends with the reason when no value is left', async () => {
+    // Q19b: 規則はチェックの保存で推した規則（選択肢が 1 つの欄だけを送る登録。唯一の値は `ONLY_CREATE_CHOICE`）。
+    prepareChoiceLedger(false);
     // 1 回目: 許可の発行の前（最初の書き込みの段の前の、更新の下書きの判定の間）に「やめる」を押す。許可を出さず（記録の行もない）、利用者の停止で終わる。
     const beforeGrant = await inspectStoppingAt('stop-before-grant', (stack) => stack.includes('prepareChainUpdates'));
     expect(beforeGrant.chain).toMatchObject({ state: 'STOPPED', stopReason: 'USER_STOPPED', writeStageJobIds: [] });
@@ -504,15 +557,15 @@ describe('write stages of the inspection (OP-F M-1): the stop while the parent p
 
     // 3 回目: 送らずに止めた回の値は使った扱いにしないので、同じ値で登録できる。
     clock = new Date(dateOfCompactUtcTimestamp(MANAGER_NOW).getTime() + 10 * MINUTE_MS);
-    const created = await runInspection('create-same-value', writeOf({ actionRunText: JSON.stringify(actionRunOf({ startedAt: timeAt(11 * MINUTE_MS),
-      submittedAt: timeAt(11 * MINUTE_MS), finishedAt: timeAt(11 * MINUTE_MS) })) }));
+    const created = await runInspection('create-same-value', writeOf({ actionRunText: JSON.stringify(choiceCreateActionRunOf({ startedAt: timeAt(11 * MINUTE_MS),
+      submittedAt: timeAt(11 * MINUTE_MS), finishedAt: timeAt(11 * MINUTE_MS) })) }), { candidates: CHOICE_CREATE_CANDIDATES });
     expect(created.chain).toMatchObject({ state: 'FINISHED', stopReason: null });
     expect(readWriteResult(database, created.chain.writeStageJobIds[0] ?? '')).toMatchObject({ writeKind: 'CREATE', submission: 'SENT', result: 'VERIFIED',
-      submittedValues: { name: '試験一郎' } });
+      submittedValues: { plan: ONLY_CREATE_CHOICE } });
 
     // 4 回目: 値の候補が尽きたので、チェックした画面を試せない。黙って「最後まで行った」にせず、試せなかった理由で終える。何も送らない。
     clock = new Date(dateOfCompactUtcTimestamp(MANAGER_NOW).getTime() + 20 * MINUTE_MS);
-    const exhausted = await runInspection('values-used-up', writeOf());
+    const exhausted = await runInspection('values-used-up', writeOf(), { candidates: CHOICE_CREATE_CANDIDATES });
     expect(exhausted.chain).toMatchObject({ state: 'STOPPED', stopReason: 'WRITE_NOT_TRIED', writeStageJobIds: [] });
     expect(exhausted.stages).toEqual([]);
   });
@@ -798,19 +851,133 @@ const UPDATE_CONTENT: RuleSetContent = {
 };
 /** 偽のワーカーが、書き込みの指定の対象の ID に置き換える印。 */
 const START_TARGET_MARK = '__START_TARGET_RECORD_ID__';
+/** 既定の台帳の形（`scenario-1` の登録と `UPDATE_SCENARIO_ID` の更新。変える欄は `name`）。 */
+const NAME_LEDGER: LedgerShape = { createScenarioId: 'scenario-1', updateScenarioId: UPDATE_SCENARIO_ID, fieldName: 'name', registeredValue: REGISTERED_NAME };
 
-/** `scenario-1` の照合まで済んだ登録を、管理データに直接作る（UPDATE の対象にできるレコード）。 */
-const registerTarget = (recordId = UPDATE_TARGET, at = REGISTERED_AT): void => {
+/**
+ * Q19b（D-02）: 値を作れない・尽きたときの守りの準備。チェックの保存は推した規則を使うので、名前の欄（辞書から作る）では尽きない。名前の欄がなく、選択肢が
+ * 1 つの欄（`plan`）だけを送る登録と更新の form にすると、推した規則（選択肢の値。一意にする欄の組は `plan`）の値は 1 つで、使えば尽きる（人の固定の値の
+ * 1 つと同じ形）。登録と更新の選択肢は別の値。共有の候補（`CREATE_CANDIDATE`・`UPDATE_CANDIDATE`）は変えず、ここの場面だけが使う。
+ */
+const ONLY_CREATE_CHOICE = 'a';
+const ONLY_UPDATE_CHOICE = 'c';
+/** 直接に作る登録で送った値（選択肢の外。尽きる理由を、前の更新の送った値だけにする）。 */
+const CHOICE_REGISTERED_VALUE = 'z';
+const CHOICE_CREATE_CANDIDATE = candidateOf(sampleForm({
+  page: { origin: SAMPLE_ORIGIN, path: '/members/new' },
+  action: sampleAction('/members'),
+  submitterText: '登録',
+  fields: [sampleField('plan', 'select-one', { required: true, options: [ONLY_CREATE_CHOICE] })],
+}));
+const CHOICE_UPDATE_CANDIDATE = candidateOf(sampleForm({
+  page: { origin: SAMPLE_ORIGIN, path: '/members/1/edit' },
+  action: sampleAction('/members/1'),
+  methodOverride: 'PATCH',
+  submitterText: '更新',
+  enctype: 'multipart/form-data',
+  fields: [sampleField('plan', 'select-one', { options: [ONLY_UPDATE_CHOICE] }), sampleField('_method', 'hidden', { hasValue: true })],
+}));
+const CHOICE_LEDGER: LedgerShape = {
+  createScenarioId: 'scenario-choice', updateScenarioId: 'scenario-choice-u', fieldName: 'plan', registeredValue: CHOICE_REGISTERED_VALUE,
+};
+const CHOICE_CANDIDATES = [CREATE_CANDIDATE, UPDATE_CANDIDATE, CHOICE_CREATE_CANDIDATE, CHOICE_UPDATE_CANDIDATE];
+/** 更新の form のない操作さがし（登録だけの場面。更新の下書きを作らない）。 */
+const CHOICE_CREATE_CANDIDATES = [CREATE_CANDIDATE, CHOICE_CREATE_CANDIDATE];
+/** 選択肢の欄の生成した値で読み直す検証の指定。 */
+const CHOICE_VERIFICATION: ScenarioVerification = {
+  ...VERIFICATION_SPEC,
+  readVerification: { ...VERIFICATION_SPEC.readVerification, bindings: [{ parameterName: 'q', fieldName: 'plan' }] },
+} as ScenarioVerification;
+const CHOICE_DISCOVERY_JOB_ID = 'job-grant-d2';
+/** 人が保存した規則（チェックの保存が推した規則に替える。値は選択肢の外）。 */
+const CHOICE_HUMAN_CONTENT: RuleSetContent = {
+  fieldRules: [{ fieldName: 'plan', semanticKind: 'FIXED_LIST', method: 'FROM_FIXED_LIST', range: null, fixedValues: [CHOICE_REGISTERED_VALUE] }],
+  relations: [],
+  uniqueKeyFieldNames: ['plan'],
+};
+const CHOICE_DISCOVERED_AT = '20261012001000';
+
+/**
+ * 選択肢の欄だけを送る登録（と、`withUpdate` なら同じ台帳の更新）を、製品の道で一覧の「チェックした」行にする: 候補を見つけた操作さがしを記録し、シナリオを
+ * 作り、チェックの保存（`approveForCheck`。推した規則に替えて承認）を通す。既定の `scenario-1`（名前の欄）は承認を取り消す（書き込みの段の対象から外す）。
+ */
+const prepareChoiceLedger = (withUpdate: boolean): void => {
+  expect(revokeScenarioApproval(database, { scenarioId: 'scenario-1', expectedRevision: readScenario(database, 'scenario-1')?.revision ?? 0,
+    receiptId: 'revoke-choice', at: APPROVED_AT }).ok).toBe(true);
+  const candidates = withUpdate ? CHOICE_CANDIDATES : CHOICE_CREATE_CANDIDATES;
+  const latest = { ...discoveryDocumentOf(CHOICE_DISCOVERY_JOB_ID, candidates), runId: 'RUN-000002' };
+  recordDiscoveryCandidates(database, {
+    profileId: GRANT_PROFILE_ID, jobId: CHOICE_DISCOVERY_JOB_ID, at: CHOICE_DISCOVERED_AT,
+    entries: mergeDiscoveryCandidates(candidates).map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(latest),
+  });
+  recordFinishedDiscoveryJob(database, {
+    profileId: GRANT_PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, outputDirectory: resolve(workDirectory, OUTPUT_DIRECTORY), document: latest,
+    at: CHOICE_DISCOVERED_AT,
+  });
+  const createChoiceScenario = (scenarioId: string, candidate: typeof CREATE_CANDIDATE, update: ScenarioUpdateDraft | undefined): void => {
+    const created = createScenario(database, {
+      scenarioId,
+      draft: {
+        profileId: GRANT_PROFILE_ID, candidateIdentityDigest: candidate.identityDigest, fieldNames: ['plan'], ...(update === undefined ? {} : { update }),
+        readChecks: [], sideEffectConfirmations: ALL_CONFIRMED, limits: { maxCreatesPerRun: 1, maxCumulativeCreates: 20 }, approvalTtlDays: 30,
+        verification: CHOICE_VERIFICATION,
+      },
+      discovery: latest,
+      at: CREATED_AT,
+    });
+    if (!created.ok) {
+      throw new Error(`could not create the scenario: ${created.reason}`);
+    }
+    // 人が保存した規則を付ける（ほかの場面と同じ。チェックの保存が推した規則に替える）。
+    const saved = saveRuleSetAndAttach(database, {
+      ruleSetId: ruleSetIdOf(scenarioId), scenarioId, expectedRevision: null, content: CHOICE_HUMAN_CONTENT, expectedScenarioRevision: created.scenario.revision,
+      at: CREATED_AT,
+    });
+    if (saved.attachment?.ok !== true) {
+      throw new Error(`could not attach the rules: ${JSON.stringify(saved)}`);
+    }
+  };
+  createChoiceScenario(CHOICE_LEDGER.createScenarioId, CHOICE_CREATE_CANDIDATE, undefined);
+  if (withUpdate) {
+    createChoiceScenario(CHOICE_LEDGER.updateScenarioId, CHOICE_UPDATE_CANDIDATE, {
+      targetCreateScenarioId: CHOICE_LEDGER.createScenarioId, formPathTemplate: UPDATE_FORM_PATH_TEMPLATE, actionPathTemplate: UPDATE_ACTION_PATH_TEMPLATE,
+      keepFieldNames: [],
+    });
+  }
+  const ids = withUpdate ? [CHOICE_LEDGER.createScenarioId, CHOICE_LEDGER.updateScenarioId] : [CHOICE_LEDGER.createScenarioId];
+  expect(approveForCheck(database, ids, facts, () => APPROVED_AT)).toEqual({ ok: true });
+};
+
+/** 選択肢の台帳の登録の段の `action-run.json`（送った値は、偽のワーカーが受けた値に置き換える印）。 */
+const choiceCreateActionRunOf = (overrides: Partial<ActionRunDocument> = {}): ActionRunDocument => actionRunOf({
+  scenarioId: CHOICE_LEDGER.createScenarioId,
+  scenarioRevision: readScenario(database, CHOICE_LEDGER.createScenarioId)?.revision ?? 0,
+  submittedValues: SENT_VALUES_MARK as never,
+  ...overrides,
+});
+
+/** 台帳の書き込みの準備の形（登録と更新のシナリオ、変える欄、直接に作る登録で送った値）。既定は `scenario-1` と `UPDATE_SCENARIO_ID` の `name`。 */
+interface LedgerShape {
+  readonly createScenarioId: string;
+  readonly updateScenarioId: string;
+  readonly fieldName: string;
+  readonly registeredValue: string;
+}
+
+/** `scenario-1`（`ledger` で替える）の照合まで済んだ登録を、管理データに直接作る（UPDATE の対象にできるレコード）。 */
+const registerTarget = (recordId = UPDATE_TARGET, at = REGISTERED_AT, ledger: LedgerShape = NAME_LEDGER): void => {
   const grantId = `grant-r${recordId}`;
   const jobId = `job-r${recordId}`;
+  const scenarioId = ledger.createScenarioId;
   const issued = issueExecutionGrant(database, {
-    scenarioId: 'scenario-1', expectedRevision: readScenario(database, 'scenario-1')?.revision ?? 0, grantId, jobId, count: 1, external: facts, at,
+    scenarioId, expectedRevision: readScenario(database, scenarioId)?.revision ?? 0, grantId, jobId, count: 1, external: facts, at,
   });
   expect(issued.ok).toBe(true);
-  expect(consumeExecutionGrant(database, { grantId, scenarioId: 'scenario-1', scenarioRevision: readScenario(database, 'scenario-1')?.revision ?? 0,
+  expect(consumeExecutionGrant(database, { grantId, scenarioId, scenarioRevision: readScenario(database, scenarioId)?.revision ?? 0,
     jobId, profileId: GRANT_PROFILE_ID, external: facts, at }).ok).toBe(true);
   expect(recordWriteAttempt(database, {
-    jobId, grantId, seedRecord: fixedSeedRecordOf(grantId), submittedValues: { name: REGISTERED_NAME }, uniqueKey: null, phoneNumbers: [], at,
+    jobId, grantId, seedRecord: fixedSeedRecordOf(grantId), submittedValues: { [ledger.fieldName]: ledger.registeredValue }, uniqueKey: null,
+    phoneNumbers: [], at,
   }).ok).toBe(true);
   expect(settleWriteResult(database, {
     jobId, submission: 'SENT', blockReason: null, httpStatus: 200, responseJudgement: 'SUCCESS', recordId, readVerification: 'MATCHED',
@@ -820,19 +987,15 @@ const registerTarget = (recordId = UPDATE_TARGET, at = REGISTERED_AT): void => {
 
 /** UPDATE のシナリオを作り、規則の参照を付け、本物の事実で承認する（台帳は `scenario-1`）。 */
 const prepareUpdateApproved = (): void => {
-  const scenario = prepareUpdateScenario(database, discoveryDocumentOf(DISCOVERY_JOB_ID, [CREATE_CANDIDATE, UPDATE_CANDIDATE]), UPDATE_SCENARIO_ID,
+  prepareUpdateScenario(database, discoveryDocumentOf(DISCOVERY_JOB_ID, [CREATE_CANDIDATE, UPDATE_CANDIDATE]), UPDATE_SCENARIO_ID,
     'scenario-1', { approve: false, ruleContent: UPDATE_CONTENT });
-  const status = readScenarioApprovalStatus(database, UPDATE_SCENARIO_ID, facts, dateOfCompactUtcTimestamp(APPROVED_AT));
-  expect(approveScenario(database, {
-    scenarioId: UPDATE_SCENARIO_ID, expectedRevision: scenario.revision, expectedApprovalDigest: status?.approvalDigest ?? '', receiptId: 'receipt-u',
-    external: facts, at: APPROVED_AT,
-  }).ok).toBe(true);
+  expect(approveForCheck(database, [UPDATE_SCENARIO_ID], facts, () => APPROVED_AT)).toEqual({ ok: true });
 };
 
 /** UPDATE の許可を発行する（ジョブの id は `job-u<slot>`、許可の id は `grant-u<slot>`。画面が見せた予定の対象は `UPDATE_TARGET`）。 */
-const issueUpdate = (slot: number, at = ISSUE_AT): { readonly grantId: string; readonly jobId: string } => {
+const issueUpdate = (slot: number, at = ISSUE_AT, scenarioId = UPDATE_SCENARIO_ID): { readonly grantId: string; readonly jobId: string } => {
   const issued = issueExecutionGrant(database, {
-    scenarioId: UPDATE_SCENARIO_ID, expectedRevision: readScenario(database, UPDATE_SCENARIO_ID)?.revision ?? 0, grantId: `grant-u${slot}`,
+    scenarioId, expectedRevision: readScenario(database, scenarioId)?.revision ?? 0, grantId: `grant-u${slot}`,
     jobId: `job-u${slot}`, count: 1, expectedTargetRecordId: UPDATE_TARGET, external: facts, at,
   });
   if (!issued.ok) {
@@ -842,21 +1005,23 @@ const issueUpdate = (slot: number, at = ISSUE_AT): { readonly grantId: string; r
   return { grantId: issued.grant.grantId, jobId: issued.grant.jobId };
 };
 
-/** 前の UPDATE（送った値 `name`）を、管理データに直接記録して締める。 */
-const recordEarlierUpdate = (name: string): void => {
+/** 前の UPDATE（変える欄に送った値 `value`）を、管理データに直接記録して締める。 */
+const recordEarlierUpdate = (value: string, ledger: LedgerShape = NAME_LEDGER): void => {
   const grantId = 'grant-u9';
   const jobId = 'job-u9';
-  issueUpdate(9, EARLIER_UPDATE_AT);
-  expect(consumeExecutionGrant(database, { grantId, scenarioId: UPDATE_SCENARIO_ID,
-    scenarioRevision: readScenario(database, UPDATE_SCENARIO_ID)?.revision ?? 0, jobId, profileId: GRANT_PROFILE_ID, external: facts,
+  const scenarioId = ledger.updateScenarioId;
+  issueUpdate(9, EARLIER_UPDATE_AT, scenarioId);
+  expect(consumeExecutionGrant(database, { grantId, scenarioId,
+    scenarioRevision: readScenario(database, scenarioId)?.revision ?? 0, jobId, profileId: GRANT_PROFILE_ID, external: facts,
     at: EARLIER_UPDATE_AT }).ok).toBe(true);
   expect(recordWriteAttempt(database, {
-    jobId, grantId, seedRecord: fixedSeedRecordOf(grantId), submittedValues: { name }, uniqueKey: null, phoneNumbers: [], at: EARLIER_UPDATE_AT,
+    jobId, grantId, seedRecord: fixedSeedRecordOf(grantId), submittedValues: { [ledger.fieldName]: value }, uniqueKey: null, phoneNumbers: [],
+    at: EARLIER_UPDATE_AT,
   }).ok).toBe(true);
   expect(settleWriteResult(database, {
     jobId, submission: 'SENT', blockReason: null, httpStatus: 200, responseJudgement: 'SUCCESS', recordId: UPDATE_TARGET, readVerification: 'MATCHED',
-    submittedAt: EARLIER_UPDATE_AT, updateEvidence: { fields: [{ fieldName: 'name', role: 'CHANGED', previousValue: REGISTERED_NAME, newValue: name,
-      matched: true }] }, at: EARLIER_UPDATE_AT,
+    submittedAt: EARLIER_UPDATE_AT, updateEvidence: { fields: [{ fieldName: ledger.fieldName, role: 'CHANGED', previousValue: ledger.registeredValue,
+      newValue: value, matched: true }] }, at: EARLIER_UPDATE_AT,
   }).ok).toBe(true);
 };
 
@@ -865,14 +1030,22 @@ const updateEvidenceOf = (matched: boolean | null = true, newValue = UPDATED_NAM
   fields: [{ fieldName: 'name', role: 'CHANGED', previousValue: CREATED_NAME, newValue, matched }],
 });
 
-/** 照合まで済んだ UPDATE の `action-run.json`（対象の ID は、偽のワーカーが書き込みの指定の値に置き換える印）。 */
+/**
+ * Q19b（D-02）: 更新の段の送った値と、変える欄の新しい値の印（偽のワーカーが、その段の生成した値に置き換える。チェックの保存で推した規則に替わるので、
+ * 生成した値は固定の値ではない）。
+ */
+const SENT_VALUES_MARK = '__START_VALUES__';
+const SENT_NAME_MARK = '__START_VALUE:name__';
+const sentUpdateEvidenceOf = (matched: boolean | null = true): WriteUpdateEvidence => updateEvidenceOf(matched, SENT_NAME_MARK);
+
+/** 照合まで済んだ UPDATE の `action-run.json`（対象の ID と送った値は、偽のワーカーが書き込みの指定の値に置き換える印）。 */
 const updateActionRunOf = (overrides: Partial<ActionRunDocument> = {}): ActionRunDocument => actionRunOf({
   runId: UPDATE_RUN_ID,
   scenarioId: UPDATE_SCENARIO_ID,
   scenarioRevision: readScenario(database, UPDATE_SCENARIO_ID)?.revision ?? 0,
-  submittedValues: { name: UPDATED_NAME },
+  submittedValues: SENT_VALUES_MARK as never,
   recordId: UPDATE_TARGET,
-  update: { targetRecordId: START_TARGET_MARK, updateEvidence: updateEvidenceOf() },
+  update: { targetRecordId: START_TARGET_MARK, updateEvidence: sentUpdateEvidenceOf() },
   ...overrides,
 });
 
@@ -908,6 +1081,9 @@ describe('update write stages of the inspection (T31f): the preparation', () => 
     const ended = await runUpdateStage('update-verified', { actionRunText: JSON.stringify(updateActionRunOf()) }, { report: WRITE_REPORT });
     const { jobId, grantId } = ended;
     const start = ended.run.stages[1];
+    // Q19b: 登録と更新の送る値は、チェックの保存で推した規則が作る。ジョブの管理が送る前に記録した名前（準備で知った値）を、偽のワーカーが受けた値と照らす。
+    const createdName = preparedValuesOf(ended.run.writeJobs[0]?.jobId ?? '')['name'];
+    const updatedName = preparedValuesOf(jobId)['name'];
     // T32e（T32d の申し送り）: UPDATE の承認の要約の事実（種類、許可、件数、UPDATE だけの項目）。
     await expectApprovalSummaryOfParent({ jobId, grantId, kind: 'UPDATE', scenarioId: UPDATE_SCENARIO_ID, runId: UPDATE_RUN_ID, stage: start });
     expect(ended).toMatchObject({ jobKind: 'WRITE_UPDATE', state: 'FINISHED', failureReason: null, endKind: 'RAN' });
@@ -922,8 +1098,8 @@ describe('update write stages of the inspection (T31f): the preparation', () => 
         request: { formMethod: 'POST', methodOverride: 'PATCH', origin: UPDATE_CANDIDATE.page.origin, path: `/members/${UPDATE_TARGET}` },
         formPage: { origin: UPDATE_CANDIDATE.page.origin, path: `/members/${UPDATE_TARGET}/edit` },
         candidate: { identityDigest: UPDATE_CANDIDATE.identityDigest },
-        values: { name: UPDATED_NAME },
-        readVerification: { definition: { parameters: { q: UPDATED_NAME } } },
+        values: { name: updatedName },
+        readVerification: { definition: { parameters: { q: updatedName } } },
         update: { targetRecordId: UPDATE_TARGET, templatedIdentityDigest: UPDATE_TEMPLATED_IDENTITY_DIGEST, changedFieldNames: ['name'],
           keptFieldNames: [] },
       },
@@ -932,20 +1108,23 @@ describe('update write stages of the inspection (T31f): the preparation', () => 
     expect(Object.keys(write['update'] as object).sort()).toEqual(['changedFieldNames', 'keptFieldNames', 'targetRecordId', 'templatedIdentityDigest']);
     expect(Object.keys(write['values'] as object)).toEqual(['name']);
     // 前の値（登録で送った値）は送らない（ワーカーが読む）。path の型も送らない（ワーカーは型を扱わない。登録の ID の取り方の型は検証の指定）。
-    expect(JSON.stringify(start)).not.toContain(CREATED_NAME);
+    expect(JSON.stringify(start)).not.toContain(JSON.stringify(createdName));
     expect(JSON.stringify([write['request'], write['formPage'], write['update']])).not.toContain('{id}');
     expect(readWriteResult(database, jobId)).toMatchObject({
-      writeKind: 'UPDATE', targetRecordId: UPDATE_TARGET, submittedValues: { name: UPDATED_NAME }, submission: 'SENT', recordId: UPDATE_TARGET,
-      result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED', reservationState: 'COMMITTED', updateEvidence: updateEvidenceOf(),
+      writeKind: 'UPDATE', targetRecordId: UPDATE_TARGET, submittedValues: { name: updatedName }, submission: 'SENT', recordId: UPDATE_TARGET,
+      result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED', reservationState: 'COMMITTED', updateEvidence: updateEvidenceOf(true, updatedName),
     });
     expect(reservationOf(grantId)).toBe('COMMITTED');
   });
 
   it('does not send an update whose value was already sent by an update of the same ledger (WRITE_DATA_NOT_GENERATED), releasing the grant', async () => {
     // 前の UPDATE（登録 42 へ）が、更新の規則の唯一の値を送った。同じ点検の登録（43）の更新の生成も、台帳の送った値として扱う。
-    registerTarget();
-    recordEarlierUpdate(UPDATED_NAME);
-    const run = await runInspection('update-used', writeOf({ actionRunText: JSON.stringify(actionRunOf({ recordId: '43' })) }), { candidates: CREATE_AND_UPDATE });
+    // Q19b: 規則はチェックの保存で推した規則（選択肢が 1 つの欄だけを送る台帳。更新の唯一の値は `ONLY_UPDATE_CHOICE`）。
+    prepareChoiceLedger(true);
+    registerTarget(UPDATE_TARGET, REGISTERED_AT, CHOICE_LEDGER);
+    recordEarlierUpdate(ONLY_UPDATE_CHOICE, CHOICE_LEDGER);
+    const run = await runInspection('update-used', writeOf({ actionRunText: JSON.stringify(choiceCreateActionRunOf({ recordId: '43' })) }),
+      { candidates: CHOICE_CANDIDATES });
     expect(run.chain).toMatchObject({ state: 'STOPPED', stopReason: 'WRITE_NOT_TRIED' });
     expect(run.stages.map((stage) => stage['jobKind'])).toEqual(['WRITE_CREATE']);
     const update = run.writeJobs.find(({ jobKind }) => jobKind === 'WRITE_UPDATE');
@@ -964,9 +1143,9 @@ describe('update write stages of the inspection (T31f): the settlement at the en
   it.each<readonly [string, Partial<ActionRunDocument>, Record<string, unknown>]>([
     ['every field matched', {}, { result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED', reservationState: 'COMMITTED' }],
     ['another record id after the success', { recordId: '43' }, { result: 'UNKNOWN', reason: 'RECORD_ID_MISMATCH', reservationState: 'COMMITTED' }],
-    ['a field that changed unexpectedly', { update: { targetRecordId: START_TARGET_MARK, updateEvidence: updateEvidenceOf(false) } },
+    ['a field that changed unexpectedly', { update: { targetRecordId: START_TARGET_MARK, updateEvidence: sentUpdateEvidenceOf(false) } },
       { result: 'UNKNOWN', reason: 'UNEXPECTED_FIELD_CHANGE', reservationState: 'COMMITTED' }],
-    ['a field that could not be checked', { update: { targetRecordId: START_TARGET_MARK, updateEvidence: updateEvidenceOf(null) } },
+    ['a field that could not be checked', { update: { targetRecordId: START_TARGET_MARK, updateEvidence: sentUpdateEvidenceOf(null) } },
       { result: 'PARTIAL', reason: 'UPDATE_POSTCHECK_UNDETERMINED', reservationState: 'COMMITTED' }],
     ['no evidence of the check after the update', { update: { targetRecordId: START_TARGET_MARK, updateEvidence: null } },
       { result: 'PARTIAL', reason: 'UPDATE_POSTCHECK_UNDETERMINED', reservationState: 'COMMITTED', updateEvidence: null }],

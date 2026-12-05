@@ -25,21 +25,15 @@ import {
   formAnswerReadVerificationOf,
   formAutoDraftPlanOf,
   readVerificationOnlyReadCheckIds,
-  formRecordIdFromUpdateOf,
-  WRITE_AUDIT_MODE,
   type AutoDraftUpdateResultStatus,
   autoDraftBlockerOf,
   autoDraftExpectationStepOf,
   autoDraftReadCheckChoiceOf,
   autoDraftReadVerificationOf,
   isAutoDraftListPageChoice,
-  isSameTableApiUpdateOf,
-  isUnnamedOpenerUpdateOf,
   sameTableEditPageTemplatesOf,
-  updateForCreateStateReader,
   writeScreenRowKeyOf,
   autoDraftScenarioIdOf,
-  writeScreenMayNotifyOf,
   attachInferredRules,
   autoDraftReadCheckFactsOf,
   autoDraftScenarioFactsOf,
@@ -49,7 +43,6 @@ import {
   type UpdateAutoDraftFacts,
   type UpdateAutoDraftOutcome,
   createScenarioUnlessSameCandidate,
-  CREATE_SCENARIO_KIND,
   listScenarios,
   readScenario,
   readScenarioDraftContext,
@@ -82,6 +75,8 @@ import {
   type ScenarioStoreRejectionReason,
   type ScenarioTransport,
   type ScenarioView,
+  writeScreenBasesOf,
+  type WriteScreenBasis,
 } from '../../../../src/control/approval-view.js';
 import {
   PRE_APPROVAL_EVALUATION_PREMISE,
@@ -94,7 +89,6 @@ import {
   type RuleSetStoreRejectionReason,
 } from '../../../../src/control/data-rules-view.js';
 import {
-  discoveryPageScreenNameOf,
   type DiscoveryCandidate,
   type DiscoveryDocument,
 } from '../../../../src/control/discovery-view.js';
@@ -1030,140 +1024,18 @@ export const draftScreenForCheck = createServerOnlyFn(async (profileId: string, 
 
 /**
  * OP-2（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.1 の D7'）: サイトの画面の「登録・更新を試せる画面」の一覧のもと（最後の操作さがしの登録の画面ごと。
- * API の形とフォームの形）。書き込みのモードに切り替える前のサイトでも出す（切り替えはチェックの保存が行う）。書き込みを試せないサイト・操作さがしがないサイトは null。
- * - `scenarioId`: その画面の登録のシナリオ（既にあれば）。
- * - `notCheckableReason`: チェックできない理由（今の下書きの理由の鍵。秘密に見える欄・古い操作さがしなど）。
- * - `updatePossible`: 同じ表の更新の画面が操作さがしにある（なければ、チェックしても登録だけ。更新の画面は登録の後の点検で見つかることがある）。
- * - `screenName`（OP-2 の修正の 1 回目、判断 2）: 操作さがしで記録した、その画面の見出し → 題（なければ null。行の名前に使う）。
- * - `mayNotify`（判断 1）: 送る欄にメール・電話の欄がある（行に「メールなどを送ることがある」の 1 行を出す）。OP-F（M-3）: 登録の画面か、分かっている更新の画面
- *   （候補が分かっているときだけ）のどちらかが当たれば真。
- * - `updateFound`（OP-2 の修正の 2 回目、R1）: 同じ表の更新の画面（候補）が操作さがしにある（下書きを作れるかによらない。`updatePossible` が偽で、これが真なら、
- *   更新する欄を決められない）。
- * - `updateOpenerUnnamedOnly`（LU-13 fix round 1。設計書 `2026-11-02-beaksight-list-row-update-design.md` 4.0 の D3、5.6）: 同じ表の更新の候補があり、どれも
- *   名前のない開き手（アイコンだけ）から開くもの（判定の 1 か所 `isUnnamedOpenerUpdateOf`）。名前のない開き手の更新は扱わない（チェックしても更新の手順は
- *   承認されない）ので、そのときは `updatePossible` を偽にする（行の更新の 1 行は `NOT_DECIDABLE` で、文は「この画面の更新は自動で扱えません。」）。
+ * API の形とフォームの形）。書き込みを試せないサイト・操作さがしがないサイトは null。Q19b（D-02）: 求め方は、ジョブの管理の書き込みの段の対象と同じ 1 か所
+ * （`src/control/approval/write-screen-listing.ts` の `writeScreenBasesOf`）。ここは、プロファイルと最後の発見の文書を読んで渡すだけ。
  */
-export interface AutoDraftScreenView {
-  /** DEF-358: 行の鍵（候補の識別と型の組。`writeScreenRowKeyOf`）。 */
-  readonly rowKey: string;
-  readonly pagePath: string;
-  readonly screenName: string | null;
-  readonly mayNotify: boolean;
-  readonly scenarioId: string | null;
-  readonly notCheckableReason: ScenarioDraftRejectionReason | null;
-  readonly updatePossible: boolean;
-  readonly updateFound: boolean;
-  readonly updateOpenerUnnamedOnly: boolean;
-  /**
-   * OP-T fix round 2（I-2）: 最後の操作さがしで既にある更新の手順（同じ形の計画の `EXISTING`。計画の順）。行が対象にする更新は、このうち登録の台帳に結ぶ最初の
-   * もの（チェックの保存の `draftUpdateForCreate` が既にある更新を選ぶ順と同じ）。
-   */
-  readonly existingUpdateScenarioIds: readonly string[];
-  /** WDEDUP: 送信の形（API の形の登録は probe の型の digest、フォームの形は null）。一覧の見せ方のまとめだけに使う。 */
-  readonly sendShapeDigest: string | null;
-  /** DEF-351: この画面の登録に結ぶ更新は、確かめる方法がないので試さないか（登録の手順がなければ偽。計画を立て直すので、要る行だけで呼ぶ）。 */
-  readonly updateNotVerifiable: () => boolean;
-  /**
-   * DEF-357: 最後の操作さがしの登録の画面か。偽は、承認した登録の手順はあるが、最後の操作さがしの登録の画面にないもの（押せなかった・読まなかった・形が変わった）。
-   * 行にするかは、承認の判定を持つ呼ぶ側が決める。
-   */
-  readonly listed: boolean;
-}
-
-/** DEF-357: 最後の操作さがしの登録の画面にない、承認した登録の手順（行の値は、手順の根拠の候補から作る）。 */
-const unlistedApprovedScreensOf = (profileId: string, latest: DiscoveryDocument, listedScenarioIds: ReadonlySet<string | null>): readonly AutoDraftScreenView[] =>
-  listScenarios(localUiStore(), profileId)
-    .filter(({ scenarioId, current, state }) => current.kind === CREATE_SCENARIO_KIND && state === 'APPROVED' && !listedScenarioIds.has(scenarioId))
-    .map(({ scenarioId, current, evidence }) => ({
-      rowKey: writeScreenRowKeyOf(current.candidate.identityDigest, current.api?.shapeDigest ?? null),
-      pagePath: evidence.page.path,
-      screenName: discoveryPageScreenNameOf(latest, evidence.page.path),
-      mayNotify: writeScreenMayNotifyOf(evidence, []),
-      scenarioId,
-      notCheckableReason: null,
-      updatePossible: false,
-      updateFound: false,
-      updateOpenerUnnamedOnly: false,
-      existingUpdateScenarioIds: [],
-      sendShapeDigest: current.api?.shapeDigest ?? null,
-      updateNotVerifiable: () => false,
-      listed: false,
-    }));
+export type AutoDraftScreenView = WriteScreenBasis;
 
 export const scenarioAutoDraftScreensOf = createServerOnlyFn(async (profileId: string): Promise<readonly AutoDraftScreenView[] | null> => {
   const reading = await readProfileStart(profileId);
   if (reading === null) {
     return null;
   }
-  const { stored } = reading;
-  if (stored.status !== ACTIVE_PROFILE_STATUS || !isProfileOperationAllowed('SCENARIO', WRITE_AUDIT_MODE, stored.profile.auth)) {
-    return null;
-  }
   const { latest } = await readDiscoveryDocuments(profileId);
-  const context = latest === null ? null : readScenarioDraftContext(localUiStore(), profileId, latest.jobId, null);
-  if (latest === null || context === null) {
-    return null;
-  }
-  const candidates = mergedCandidatesOf(latest);
-  const facts: AutoDraftFacts = { stored, reading, latest, candidates, context, blocker: null, auditLinkPaths: await auditLinkPathsOf(profileId, latest, reading) };
-  const plan = planOf(facts, context);
-  const formPlan = formPlanOf(facts, context);
-  const formUpdates = formPlan.updates.filter(({ status }) => status === 'NEW' || status === 'EXISTING').map(({ row }) => row.candidate);
-  const formUpdateCandidates = formPlan.updates.map(({ row }) => row.candidate);
-  const existingIdsOf = (updates: readonly { readonly status: string; readonly scenarioId?: string }[]): readonly string[] =>
-    updates.flatMap((update) => (update.status === 'EXISTING' && update.scenarioId !== undefined ? [update.scenarioId] : []));
-  // REV-WRITE1 の I-3: 管理データの写しは、要る行があるときに 1 回だけ読む。
-  let updateStates: ReturnType<typeof updateForCreateStateReader> | null = null;
-  const updateStateOf = (createScenarioId: string) => {
-    updateStates ??= updateForCreateStateReader(updateFactsOf(facts));
-    return updateStates(createScenarioId);
-  };
-  const formExistingUpdateIds = existingIdsOf(formPlan.updates);
-  const screenOf = (
-    item: AutoDraftCreatePlan | FormAutoDraftCreatePlan,
-    updatePossible: boolean,
-    updateFound: boolean,
-    updateCandidates: readonly DiscoveryCandidate[],
-    existingUpdateScenarioIds: readonly string[],
-  ): AutoDraftScreenView => {
-    const updateOpenerUnnamedOnly = updateCandidates.length > 0 && updateCandidates.every(isUnnamedOpenerUpdateOf);
-    const sendShapeDigest = 'shapeDigest' in item.row ? item.row.shapeDigest : null;
-    return {
-      rowKey: writeScreenRowKeyOf(item.row.candidate.identityDigest, sendShapeDigest),
-      pagePath: item.row.candidate.page.path,
-      screenName: discoveryPageScreenNameOf(latest, item.row.candidate.page.path),
-      // OP-F（M-3）: 登録の画面か、分かっている更新の画面のどちらかが当たれば出す（判定は 1 か所 `writeScreenMayNotifyOf`）。
-      mayNotify: writeScreenMayNotifyOf(item.row.candidate, updateCandidates),
-      scenarioId: item.status === 'EXISTING' ? item.scenarioId : null,
-      notCheckableReason: item.status === 'REJECTED' ? item.reason : null,
-      updatePossible: updatePossible && !updateOpenerUnnamedOnly,
-      updateFound: updatePossible || updateFound,
-      updateOpenerUnnamedOnly,
-      existingUpdateScenarioIds,
-      sendShapeDigest,
-      // REV-WRITE1 の I-2: 同じ表の更新があるのに、台帳に結べない・保存で拒まれるときも、試さない（`NONE` も、更新の候補があれば出す）。
-      updateNotVerifiable: () => {
-        const updateState = item.status === 'EXISTING' ? updateStateOf(item.scenarioId) : 'READY';
-        return updatePossible ? updateState !== 'READY' : updateState === 'NOT_VERIFIABLE';
-      },
-      listed: true,
-    };
-  };
-  const listed = [
-    ...plan.creates.map((item) => {
-      // DEF-355: 行の更新の有無・知らせ・名前のない開き手は、同じ表の更新だけで決める。
-      const updates = plan.updates.filter(({ row }) => isSameTableApiUpdateOf(item.row.candidate, row.candidate, context));
-      return screenOf(
-        item, updates.some(({ status }) => status === 'NEW' || status === 'EXISTING'), updates.length > 0, updates.map(({ row }) => row.candidate), existingIdsOf(updates),
-      );
-    }),
-    ...formPlan.creates.map((item) => screenOf(
-      // OP-G（E1）: 同じ表の更新の候補かは、更新の候補から推した型だけで決める（データのないときの推しは、更新があることにしない）。
-      item, formRecordIdFromUpdateOf(item.row.candidate, formUpdates) !== null, formRecordIdFromUpdateOf(item.row.candidate, formUpdateCandidates) !== null,
-      formUpdateCandidates.filter((candidate) => formRecordIdFromUpdateOf(item.row.candidate, [candidate]) !== null), formExistingUpdateIds,
-    )),
-  ];
-  return [...listed, ...unlistedApprovedScreensOf(profileId, latest, new Set(listed.map(({ scenarioId }) => scenarioId)))];
+  return writeScreenBasesOf({ database: localUiStore(), stored: reading.stored, latest, clock: nowCompactTimestamp });
 });
 
 // ---------------------------------------------------------------------------------------------------------------

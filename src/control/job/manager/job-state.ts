@@ -6,6 +6,7 @@ import type { CandidateLocation } from '../../../discovery/candidate-contracts.j
 import type { DiscoveryDocument } from '../../../discovery/discovery-result.js';
 import type { ReadEvidenceDocument } from '../../../discovery/read-check-evaluation.js';
 import type { ActionRunDocument } from '../../actions/action-contracts.js';
+import type { CheckedApprovals } from '../../approval/write-screen-listing.js';
 import type { EntryCheckDocument } from '../../entry-check.js';
 import type { ProfileDisplaySettings } from '../../store/profile-store.js';
 import {
@@ -143,9 +144,14 @@ export interface ChainRun {
   stopRequested: boolean;
   /**
    * OP-2（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.2 の案 C）: 読み取りの段の後の書き込みの段の対象（チェックした画面。連鎖を始めた時に決める。
-   * 空なら書き込みの段はない）。
+   * 空なら書き込みの段はない）。Q19b（D-02）: 一覧でチェックした行が持つ承認（`checkedApprovals`）の中だけから決める。
    */
   writeTargets: readonly ChainWriteTarget[];
+  /**
+   * Q19b（D-02）: 連鎖を始めた時に、一覧でチェックした行が持っていた承認（`checkedApprovalsOf`）。最初の書き込みの段の前に、この点検で承認した更新を足す。
+   * ほかの承認は、書き込みの段の対象にしない。
+   */
+  checkedApprovals: CheckedApprovals;
   /**
    * WSO: 「チェックした画面だけ」の点検で、点検の段が読む画面（連鎖を始めた時に決める。サイトの全部の画面の点検は null）。`START` の `chain.checkedScreenPages`。
    */
