@@ -154,7 +154,7 @@ const findJapaneseLiterals = (source: ScannedSource): readonly string[] =>
 
 /**
  * 一覧の区切りの `、` で文字列を連ねる式（`.join('、')`、`.join("、")`、`` .join(`、`) ``）の一覧（コメントを除いた本文から。C17a、CC-016）。
- * 一覧の文言の書式は、`src/presentation/messages.ts` の `listText`・`truncatedListText` だけが持つ。
+ * 一覧の文言の書式は、`src/presentation/messages/common.ts` の `listText`・`truncatedListText` だけが持つ。
  */
 const LIST_SEPARATOR_JOIN_PATTERN = /\.join\(\s*(['"`])、\1\s*\)/gu;
 const findListSeparatorJoins = (source: ScannedSource): readonly string[] =>
@@ -193,9 +193,11 @@ const UI01_EXCLUDED_FILES: ReadonlyMap<string, string> = new Map([
   ['src/core/exit-codes.ts', 'Run Status から終了コードへの対応表の、唯一のファイル'],
 ]);
 
-/** GATE-UI06 の除外（UI追補設計書 6.1）。`src/audit/*-rules.ts`（Rule の定義）は、`UI06_RULE_FILE_PATTERN` で除く。 */
+/**
+ * GATE-UI06 の除外（UI追補設計書 6.1）。`src/audit/*-rules.ts`（Rule の定義）は `UI06_RULE_FILE_PATTERN` で、利用者向けの文言（Q59 で表示面ごとに
+ * 分けた `src/presentation/messages/*.ts`。入口の `messages.ts` は公開し直すだけ）は `UI06_MESSAGE_FILE_PATTERN` で除く。
+ */
 const UI06_EXCLUDED_FILES: ReadonlyMap<string, string> = new Map([
-  ['src/presentation/messages.ts', '利用者向けの文言の唯一のファイル'],
   ['src/presentation/catalog.ts', '表示用語彙の唯一のファイル'],
   // T27a（Task 27 の設計書 4.3、10 章の 3）: 発見の候補の分類で、画面の文言と照らす日本語の語の閉じた一覧（利用者に見せる文言ではない）。
   ['src/discovery/classification-words.ts', '発見の分類で照らす語の一覧（表示の文言ではない）'],
@@ -217,8 +219,11 @@ const UI06_EXCLUDED_FILES: ReadonlyMap<string, string> = new Map([
 /** GATE-UI06 の除外の、Rule の定義のファイル（Finding の `message` は Rule が持つ）。 */
 const UI06_RULE_FILE_PATTERN = /^src\/audit\/[^/]+-rules\.ts$/u;
 
+/** GATE-UI06 の除外の、利用者向けの文言のファイル（表示面ごとの文言。Q59）。 */
+const UI06_MESSAGE_FILE_PATTERN = /^src\/presentation\/messages\/[^/]+\.ts$/u;
+
 /** 一覧の文言の書式の owner（C17a、CC-016）。 */
-const LIST_TEXT_OWNER_FILE = 'src/presentation/messages.ts';
+const LIST_TEXT_OWNER_FILE = 'src/presentation/messages/common.ts';
 
 /** GATE-UI04 の owner（表示用モデルの組み立ての、唯一のファイル）。 */
 const UI04_OWNER_FILE = 'src/report/view-model.ts';
@@ -555,10 +560,12 @@ describe('UI Gate', () => {
       expect(SOURCE_FILES.some((file) => file.path === excluded), excluded).toBe(true);
     }
     expect(SOURCE_FILES.some((file) => UI06_RULE_FILE_PATTERN.test(file.path))).toBe(true);
-    // 除外したファイルは、日本語の文言を実際に持つ（検出の関数が、実際のファイルで働くことの確かめ）。
-    const messages = SOURCE_FILES.find((file) => file.path === 'src/presentation/messages.ts');
-    expect(findJapaneseLiterals(messages ?? scanSource('')).length).toBeGreaterThan(0);
-    const violations = SOURCE_FILES.filter((file) => !UI06_EXCLUDED_FILES.has(file.path) && !UI06_RULE_FILE_PATTERN.test(file.path))
+    // 除外した文言のファイルは、どれも日本語の文言を実際に持つ（検出の関数が、実際のファイルで働くことの確かめ）。
+    const messageFiles = SOURCE_FILES.filter((file) => UI06_MESSAGE_FILE_PATTERN.test(file.path));
+    expect(messageFiles.length).toBeGreaterThan(0);
+    expect(messageFiles.filter((file) => findJapaneseLiterals(file).length === 0).map((file) => file.path)).toEqual([]);
+    const violations = SOURCE_FILES.filter((file) => !UI06_EXCLUDED_FILES.has(file.path) && !UI06_RULE_FILE_PATTERN.test(file.path)
+      && !UI06_MESSAGE_FILE_PATTERN.test(file.path))
       .flatMap((file) => findJapaneseLiterals(file).map((literal) => `${file.path}: ${literal}`));
     expect(violations).toEqual([]);
   });

@@ -52,8 +52,8 @@ export const COMPONENT_TEST_LEDGER: readonly ComponentTests[] = Object.freeze([
     ],
   },
   {
-    // 利用者に見せる文言。
-    component: 'src/presentation/messages.ts',
+    // 利用者に見せる文言（Q59 で表示面ごとのファイルに分けた。入口の `src/presentation/messages.ts` は公開し直すだけ）。
+    component: 'src/presentation/messages/',
     tests: [
       'tests/unit/presentation-messages.test.ts',
       'tests/unit/presentation-format.test.ts',
