@@ -6,13 +6,13 @@
 // - 枠の識別の digest（`notificationFrameDigestOf`）は、枠と祖先の目印の形と、閉じるボタンの名前から作り、画面の path と値は入れない。
 // - この段では枠を閉じない（見分けて返すだけ。閉じるのは NO-2）。
 // - 置き場所: 見分けた結果は、見るだけの点検と操作さがしの両方で、閉じるボタンを押す前の読み取りに使う（押す部品と同じ層）。ページを読む部品は、
-//   操作さがしの押す部品（`src/interaction/submission-probe.ts`）と同じく、isolated world の読み取りの部品（`src/discovery/isolated-read.ts`）だけで読む。
+//   操作さがしの押す部品（`src/interaction/submission-probe.ts`）と同じく、isolated world の読み取りの部品（`src/browser/discovery/isolated-read.ts`）だけで読む。
 import type { Page } from 'playwright';
 import {
   composeInPage, DISCOVERY_CANDIDATE_ELEMENT_CRITERIA, FRONT_WINDOW_MIN_VIEWPORT_RATIO, type PressableButtonFacts, type PressableButtonFactsCriteria, type StandardReaders,
 } from '../browser/in-page-readers.js';
 import { deadlineWithinTimeoutAtMs } from '../core/deadline.js';
-import { DISCOVERY_SETTLE_POLICY, waitForDiscoverySettled, type DiscoverySettlePolicy, type QuietSource } from '../discovery/settle.js';
+import { DISCOVERY_SETTLE_POLICY, waitForDiscoverySettled, type DiscoverySettlePolicy, type QuietSource } from '../browser/discovery/settle.js';
 import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 import { isRecord } from '../core/guards.js';
 import { PRODUCTION_OBSERVATION_WINDOWS, observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
@@ -57,7 +57,7 @@ import {
   withSignaledElements,
   type InPageElementsResult,
   type IsolatedElementReference,
-} from '../discovery/isolated-read.js';
+} from '../browser/discovery/isolated-read.js';
 
 /** 通知の枠の見分けの閾値と、読み取りの上限（設計書 3.1）。 */
 export const NOTIFICATION_OVERLAY_LIMITS = Object.freeze({

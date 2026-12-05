@@ -15,10 +15,10 @@
 // そのまま待つ）。見張りが画面を終えたら、最後の中身の進みから終わりまでを、見張りの終わりで失った時間にする。
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Page } from 'playwright';
-import { attachPageProgressSignals } from '../browser/page-progress-signals.js';
-import { CONTENT_PROGRESS_SIGNAL_KINDS, watchProgress, type ProgressSignals, type WatchedOutcome } from '../core/progress-watch.js';
-import type { PageTimePart, PageTimeRecorder, ScreenNote } from './page-time-breakdown.js';
-import { SYSTEM_CLOCK } from '../core/clock.js';
+import { attachPageProgressSignals } from '../page-progress-signals.js';
+import { CONTENT_PROGRESS_SIGNAL_KINDS, watchProgress, type ProgressSignals, type WatchedOutcome } from '../../core/progress-watch.js';
+import type { PageTimePart, PageTimeRecorder, ScreenNote } from '../../discovery/page-time-breakdown.js';
+import { SYSTEM_CLOCK } from '../../core/clock.js';
 
 const screenWatches = new WeakMap<Page, ProgressSignals>();
 /** DTIME: page ごとの、1 画面の時間の内訳を測る口。 */

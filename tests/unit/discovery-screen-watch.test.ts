@@ -1,4 +1,4 @@
-// L6/L3-1（設計書 `doc/design/2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 操作さがしの 1 画面の見張り（`src/discovery/screen-watch.ts`）の単体テスト。
+// L6/L3-1（設計書 `doc/design/2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 操作さがしの 1 画面の見張り（`src/browser/discovery/screen-watch.ts`）の単体テスト。
 // ブラウザを使わず、事象と CDP の session を真似た page で確かめる。
 // - BeakSight 自身の読み取り（CDP の命令）が返るたびに、中身の進みに数える。
 // - ページの画面の変化を見る読み取り（`attachPageProgressSignals` の見回り）は、中身の進みに数えない（見回りが続くだけで、画面を終えずに待ち続けない）。
@@ -6,8 +6,8 @@ import { EventEmitter } from 'node:events';
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { wait } from '../../src/core/deadline.js';
-import { readInIsolatedWorld } from '../../src/discovery/isolated-read.js';
-import { attachScreenTiming, pendingStepOnScreen, watchDiscoveryScreen } from '../../src/discovery/screen-watch.js';
+import { readInIsolatedWorld } from '../../src/browser/discovery/isolated-read.js';
+import { attachScreenTiming, pendingStepOnScreen, watchDiscoveryScreen } from '../../src/browser/discovery/screen-watch.js';
 import { createDebugTimingLog } from '../../src/core/debug-timing.js';
 import { createPageTimeRecorder } from '../../src/discovery/page-time-breakdown.js';
 

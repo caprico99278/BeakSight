@@ -1,5 +1,5 @@
 /**
- * Q37（A-01）: Page Auditor の監査の読み込みの口の型（RB-10）。本物は `playwrightAuditLoadPortsOf`（`src/browser/playwright/audit-load-ports.ts`）が作り、
+ * Q37（A-01）: Page Auditor の監査の読み込みの口の型（RB-10）。本物は `playwrightAuditLoadPortsOf`（`src/orchestration/audit-load-ports.ts`）が作り、
  * テストだけが偽の口を渡す。口は判定しない（段の順・理由・止め方は Page Auditor に残る）。
  */
 
@@ -13,7 +13,7 @@ import type { DialogFocusCheckOptions } from '../../interaction/dialog-focus-che
 import type { SessionLossEvidenceInput } from '../authenticated-run.js';
 import type { attachPageProgressSignals } from '../../browser/page-progress-signals.js';
 import type { LayoutEvidence, StressLayoutEvidence, DialogFocusEvidence } from '../../core/evidence-types.js';
-import type { discoverLinks } from '../../crawl/discover-links.js';
+import type { discoverLinks } from '../../browser/discover-links.js';
 import type { collectAccessibilityEvidence } from '../../evidence/accessibility-collector.js';
 import type { CollectorHandle } from '../../evidence/collector-handle.js';
 import type { collectDomEvidence } from '../../evidence/dom-collector.js';
@@ -206,7 +206,7 @@ export type InteractionCandidateOutcome =
   | { readonly kind: 'CLEANUP_FAILED'; readonly safety: SafetyLedgerSnapshot; readonly abandoned: AbandonedInteractionSession };
 
 /**
- * RB-10: 監査の読み込みの口（Passive の読み込み・幅の走査・Interaction）。本物は `playwrightAuditLoadPortsOf`（`src/browser/playwright/audit-load-ports.ts`。factory と collector から作る）。テストだけが
+ * RB-10: 監査の読み込みの口（Passive の読み込み・幅の走査・Interaction）。本物は `playwrightAuditLoadPortsOf`（`src/orchestration/audit-load-ports.ts`。factory と collector から作る）。テストだけが
  * `PageAuditorDependencies.auditLoadPorts` で偽の口を渡す（本番の入口は渡さない。Gate `discovery-crawl-ports-entry`）。
  */
 export interface AuditLoadPorts {

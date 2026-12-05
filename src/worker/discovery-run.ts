@@ -84,7 +84,7 @@ import { acquireRunExclusion } from '../core/run-exclusion.js';
 import { wait } from '../core/deadline.js';
 import type { NormalizedHttpUrlEvidence, SessionLossEvidence } from '../core/evidence-types.js';
 import { formatCompactUtcTimestamp } from '../core/utc-timestamp.js';
-import { discoverLinks } from '../crawl/discover-links.js';
+import { discoverLinks } from '../browser/discover-links.js';
 import { destructiveLinkTextUrlsOf, internalNavigableUrlsOf } from '../crawl/internal-navigable-links.js';
 import { createLoadMeter } from '../crawl/load-meter.js';
 import {
@@ -124,13 +124,13 @@ import { runLaneLimitOf, type RunLaneGovernorFactory } from '../core/run-lane-go
 import { PageWorkHalt } from '../orchestration/page-work-halt.js';
 import { readListPagePathOf } from '../discovery/read-check-contracts.js';
 import { PATH_TEMPLATE_ID_SEGMENT, isUsableRecordId } from '../core/record-id-path-pattern.js';
-import { discoverPageCandidates, settleAndFreezePage, type SettledFreezeOutcome } from '../discovery/discover-page.js';
+import { discoverPageCandidates, settleAndFreezePage, type SettledFreezeOutcome } from '../browser/discovery/discover-page.js';
 import { openReadDeadline } from '../core/stage-deadline.js';
 import type { DiscoveryCandidate } from '../discovery/candidate-contracts.js';
-import { locationOfUrl } from '../discovery/probe.js';
-import { timedOnScreen, trackOnScreen, watchDiscoveryScreen } from '../discovery/screen-watch.js';
+import { locationOfUrl } from '../browser/discovery/probe.js';
+import { timedOnScreen, trackOnScreen, watchDiscoveryScreen } from '../browser/discovery/screen-watch.js';
 import { createPageTimeRecorder, type PageTimeRecorder } from '../discovery/page-time-breakdown.js';
-import { createDataEndpointMemory, discoverySettlePolicyOf, type DiscoverySettlePolicy } from '../discovery/settle.js';
+import { createDataEndpointMemory, discoverySettlePolicyOf, type DiscoverySettlePolicy } from '../browser/discovery/settle.js';
 import {
   DISCOVERY_ARTIFACT_SCHEMA_VERSION,
   discoveryRunStatusOf,

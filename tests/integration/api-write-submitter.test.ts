@@ -20,8 +20,8 @@ import {
 } from '../../src/browser/api-write-submitter.js';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { AuditConfig, Viewport } from '../../src/config/types.js';
-import { probedCandidateIdentityDigestOf } from '../../src/discovery/discover-page.js';
-import { locationOfUrl, probePageCandidates } from '../../src/discovery/probe.js';
+import { probedCandidateIdentityDigestOf } from '../../src/browser/discovery/discover-page.js';
+import { locationOfUrl, probePageCandidates } from '../../src/browser/discovery/probe.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
 import { AuditStageMonitor, WriteStageMonitor } from '../../src/safety/passive-request-guard.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';

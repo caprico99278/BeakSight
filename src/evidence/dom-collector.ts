@@ -716,7 +716,7 @@ function collectDomEvidenceReader(
   const referenceAttributes = ['for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details',
     'aria-errormessage', 'aria-flowto', 'list', 'form', 'headers'];
   if (references.size > 0) {
-    // ページの中のリンクは、行き先の値を読まず、`#` で始まる href の要素だけを見る（リンクの取り出しは `src/crawl/discover-links.ts` の 1 か所。GATE-ARCH03）。
+    // ページの中のリンクは、行き先の値を読まず、`#` で始まる href の要素だけを見る（リンクの取り出しは `src/browser/discover-links.ts` の 1 か所。GATE-ARCH03）。
     for (const element of queryDocumentAll(`${referenceAttributes.map((name) => `[${name}]`).join(', ')}, [href^="#"]`)) {
       const referenced = new Set<string>();
       for (const name of referenceAttributes) {

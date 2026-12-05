@@ -57,7 +57,7 @@ import {
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { escapeJsonPointerSegment } from '../../src/core/json-pointer.js';
 import { createSchemaValidatorRegistry, describeSchemaError, schemaIssuePointerOf } from '../../src/core/schema-validator.js';
-import { discoverLinks } from '../../src/crawl/discover-links.js';
+import { discoverLinks } from '../../src/browser/discover-links.js';
 import { collectAccessibilityEvidence } from '../../src/evidence/accessibility-collector.js';
 import { collectFocusChecks } from '../../src/evidence/focus-check-collector.js';
 import { ConsoleCollector } from '../../src/evidence/console-collector.js';

@@ -21,6 +21,6 @@ export function openEndedStageDeadline(nowMs: number, runDeadlineAtMs?: number):
 
 /**
  * L6/L3-1: 期限を置かない読み取りの、期限の数（今から。Run の時間の上限は見ない）。期限の数を必ず受け取る読み取りの部品に渡す（操作さがしの読み取り・
- * 押す部品）。固まった画面は、進みの見張り（操作さがしでは 1 画面の見張り `src/discovery/screen-watch.ts`）が終える。唯一の置き場所。
+ * 押す部品）。固まった画面は、進みの見張り（操作さがしでは 1 画面の見張り `src/browser/discovery/screen-watch.ts`）が終える。唯一の置き場所。
  */
 export const openReadDeadline = (): number => openEndedStageDeadline(SYSTEM_CLOCK.now());

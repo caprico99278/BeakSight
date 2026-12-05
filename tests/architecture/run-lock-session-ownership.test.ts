@@ -51,7 +51,7 @@ const INTERNAL_NAVIGABLE_USERS: readonly string[] = [
 /** (g) 発見の 1 画面分の記録の形の owner（CC-070 (a)）。 */
 const DISCOVERY_RESULT = 'src/discovery/discovery-result.ts';
 /** (g) 発見の入口（記録の形を使う側）。 */
-const DISCOVER_PAGE = 'src/discovery/discover-page.ts';
+const DISCOVER_PAGE = 'src/browser/discovery/discover-page.ts';
 
 /** 呼んでよいファイルの決まり。 */
 interface CallRule {

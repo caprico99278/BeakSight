@@ -5,8 +5,8 @@
 // - 文書と、その中の open な shadow root ごとに CSS で探し（部品 `openRoots`・`queryAllInRoots`。CC-099）、当たった数と、ちょうど 1 つに当たったときに
 //   それが読んだ要素（文書の根からの位置の要素）かを返す。標準の CSS でない値は、当たらない（数 0）とする。isolated world で動かす（呼ぶ側が
 //   `readInIsolatedWorld` に渡す）。
-import { isRecord } from '../core/guards.js';
-import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
+import { isRecord } from '../../core/guards.js';
+import { composeInPage, type StandardReaders } from '../in-page-readers.js';
 
 /** 数える入力（要素ごとの、読んだ要素の位置と、数える CSS の並び）。 */
 export interface SelectorCountInput {

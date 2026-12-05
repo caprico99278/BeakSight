@@ -279,7 +279,7 @@ import {
   type CandidateLocation,
   type DiscoveredCandidate,
 } from '../discovery/candidate-contracts.js';
-import { DISCOVERY_READ_TIMEOUT_MS } from '../discovery/discover-page.js';
+import { DISCOVERY_READ_TIMEOUT_MS } from '../browser/discovery/discover-page.js';
 import {
   formShapeKeyOf,
   listRowFormTemplatedIdentityDigestOf,
@@ -287,7 +287,7 @@ import {
   recordIdOfPathPattern,
   templatedIdentityDigestForRecordIdOf,
 } from '../discovery/fingerprint.js';
-import { locationOfUrl, probePageCandidates } from '../discovery/probe.js';
+import { locationOfUrl, probePageCandidates } from '../browser/discovery/probe.js';
 import type { ReadCheckExecutedEvidence } from '../discovery/read-check-evaluation.js';
 import {
   findListRowsContainingValue,
@@ -297,14 +297,14 @@ import {
   type ListRowReference,
   type ListRowSearchOutcome,
   type ReadCandidatePage,
-} from '../discovery/read-executor.js';
+} from '../browser/discovery/read-executor.js';
 import {
   InFlightRequestCounter,
   discoverySettlePolicyOf,
   settlePolicyOfWindows,
   waitForDiscoverySettled,
   type QuietSource,
-} from '../discovery/settle.js';
+} from '../browser/discovery/settle.js';
 import {
   intervalTrackingNavigationPacer,
   jobContextFactoryOptions,

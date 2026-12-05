@@ -13,7 +13,7 @@ import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
 import type { DiscoveryReadPageRecord } from '../../src/discovery/discovery-result.js';
 import { probeDiscoveredSubmissions, type SubmissionProbeOptions } from '../../src/interaction/submission-probe.js';
 import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';

@@ -5,7 +5,7 @@
 // Chromium の版を上げるときの束）から、区切りで流す確かめとしてここへ移した。
 import type { BrowserContext, Page, Request } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { INVALID_INTERCEPTION_ID_FAILURE_TEXTS } from '../../src/browser/playwright-errors.js';
+import { INVALID_INTERCEPTION_ID_FAILURE_TEXTS } from '../../src/safety/playwright-errors.js';
 import { wait, yieldMacrotask } from '../../src/core/deadline.js';
 import {
   awaitPassiveRequestGuardReady,

@@ -64,7 +64,7 @@ import { writeFakeWorker, type FakeWorkerMode, type FakeWorkerValues } from '../
 import { fakeWorkerValuesOf } from '../../../tests/helpers/job-test-support.js';
 import { descendantsOf, listProcesses, waitUntilExited, type ProcessIdentity } from '../../../tests/helpers/process-tree.js';
 import { NO_JS_BINDING, sampleAction, sampleButton, sampleField, sampleForm } from '../../../tests/unit/discovery-candidate-samples.js';
-import { writeScreenNotCheckableKindOf } from '../src/display/write-screen-values';
+import { writeScreenNotCheckableKindOf } from '../src/shared/write-screen-values';
 import { isolationUnverifiedEvidenceRefOf } from '../src/server/isolation-evidence-ref';
 import { READ_CHECK_ADVANCED_SETTINGS, openAdvancedSettings } from './helpers/advanced-settings.ts';
 import { TEST_WORKER_ENTRY, rawRequest } from './helpers/local-server.ts';

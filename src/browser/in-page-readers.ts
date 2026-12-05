@@ -39,7 +39,7 @@ export interface StateFieldCriteria {
 
 /**
  * SKIP-1（設計書 `2026-11-20-beaksight-discovery-skip-and-debug-timing-design.md` 2.1）: 操作さがしの候補になる要素の基準（`input` のうちボタンの形の型と、そのうち
- * 送信ボタンになる型）。操作さがしの probe（`src/discovery/probe.ts`）と、点検の段の DOM の数え方（`src/evidence/dom-collector.ts`）が、この値を部品
+ * 送信ボタンになる型）。操作さがしの probe（`src/browser/discovery/probe.ts`）と、点検の段の DOM の数え方（`src/evidence/dom-collector.ts`）が、この値を部品
  * （`discoveryCandidateElementOf`・`discoveryCandidateCountIn`）に渡す。
  */
 export interface DiscoveryCandidateElementCriteria {
@@ -112,7 +112,7 @@ export interface StandardReaders {
   readonly documentProperty: <T = unknown>(name: string) => T;
   /**
    * 要素の位置（文書の根からの、要素の子の中の番号の並び。XPath の `/*[n]` の並びと同じ数え方）。shadow root の中と、文書につながって
-   * いない要素は `null`（T32j-4。要素の橋渡し `src/discovery/isolated-read.ts` と、書き込みの form の読み取りが共有する）。
+   * いない要素は `null`（T32j-4。要素の橋渡し `src/browser/discovery/isolated-read.ts` と、書き込みの form の読み取りが共有する）。
    */
   readonly elementPathOf: (element: Element) => number[] | null;
   /** 位置（`elementPathOf` の並び）の要素。なければ `null`（空の並びも `null`）。 */
@@ -124,7 +124,7 @@ export interface StandardReaders {
   readonly openRoots: () => (Document | ShadowRoot)[];
   /**
    * PRE42-CC 組 5b（CC-099）: `openRoots` と同じ根を同じ順で返すが、`Element.prototype` の `shadowRoot` の標準の getter がない（ページの JS が
-   * 消した）ときは、例外にせず shadow root を飛ばす（文書だけになる）。link の取り出し（`src/crawl/discover-links.ts`）が使う（細工したページで
+   * 消した）ときは、例外にせず shadow root を飛ばす（文書だけになる）。link の取り出し（`src/browser/discover-links.ts`）が使う（細工したページで
    * 発見が止まらない。今までの link の取り出しの振る舞い）。
    */
   readonly optionalOpenRoots: () => (Document | ShadowRoot)[];

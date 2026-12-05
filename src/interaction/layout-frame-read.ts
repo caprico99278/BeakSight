@@ -6,7 +6,7 @@
 import { VISIBILITY_CHECK_OPTIONS } from '../core/visibility.js';
 import { composeInPage, type LayoutLandmarkCriteria, type StandardReaders, type StateFieldCriteria } from '../browser/in-page-readers.js';
 import { CANDIDATE_FIELD_TYPES } from '../discovery/candidate-contracts.js';
-import type { InPageElementsResult } from '../discovery/isolated-read.js';
+import type { InPageElementsResult } from '../browser/discovery/isolated-read.js';
 import { SCOPED_LANDMARK_NAMES, SECTIONING_SCOPE_SELECTOR } from './notification-overlay.js';
 
 /** COV-1: 状態の構造の鍵と、枠の部分の事実で読む欄の selector。 */

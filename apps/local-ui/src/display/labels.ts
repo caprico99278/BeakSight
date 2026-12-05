@@ -33,11 +33,11 @@ import type {
   ApprovalInvalidityReason,
   ScenarioKind,
 } from '../../../../src/control/approval-view.js';
-import type { ScenarioDisplayState } from './scenarios';
+import type { ScenarioDisplayState } from '../shared/scenarios';
 import type { ChainStageState, ChainState, ChainStopReason } from '../../../../src/control/job/stage-chain-policy.js';
 import type {
 } from '../../../../src/control/data-rules-view.js';
-import type { InputRuleState } from './data-rules';
+import type { InputRuleState } from '../shared/data-rules';
 import type {
   ActionBlockReason,
   ActionOutcomeReason,

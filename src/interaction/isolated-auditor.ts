@@ -8,7 +8,7 @@ import {
   type MainFrameLoadObservation,
   type MainFrameLoadSettlement,
 } from '../browser/main-frame-load.js';
-import { isPlaywrightTimeoutError } from '../browser/playwright-errors.js';
+import { isPlaywrightTimeoutError } from '../safety/playwright-errors.js';
 import type { Viewport } from '../config/types.js';
 import type { InteractionStatus } from '../core/contracts.js';
 import { isHttpStatusInRange, REDIRECTION_HTTP_STATUS_RANGE } from '../core/http-status.js';

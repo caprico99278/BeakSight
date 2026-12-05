@@ -98,7 +98,7 @@ import {
   withSignaledElements,
   type InPageElementsResult,
   type PressTimeFacts,
-} from '../discovery/isolated-read.js';
+} from './discovery/isolated-read.js';
 import { composeInPage, type StandardReaders } from './in-page-readers.js';
 import {
   CANDIDATE_FIELD_TYPES,

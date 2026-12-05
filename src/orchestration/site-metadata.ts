@@ -8,7 +8,7 @@ import {
   type MainFrameLoadSettlement,
 } from '../browser/main-frame-load.js';
 import { attachPageProgressSignals } from '../browser/page-progress-signals.js';
-import { isPlaywrightTimeoutError } from '../browser/playwright-errors.js';
+import { isPlaywrightTimeoutError } from '../safety/playwright-errors.js';
 import type { AuditConfig } from '../config/types.js';
 import type { EvidenceRecordFor, PageId } from '../core/contracts.js';
 import { awaitBeforeDeadline } from '../core/deadline.js';

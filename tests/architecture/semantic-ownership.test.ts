@@ -693,7 +693,7 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     // Q36: 本物の監査の読み込みの口（RB-10。Page Auditor から `src/browser/playwright/` へ移した adapter）は、Page Auditor が渡す collector の
     // `discoverLinks` を page に結ぶだけ。呼ぶのは Page Auditor（`view.discoverLinks`）。
     [
-      'src/browser/playwright/audit-load-ports.ts: discoverLinks',
+      'src/orchestration/audit-load-ports.ts: discoverLinks',
       '監査の読み込みの口の adapter が、Page Auditor の渡す collector の `discoverLinks` を page に結ぶ（呼ぶのは Page Auditor）',
     ],
     // Q37: Page Auditor の口の型（Page Auditor から分けた型だけのファイル）。`typeof discoverLinks` で collector と口の形を書くだけで、呼ばない。
@@ -929,7 +929,7 @@ const CLI_DIRECTORY = 'src/cli/';
 const REPORT_DIRECTORY = 'src/report/';
 
 // 持ち主（実装タスク指示 第5章 SSOT Owner Matrix）と、決まった呼び出し元。
-const LINK_EXTRACTION_OWNER = 'src/crawl/discover-links.ts';
+const LINK_EXTRACTION_OWNER = 'src/browser/discover-links.ts';
 const PAGE_AUDITOR = 'src/orchestration/page-auditor.ts';
 const RUN_COORDINATOR = 'src/orchestration/run-coordinator.ts';
 const URL_CANONICALIZATION_OWNER = 'src/core/normalize-url.ts';
@@ -992,7 +992,7 @@ describe('GATE-ARCH02〜08 Semantic Ownership', () => {
     expect(violations).toEqual([]);
   });
 
-  it('GATE-ARCH03: only src/crawl/discover-links.ts extracts anchors and hrefs', () => {
+  it('GATE-ARCH03: only src/browser/discover-links.ts extracts anchors and hrefs', () => {
     expect(findLinkExtractions(sourceFile(LINK_EXTRACTION_OWNER)).length).toBeGreaterThan(0);
     const violations = violationsAfterExclusions('ARCH03-extraction', detectIn(filesOtherThan([LINK_EXTRACTION_OWNER]), findLinkExtractions));
     expect(violations).toEqual([]);

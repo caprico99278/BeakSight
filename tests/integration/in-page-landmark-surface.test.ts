@@ -7,7 +7,7 @@ import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { composeInPage, type StandardReaders } from '../../src/browser/in-page-readers.js';
 import { paintsOwnSurfaceOf } from '../../src/core/own-surface.js';
-import { readInIsolatedWorld } from '../../src/discovery/isolated-read.js';
+import { readInIsolatedWorld } from '../../src/browser/discovery/isolated-read.js';
 import { launchHeadlessChromium } from '../helpers/chromium.js';
 
 const ISOLATED_READ_DEADLINE_MS = 5_000;

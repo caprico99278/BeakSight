@@ -10,11 +10,11 @@
 // - L6/L3-1: 操作さがしの 1 画面の見張り（`screen-watch.ts`）の中では、命令が返るたびに進みの印を付け（ブラウザからの応答）、見張りが画面を終えた後は
 //   session を開かない（見放した読み取りを続けない）。
 import type { CDPSession, Page } from 'playwright';
-import type { ProgressSignals } from '../core/progress-watch.js';
-import { awaitBeforeDeadline } from '../core/deadline.js';
-import { isRecord } from '../core/guards.js';
+import type { ProgressSignals } from '../../core/progress-watch.js';
+import { awaitBeforeDeadline } from '../../core/deadline.js';
+import { isRecord } from '../../core/guards.js';
 import { screenWatchEnded, screenWatchForBrowserResponses } from './screen-watch.js';
-import { SYSTEM_CLOCK } from '../core/clock.js';
+import { SYSTEM_CLOCK } from '../../core/clock.js';
 
 /** L6/L3-1: 1 画面の見張りの中で開いた session の、見張りの口（命令が返るたびに印を付ける）。 */
 const sessionWatches = new WeakMap<CDPSession, ProgressSignals>();

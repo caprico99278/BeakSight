@@ -31,11 +31,11 @@
 //   backendNodeId は CDP の session をまたげる（objectId はまたげない）。session は今の決まりどおり読むたびに開く。命令の失敗（ページが移った、
 //   要素が消えた）は `FAILED` で返し、呼ぶ側は今の evaluate の例外と同じ扱いにする。
 import type { CDPSession, ElementHandle, Page } from 'playwright';
-import { isRecord } from '../core/guards.js';
+import { isRecord } from '../../core/guards.js';
 import { DISCOVERY_SESSION_DETACH_TIMEOUT_MS, DiscoveryCdpReadFailure, readWithDiscoveryCdpSession, sendDiscoveryCdpCommand } from './cdp-session.js';
-import { elementPathSelectorOf, ensureElementPathEngine, isElementPathSignal, newElementPathSignal } from '../browser/element-path-engine.js';
-import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
-import { SYSTEM_CLOCK } from '../core/clock.js';
+import { elementPathSelectorOf, ensureElementPathEngine, isElementPathSignal, newElementPathSignal } from '../element-path-engine.js';
+import { composeInPage, type StandardReaders } from '../in-page-readers.js';
+import { SYSTEM_CLOCK } from '../../core/clock.js';
 
 /** この部品が送る CDP の命令の閉じた一覧（送る順）。 */
 export const ISOLATED_READ_CDP_COMMANDS = Object.freeze([

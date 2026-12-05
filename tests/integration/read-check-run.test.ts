@@ -31,7 +31,7 @@ import type { WorkerStartReadCheck } from '../../src/control/worker-protocol.js'
 import { DISCOVERY_ARTIFACT_FILE_NAME, READ_EVIDENCE_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
 import { discoveryCandidatesOf, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import type { ReadCheckExpectation, ReadCheckParameters } from '../../src/discovery/read-check-contracts.js';
 import type { ReadCheckExecutedEvidence, ReadEvidenceDocument } from '../../src/discovery/read-check-evaluation.js';
@@ -54,7 +54,7 @@ import { beforeNavigationOf, type NavigationLoadKind } from '../../src/crawl/nav
 import { createTestNavigationPacer, forwardingNavigationPacer } from '../helpers/navigation-pacer.js';
 import { TEST_FACTORY_OPTIONS, createTestConfig } from '../helpers/test-config.js';
 import { TEST_SHORT_SETTLE_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
-import { discoverySettlePolicyOf } from '../../src/discovery/settle.js';
+import { discoverySettlePolicyOf } from '../../src/browser/discovery/settle.js';
 
 const TEST_TIMEOUT_MS = 240_000;
 /** 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。 */

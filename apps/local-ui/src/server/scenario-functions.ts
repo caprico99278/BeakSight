@@ -6,7 +6,7 @@
  * - 承認の部品は、画面向けの公開し直し（`src/control/approval-view.ts`）からだけ読む（`src/control/approval/` を直接 import しない。Gate
  *   `local-ui-boundary` の (j)）。実行の許可と予約を変える口は使わない。
  * - 状態の表示: 再承認の判定は `readScenarioApprovalStatus`（判定の owner `approval-validity.ts` を通す）。画面の表示の状態は
- *   `display/scenarios.ts` が理由から選ぶ。使った件数は `readUsedCumulativeWrites`（発行の判定と同じ数え方。数え方の owner は `execution-grant.ts`）。
+ *   `shared/scenarios.ts` が理由から選ぶ。使った件数は `readUsedCumulativeWrites`（発行の判定と同じ数え方。数え方の owner は `execution-grant.ts`）。
  * - 返す値は、表示に要るものだけ（入力の値・トークン・hidden の値・選択肢の label は、契約にも写しにもない）。日時は ISO 8601。
  * - 詳細の値: 検証の指定・未指定の項目（`missingVerificationItemsOf`）、書き込みの履歴（`write-results.ts`）、UPDATE の指定と更新の予定のレコード
  *   （`readPlannedUpdateTarget`）、自動の下書きが推した値のまま残る項目と根拠（`autoDraftInferredItemsOf` で求め直す。承認に結ばない）。
@@ -54,8 +54,8 @@ import { listReadChecks } from '../../../../src/control/job/read-check-store.js'
 import { getProfile, type StoredProfile } from '../../../../src/control/store/profile-store.js';
 import { ACTIVE_PROFILE_STATUS } from '../../../../src/control/store/profile-records.js';
 import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
-import { scenarioDisplayStateOf, shownInvalidityReasonsOf, type ScenarioDisplayState } from '../display/scenarios';
-import type { InputRuleState } from '../display/data-rules';
+import { scenarioDisplayStateOf, shownInvalidityReasonsOf, type ScenarioDisplayState } from '../shared/scenarios';
+import type { InputRuleState } from '../shared/data-rules';
 import { dataRuleFactsOf } from './data-rule-facts';
 import { localUiStore } from './control-store';
 import {

@@ -27,7 +27,7 @@ import {
   writeScreenNotCheckableKindOf,
   writeScreenRowResultLinesOf,
   writeScreenSameSendRowsOf,
-} from '../src/display/write-screen-values';
+} from '../src/shared/write-screen-values';
 
 const text = LOCAL_UI_WRITE_SCREENS_TEXT;
 

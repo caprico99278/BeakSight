@@ -52,7 +52,7 @@ import {
   type WriteScreenNotCheckableKind,
   type WriteScreenSendShape,
   type WriteScreenUpdateState,
-} from '../display/write-screen-values';
+} from '../shared/write-screen-values';
 import { localUiAuditJobs } from './audit-jobs';
 import { localUiStore } from './control-store';
 import { requestOf } from './request-validation';

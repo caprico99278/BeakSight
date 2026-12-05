@@ -14,7 +14,7 @@ import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { attachPageProgressSignals } from '../../src/browser/page-progress-signals.js';
 import { waitForPageSettled, type DataActivity } from '../../src/browser/page-settling.js';
 import { progressWatchEndReason, watchProgress, type WatchedOutcome } from '../../src/core/progress-watch.js';
-import { InFlightRequestCounter } from '../../src/discovery/settle.js';
+import { InFlightRequestCounter } from '../../src/browser/discovery/settle.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';

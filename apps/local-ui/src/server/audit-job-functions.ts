@@ -49,9 +49,9 @@ import { FINISHED_CHAIN_STATE, RUNNING_CHAIN_STAGE_STATE, RUNNING_CHAIN_STATE } 
 import type { AuditPageScopeKind } from '../../../../src/core/audit-page-scope.js';
 import { WORKER_AWAITING_LOGIN_STATE } from '../../../../src/core/worker-auth-states.js';
 import { loginStageRegistrationOf } from '../../../../src/control/login-observation-draft.js';
-import { awaitsAutoRegistration } from '../display/job-polling';
-import type { JobSummaryChainStage } from '../display/job-summary-values';
-import { inspectionWriteOutcomeOf, type InspectionWriteOutcome } from '../display/write-screen-values';
+import { awaitsAutoRegistration } from './job-auto-registration-wait';
+import type { JobSummaryChainStage } from '../shared/job-summary-values';
+import { inspectionWriteOutcomeOf, type InspectionWriteOutcome } from '../shared/write-screen-values';
 import type { WorkerChainStageKind } from '../../../../src/control/worker-protocol.js';
 import { readProfileJobs, type AuditJobLoginStageSummary, type AuditJobView } from '../../../../src/control/job/job-store.js';
 import { isAutomatedLoginSource, loginStageRowSourceOf } from '../../../../src/control/manual-login-registration.js';
@@ -176,7 +176,7 @@ export interface AuditJobDetailView extends AuditJobRowView {
   readonly stageChainWriteKind: WorkerWriteJobKind | null;
   /**
    * OP-G（指示書の 3。完了の正直さ）: 点検（まとめて実行）の要点の書き込みの 1 行の種類（実際に行った書き込みの段と、その結果から決める。決め方は
-   * `display/write-screen-values.ts` の `inspectionWriteOutcomeOf`）。まとめて実行でない作業と、書き込みと関係のない点検は `null`。
+   * `shared/write-screen-values.ts` の `inspectionWriteOutcomeOf`）。まとめて実行でない作業と、書き込みと関係のない点検は `null`。
    */
   readonly inspectionWrite: InspectionWriteOutcome | null;
   /**
@@ -381,7 +381,7 @@ export interface AuditJobSummaryView {
   readonly chainStage: JobSummaryChainStage | null;
 }
 
-// OP-G2 の今の段の閉じた一覧（`JOB_SUMMARY_CHAIN_STAGES`）は、ブラウザ側からも読める `display/job-summary-values.ts` に移した（OP-H。DEF-066 の境界）。
+// OP-G2 の今の段の閉じた一覧（`JOB_SUMMARY_CHAIN_STAGES`）は、ブラウザ側からも読める `shared/job-summary-values.ts` に移した（OP-H。DEF-066 の境界）。
 
 /** PL-R: 監査のジョブの、報告の小さなまとめの件数（`report-summary.json` から選んで写す）。 */
 export interface AuditJobReportSummaryView {

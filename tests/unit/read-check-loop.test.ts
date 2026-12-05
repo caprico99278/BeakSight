@@ -22,7 +22,7 @@ import {
   type ReadCheckExecutedEvidence,
   type ReadEvidenceDocument,
 } from '../../src/discovery/read-check-evaluation.js';
-import type { ReadCandidatePage } from '../../src/discovery/read-executor.js';
+import type { ReadCandidatePage } from '../../src/browser/discovery/read-executor.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import {
   executeReadCheckRun,

@@ -6,7 +6,7 @@ import {
   LINK_COLLECTION_PART_SIZE,
   discoverLinks,
   type LinkDiscoveryPolicy,
-} from '../../src/crawl/discover-links.js';
+} from '../../src/browser/discover-links.js';
 import { launchHeadlessChromium } from '../helpers/chromium.js';
 
 /** URL-LEN: 前の URL の上限（2,048）を超える長さ。 */

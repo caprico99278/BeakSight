@@ -2,7 +2,7 @@ import type { Browser, Page } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
 import { createPageId } from '../../src/core/ids.js';
 import { DOM_COLLECTION_PART_SIZE, DOM_TEXT_PART_LENGTH, collectDomEvidence, recordedDomEvidenceOf } from '../../src/evidence/dom-collector.js';
-import { probePageCandidates } from '../../src/discovery/probe.js';
+import { probePageCandidates } from '../../src/browser/discovery/probe.js';
 import { useHeadlessChromium } from '../helpers/chromium.js';
 
 let browser: Browser;

@@ -11,7 +11,7 @@ import type { DeadlineOutcome } from '../core/deadline.js';
 import { safeErrorMessage } from '../core/errors.js';
 import type { NavigationOutcomeKind } from '../core/evidence-types.js';
 import { announceOwnMainFrameNavigation } from '../safety/passive-request-guard.js';
-import { isPlaywrightTimeoutError } from './playwright-errors.js';
+import { isPlaywrightTimeoutError } from '../safety/playwright-errors.js';
 
 /**
  * DEF-129: BeakSight 自身が main frame を読み込むことを Guard に知らせる部品（owner は `src/safety/passive-request-guard.ts`）。`page.goto` を直接呼ぶ

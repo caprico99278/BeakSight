@@ -19,7 +19,7 @@ import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-
 import { wait } from '../../src/core/deadline.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
 import { auditInteraction } from '../../src/interaction/isolated-auditor.js';
 import { discoverInteractionCandidates } from '../../src/interaction/discover-candidates.js';
 import { dismissNotificationFrames } from '../../src/interaction/notification-overlay.js';

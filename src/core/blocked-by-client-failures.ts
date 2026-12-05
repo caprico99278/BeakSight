@@ -1,7 +1,7 @@
 /**
  * `route.abort('blockedbyclient')` で BeakSight が止めた要求の失敗の理由の閉じた一覧と、その判定の唯一の置き場所（L4、CCX-2、CC-035）。
  * BN-c の fix（発見事項 1。設計書 `2026-09-23-beaksight-task-14-17-pipeline-report-cli-design.md` 6.1.8 の「レポートは Playwright を読み込まない」）:
- * 純粋な定数と関数なので、Playwright を import しない `src/core/` に置いた（前は `src/browser/playwright-errors.ts`。呼び出し側はここを直接 import する）。
+ * 純粋な定数と関数なので、Playwright を import しない `src/core/` に置いた（前は `src/safety/playwright-errors.ts`。呼び出し側はここを直接 import する）。
  * 表示の側（`src/report/**`）は、ここを読む。
  */
 

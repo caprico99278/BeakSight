@@ -3,7 +3,7 @@ import { useRouter } from '@tanstack/react-router';
 import { useServerFn } from '@tanstack/react-start';
 import { formatInteger } from '../../../../src/presentation/format.js';
 import { LOCAL_UI_WRITE_SCREENS_TEXT } from '../../../../src/presentation/messages.js';
-import { writeScreenRowResultLinesOf, type WriteScreenResultLine } from '../display/write-screen-values';
+import { writeScreenRowResultLinesOf, type WriteScreenResultLine } from '../shared/write-screen-values';
 import { closedListRejection, settleServerFunction } from '../display/server-function-outcome';
 import { Notice } from './Notice';
 import {

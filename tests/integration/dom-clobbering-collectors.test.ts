@@ -12,7 +12,7 @@ import { inspectLoginForm } from '../../src/browser/login-form-submitter.js';
 import { waitForPageSettled } from '../../src/browser/page-settling.js';
 import type { DomEvidence, ScrollEvidence } from '../../src/core/evidence-types.js';
 import { createPageId } from '../../src/core/ids.js';
-import { discoverLinks } from '../../src/crawl/discover-links.js';
+import { discoverLinks } from '../../src/browser/discover-links.js';
 import { collectDomEvidence } from '../../src/evidence/dom-collector.js';
 import { collectLayoutEvidence } from '../../src/evidence/layout-collector.js';
 import { discoverInteractionCandidates } from '../../src/interaction/discover-candidates.js';

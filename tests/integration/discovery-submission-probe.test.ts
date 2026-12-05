@@ -32,7 +32,7 @@ import { createProfile } from '../../src/control/store/profile-store.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
 import {
   discoveryCandidatesOf,
   discoveryReadPagePaths,
@@ -40,7 +40,7 @@ import {
   type DiscoveryDocument,
   type DiscoveryPageEntry,
 } from '../../src/discovery/discovery-result.js';
-import { probePageCandidates } from '../../src/discovery/probe.js';
+import { probePageCandidates } from '../../src/browser/discovery/probe.js';
 import { submissionProbeKeyFieldsOf } from '../../src/discovery/submission-probe-contracts.js';
 import { probeDiscoveredSubmissions } from '../../src/interaction/submission-probe.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';

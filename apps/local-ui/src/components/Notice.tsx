@@ -1,8 +1,6 @@
 import type { ReactNode } from 'react';
 import { LOCAL_UI_FRAME_TEXT } from '../../../../src/presentation/messages.js';
-
-/** お知らせの種類（左の帯の色と面の色。見出しがないときの種類の語は `LOCAL_UI_FRAME_TEXT.noticeKinds`）。 */
-export type NoticeKind = 'caution' | 'critical' | 'positive';
+import type { NoticeKind } from '../display/notice-kind';
 
 /**
  * お知らせ（見出しと本文）。誤りと結果は、読み上げで伝わるように role を付ける。

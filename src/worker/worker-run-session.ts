@@ -46,9 +46,9 @@ import type { SessionLossEvidence } from '../core/evidence-types.js';
 import { CONTEXT_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
 import { noteSiteUnavailable, type LaneBoundNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
-import { InFlightRequestCounter, type DataEndpointMemory } from '../discovery/settle.js';
+import { InFlightRequestCounter, type DataEndpointMemory } from '../browser/discovery/settle.js';
 import type { PageTimePart, PageTimeRecorder } from '../discovery/page-time-breakdown.js';
-import { attachScreenTiming } from '../discovery/screen-watch.js';
+import { attachScreenTiming } from '../browser/discovery/screen-watch.js';
 import type { ReadCheckAuditStageObservation } from '../discovery/read-check-evaluation.js';
 import {
   auditStageReadCountsOf,

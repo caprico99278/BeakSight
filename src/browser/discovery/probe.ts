@@ -25,11 +25,11 @@
 // - 要素の位置（`path`）: 文書の根からの、要素の子の中の番号の並び。open な shadow root に入る所は `SHADOW_ROOT_STEP`。JS の結び付きを CDP で
 //   読むときに、同じ要素を探すために使う（`listeners.ts`）。
 import type { Page } from 'playwright';
-import { isNonNegativeSafeInteger, isRecord } from '../core/guards.js';
-import { createSha256Fingerprint } from '../core/ids.js';
-import { normalizeWhitespace } from '../core/text.js';
-import { VISIBILITY_CHECK_OPTIONS } from '../core/visibility.js';
-import { isHttpProtocol } from '../core/normalize-url.js';
+import { isNonNegativeSafeInteger, isRecord } from '../../core/guards.js';
+import { createSha256Fingerprint } from '../../core/ids.js';
+import { normalizeWhitespace } from '../../core/text.js';
+import { VISIBILITY_CHECK_OPTIONS } from '../../core/visibility.js';
+import { isHttpProtocol } from '../../core/normalize-url.js';
 import {
   CANDIDATE_FIELD_TAGS,
   CANDIDATE_FIELD_TYPES,
@@ -48,15 +48,15 @@ import {
   type FormEnctype,
   type FormMethod,
   type MethodOverride,
-} from './candidate-contracts.js';
-import { submitterTextHasSubmitWord, submitterWordsOf } from './classify.js';
-import { textsHaveDestructiveActionWord } from './destructive-action.js';
-import { digitTemplateOf } from './state-keys.js';
+} from '../../discovery/candidate-contracts.js';
+import { submitterTextHasSubmitWord, submitterWordsOf } from '../../discovery/classify.js';
+import { textsHaveDestructiveActionWord } from '../../discovery/destructive-action.js';
+import { digitTemplateOf } from '../../discovery/state-keys.js';
 import { readElementsInIsolatedWorld, readInIsolatedWorld, type InPageElementsResult, type IsolatedElementReference } from './isolated-read.js';
-import { readInParts } from '../core/read-in-parts.js';
+import { readInParts } from '../../core/read-in-parts.js';
 import {
   composeInPage, DISCOVERY_CANDIDATE_ELEMENT_CRITERIA, type DiscoveryCandidateElementCriteria, type StandardReaders,
-} from '../browser/in-page-readers.js';
+} from '../in-page-readers.js';
 
 // COV-6b-1（N26・N27）: 1 つの画面で走査する要素の数（前は 100,000）と候補の数（前は 500）の上限は撤廃した（全部の要素を、分けて全部読む）。
 // 定数は LZ-1 で消した。

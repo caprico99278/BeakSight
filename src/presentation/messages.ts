@@ -5877,7 +5877,7 @@ export const LOCAL_UI_WRITE_SCREENS_TEXT = deepFreeze({
     /**
      * LU-13（設計書 `2026-11-02-beaksight-list-row-update-design.md` 5.6）: 一覧の行から開く更新が送らずに止まったときの、更新の 1 行（短い 1 文。
      * `updateNotTriedLast` の代わりに出す）。鍵は送らずに止めた具体的な理由（`PRECHECK_FAILURE_DETAILS` のうち一覧の行の更新のもの）。理由から文への対応は
-     * ここの 1 か所（網羅は `display/write-screen-values.ts` の型）。理由の細部は記録にだけ残る。
+     * ここの 1 か所（網羅は `shared/write-screen-values.ts` の型）。理由の細部は記録にだけ残る。
      */
     listRowUpdateNotSent: {
       ROW_NOT_UNIQUE: LIST_ROW_UPDATE_ROW_NOT_FOUND_TEXT,
@@ -5900,7 +5900,7 @@ export const LOCAL_UI_WRITE_SCREENS_TEXT = deepFreeze({
   requestFailed: '保存できませんでした。画面を読み込み直してください。',
   /**
    * 点検の要点の書き込みの 1 行（OP-G: 実際に送った段と結果から決める。前は書き込みの段があれば、結果によらず「登録・更新も行いました」の 1 つだった。決め方は
-   * `display/write-screen-values.ts` の `inspectionWriteOutcomeOf`。網羅は `catalog-coverage.ts`）。
+   * `shared/write-screen-values.ts` の `inspectionWriteOutcomeOf`。網羅は `catalog-coverage.ts`）。
    */
   inspectionWrite: {
     /** 登録も更新も確かめられた。 */
@@ -5921,7 +5921,7 @@ export const LOCAL_UI_WRITE_SCREENS_TEXT = deepFreeze({
 export const LOCAL_UI_FRAME_TEXT = deepFreeze({
   /** 今どこにいるかの 1 行の区切り（`components/PageFrame.tsx` の中の 1 か所だけが使う。読み上げでは読まない）。 */
   trailSeparator: '＞',
-  /** 知らせに見出しがないときに出す、種類の語（鍵は `components/Notice.tsx` の `NoticeKind`。網羅は `catalog-coverage.ts`）。 */
+  /** 知らせに見出しがないときに出す、種類の語（鍵は `apps/local-ui/src/display/notice-kind.ts` の `NoticeKind`。網羅は `catalog-coverage.ts`）。 */
   noticeKinds: {
     caution: '注意',
     critical: '大事',

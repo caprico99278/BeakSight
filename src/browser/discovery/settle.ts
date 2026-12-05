@@ -16,13 +16,13 @@
 //   この数え方は落ち着きの待ちだけのもので、監査の側の数え方（`network-collector.ts` の `createDataRequestTracker`）、Guard の安全の数え方（止めた
 //   要求、上限の部品）と、負荷の数え方（`load-meter.ts`。DEF-121）には関わらない。
 import type { Page, Request, Response } from 'playwright';
-import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
-import { awaitBeforeDeadline } from '../core/deadline.js';
-import { PRODUCTION_OBSERVATION_WINDOWS, type ObservationWindows } from '../core/observation-windows.js';
-import { watchProgress, type ProgressSignals } from '../core/progress-watch.js';
-import { OPEN_ENDED_STAGE_MS } from '../core/stage-deadline.js';
-import { requestEndpointKeyOf } from '../core/request-endpoint-key.js';
-import { dataQuietnessOf, progressStoppedOf, type DataActivity } from '../browser/page-settling.js';
+import { SYSTEM_CLOCK, type Clock } from '../../core/clock.js';
+import { awaitBeforeDeadline } from '../../core/deadline.js';
+import { PRODUCTION_OBSERVATION_WINDOWS, type ObservationWindows } from '../../core/observation-windows.js';
+import { watchProgress, type ProgressSignals } from '../../core/progress-watch.js';
+import { OPEN_ENDED_STAGE_MS } from '../../core/stage-deadline.js';
+import { requestEndpointKeyOf } from '../../core/request-endpoint-key.js';
+import { dataQuietnessOf, progressStoppedOf, type DataActivity } from '../page-settling.js';
 
 // RB-2: 次の待ちの値は、観察の窓の一式（`discoverySettle`）の本番の値から導く。
 const SETTLE_WINDOWS = PRODUCTION_OBSERVATION_WINDOWS.discoverySettle;

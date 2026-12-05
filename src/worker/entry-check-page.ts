@@ -2,7 +2,7 @@
  * 入口の確かめのジョブ（`ENTRY_CHECK`。Task 43 の設計書 4.3。T43c）の、1 つの画面の読み取り（ワーカーの部品。ページを操作しない）。
  * `entry-check-run.ts` が、Guard の付いた読み取りだけの Context（ログインの状態を持たない）で開始の URL を 1 回読み込んだ page を渡す。
  *
- * 1. 落ち着きの待ちと凍結は、発見の入口の部品（`settleAndFreezePage`。`src/discovery/discover-page.ts`）をそのまま使う（凍結の条件の確かめ → 落ち着きの
+ * 1. 落ち着きの待ちと凍結は、発見の入口の部品（`settleAndFreezePage`。`src/browser/discovery/discover-page.ts`）をそのまま使う（凍結の条件の確かめ → 落ち着きの
  *    待ち → `activateInteractionFreeze`。同じ意味の手順を写さない。CC-099 で、候補の probe と JS の結び付きの読み取りを行わない形にした）。凍結できなければ
  *    （`UNAVAILABLE`）、何も読まない。読み込みは足さない。
  * 2. 凍結の後に、isolated world（`readInIsolatedWorld`。ページの JS は結果を偽れず、読む間に走らない）で 1 回読む: main frame の文書（shadow root の
@@ -35,16 +35,16 @@ import {
 } from '../control/entry-check.js';
 import { isRecord } from '../core/guards.js';
 import type { CandidateLocation } from '../discovery/candidate-contracts.js';
-import { DISCOVERY_READ_TIMEOUT_MS, settleAndFreezePage } from '../discovery/discover-page.js';
+import { DISCOVERY_READ_TIMEOUT_MS, settleAndFreezePage } from '../browser/discovery/discover-page.js';
 import {
   entryFieldSelectorOf,
   entrySelectorCandidatesOf,
   type EntryElementFacts,
   type EntrySelectorCheck,
 } from '../discovery/entry-check-selectors.js';
-import { readInIsolatedWorld } from '../discovery/isolated-read.js';
-import { countReadingOf, countSelectorsInPage } from '../discovery/selector-count.js';
-import type { DiscoverySettlePolicy, InFlightRequestCounter } from '../discovery/settle.js';
+import { readInIsolatedWorld } from '../browser/discovery/isolated-read.js';
+import { countReadingOf, countSelectorsInPage } from '../browser/discovery/selector-count.js';
+import type { DiscoverySettlePolicy, InFlightRequestCounter } from '../browser/discovery/settle.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 1 つの欄の、読み取りで返す候補の最大の数（数そのものは全部数える。返す事実の大きさを抑える）。 */
@@ -181,7 +181,7 @@ function readEntryElementsReader(R: StandardReaders, input: { readonly maxCandid
 }
 const readEntryElementsInPage = composeInPage(readEntryElementsReader);
 
-// ページの中の 2 回目の読み取り（ファイルの先頭の 3。CSS の当たる数）は、T38a で `src/discovery/selector-count.ts` に移した（送らずに観察する probe の欄の
+// ページの中の 2 回目の読み取り（ファイルの先頭の 3。CSS の当たる数）は、T38a で `src/browser/discovery/selector-count.ts` に移した（送らずに観察する probe の欄の
 // CSS と共有する）。T43d の成功の画面のセレクタの案（`login-stage-observation.ts`）は、移した先を直接使う。
 
 /** 画面の読み取りの結果。`READ` の `location` は、読んだ時点の page の Origin と path（http(s) でなければ `null`）。 */

@@ -1,4 +1,4 @@
-// T27b（Task 27 の設計書 4.2）: 落ち着きの待ち（`src/discovery/settle.ts`）の単体テスト。
+// T27b（Task 27 の設計書 4.2）: 落ち着きの待ち（`src/browser/discovery/settle.ts`）の単体テスト。
 // - 進行中の要求の数え方（`InFlightRequestCounter`。page の `request` で数え、`requestfinished`・`requestfailed` で減らす。数え始める前に始まった
 //   要求の終わりは数えない。`dispose` の後は数えない）。
 // - 待ちの条件: 「進行中の要求が 0 の状態が決まった時間続く」かつ「2 回続けて同じ候補の集合」。上限を超えたら `TIMED_OUT`。読み取りの失敗は
@@ -19,7 +19,7 @@ import {
   waitForDiscoverySettledWatched,
   type DiscoverySettlePolicy,
   type QuietSource,
-} from '../../src/discovery/settle.js';
+} from '../../src/browser/discovery/settle.js';
 
 const TEST_POLICY: DiscoverySettlePolicy = Object.freeze({ timeoutMs: 400, networkQuietMs: 40, pollIntervalMs: 5, probeIntervalMs: 10 });
 

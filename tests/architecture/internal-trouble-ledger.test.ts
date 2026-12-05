@@ -16,7 +16,7 @@ import { findCallSites, findNamedImports, loadSourceFiles, sourceFileAt, type So
 const SOURCE_FILES = loadSourceFiles();
 
 const ISOLATED_AUDITOR = 'src/interaction/isolated-auditor.ts';
-const AUDIT_LOAD_PORTS = 'src/browser/playwright/audit-load-ports.ts';
+const AUDIT_LOAD_PORTS = 'src/orchestration/audit-load-ports.ts';
 const PAGE_AUDITOR = 'src/orchestration/page-auditor.ts';
 const RUN_COORDINATOR = 'src/orchestration/run-coordinator.ts';
 const AUDIT_RUN = 'src/orchestration/audit-run.ts';

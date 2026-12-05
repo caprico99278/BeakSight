@@ -8,7 +8,7 @@
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { composeInPage, type InPageReader, type StandardReaders } from '../../src/browser/in-page-readers.js';
-import { readInIsolatedWorld } from '../../src/discovery/isolated-read.js';
+import { readInIsolatedWorld } from '../../src/browser/discovery/isolated-read.js';
 import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 

@@ -24,9 +24,9 @@ import { PROGRESS_WATCH_QUIET_LIMIT_MS } from '../../src/core/progress-watch.js'
 import { OPEN_DATA_REQUEST_QUIET_MS } from '../../src/browser/page-settling.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { discoverPageCandidates, settleAndFreezePage } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates, settleAndFreezePage } from '../../src/browser/discovery/discover-page.js';
 import { discoveryCandidatesOf, mergeDiscoveryCandidates, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
-import { InFlightRequestCounter, type DiscoverySettlePolicy } from '../../src/discovery/settle.js';
+import { InFlightRequestCounter, type DiscoverySettlePolicy } from '../../src/browser/discovery/settle.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { executeDiscoveryRun } from '../../src/worker/discovery-run.js';

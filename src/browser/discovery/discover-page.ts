@@ -23,15 +23,15 @@
 // PRE42-CC 組 5b。CC-070 (a)）: 画面の Origin と path（http(s) でなければ null）、読み切れなかった理由（重複なし、閉じた一覧の順）、候補（どの
 // 候補にも、画面の理由を同じく付ける）。候補 0 件の不完全な画面も表せる。
 import type { Page } from 'playwright';
-import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
-import { awaitBeforeDeadline, wait } from '../core/deadline.js';
-import { PRODUCTION_OBSERVATION_WINDOWS } from '../core/observation-windows.js';
+import { composeInPage, type StandardReaders } from '../in-page-readers.js';
+import { awaitBeforeDeadline, wait } from '../../core/deadline.js';
+import { PRODUCTION_OBSERVATION_WINDOWS } from '../../core/observation-windows.js';
 import {
   activateInteractionFreeze,
   assertPassiveRequestGuardActive,
   awaitPassiveRequestGuardReady,
   passiveRequestGuardStageOf,
-} from '../safety/passive-request-guard.js';
+} from '../../safety/passive-request-guard.js';
 import {
   INCOMPLETE_REASONS,
   type CandidateJsBinding,
@@ -39,21 +39,21 @@ import {
   type DiscoveredCandidate,
   type DiscoveryCandidate,
   type IncompleteReason,
-} from './candidate-contracts.js';
-import { classifyCandidate, type CandidateClassificationPolicy } from './classify.js';
-import { discoveryScreenNameOf, type DiscoveryReadPageRecord, type DiscoveryScreenName } from './discovery-result.js';
+} from '../../discovery/candidate-contracts.js';
+import { classifyCandidate, type CandidateClassificationPolicy } from '../../discovery/classify.js';
+import { discoveryScreenNameOf, type DiscoveryReadPageRecord, type DiscoveryScreenName } from '../../discovery/discovery-result.js';
 import { readInIsolatedWorld } from './isolated-read.js';
-import { computeCandidateDigests, stateTemplateIdentityDigestOf } from './fingerprint.js';
+import { computeCandidateDigests, stateTemplateIdentityDigestOf } from '../../discovery/fingerprint.js';
 import { readCandidateListeners } from './listeners.js';
 import { locationOfUrl, probePageCandidates, type ProbedCandidate } from './probe.js';
 import { isInsideListRow, listRowOfFormPath, readListRowPaths, type ListRowPath } from './read-executor.js';
-import { isOpenerOnlySubmitter, submissionProbeOpenerOf } from './submission-probe-contracts.js';
+import { isOpenerOnlySubmitter, submissionProbeOpenerOf } from '../../discovery/submission-probe-contracts.js';
 import {
   InFlightRequestCounter, waitForDiscoverySettled, waitForDiscoverySettledWatched, type DiscoverySettlePolicy, DISCOVERY_SETTLE_POLICY,
 } from './settle.js';
-import { openReadDeadline } from '../core/stage-deadline.js';
+import { openReadDeadline } from '../../core/stage-deadline.js';
 import { screenWatchOf, screenWatchQuietLimitOf, timedOnScreen, trackOnScreen } from './screen-watch.js';
-import { SYSTEM_CLOCK } from '../core/clock.js';
+import { SYSTEM_CLOCK } from '../../core/clock.js';
 
 /**
  * 凍結の後の読み取り（probe と、JS の結び付き）の、それぞれの時間の上限（ms）。L6/L3-1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）:

@@ -168,7 +168,7 @@ const UNRELIABLE_INCOMPLETE_REASONS: ReadonlySet<IncompleteReason> = new Set<Inc
 /** Run Status を `COMPLETE` のままにする、読まなかった理由（設定どおりに読まなかった）。 */
 const EXPECTED_UNREAD_REASONS: ReadonlySet<DiscoveryUnreadReason> = new Set<DiscoveryUnreadReason>(['EXCLUDED', 'SAME_TEMPLATE_PAGE_READ', 'NO_PRESSABLE_ELEMENTS']);
 
-/** 1 画面分の記録（発見の入口 `src/discovery/discover-page.ts` の `discoverPageCandidates` が返す形。CC-070 (a)）。 */
+/** 1 画面分の記録（発見の入口 `src/browser/discovery/discover-page.ts` の `discoverPageCandidates` が返す形。CC-070 (a)）。 */
 export interface DiscoveryReadPageRecord {
   /** 画面の Origin と path（読んだ時点の page の URL。http(s) でなければ null）。 */
   readonly location: CandidateLocation | null;
@@ -606,7 +606,7 @@ export const discoveryCandidatesOf = (document: Pick<DiscoveryDocument, 'pages'>
 /**
  * この画面の記録は読み切れたか（候補が見つからなければ、消えたと言える画面か）。画面の場所があり、`UNRELIABLE_INCOMPLETE_REASONS` の理由が
  * ないもの。判定の唯一の owner（CCX-10）: 読んだ画面の path（`discoveryReadPagePaths`）と、READ の確かめの対象の画面の読み取り
- * （`src/discovery/read-executor.ts` の `readCandidatePage`）が、ここを使う（`tests/architecture/read-check-ssot.test.ts`）。
+ * （`src/browser/discovery/read-executor.ts` の `readCandidatePage`）が、ここを使う（`tests/architecture/read-check-ssot.test.ts`）。
  */
 export const isDiscoveryPageReadInFull = (record: DiscoveryReadPageRecord): record is DiscoveryReadPageRecord & { readonly location: CandidateLocation } =>
   record.location !== null && !record.incompleteReasons.some((reason) => UNRELIABLE_INCOMPLETE_REASONS.has(reason));

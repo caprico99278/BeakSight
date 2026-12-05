@@ -3,7 +3,7 @@ import type { PageId } from '../core/contracts.js';
 import type { LinkDiscoveryEvidence, LinkEvidence, NormalizedHttpUrlEvidence } from '../core/evidence-types.js';
 import { readInParts } from '../core/read-in-parts.js';
 import { normalizeWhitespace } from '../core/text.js';
-import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
+import { composeInPage, type StandardReaders } from './in-page-readers.js';
 import { classifyUrl, type AdmissionPolicy, type UrlAdmission } from '../core/admission-policy.js';
 import { normalizeUrl, redactUrlCredentials, type NormalizedUrlResult } from '../core/normalize-url.js';
 

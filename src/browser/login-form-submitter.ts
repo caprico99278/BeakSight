@@ -40,7 +40,7 @@ import type { Locator } from 'playwright';
 import { awaitBeforeDeadline } from '../core/deadline.js';
 import { isRecord } from '../core/guards.js';
 import { FORM_POST_METHOD, FORM_SELF_TARGETS, FORM_STEP_TIMEOUT_MS } from './form-submission-common.js';
-import { readInIsolatedWorld } from '../discovery/isolated-read.js';
+import { readInIsolatedWorld } from './discovery/isolated-read.js';
 import { composeInPage, type StandardReaders } from './in-page-readers.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 

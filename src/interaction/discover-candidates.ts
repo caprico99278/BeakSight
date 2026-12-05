@@ -12,7 +12,7 @@ import {
   type IsolatedElementReference,
   type IsolatedElementsOutcome,
   type IsolatedReadOutcome,
-} from '../discovery/isolated-read.js';
+} from '../browser/discovery/isolated-read.js';
 import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
 import {
   destructiveActionFactsFrom, isAiAction, isCommitAction, isDestructiveAction, isDestructiveIconAction, type DestructiveActionFacts,
@@ -95,7 +95,7 @@ export const INTERACTION_CANDIDATE_READ_TIMEOUT_MS = 10_000;
 /**
  * 候補の読み取りの口（T32j-4 fix round 1。依存の注入）。発見（`DISCOVER`）・解決（`RESOLVE`）と操作の handle の取り直し・保持した要素の読み取り
  * （`INSPECT`）の 3 つを、この 1 か所で受け持つ。既定（`ISOLATED_INTERACTION_CANDIDATE_READS`）は、isolated world の読み取り（要素の橋渡しの
- * 部品 `src/discovery/isolated-read.ts`）。本番の呼び出し側（`isolated-auditor.ts`、`page-auditor.ts`）は既定のまま使い、page ごとに差し替える
+ * 部品 `src/browser/discovery/isolated-read.ts`）。本番の呼び出し側（`isolated-auditor.ts`、`page-auditor.ts`）は既定のまま使い、page ごとに差し替える
  * `withInteractionCandidateReads` はテストだけが使う（Gate `discovery-boundary` の (e3)）。差し替えた読み取りが投げた例外は、そのまま呼ぶ側に
  * 届く（今までの evaluate の例外と同じ扱い）。
  */
@@ -267,7 +267,7 @@ type InteractionProbeInput =
  * アクセシブルネーム、候補の組み立てを、探索・handle の解決・保持した handle の読み取りで共有する。
  * `page.evaluate` などに関数の本体の文字列として渡るので、この関数の外の値（定数・関数）を参照してはいけない。必要な値は入力で渡す。
  * T32j-4: isolated world で動く。`DISCOVER` は `readInIsolatedWorld` で（入力）、`RESOLVE` は `readElementsInIsolatedWorld` で（入力）、`INSPECT` は
- * `readElementInIsolatedWorld` で（保持した要素, 入力）で呼ぶ（`src/discovery/isolated-read.ts`）。部品（`R`）は `composeInPage` で組み込む
+ * `readElementInIsolatedWorld` で（保持した要素, 入力）で呼ぶ（`src/browser/discovery/isolated-read.ts`）。部品（`R`）は `composeInPage` で組み込む
  * （`src/browser/in-page-readers.ts`。CC-068。渡すのは `pageInteractionCandidateProbe`・`resolveInteractionCandidateProbe`・
  * `handleInteractionCandidateProbe`）。
  */

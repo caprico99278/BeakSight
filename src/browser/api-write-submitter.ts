@@ -47,7 +47,7 @@ import { VISIBILITY_CHECK_OPTIONS } from '../core/visibility.js';
 import { CANDIDATE_FIELD_TYPES, SELECT_FIELD_TYPES } from '../discovery/candidate-contracts.js';
 import { submitterWordsOf } from '../discovery/classify.js';
 import { DISCOVERY_DESTRUCTIVE_WORDS } from '../discovery/classification-words.js';
-import { probedCandidateIdentityDigestOf } from '../discovery/discover-page.js';
+import { probedCandidateIdentityDigestOf } from './discovery/discover-page.js';
 import { cssStringOf } from '../discovery/entry-check-selectors.js';
 import {
   readElementInIsolatedWorld,
@@ -58,15 +58,15 @@ import {
   type InPageElementsResult,
   type IsolatedElementReference,
   type PressTimeFacts,
-} from '../discovery/isolated-read.js';
-import { locationOfUrl, probePageCandidatesWithSubmitters, type ProbedCandidate } from '../discovery/probe.js';
-import type { ListRowReference } from '../discovery/read-executor.js';
+} from './discovery/isolated-read.js';
+import { locationOfUrl, probePageCandidatesWithSubmitters, type ProbedCandidate } from './discovery/probe.js';
+import type { ListRowReference } from './discovery/read-executor.js';
 import {
   settlePolicyOfWindows,
   waitForDiscoverySettled,
   type DiscoverySettlePolicy,
   type QuietSource,
-} from '../discovery/settle.js';
+} from './discovery/settle.js';
 import { SUBMISSION_PROBE_FILL_FIELD_TYPES } from '../discovery/submission-probe-contracts.js';
 import type { WriteStageMonitor } from '../safety/passive-request-guard.js';
 import { elementPathSelectorOf, ensureElementPathEngine } from './element-path-engine.js';

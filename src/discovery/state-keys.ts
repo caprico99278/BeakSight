@@ -140,7 +140,7 @@ const factItem = <T>(value: T | null, toItem: (present: T) => unknown): unknown 
 
 /**
  * 数字の並びを `{n}` にした型（唯一の作り。CALDAY fix round 1 で共通にした）。番号だけ違う同じ作りの物を同じ型にする。欄の名前の型と、押す対象の文字の型
- * （`src/discovery/probe.ts` の `submitterTextShapeOf`）が使う。
+ * （`src/browser/discovery/probe.ts` の `submitterTextShapeOf`）が使う。
  */
 export const digitTemplateOf = (text: string): string => text.replace(/[0-9]+/gu, '{n}');
 

@@ -1324,7 +1324,7 @@ export const CREDENTIAL_ENVIRONMENT_CATALOG = deepFreeze({
 // ---------------------------------------------------------------------------------------------------------------
 // シナリオの承認（ローカルの管理画面。Task 28 の設計書 4.1、4.3、4.6。T28e）
 // 値の一覧と意味は `src/control/approval/`（画面へは `src/control/approval-view.ts` から公開し直す）と、画面の表示の状態の一覧
-// （`apps/local-ui/src/display/scenarios.ts`）が持ち、ここは表示だけを持つ。書き漏れと余分は、画面の側
+// （`apps/local-ui/src/shared/scenarios.ts`）が持ち、ここは表示だけを持つ。書き漏れと余分は、画面の側
 // （`apps/local-ui/src/display/catalog-coverage.ts`）で型で確かめる。
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1335,7 +1335,7 @@ export const SCENARIO_KIND_CATALOG = deepFreeze({
 } as const satisfies Record<string, DisplaySpec>);
 
 /**
- * シナリオの表示の状態（`apps/local-ui/src/display/scenarios.ts` の `SCENARIO_DISPLAY_STATES`。保存した状態と、再承認の判定の結果から、画面の
+ * シナリオの表示の状態（`apps/local-ui/src/shared/scenarios.ts` の `SCENARIO_DISPLAY_STATES`。保存した状態と、再承認の判定の結果から、画面の
  * サーバが 1 つ選ぶ）の表示。
  */
 export const SCENARIO_DISPLAY_STATE_CATALOG = deepFreeze({
@@ -1969,7 +1969,7 @@ export const FIELD_RULE_STATUS_CATALOG = deepFreeze({
   },
 } as const satisfies Record<string, DisplaySpec>);
 
-/** シナリオの入力の規則の状態（`apps/local-ui/src/display/data-rules.ts` の `INPUT_RULE_STATES`）の表示。 */
+/** シナリオの入力の規則の状態（`apps/local-ui/src/shared/data-rules.ts` の `INPUT_RULE_STATES`）の表示。 */
 export const INPUT_RULE_STATE_CATALOG = deepFreeze({
   NOT_SET: { label: 'まだ決めていない', order: 1, tone: 'caution', description: '入れる値の決まりを作るまで、書き込みの OK は出せません。' },
   DECIDED: { label: 'すべて決まった', order: 2, tone: 'positive', description: '送る欄すべてに、値の作り方が決まっています。' },

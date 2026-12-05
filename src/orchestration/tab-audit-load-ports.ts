@@ -23,7 +23,7 @@ export interface TabAuditViewBinding {
 }
 
 /**
- * PERF-AUTH T7: タブの page に結ぶ口（本物は `src/browser/playwright/audit-load-ports.ts` の Playwright の口と同じ部品。テストは偽）。口は判定しない。
+ * PERF-AUTH T7: タブの page に結ぶ口（本物は `src/orchestration/audit-load-ports.ts` の Playwright の口と同じ部品。テストは偽）。口は判定しない。
  * - `passiveLoadOf`: D・M の読み込み（性能の init script はタブに付ける）。
  * - `viewOf`: 幅の走査のタブの page の口。
  * - 幅の走査の collector（SWR の大きさの変更と一番狭い幅の読み直しは今どおり）。

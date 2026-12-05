@@ -7,9 +7,9 @@ import { createSha256Fingerprint } from '../../src/core/ids.js';
 import { observationWindowsOrProduction } from '../../src/core/observation-windows.js';
 import type { CandidateLocation, DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import { CoverageQueue } from '../../src/discovery/coverage-queue.js';
-import { probedCandidateIdentityDigestOf } from '../../src/discovery/discover-page.js';
+import { probedCandidateIdentityDigestOf } from '../../src/browser/discovery/discover-page.js';
 import type { DiscoveryReadPageRecord } from '../../src/discovery/discovery-result.js';
-import { submitterTextShapeOf, type ProbedCandidate } from '../../src/discovery/probe.js';
+import { submitterTextShapeOf, type ProbedCandidate } from '../../src/browser/discovery/probe.js';
 import { observedSubmissionProbeOf, type SubmissionProbeRecord } from '../../src/discovery/submission-probe-contracts.js';
 import {
   pressReadyOf,

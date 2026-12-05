@@ -85,7 +85,7 @@ import * as CoreEvidenceValues from '../../src/core/evidence-types.js';
 import * as CoreLimits from '../../src/core/limits.js';
 import type { CrossPageViewportResult } from '../../src/audit/cross-page-rules.js';
 import type { UrlAdmission } from '../../src/core/admission-policy.js';
-import { discoverLinks } from '../../src/crawl/discover-links.js';
+import { discoverLinks } from '../../src/browser/discover-links.js';
 import type { NormalizedHttpUrl, NormalizedUrlResult } from '../../src/core/normalize-url.js';
 import { collectAccessibilityEvidence } from '../../src/evidence/accessibility-collector.js';
 import type { CollectorHandle } from '../../src/evidence/collector-handle.js';
@@ -499,7 +499,7 @@ describe('C8: evidence payload types', () => {
     'src/evidence/network-collector.ts',
     'src/evidence/performance-collector.ts',
     'src/evidence/screenshot-collector.ts',
-    'src/crawl/discover-links.ts',
+    'src/browser/discover-links.ts',
     'src/browser/controlled-scroll.ts',
   ] as const;
 

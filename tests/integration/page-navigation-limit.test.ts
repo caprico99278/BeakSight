@@ -22,7 +22,7 @@ import { wait } from '../../src/core/deadline.js';
 import { observationWindowsOf, type ObservationWindows } from '../../src/core/observation-windows.js';
 import type { DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import type { ReadEvidenceDocument } from '../../src/discovery/read-check-evaluation.js';
-import { DISCOVERY_SETTLE_POLICY, type DiscoverySettlePolicy } from '../../src/discovery/settle.js';
+import { DISCOVERY_SETTLE_POLICY, type DiscoverySettlePolicy } from '../../src/browser/discovery/settle.js';
 import { executeReadCheckRun } from '../../src/worker/read-check-run.js';
 import { executeDiscoveryRun } from '../../src/worker/discovery-run.js';
 import { executeEntryCheckRun } from '../../src/worker/entry-check-run.js';

@@ -15,24 +15,24 @@
 //   含める）。表はほかの表の中の表を数えず、`tbody` の `tr` のうち `td` を 1 つ以上持つものを行とする（見出しだけの行を数えない）。一覧（`ul`・`ol`）は
 //   ほかの一覧と表の中のものを数えず、子の `li` を項目とする。詳細は `dl`（と、その中の `div`）の子の `dt` → 次の最初の `dd`。
 import type { Page } from 'playwright';
-import { isNonNegativeSafeInteger, isRecord } from '../core/guards.js';
-import { normalizeWhitespace, UNICODE_COMPATIBILITY_NORMALIZATION_FORM } from '../core/text.js';
-import type { CandidateClassificationPolicy } from './classify.js';
+import { isNonNegativeSafeInteger, isRecord } from '../../core/guards.js';
+import { normalizeWhitespace, UNICODE_COMPATIBILITY_NORMALIZATION_FORM } from '../../core/text.js';
+import type { CandidateClassificationPolicy } from '../../discovery/classify.js';
 import { discoverPageCandidates } from './discover-page.js';
-import { isDiscoveryPageReadInFull } from './discovery-result.js';
+import { isDiscoveryPageReadInFull } from '../../discovery/discovery-result.js';
 import { readElementsInIsolatedWorld, readInIsolatedWorld, type InPageElementsResult } from './isolated-read.js';
-import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
-import type { DiscoveryCandidate } from './candidate-contracts.js';
+import { composeInPage, type StandardReaders } from '../in-page-readers.js';
+import type { DiscoveryCandidate } from '../../discovery/candidate-contracts.js';
 import {
   READ_PAGE_REGIONS,
   readTextForComparison,
   type ReadDetailEntry,
   type ReadPageRegion,
   type ReadPageStructure,
-} from './read-check-evaluation.js';
+} from '../../discovery/read-check-evaluation.js';
 import { waitForDiscoverySettled, type DiscoverySettlePolicy, type InFlightRequestCounter, DISCOVERY_SETTLE_POLICY } from './settle.js';
-import { watchProgress, type ProgressSignals, type ProgressWatchEnd } from '../core/progress-watch.js';
-import { attachPageProgressSignals } from '../browser/page-progress-signals.js';
+import { watchProgress, type ProgressSignals, type ProgressWatchEnd } from '../../core/progress-watch.js';
+import { attachPageProgressSignals } from '../page-progress-signals.js';
 
 // L4（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4・5 の 1）: 1 回の読み取りの時間の上限（前は 10 秒）は撤廃した（読み取りは、進んでいる間は待つ。
 // 固まった画面の守りは L0 の進みの見張り `watchProgress`。`watchedPageRead`）。定数は LZ-1 で消した。
@@ -594,7 +594,7 @@ const isPathStep = (value: unknown): value is number => isNonNegativeSafeInteger
 
 /**
  * LU-11: 主な領域の行（数える読み取りと同じ行の決まり。`readStructureReader`）の位置を、isolated world の 1 回の読み取りで読む（例外を投げない）。読むだけで、
- * 押さない・入れない。値と文字は返さない。発見の入口（`src/discovery/discover-page.ts`）が、フォームの候補を同じ行の開き手に結ぶのに使う。
+ * 押さない・入れない。値と文字は返さない。発見の入口（`src/browser/discovery/discover-page.ts`）が、フォームの候補を同じ行の開き手に結ぶのに使う。
  * L4（L0 につなぐ）: 読み取りを進みの見張りで包む（`watchedPageRead`）。期限は、呼ぶ側が渡したときだけ効く（省けば置かない）。全く反応がない・静まらないときは、
  * 理由つきの `FAILED`。
  */

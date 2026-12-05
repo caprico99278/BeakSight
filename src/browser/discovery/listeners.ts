@@ -18,8 +18,8 @@
 // - 同じ木で、closed な shadow root（`shadowRootType` が `closed`）と、別の文書を持つ要素（`contentDocument` か `frameId` を持つ要素）を探す。
 //   あれば、その画面を `INCOMPLETE_FRAME_OR_CLOSED_SHADOW` にする（中は読まない）。ブラウザ自身の shadow root（`user-agent`）は数えない。
 import type { CDPSession, Page } from 'playwright';
-import { isRecord } from '../core/guards.js';
-import { LISTENER_KINDS, type ListenerKind } from './candidate-contracts.js';
+import { isRecord } from '../../core/guards.js';
+import { LISTENER_KINDS, type ListenerKind } from '../../discovery/candidate-contracts.js';
 import { readWithDiscoveryCdpSession, sendDiscoveryCdpCommand } from './cdp-session.js';
 import { SHADOW_ROOT_STEP, type ProbedElement } from './probe.js';
 

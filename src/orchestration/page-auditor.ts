@@ -1,9 +1,7 @@
-import type { BrowserContext, Page } from 'playwright';
 import { RuleEngine } from '../audit/rule-engine.js';
 import type { BrowserContextFactory } from '../browser/context-factory.js';
-import { playwrightAuditLoadPortsOf } from '../browser/playwright/audit-load-ports.js';
+import { playwrightAuditLoadPortsOf } from './audit-load-ports.js';
 import type { WorkContextFactory } from '../browser/work-context-factory.js';
-import type { TabContextOwner } from '../browser/tab-context-owner.js';
 import type { AuditConfig } from '../config/types.js';
 import { viewportSizeFor } from '../config/viewport-size.js';
 import {
@@ -63,7 +61,7 @@ import {
   derivePageAuditStatus,
   isSameContentSkippedViewport,
 } from '../core/status.js';
-import { discoverLinks } from '../crawl/discover-links.js';
+import { discoverLinks } from '../browser/discover-links.js';
 import { navigationPacerForLane, type LaneBoundNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
 import { collectAccessibilityEvidence } from '../evidence/accessibility-collector.js';
 import type { CollectorHandle } from '../evidence/collector-handle.js';
@@ -224,7 +222,7 @@ export interface PageAuditorDependencies {
    * PERF-AUTH T7（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 1 章）: 認証つきの P≥2 の点検の段の持ち主（Run Coordinator が段ごとに作る。T8）。
    * 渡すと、本物の読み込みの口はタブ版（Context を作らずに、読み込みごとにこの持ち主のタブで読む。Interaction は拒む）。省略は今の「読み込みごとの Context」の道。
    */
-  readonly tabContextOwner?: Pick<TabContextOwner<BrowserContext, Page>, 'openTab'> | undefined;
+  readonly tabContextOwner?: Parameters<typeof playwrightAuditLoadPortsOf>[3];
   /**
    * 認証つきの Run のセッションの切れの path の前方一致（Task 25 の設計書 4.3。T25c）。省略すると、セッションの切れを確かめない（公開監査。
    * 今のまま）。渡すと、Passive の各ビューポートと、幅の走査の各幅の読み込みの後に、main frame の最後の URL（と、Guard が監査の段の除外で

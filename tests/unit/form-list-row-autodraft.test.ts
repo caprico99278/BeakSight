@@ -18,7 +18,7 @@ import { chooseUpdateChangedField, type UpdateChangedFieldFact } from '../../src
 import type { ScenarioKindFact } from '../../src/control/approval/scenario-contracts.js';
 import { validateScenarioDraft, type ScenarioDraftContext } from '../../src/control/approval/scenario-policy.js';
 import type { DiscoveredCandidate, DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
-import { withRevealedRowFormFields, withRowOpeners } from '../../src/discovery/discover-page.js';
+import { withRevealedRowFormFields, withRowOpeners } from '../../src/browser/discovery/discover-page.js';
 import {
   CANDIDATE_ACTION_TEMPLATE_IDENTITY_DIGEST_FORMAT,
   CANDIDATE_PAGE_TEMPLATE_IDENTITY_DIGEST_FORMAT,
@@ -27,8 +27,8 @@ import {
   computeCandidateDigests,
   listRowFormTemplatedIdentityDigestOf,
 } from '../../src/discovery/fingerprint.js';
-import type { ProbedCandidate } from '../../src/discovery/probe.js';
-import { listRowOfFormPath, type ListRowPath } from '../../src/discovery/read-executor.js';
+import type { ProbedCandidate } from '../../src/browser/discovery/probe.js';
+import { listRowOfFormPath, type ListRowPath } from '../../src/browser/discovery/read-executor.js';
 import { submissionProbeOpenerOf, type SubmissionProbeOpener } from '../../src/discovery/submission-probe-contracts.js';
 import { CREATE_CANDIDATE, PROFILE_ID, UPDATE_CANDIDATE, candidateOf, sampleDraft } from './approval-samples.js';
 import { SAMPLE_ORIGIN, sampleAction, sampleButton, sampleField, sampleForm } from './discovery-candidate-samples.js';

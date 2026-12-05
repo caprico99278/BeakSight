@@ -14,7 +14,7 @@ import type { Browser, BrowserContext, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { settleMainFrameLoad, type MainFrameLoadObservation } from '../../src/browser/main-frame-load.js';
-import { isPlaywrightTimeoutError } from '../../src/browser/playwright-errors.js';
+import { isPlaywrightTimeoutError } from '../../src/safety/playwright-errors.js';
 import type { Viewport } from '../../src/config/types.js';
 import { safeErrorMessage } from '../../src/core/errors.js';
 import { collectSiteMetadata } from '../../src/orchestration/site-metadata.js';

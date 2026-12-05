@@ -9,7 +9,7 @@
 import type { Page } from 'playwright';
 import type { IncompleteReasonCode } from '../core/contracts.js';
 import type { FocusCheckEvidence, LayoutEvidence } from '../core/evidence-types.js';
-import { documentGoneOf } from '../discovery/discover-page.js';
+import { documentGoneOf } from '../browser/discovery/discover-page.js';
 import type { SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
 
 const SAFETY_VIOLATION_ABORT: Extract<IncompleteReasonCode, 'SAFETY_VIOLATION_ABORT'> = 'SAFETY_VIOLATION_ABORT';

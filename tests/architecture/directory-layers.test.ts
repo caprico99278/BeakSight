@@ -36,13 +36,11 @@ interface LayerRules {
   readonly exceptions: Readonly<Record<string, string>>;
 }
 
-/** 頁の中の読み取りの部品と頁の進みの見張りが `browser` にあり、`discovery`・`crawl` の頁の操作が使う（循環の残り）。 */
-const IN_PAGE_PRIMITIVES_IN_BROWSER =
-  '頁の中で走る読み取り（in-page-readers など）と頁の進みの見張りが browser にあり、下の層の頁の操作が使う。browser の下の部品を別の層へ分ける（大きな構造の変更。承認待ち）';
-
 /**
  * `src/` の層（Q26）。基にしたのは、今の import の多数の向き（直す前の数: browser → safety 19、safety → browser 2 など）と、監査の改善方針
  * （core が最も下、orchestration が組み立て、worker・cli が入口）。cli は入口なので、ほかのフォルダから参照しない（A-14・D-13）。
+ * Q26b: 発見のブラウザの部品は `browser/discovery/`、Link の抽出は `browser/`、Playwright の誤りの判定は `safety/`、監査の読み込みの口は
+ * `orchestration/` に置き、例外をなくした。
  */
 const SOURCE_RULES: LayerRules = {
   root: 'src/',
@@ -63,34 +61,17 @@ const SOURCE_RULES: LayerRules = {
     ['worker'],
     ['cli'],
   ],
-  exceptions: {
-    'src/browser/playwright/audit-load-ports.ts':
-      '本物の監査の読み込みの口（Playwright の adapter。Q36）が、監査の部品（evidence・interaction・orchestration）を組み立て、Page Auditor が既定の口として読む（循環）。組み立ての置き場所は Q37（Page Auditor の分割）で解く',
-    'src/crawl/discover-links.ts -> src/browser/in-page-readers': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/discovery/discover-page.ts -> src/browser/in-page-readers': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/discovery/discover-page.ts -> src/safety/passive-request-guard':
-      '頁の操作さがしが Guard の頁の読み込みの事実を読む。discovery の頁の操作の部品を browser の上へ分けるときに解く（上と同じ承認待ち）',
-    'src/discovery/isolated-read.ts -> src/browser/element-path-engine': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/discovery/isolated-read.ts -> src/browser/in-page-readers': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/discovery/probe.ts -> src/browser/in-page-readers': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/discovery/read-executor.ts -> src/browser/in-page-readers': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/discovery/read-executor.ts -> src/browser/page-progress-signals': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/discovery/screen-watch.ts -> src/browser/page-progress-signals': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/discovery/selector-count.ts -> src/browser/in-page-readers': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/discovery/settle.ts -> src/browser/page-settling': IN_PAGE_PRIMITIVES_IN_BROWSER,
-    'src/safety/passive-request-guard.ts -> src/browser/playwright-errors':
-      'Playwright を読む部品の置き場所は browser に限る（Gate playwright-import-allowlist）。Guard が期限切れと CDP の失敗の判定を使う。上と同じ分割で解く（承認待ち）',
-  },
+  exceptions: {},
 };
 
-/** 画面のサーバ・表示・部品が共に使う値の置き場所が、表示の側にある（D-12 の指摘の外）。 */
-const SHARED_VALUES_IN_DISPLAY = 'D-12 の指摘（labels・start-url-draft）の外。画面のサーバと表示が共に使う値が display にある。置き場所を決めて移す（後続。承認待ち）';
-
-/** 画面のソースの層（Q26。D-12）。画面のサーバ（server）は表示の部品（display）を参照しない。 */
+/**
+ * 画面のソースの層（Q26。D-12）。画面のサーバ（server）は表示の部品（display）を参照しない。Q26b: 画面のサーバと表示が共に使う値（ソースの外は
+ * `src/` だけを参照するもの）は shared に置く（server より下。styles・security と互いに参照しない）。
+ */
 const LOCAL_UI_RULES: LayerRules = {
   root: 'apps/local-ui/src/',
   layers: [
-    ['styles', 'security'],
+    ['styles', 'security', 'shared'],
     ['server'],
     ['display'],
     ['components'],
@@ -98,15 +79,8 @@ const LOCAL_UI_RULES: LayerRules = {
     [ROOT_FILES],
   ],
   exceptions: {
-    'apps/local-ui/src/display/catalog-coverage.ts -> apps/local-ui/src/components/Notice': SHARED_VALUES_IN_DISPLAY,
-    'apps/local-ui/src/server/audit-job-functions.ts -> apps/local-ui/src/display/job-polling': SHARED_VALUES_IN_DISPLAY,
-    'apps/local-ui/src/server/audit-job-functions.ts -> apps/local-ui/src/display/job-summary-values': SHARED_VALUES_IN_DISPLAY,
-    'apps/local-ui/src/server/audit-job-functions.ts -> apps/local-ui/src/display/write-screen-values': SHARED_VALUES_IN_DISPLAY,
-    'apps/local-ui/src/server/data-rule-facts.ts -> apps/local-ui/src/display/data-rules': SHARED_VALUES_IN_DISPLAY,
-    'apps/local-ui/src/server/profile-onboarding-functions.ts -> apps/local-ui/src/display/next-steps': SHARED_VALUES_IN_DISPLAY,
-    'apps/local-ui/src/server/scenario-functions.ts -> apps/local-ui/src/display/data-rules': SHARED_VALUES_IN_DISPLAY,
-    'apps/local-ui/src/server/scenario-functions.ts -> apps/local-ui/src/display/scenarios': SHARED_VALUES_IN_DISPLAY,
-    'apps/local-ui/src/server/write-screen-functions.ts -> apps/local-ui/src/display/write-screen-values': SHARED_VALUES_IN_DISPLAY,
+    'apps/local-ui/src/server/profile-onboarding-functions.ts -> apps/local-ui/src/display/next-steps':
+      'サイトの画面の段の決め方（profileStageOf・siteAuditRunningOf）が、表示の部品（labels の usesAutomatedLogin など）と画面のサーバの型（AuditStartBlocker）の両方を使い、段の型と isCredentialFixReason はブラウザ側も使う。置き場所だけでは解けず、next-steps と labels を分ける（後続。承認待ち）',
   },
 };
 

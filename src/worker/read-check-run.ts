@@ -129,10 +129,10 @@ import {
   type ListRowReference,
   type ReadCandidatePage,
   type ReadStructureOutcome,
-} from '../discovery/read-executor.js';
+} from '../browser/discovery/read-executor.js';
 import { TEXT_CONTAINS_EXPECTATION_KIND } from '../core/read-check-expectation-kinds.js';
 import type { ReadCheckExpectation } from '../discovery/read-check-contracts.js';
-import type { DiscoverySettlePolicy } from '../discovery/settle.js';
+import type { DiscoverySettlePolicy } from '../browser/discovery/settle.js';
 import {
   isAuditStageReadObstructed,
   intervalTrackingNavigationPacer,

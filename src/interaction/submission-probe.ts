@@ -20,7 +20,7 @@
 //    入れ、`select` は空でない最初の選択肢を選ぶ。password・file・hidden・checkbox・radio とほかの型、見えない・編集できない欄、目印の上限を超えた欄は
 //    触らない（数を記録する）。目印の値は、観察の口に渡すほかは、どこにも記録しない。
 //    T38a（Task 38 の設計書 3.1）: 目印の値は押下ごとに新しく作り（前の押下の目印と同じ値を使わない）、番号は押下ごとに 0 から振る（型の digest が前の押下に
-//    左右されない）。入れた欄ごとに、`name`、その画面で一意な CSS（T43c の組み立て `entrySelectorCandidatesOf` を `src/discovery/selector-count.ts` で数えて
+//    左右されない）。入れた欄ごとに、`name`、その画面で一意な CSS（T43c の組み立て `entrySelectorCandidatesOf` を `src/browser/discovery/selector-count.ts` で数えて
 //    選ぶ）、種類、目印の番号を `inputFields` に記録する（`BUTTON` の候補では、これが候補の欄の範囲。値は記録しない）。
 // 4. 押下: 観察の口を有効にして（`begin`。画面の path（query なし）と、その画面で使ったすべての目印）、合図つきの Locator（`withSignaledElements` と
 //    `elementPathSelectorOf`。位置の要素が読んだ要素のときだけ要素を返す）で入れて押し（`click`）、静まるまで名前つきの時間（既定
@@ -81,7 +81,7 @@ import { elementPathSelectorOf } from '../browser/element-path-engine.js';
 import { attachPageProgressSignals } from '../browser/page-progress-signals.js';
 import { waitForPageSettled, type DataActivity } from '../browser/page-settling.js';
 import { observationWindowsOrProduction } from '../core/observation-windows.js';
-import { isPlaywrightTimeoutError } from '../browser/playwright-errors.js';
+import { isPlaywrightTimeoutError } from '../safety/playwright-errors.js';
 import { watchProgress, type ProgressSignals } from '../core/progress-watch.js';
 import { openReadDeadline } from '../core/stage-deadline.js';
 import { composeInPage, type LayoutLandmarkCriteria, type StandardReaders } from '../browser/in-page-readers.js';
@@ -100,7 +100,7 @@ import {
   probedCandidateStateTemplateDigestOf,
   probedIncompleteReasonsOf,
   withRevealedRowFormFields,
-} from '../discovery/discover-page.js';
+} from '../browser/discovery/discover-page.js';
 import type { CoveragePressKey } from '../discovery/coverage-queue.js';
 import { createSha256Fingerprint } from '../core/ids.js';
 import {
@@ -116,7 +116,7 @@ import {
   readInIsolatedWorld,
   withSignaledElements,
   type InPageElementsResult,
-} from '../discovery/isolated-read.js';
+} from '../browser/discovery/isolated-read.js';
 import { destructiveActionFactsFrom, isAiAction, isAiRequest, isDestructiveAction, textsHaveDestructiveActionWord } from '../discovery/destructive-action.js';
 import { FIELD_SELECTOR, LAYOUT_FRAME_INPUT, LAYOUT_LANDMARK_INPUT, readLayoutFramesInPage } from './layout-frame-read.js';
 import {
@@ -125,11 +125,11 @@ import {
   type PageProbeOutcome,
   type PageProbeWithSubmittersOutcome,
   type ProbedCandidate,
-} from '../discovery/probe.js';
+} from '../browser/discovery/probe.js';
 import {
   noteOnScreen, notingOnScreen, pendingStepOnScreen, pointOnScreen, screenWatchEnded, screenWatchOf, timedOnScreen, trackOnScreen, untrackedOnScreen,
   type PendingStep,
-} from '../discovery/screen-watch.js';
+} from '../browser/discovery/screen-watch.js';
 import {
   isSearchRead,
   searchReadRecordOf,
@@ -140,7 +140,7 @@ import {
 } from '../discovery/search-read-contracts.js';
 import { isBlockedByClientFailure } from '../core/blocked-by-client-failures.js';
 import { STATE_LANDMARK_ROLES, STATE_WORDS, digitTemplateOf, stateStructureKeyOf, type StateStructureFacts } from '../discovery/state-keys.js';
-import { countReadingOf, countSelectorsInPage } from '../discovery/selector-count.js';
+import { countReadingOf, countSelectorsInPage } from '../browser/discovery/selector-count.js';
 import {
   OPENER_SIDE_REQUEST_PROBE_REASON,
   aiGenerationProbeOf,
@@ -205,7 +205,7 @@ import { apiShapeEndpointKeyOf } from '../core/api-request-shape.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 
 // L6/L3-1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 押す前の読み直しと欄の読み取りの時間の上限（前は 10 秒）と、欄に入れる・
-// 選ぶ・押す操作の時間の上限（前は 5 秒）は撤廃した（読み取りは進んでいる間は待つ。固まった画面は 1 画面の見張り `src/discovery/screen-watch.ts` が
+// 選ぶ・押す操作の時間の上限（前は 5 秒）は撤廃した（読み取りは進んでいる間は待つ。固まった画面は 1 画面の見張り `src/browser/discovery/screen-watch.ts` が
 // 終える）。定数は LZ-1 で消した。
 /**
  * L6/L3-1: Playwright の 1 手（入れる・選ぶ・押す・押せるかの読み取り）に渡す `timeout`。0 は期限なし（Playwright の既定の期限にも頼らない）。1 手は

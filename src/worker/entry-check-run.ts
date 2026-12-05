@@ -38,7 +38,7 @@ import { wait } from '../core/deadline.js';
 import { formatCompactUtcTimestamp } from '../core/utc-timestamp.js';
 import { createNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
 import { normalizeUrl } from '../core/normalize-url.js';
-import type { DiscoverySettlePolicy } from '../discovery/settle.js';
+import type { DiscoverySettlePolicy } from '../browser/discovery/settle.js';
 import { endPreflightBrowser, runPreflight, type BrowserLauncher, type BrowserLease } from '../orchestration/preflight.js';
 import { ArtifactWriter } from '../report/artifact-writer.js';
 import { isPageLoadLimitReached } from '../safety/passive-request-guard.js';

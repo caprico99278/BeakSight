@@ -45,7 +45,7 @@ import { wait } from '../../src/core/deadline.js';
 import { dateOfCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 import type { DiscoveredCandidate, DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import { classifyCandidate } from '../../src/discovery/classify.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
 import {
   DISCOVERY_ARTIFACT_SCHEMA_VERSION,
   discoveryCandidatesOf,

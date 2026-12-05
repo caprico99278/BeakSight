@@ -137,7 +137,7 @@ export function dataQuietnessOf(data: DataActivity): DataQuietness {
 /**
  * DEF-283 の C（設計者の判断 2026-11-16。判定はここだけ）: 動き（中身の進み・まだ届いていない口の途中の要求の組の変わり）が最後にあった時刻から、開いた要求の
  * 静まりの長さ（`openDataRequestQuietMs`）が過ぎたか。過ぎたら、まだ届いていない要求が残っていても、進みが止まったとみなす（送り続ける画面・答えない長い要求で、
- * 見張りまで待たない）。DEF-290: 発見の前の落ち着きの待ち（`src/discovery/settle.ts`）も、この判定を使う。
+ * 見張りまで待たない）。DEF-290: 発見の前の落ち着きの待ち（`src/browser/discovery/settle.ts`）も、この判定を使う。
  */
 export const progressStoppedOf = (lastMovedAtMs: number, nowMs: number, openDataRequestQuietMs: number | undefined): boolean =>
   nowMs - lastMovedAtMs >= openDataRequestQuietOf(openDataRequestQuietMs);

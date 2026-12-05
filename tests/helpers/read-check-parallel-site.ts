@@ -14,7 +14,7 @@ import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import { discoveryCandidatesOf, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import type { ReadEvidenceDocument } from '../../src/discovery/read-check-evaluation.js';
-import { discoverySettlePolicyOf } from '../../src/discovery/settle.js';
+import { discoverySettlePolicyOf } from '../../src/browser/discovery/settle.js';
 import type { LaneSeriesStates } from '../../src/orchestration/audit-stage-run.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { executeDiscoveryRun } from '../../src/worker/discovery-run.js';

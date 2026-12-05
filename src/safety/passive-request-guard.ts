@@ -9,7 +9,7 @@ import type {
   Route,
   WebSocketRoute,
 } from 'playwright';
-import { isInvalidInterceptionIdFailure } from '../browser/playwright-errors.js';
+import { isInvalidInterceptionIdFailure } from './playwright-errors.js';
 import type { ResourceDeliveryDecision, ResourceDeliveryRequestFacts } from './resource-delivery.js';
 import { AUDIT_SEND_PASS_EXCEPT_DELETE } from '../core/audit-send-policy.js';
 import { BLOCKED_BY_CLIENT_DOCUMENT_FAILURE_TEXT } from '../core/blocked-by-client-failures.js';

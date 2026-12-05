@@ -38,7 +38,7 @@ import { observationWindowsOrProduction } from '../core/observation-windows.js';
 import { LAYOUT_THRESHOLDS } from './layout-collector.js';
 
 /**
- * フォーカスできる要素の selector（ページの中で探す）。リンクは `:any-link`（行き先のあるリンク。リンクの取り出しは `src/crawl/discover-links.ts` の 1 か所で、
+ * フォーカスできる要素の selector（ページの中で探す）。リンクは `:any-link`（行き先のあるリンク。リンクの取り出しは `src/browser/discover-links.ts` の 1 か所で、
  * ここは行き先を読まない。GATE-ARCH03）。
  */
 const FOCUSABLE_SELECTOR = ':any-link, button, input:not([type="hidden"]), select, textarea, [tabindex]';

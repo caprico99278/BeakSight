@@ -29,8 +29,8 @@ import type { WorkerLoginFieldProposals, WorkerLoginObservation } from '../contr
 import { isRecord } from '../core/guards.js';
 import { canonicalHttpOriginOf } from '../core/normalize-url.js';
 import { DISCOVERY_LOGOUT_WORDS } from '../discovery/classification-words.js';
-import { DISCOVERY_READ_TIMEOUT_MS, settleAndFreezePage } from '../discovery/discover-page.js';
-import { readInIsolatedWorld } from '../discovery/isolated-read.js';
+import { DISCOVERY_READ_TIMEOUT_MS, settleAndFreezePage } from '../browser/discovery/discover-page.js';
+import { readInIsolatedWorld } from '../browser/discovery/isolated-read.js';
 import {
   newStorageKeyShapesOf,
   successSelectorCandidatesOf,
@@ -38,7 +38,7 @@ import {
   type SuccessSelectorCandidateCheck,
   type SuccessSelectorElementFacts,
 } from '../discovery/login-observation.js';
-import { countReadingOf, countSelectorsInPage } from '../discovery/selector-count.js';
+import { countReadingOf, countSelectorsInPage } from '../browser/discovery/selector-count.js';
 import { readLoginFormFields } from './entry-check-page.js';
 import { loginStageLocator, waitForLoginFields } from './login-stage-checks.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
