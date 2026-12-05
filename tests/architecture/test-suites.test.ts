@@ -567,6 +567,7 @@ describe('TS-a: the npm scripts do not copy the suite lists', () => {
     expect(scripts['test:heavy']).toBe(`vitest run --project ${HEAVY_PROJECT_NAME}`);
     expect(scripts['test:safety']).toBe('node tests/run-suite.mjs safety');
     expect(scripts['test:full']).toBe('node tests/run-suite.mjs full');
+    expect(scripts['test:preship']).toBe('node tests/run-suite.mjs preship');
     expect(scripts['verify']).toContain('npm run test:full');
     expect(scripts['verify:all']).toContain('npm run verify');
   });

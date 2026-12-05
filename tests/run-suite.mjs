@@ -1,7 +1,7 @@
 /**
  * テストの組を流す起動の部品（TS-a。設計書 `doc/design/2026-10-24-beaksight-test-suite-tiers-design.md` 3.1）。
- * 使い方: `node tests/run-suite.mjs <safety|full|chromium-upgrade> [Vitest の引数...]`（npm の `test:safety`・`test:full` から呼ぶ。`chromium-upgrade` は
- * Chromium・Playwright の版を上げるときに流す）。
+ * 使い方: `node tests/run-suite.mjs <safety|full|chromium-upgrade|preship> [Vitest の引数...]`（npm の `test:safety`・`test:full`・`test:preship` から
+ * 呼ぶ。`chromium-upgrade` は Chromium・Playwright の版を上げるときに流す）。
  * TEST-TIME-A: `node tests/run-suite.mjs related [--list] [変えたファイル...]` は、変えたファイルに関係するテストだけを流す（下の `relatedSteps`）。
  *
  * - ファイルの一覧は `tests/suites.ts`、CLI の回と全部の組の環境変数は `tests/helpers/test-run-environment.ts` から読む（Node の型の取り除きで、
@@ -25,6 +25,8 @@ import {
   CONTRACT_PATH_TEST_FILES,
   CONTRACT_PORT_TEST_FILES,
   SAFETY_TEST_FILES,
+  SLOW_BUILT_PRODUCT_TEST_FILES,
+  UNIT_PROJECT_NAME,
 } from './suites.ts';
 import { batchesWithinCommandLine } from './related-selection.ts';
 import { changedFilesOf, selectRelatedTests } from './related-tests.mjs';
@@ -40,6 +42,9 @@ const CLI_RUN = { id: 'safety-cli', label: 'CLI の回（CLI の Chromium）', a
 const withEnvironment = (environment, steps) => steps.map((step) => ({ ...step, environment: { ...environment, ...step.environment } }));
 
 const SAFETY_DEFAULT_RUN = { id: 'safety-default', label: '安全の一覧（既定の Chromium）', args: [...SAFETY_TEST_FILES], environment: {} };
+
+/** ファイルを 1 本ずつ流す。結合の project は `maxWorkers` を自分の設定に持ち、CLI の `--maxWorkers` は届かないので、project に届くこの指定を使う。 */
+const ONE_BROWSER_AT_A_TIME = '--no-file-parallelism';
 
 /**
  * 組ごとの回（順に流す）。SLIM-B0: `safety` は、2 つの Chromium の組を両方に広げる（`BOTH_CHROMIUM_RUN_ENVIRONMENT`）。`full` は広げない（組は CLI の
@@ -57,6 +62,13 @@ const SUITES = {
     SAFETY_DEFAULT_RUN,
     CLI_RUN,
   ]),
+  // Q42（E-01）: 版を作るたびに流す「出す前の組」。速い組の全部と、安全の CLI の回と、本番のビルドの回。本番のビルドの回は、自分で一時ビルドを
+  // 作るので、先に `npm run build`・`build:ui` をしなくてよい。Chromium を起こす 2 回は、本番の監査と同じ端末で流せるよう、ブラウザを同時に 1 本にする。
+  preship: [
+    { id: 'unit', label: '速い組（unit の project）', args: ['--project', UNIT_PROJECT_NAME], environment: {} },
+    { ...CLI_RUN, args: [...CLI_RUN.args, ONE_BROWSER_AT_A_TIME] },
+    { id: 'built-product', label: '本番のビルドの回（既定の Chromium）', args: [...SLOW_BUILT_PRODUCT_TEST_FILES, ONE_BROWSER_AT_A_TIME], environment: {} },
+  ],
   full: withEnvironment(FULL_TEST_TIER_RUN_ENVIRONMENT, [
     { id: 'root', label: 'ルートの全部（unit・integration・heavy。既定の Chromium）', args: [], environment: {} },
     CLI_RUN,
