@@ -44,7 +44,7 @@ export const MAX_RESOURCE_TIMING_ENTRIES = 500;
  * `auditInteraction` が `InteractionOwnerCleanupError`（後片付けの失敗）を投げたときに、Page Auditor が、エラーが保持する
  * session の `close()` を1回試みる時間の上限（ms。設計書 4.5.7、4.5.8）。この時間を過ぎたら、`close()` の終わりを待たない。
  * 候補ごとの期限の見積もりには使わない（見積もりは `INTERACTION_TIMEOUT_COUNT_PER_CANDIDATE` を使う）。
- * 後片付けの期限（`interactionCleanupTimeoutMs`。`page-auditor.ts`）の、Context と page を閉じる処理そのものの余裕にも使う（Q12。B-02）。
+ * 後片付けの期限（`interactionCleanupTimeoutMs`。`page-audit/interaction-candidate.ts`）の、Context と page を閉じる処理そのものの余裕にも使う（Q12。B-02）。
  * 値の根拠（Q12。B-09 で書き直した）: 閉じる処理は、Guard の作業の終わりを待ってから Context と page を閉じる。値は 2026-09-24 に、その作業の待ちの上限
  * （当時 1,000ms）と閉じる処理の余裕 1,000ms の和で決めた。L10 で作業の待ちは上限の時間を持たない進みの見張り（`passive-request-guard.ts` の
  * `drainGuardTasks`）に替わったので、今は「作業の待ちと閉じる処理が、ふだん収まる余裕」として同じ値を残している（実サイトでの閉じる時間は測っていない）。

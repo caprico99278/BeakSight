@@ -5,10 +5,11 @@
 
 import type { CollectorHandle } from '../../evidence/collector-handle.js';
 import type { NetworkCollectorHandle } from '../../evidence/network-collector.js';
-import type { EvidencePayloadByType } from '../../core/contracts.js';
+import type { EvidencePayloadByType, IncompleteReason } from '../../core/contracts.js';
 import type { AuditScopeWatch } from '../../safety/audit-scope-watch.js';
 import type { PassiveSessionCloseFailure } from '../passive-session-close.js';
-import type { AuditView } from './audit-ports.js';
+import type { AuditPassiveLoad, AuditPassiveOpening, AuditView } from './audit-ports.js';
+import { closeFailureReasons, SESSION_FAILURE_LABELS, sessionFailureReason, sessionOpenDeadlineReason } from './session-failure-reasons.js';
 
 /** 閉じる途中で、資源の外の持ち主に任せる手順（順は `ViewportSession.close` が決める）。 */
 export interface ViewportSessionCloseSteps {
@@ -42,6 +43,25 @@ export class ViewportSession {
   /** 開けなかった Context の閉じる口だけを持つ（Guard がまだ閉じていなければ、`close` で閉じる）。 */
   openFailed(close: () => Promise<readonly PassiveSessionCloseFailure[]>): void {
     this.#closePassive = close;
+  }
+
+  /**
+   * Q37f: 1. Passive Context と page を開いた結果（`openPassive`）を持ち、読み込む page を返す。開けなければ、ビューポートの失敗の理由を返す。
+   * - `FAILED`: 今の失敗の扱い。Context は、Guard がまだ閉じていなければ、`close` で閉じる。
+   * - `DEADLINE_EXCEEDED`: 作成の期限切れは、ビューポートの失敗とする。Context は部品が閉じた（遅れて届く Context も、部品が閉じる）ので、`close` で閉じ直さない。
+   *   部品が閉じる処理の失敗（期限切れを含む）は、閉じる処理の失敗として記録する。
+   */
+  adopt(opening: AuditPassiveOpening): { readonly load: AuditPassiveLoad } | { readonly load: null; readonly reasons: readonly IncompleteReason[] } {
+    switch (opening.status) {
+      case 'OPENED':
+        this.opened(opening.load.view, opening.close);
+        return { load: opening.load };
+      case 'FAILED':
+        this.openFailed(opening.close);
+        return { load: null, reasons: [sessionFailureReason(SESSION_FAILURE_LABELS.open, opening.error)] };
+      case 'DEADLINE_EXCEEDED':
+        return { load: null, reasons: [sessionOpenDeadlineReason(), ...closeFailureReasons(opening.closeFailures)] };
+    }
   }
 
   watchScope(scope: AuditScopeWatch): void {

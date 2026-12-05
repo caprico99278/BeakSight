@@ -44,7 +44,7 @@ const CANDIDATE: InteractionCandidate = Object.freeze({
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS } from '../../src/browser/context-factory.js';
 import { PRODUCTION_OBSERVATION_WINDOWS } from '../../src/core/observation-windows.js';
-import { interactionCleanupTimeoutMs, interactionTimeoutsOf } from '../../src/orchestration/page-auditor.js';
+import { interactionCleanupTimeoutMs, interactionTimeoutsOf } from '../../src/orchestration/page-audit/interaction-candidate.js';
 import { INTERACTION_REASON_DESCRIPTIONS } from '../../src/presentation/messages.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
