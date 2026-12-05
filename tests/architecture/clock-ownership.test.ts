@@ -41,7 +41,7 @@ const DIRECT_NOW_EXCEPTIONS: FileExceptions = Object.freeze({
   'src/evidence/layout-collector.ts': { count: 1, reason: `layout の走査の期限。${IN_PAGE}` },
   'src/evidence/performance-collector.ts': { count: 1, reason: `観測の時間（文書の読み込みの始まりから）。${IN_PAGE}` },
   'src/interaction/submission-probe.ts': { count: 2, reason: `押した後の最初の DOM の変化までの時間。${IN_PAGE}` },
-  'src/control/job/audit-job-manager.ts': { count: 9, reason: `ワーカーの生存の印と見張りの回の遅れ。${MONOTONIC}` },
+  'src/control/job/audit-job-manager.ts': { count: 7, reason: `ワーカーの生存の印と見張りの回の遅れ。${MONOTONIC}` },
   'src/worker/authenticated-login.ts': { count: 3, reason: `ログインの結果を待つ期限。${MONOTONIC}` },
   'src/worker/automated-login.ts': { count: 4, reason: `ログインの結果を待つ期限。${MONOTONIC}` },
 });

@@ -1,12 +1,28 @@
 // D-04（Q39）: ジョブの開始の「始められない理由」のうち、管理データを読んだ後の値だけで決まる判定（ジョブの管理 `../audit-job-manager.ts` の `#start` から
 // 分けた。判定の順と中身は同じ）。入出力のない関数にしてあり、後の D-11（開始の判定の順を 1 つの関数にする）の材料になる。
+// Q39b: `START` の認証の指定の組み立て（`workerStartAuthenticationOf`）も、同じく値だけで決まるので、ここに置く。
 import type { AuditPageScopeKind } from '../../../core/audit-page-scope.js';
+import { deepFreeze } from '../../../core/immutable.js';
 import { concurrentSiteKeysOf } from '../../../core/normalize-url.js';
 import type { MachineMemory } from '../../../core/machine-resources.js';
-import { profileOperationRejectionOf, type ProfileOperation } from '../../execution-policy.js';
+import type { AuthSetup } from '../../auth/auth-setup-contracts.js';
+import { manualLoginEveryTimeApplies } from '../../auth/automated-login-switch.js';
+import { NO_LOGIN_AUTH_STRATEGY, type SiteProfile } from '../../contracts.js';
+import {
+  AUTH_SETUP_FREE_OPERATIONS,
+  AUTH_SETUP_REQUIRED_AUDIT_MODES,
+  profileOperationRejectionOf,
+  type ProfileOperation,
+} from '../../execution-policy.js';
 import { ACTIVE_PROFILE_STATUS } from '../../store/profile-records.js';
 import type { StoredProfile } from '../../store/profile-store.js';
-import type { WorkerChainStageSequence, WorkerWriteJobKind } from '../../worker-protocol.js';
+import {
+  workerAuthenticationDigestOf,
+  type WorkerChainStageSequence,
+  type WorkerStartAuthentication,
+  type WorkerStartAutomatedLogin,
+  type WorkerWriteJobKind,
+} from '../../worker-protocol.js';
 import type { AuditJobKind, AuditJobStartRejectionReason } from '../job-records.js';
 import type { ActiveJobRow } from '../job-store.js';
 import { hasMemoryForAnotherJob } from '../machine-memory.js';
@@ -106,4 +122,46 @@ export const concurrencyRejectionOf = (
     return 'MACHINE_MEMORY_LOW';
   }
   return null;
+};
+
+/**
+ * NL-2（設計書 `2026-11-06-beaksight-no-login-test-site-design.md` 3.2 の 2）: その操作のジョブに、ログインなしの認証の指定（`setup` が null）を渡すか。
+ * 認証の方式が `NONE` で、ふだんは認証の設定が要るモード（テストの 2 つのモード。`AUTH_SETUP_REQUIRED_AUDIT_MODES`）で、認証の設定が要らない操作
+ * （入口の確かめ。`AUTH_SETUP_FREE_OPERATIONS`。認証の指定を持たない）でないときだけ真。公開の監査（`PUBLIC_PASSIVE` × `NONE`）は今のまま偽（認証の指定なし）。
+ */
+export const usesNoLoginAuthentication = (operation: ProfileOperation, profile: Pick<SiteProfile, 'mode' | 'auth'>): boolean =>
+  profile.auth === NO_LOGIN_AUTH_STRATEGY
+  && AUTH_SETUP_REQUIRED_AUDIT_MODES.includes(profile.mode)
+  && !(AUTH_SETUP_FREE_OPERATIONS as readonly ProfileOperation[]).includes(operation);
+
+/**
+ * OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 2）: 「毎回手でログインする」（`MANUAL_EVERY_TIME`）のプロファイルは、自動ログインの
+ * 設定があっても手でログインする（自動ログインのセレクタを外した設定を渡す。ログインの検証のジョブは自動ログインだけの操作なので、今どおり）。
+ */
+export const startAuthSetupOf = (checked: AuthSetup, profile: SiteProfile, jobKind: StartJobKind): AuthSetup =>
+  (manualLoginEveryTimeApplies(profile, jobKind) && checked.automatedLogin !== null ? { ...checked, automatedLogin: null } : checked);
+
+/**
+ * T25d: `START` で渡す認証の指定。検証を通った認証の設定の写し（ログインなしは `null`。NL-2）と、プロファイルの許可 Origin と、その SHA-256（ワーカーは
+ * 管理データを読まない。受けた値から SHA-256 を求め直して比べる）。T34a・T34c: プロファイルの承認したサービスの Origin は、あるときだけ渡し、SHA-256 にも入れる。
+ * T26d-2: 自動ログインの指定、OP-1: ログインの直後の登録の指定は、あるときだけ入れる。
+ */
+export const workerStartAuthenticationOf = (input: {
+  readonly setup: AuthSetup | null;
+  readonly profile: SiteProfile;
+  readonly jobKind: StartJobKind;
+  readonly automatedLogin: WorkerStartAutomatedLogin | null;
+  readonly loginRegistration: { readonly credentialRoot: string | null } | null;
+}): WorkerStartAuthentication => {
+  const { setup, profile, jobKind, automatedLogin, loginRegistration } = input;
+  const approvedTestOrigins = [...profile.approvedTestOrigins];
+  const approvedServiceOrigins = [...(profile.approvedServiceOrigins ?? [])];
+  return deepFreeze({
+    setup,
+    approvedTestOrigins,
+    ...(approvedServiceOrigins.length === 0 ? {} : { approvedServiceOrigins }),
+    authenticationSha256: workerAuthenticationDigestOf(setup, approvedTestOrigins, { jobKind, automatedLogin, approvedServiceOrigins }),
+    ...(automatedLogin === null ? {} : { automatedLogin }),
+    ...(loginRegistration === null ? {} : { loginRegistration }),
+  });
 };
