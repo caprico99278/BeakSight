@@ -1289,7 +1289,7 @@ export class RunCoordinator {
         // 場合も、保存から作り直した場合も、前の回が違反で取得を始めなかった場合も、ここで1回調べる（再開した実行で、保存から作り直した
         // 場合も、この実行の PREFLIGHT と環境の記録の違反が、この保存のフラグに入る）。ここでは監査を止めないので、止めたことは記録しない
         // （残りの URL は、最初のページを始める前の確かめで止める）。
-        this.#detectSafetyViolation(progress, 0);
+        this.#detectSafetyViolation(progress);
         await this.#saveCrawlState(crawlState, checkpoint);
       }
 
@@ -1402,7 +1402,7 @@ export class RunCoordinator {
       // 前の回が、違反のため取得を始めず、Run の理由に記録した（Evidence は作らない）。
       return;
     }
-    if (this.#safetyViolationRecorded(progress, 0)) {
+    if (this.#safetyViolationRecorded(progress)) {
       progress.reasons.push(SITE_METADATA_SAFETY_ABORT_REASON);
       return;
     }
@@ -1442,7 +1442,7 @@ export class RunCoordinator {
     // 取得し直す）。
     const loadedEveryFile = !hooks.stoppedBeforeNavigation();
     const unavailableDetail = hooks.unavailableDetail();
-    const unavailable = unavailableDetail !== null && !this.#detectSafetyViolation(progress, 0);
+    const unavailable = unavailableDetail !== null && !this.#detectSafetyViolation(progress);
     if (unavailable) {
       progress.siteUnavailableDetail ??= unavailableDetail;
     }
@@ -1532,8 +1532,8 @@ export class RunCoordinator {
       handover: this.#handover,
       automatedRelogin: this.#authentication?.automatedRelogin === true,
       stopRequested: () => this.#stopRequested(),
-      safetyViolationRecorded: () => this.#safetyViolationRecorded(progress, 0),
-      detectSafetyViolation: () => this.#detectSafetyViolation(progress, 0),
+      safetyViolationRecorded: () => this.#safetyViolationRecorded(progress),
+      detectSafetyViolation: () => this.#detectSafetyViolation(progress),
       detectSafetyViolationIn: (ledgers) => this.#detectSafetyViolationIn(progress, ledgers),
       safetyViolationRecordedIn: (ledgers) => this.#safetyViolationRecordedIn(progress, ledgers),
       requestCheckpoint: (save) => this.#requestCheckpoint(progress, save),
@@ -1861,23 +1861,20 @@ export class RunCoordinator {
   }
 
   /**
-   * この Run で作った Ledger（登録の `fromIndex` 番目から後）に、安全の不変条件の違反が1件でも記録されたかを調べ、記録されていれば
-   * `progress.safetyViolationDetected` を立てて、その値を返す（Task 19 の前の整理の設計書 4.5。C18f）。違反の検出は、ここだけで行う
-   * （Run Coordinator が、Ledger の登録を調べる方法）。止めたことは記録しない（それは `#safetyViolationRecorded` が行う）。
-   * - 再開した Run の、保存した Safety Ledger の snapshot（前の回までの Ledger）は、登録の先頭（この実行の Ledger より前）にあるものと
-   *   して扱い、Run の初めから調べる場合（`fromIndex` が 0）に調べる（中断した Run の再開の設計書 4.2。保存のフラグが偽で、保存した
-   *   snapshot に違反がある場合の守り。R4a2b）。ページの中の確かめと、ページの保存の前の確かめと、サイトの不調の印のあるページを捨てるかを
-   *   決める前の確かめ（`fromIndex` は今のページの初め）では調べない（ページを始める前に調べた）。robots.txt と sitemap.xml の取得の後の保存の前の確かめは、Run の初めから（`fromIndex` が 0）
-   *   調べる（この実行の PREFLIGHT、環境の記録、取得の Ledger と、保存した snapshot。R5-fix-round-1）。取得でサイトの不調を検知した場合の、
-   *   不調の詳細を残すかを決める前の確かめも、Run の初めから調べる（サイトが応答しないときに Run を止める設計書 3.1。SU3b）。
+   * Run の初めからの Ledger（保存した snapshot と足し込んだ Ledger の足し込み `savedSafety` と、この実行の Ledger の登録）に、安全の不変条件の違反が1件でも
+   * 記録されたかを調べ、記録されていれば `progress.safetyViolationDetected` を立てて、その値を返す（Task 19 の前の整理の設計書 4.5。C18f）。違反の検出は、
+   * ここだけで行う（Run Coordinator が、Ledger の登録を調べる方法）。止めたことは記録しない（それは `#safetyViolationRecorded` が行う）。
+   * - 再開した Run の、保存した Safety Ledger の snapshot（前の回までの Ledger）も調べる（中断した Run の再開の設計書 4.2。保存のフラグが偽で、保存した
+   *   snapshot に違反がある場合の守り。R4a2b）。Q54b（C-13）: 足し込んで登録から外した Ledger は違反を持たない（足し込みの条件）ので、位置で区切らずに調べる。
+   *   1 つの作業の Ledger だけを調べるのは `#detectSafetyViolationIn`。
    * - 一度検出したら、それ以後は、調べずに真を返す（Ledger の違反は減らないため）。
    * 違反の種類は問わない。件数は、Ledger の `invariantViolationCount` で読む（snapshot の値と同じ。Run の Safety の集計と同じ値）。DEF-418: 止めるか記録して続けるかは、
    * Ledger が記録の時点で分け方の表（`SAFETY_RECORD_DISPOSITIONS`）で決める（内部の不調は件数に入らない）。ここはその件数だけを見る。
    */
-  #detectSafetyViolation(progress: RunProgress, fromIndex: number): boolean {
+  #detectSafetyViolation(progress: RunProgress): boolean {
     if (!progress.safetyViolationDetected) {
-      progress.safetyViolationDetected = (fromIndex === 0 && progress.savedSafety.hasInvariantViolation)
-        || this.#detectSafetyViolationIn(progress, progress.safetyLedgers.slice(fromIndex));
+      progress.safetyViolationDetected = progress.savedSafety.hasInvariantViolation
+        || this.#detectSafetyViolationIn(progress, progress.safetyLedgers);
     }
     return progress.safetyViolationDetected;
   }
@@ -1906,8 +1903,8 @@ export class RunCoordinator {
    * 監査を始める前の、違反の確かめ（Task 19 の前の整理の設計書 4.5。C18f）。`#detectSafetyViolation` で調べ、違反があれば、止めたことを
    * 記録して（Run の理由の `SAFETY_VIOLATION_ABORT`）、真を返す。真を返したときは、呼び出し側は必ず監査を始めない。
    */
-  #safetyViolationRecorded(progress: RunProgress, fromIndex: number): boolean {
-    const detected = this.#detectSafetyViolation(progress, fromIndex);
+  #safetyViolationRecorded(progress: RunProgress): boolean {
+    const detected = this.#detectSafetyViolation(progress);
     if (detected) {
       progress.stoppedBySafetyViolation = true;
     }
@@ -1937,7 +1934,7 @@ export class RunCoordinator {
       // 設計書 4.5）。違反は、再試行の対象の失敗のときだけ調べる（止めたことを記録するのは、実際に再試行を止めた場合だけにする）。
       const retryAfter = (desktop: ViewportAuditResult): Pick<RunRetryRecord, 'navigationOutcome' | 'detail'> | null => {
         const retryable = attempt < MAX_NAVIGATION_ATTEMPTS ? retryableNavigationFailure(desktop) : null;
-        return retryable === null || this.#safetyViolationRecorded(progress, 0) ? null : retryable;
+        return retryable === null || this.#safetyViolationRecorded(progress) ? null : retryable;
       };
       outcome = await auditor.audit(entry.url, entry.pageId, {
         attempt,
@@ -2045,6 +2042,7 @@ export class RunCoordinator {
     // 保存した snapshot（前の回までの Ledger）と、この実行の Ledger の snapshot を、この順に渡す（Ledger を作った順と同じ。
     // 中断した Run の再開の設計書 4.1）。
     // MEM-3c（D7）: 保存した snapshot は足し込んだもの（`savedSafety`）で持つ。要約は、snapshot を順に足し込んだもの（`RunSafetyTotals`）と同じ。
+    // Q54b（C-13）: この実行の Ledger のうち、Context を閉じ終えて違反を持たないものは、ページの確定で `savedSafety` に足し込み、登録から外した。
     const runSafety = progress.savedSafety.summary({
       guardEnabled: progress.guardEnabled,
       // AS-b: 実効の監査の段の送信の扱い（項目のない設定は `READ_ONLY` と読む）。

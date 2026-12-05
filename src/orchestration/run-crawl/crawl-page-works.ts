@@ -41,7 +41,7 @@ import { PageWorkLanes } from './page-work-lanes.js';
 import { PageWorkQueue, type NextPageWork } from './page-work-queue.js';
 import { PageWorkSamenessBoard, type PageWorkSameness } from './page-work-sameness.js';
 import { storeRunPage, type RevisitCandidate } from './restored-run-pages.js';
-import type { RunPageAudit, RunPageAuditor, RunProgress } from './run-progress.js';
+import { foldSettledSafetyLedgers, type RunPageAudit, type RunPageAuditor, type RunProgress } from './run-progress.js';
 
 // A-02: 点検の段（巡回のページの作業）の持ち主。PERF-02 の S8（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 1 章・5 章）: 1 ページの輪を、
 // 取得（claim）・実行・確定に分け、スケジューラ（`schedulePageWorks`）で動かす。取得と確定はこの輪の 1 つの owner で、確定は取った順（論理の順）。並列度の既定は 1。
@@ -152,9 +152,9 @@ export interface CrawlPageWorksPort {
   /** 認証つきの Run で、自動でログインし直すか（DEF-233 の 401 の判定）。 */
   readonly automatedRelogin: boolean;
   stopRequested(): boolean;
-  /** Run の初めからの Ledger の違反の確かめ（`#safetyViolationRecorded(progress, 0)`。止めたことを記録する）。 */
+  /** Run の初めからの Ledger の違反の確かめ（`#safetyViolationRecorded(progress)`。止めたことを記録する）。 */
   safetyViolationRecorded(): boolean;
-  /** Run の初めからの Ledger の違反の確かめ（`#detectSafetyViolation(progress, 0)`。止めたことは記録しない）。 */
+  /** Run の初めからの Ledger の違反の確かめ（`#detectSafetyViolation(progress)`。止めたことは記録しない）。 */
   detectSafetyViolation(): boolean;
   detectSafetyViolationIn(ledgers: readonly SafetyLedger[]): boolean;
   safetyViolationRecordedIn(ledgers: readonly SafetyLedger[]): boolean;
@@ -637,6 +637,7 @@ export class CrawlPageWorks {
       // PERF-03 の S6（設計書 4 章の (d)）: レーンの作業の終わりに、そのレーンの許可・予約を必ず決着させる（持ったまま終わるレーンを作らない）。
       navigationPacerForLane(progress.navigationPacer, () => lane).releaseNavigationPermit();
       this.#times.stop(item);
+      this.#lanes.finish(workFactory);
     }
   }
 
@@ -1080,6 +1081,9 @@ export class CrawlPageWorks {
           safetyLedgerSnapshots: [...earlierSnapshots, ...workLedgers.map((ledger) => ledger.snapshot())],
         }), { keptUrls: crawlKnownUrlsOf(frontier, progress.pages.summaries()) }),
       )));
+      // Q54b（C-13）: ページの保存に入れた Ledger のうち、Context を閉じ終えてもう記録が増えないものは、Run の終わりまで持たずに足し込む（閉じきれずに手放した
+      // Context の Ledger は、閉じ終えていないので残し、後に届いた記録も Run の終わりの集計に入れる）。
+      foldSettledSafetyLedgers(progress, workLedgers, (ledger) => this.#factory.safetyLedgerSettled(ledger));
     }
     // EV-5: 読み直した後の事実で、もう 1 回読み直すかを決める（確かめを待つ指摘が減ったときだけ。列の先に戻す）。読み直さず、一部だけで終わったのでもなければ、
     // 読み直しを終えたページとして残す（後の再開では読み直さない）。

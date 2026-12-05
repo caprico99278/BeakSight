@@ -376,9 +376,10 @@ function ledgerFrom(world: FakeWorld): SafetyLedger {
  * PERF-03 の S6: 偽の Context の factory。本物と同じく、作業の包み（`WorkContextFactory`）の中の作成は、Ledger をその作業に帰属させる（Ledger は Run の登録の
  * factory で作る）。作った Context の代わりに Ledger を返す（偽の Page Auditor だけが使う）。
  */
-function fakeContextFactory(world: FakeWorld): BrowserContextFactory {
+function fakeContextFactory(world: FakeWorld, ledgerSettled: (ledger: SafetyLedger) => boolean): BrowserContextFactory {
   let issuing: ContextWorkAttribution | null = null;
   return {
+    safetyLedgerSettled: ledgerSettled,
     attributeToWork: <T>(attribution: ContextWorkAttribution, create: () => Promise<T>): Promise<T> => {
       issuing = attribution;
       try {
@@ -699,6 +700,8 @@ interface HarnessOptions {
   /** PERF-AUTH T8: 認証つきの Run の指定と、点検の段の持ち主を作る口。省略すると、渡さない。 */
   readonly authentication?: RunCoordinatorDependencies['authentication'];
   readonly openTabContextOwner?: RunCoordinatorDependencies['openTabContextOwner'];
+  /** Q54b: 偽の Context の factory が、Ledger の Context を閉じ終えたと答えるか。省略すると、どれも閉じ終えた（本物の Page Auditor は、ページの Context を閉じて返る）。 */
+  readonly ledgerSettled?: (ledger: SafetyLedger) => boolean;
 }
 
 /**
@@ -775,7 +778,7 @@ function createHarness(options: HarnessOptions): Harness {
         safetyLedgers: [ledger],
       };
     }
-    return { ok: true, browser, factory: options.realEnvironmentFactory ?? fakeContextFactory(world), safetyLedgers: [ledger] };
+    return { ok: true, browser, factory: options.realEnvironmentFactory ?? fakeContextFactory(world, options.ledgerSettled ?? (() => true)), safetyLedgers: [ledger] };
   });
   const environment = vi.fn(async (environmentOptions: Parameters<typeof collectRunEnvironment>[0]): Promise<RunEnvironment> => {
     if (options.environmentThrows === true) {
@@ -7785,5 +7788,67 @@ describe('Q51b: the redaction material of every page in the Run page store', () 
     expect(materialsOf(fresh.pages)).toEqual([true, true, true, true]);
     expect(materialsOf(resumed.pages)).toEqual([true, true, true, true]);
     expect((await auditRunArrayOf(fresh)).pages.map(({ status }) => status)).toEqual(['AUDITED', 'AUDITED', 'AUDITED', 'SKIPPED']);
+  });
+});
+
+describe('RunCoordinator: the settled page Ledgers added up at the page end (Q54b, C-13)', () => {
+  /** Run の終わりの Safety の要約と、Run の状態と、ページの状態（比べる値）。 */
+  const safetyFactsOf = (result: AuditRunResult) => ({ safety: result.run.safety, status: result.run.runStatus, pages: pageStates(result) });
+  const HOLD_EVERY_LEDGER = (): boolean => false;
+
+  it.each([
+    ['COMPLETE', {
+      [START_PATH]: { links: ['/a.html', '/b.html'], blockedPosts: 2 },
+      '/a.html': { blockedPosts: 1 },
+      '/b.html': { blockedPosts: 3 },
+    }],
+    // 違反はページの中の最後の確かめの後に記録され、ページの保存の前の確かめで見つかる（次のページを始めない）。
+    ['ABORTED_BY_SAFETY', {
+      [START_PATH]: { links: ['/a.html', '/b.html'], blockedPosts: 2 },
+      '/a.html': { blockedPosts: 1, violationsAfterLastCheck: 1 },
+      '/b.html': { blockedPosts: 3 },
+    }],
+  ] as const satisfies readonly (readonly [string, FakeSite])[])('keeps the Run safety, the pages and the status %s', async (status, site) => {
+    const added = await recordedRun({ site });
+    const held = await recordedRun({ site, ledgerSettled: HOLD_EVERY_LEDGER });
+
+    expect(safetyFactsOf(added.result)).toEqual(safetyFactsOf(held.result));
+    expect(added.result.run.runStatus).toBe(status);
+  });
+
+  it('keeps the Run safety of a resumed Run with saved snapshots', async () => {
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'], blockedPosts: 2 },
+      '/a.html': { links: ['/c.html'], blockedPosts: 1 },
+      '/b.html': { blockedPosts: 3 },
+      '/c.html': { blockedPosts: 4 },
+    };
+    const uninterrupted = await recordedRun({ site });
+    const resumeFrom = resumeInputAfter(uninterrupted, 2);
+    const added = await resumedHarness({ site }, resumeFrom).harness.coordinator.run();
+    const held = await resumedHarness({ site, ledgerSettled: HOLD_EVERY_LEDGER }, resumeFrom).harness.coordinator.run();
+
+    expect(safetyFactsOf(added)).toEqual(safetyFactsOf(held));
+    expect(added.run.safety).toEqual(uninterrupted.result.run.safety);
+  });
+
+  it('keeps the Ledger of a Context not closed yet, and adds a record that arrives after its page', async () => {
+    let unclosed: SafetyLedger | null = null;
+    const ledgerSettled = (ledger: SafetyLedger): boolean => {
+      unclosed ??= ledger;
+      return ledger !== unclosed;
+    };
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html'], blockedPosts: 1 },
+      '/a.html': {
+        duringAudit: () => {
+          if (unclosed === null) throw new Error('the start page has not been committed');
+          recordBlockedPosts(unclosed, 2, `${ORIGIN}/late`);
+        },
+      },
+    };
+    const { result } = await recordedRun({ site, ledgerSettled });
+
+    expect(result.run.safety.blockedRequestsByMethod).toEqual({ POST: 3 });
   });
 });

@@ -43,6 +43,7 @@ export interface RunProgress {
    * Ledger は作り直さず、この実行の Ledger（`safetyLedgers`）とは別に持つ。違反の確かめ（`#safetyViolationRecorded`）と、Run の Safety の
    * 集計（`#finalize`）は、この snapshot を、この実行の Ledger より前のものとして扱う（Ledger を作った順と同じ）。
    * MEM-3c（DEF-266。D7）: snapshot そのものは持たず、この順に足し込んだもの（`RunSafetyTotals`）と、違反を持つ snapshot があったかだけを持つ。
+   * Q54b（C-13）: この実行の Ledger のうち、もう記録が増えず、違反を持たないものも、ここに足し込む（`foldSettledSafetyLedgers`）。
    */
   readonly savedSafety: RunSafetyTotals;
   /**
@@ -50,6 +51,7 @@ export interface RunProgress {
    * factory が、作るたびに加える。PREFLIGHT、環境の事実、metadata の取得、各ページ（Passive、Interaction、幅の走査）、再試行の前の
    * 試行の Ledger のすべてである。Page Auditor が例外を投げた場合も、その試行の Ledger は、ここにある。
    * Run の Safety の集計（違反、記録の切り詰め、遮断の件数）は、Browser を閉じた後に、保存した snapshot と、ここの snapshot からだけ行う。
+   * Q54b（C-13）: 足し込んだ Ledger（`foldSettledSafetyLedgers`）は、ここから外す（残りの順は作った順のまま）。
    */
   readonly safetyLedgers: SafetyLedger[];
   /**
@@ -179,4 +181,32 @@ export function initialRunProgress(input: {
     guardEnabled: false,
     ...input.crawl(),
   };
+}
+
+/**
+ * Q54b（C-13）: `ledgers` のうち、もう記録が増えず（`settled`）、違反を持たない Ledger の snapshot を、`savedSafety` に足し込み、登録（`safetyLedgers`）から外す。
+ * Run の終わりの Safety の要約は変わらない: 足した後に記録は増えないので、snapshot は Browser を閉じた後のものと同じで、要約のうち順に依る値（違反の一覧）は、
+ * 違反を持たない Ledger からは足されない。違反の検出も変わらない（外した Ledger は違反を持たず、もう持たない）。
+ */
+export function foldSettledSafetyLedgers(
+  progress: Pick<RunProgress, 'savedSafety' | 'safetyLedgers'>,
+  ledgers: readonly SafetyLedger[],
+  settled: (ledger: SafetyLedger) => boolean,
+): void {
+  const folded = new Set(ledgers.filter((ledger) => ledger.invariantViolationCount === 0 && settled(ledger)));
+  if (folded.size === 0) {
+    return;
+  }
+  // 登録にある Ledger だけを足す（登録の外の Ledger を、要約に足さない）。
+  const registered = progress.safetyLedgers;
+  let kept = 0;
+  for (const ledger of registered) {
+    if (folded.has(ledger)) {
+      progress.savedSafety.add(ledger.snapshot());
+    } else {
+      registered[kept] = ledger;
+      kept += 1;
+    }
+  }
+  registered.length = kept;
 }

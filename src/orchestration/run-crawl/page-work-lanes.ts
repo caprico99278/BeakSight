@@ -10,8 +10,12 @@ import type { PageWorkId } from '../page-work.js';
 export class PageWorkLanes<Auditor> {
   readonly #works = new Map<number, PageWorkId>();
   readonly #factories = new Map<number, WorkContextFactory>();
-  /** REV-PARALLEL の I-2: この段で作ったすべての作業の帰属（どの作業にも帰属しない Ledger＝持ち主の Context の Ledger を見分ける）。 */
-  readonly #stageFactories: WorkContextFactory[] = [];
+  /**
+   * REV-PARALLEL の I-2: この段の作業の帰属（どの作業にも帰属しない Ledger＝持ち主の Context の Ledger を見分ける）。実行中の作業は帰属のまま持ち、終えた作業は
+   * その Ledger だけを弱い集合で覚える（Q54b（C-13）: 足し込んで登録から外した Ledger を、Run の終わりまで持ち続けない）。
+   */
+  readonly #runningFactories = new Set<WorkContextFactory>();
+  readonly #finishedWorkLedgers = new WeakSet<SafetyLedger>();
   readonly #auditors = new Map<number, Auditor>();
   readonly #createAuditor: (lane: number) => Auditor;
 
@@ -24,7 +28,15 @@ export class PageWorkLanes<Auditor> {
   start(lane: number, work: PageWorkId, factory: WorkContextFactory): void {
     this.#works.set(lane, work);
     this.#factories.set(lane, factory);
-    this.#stageFactories.push(factory);
+    this.#runningFactories.add(factory);
+  }
+
+  /** 作業を終える（その作業の Ledger は、作業に帰属するものとして覚え続ける）。終えた後に、その作業の Ledger は増えない。 */
+  finish(factory: WorkContextFactory): void {
+    for (const ledger of factory.safetyLedgers()) {
+      this.#finishedWorkLedgers.add(ledger);
+    }
+    this.#runningFactories.delete(factory);
   }
 
   workOf(lane: number): PageWorkId {
@@ -46,7 +58,7 @@ export class PageWorkLanes<Auditor> {
 
   /** どれかの作業に帰属する Ledger か。 */
   ownsLedger(ledger: SafetyLedger): boolean {
-    return this.#stageFactories.some((work) => work.safetyLedgers().includes(ledger));
+    return this.#finishedWorkLedgers.has(ledger) || [...this.#runningFactories].some((work) => work.safetyLedgers().includes(ledger));
   }
 
   #required<T>(value: T | undefined, lane: number): T {

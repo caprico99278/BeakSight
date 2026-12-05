@@ -42,8 +42,8 @@ export class CrawlCheckpointRecord {
   /** EV-5: 時間切れの後の再開で読み直しを終えたページ（前の回までの分から続ける。後の再開では読み直さない）。 */
   readonly #revisitedPageIds: PageId[];
   readonly #savedOutsidePageSnapshots: readonly SafetyLedgerSnapshot[];
-  /** この実行のページの中の Ledger（ページの外の Ledger と区別する）。 */
-  readonly #pageLedgers = new Set<SafetyLedger>();
+  /** この実行のページの中の Ledger（ページの外の Ledger と区別する）。Q54b（C-13）: 足し込んで登録から外した Ledger を持ち続けない。 */
+  readonly #pageLedgers = new WeakSet<SafetyLedger>();
 
   constructor(saved: RunCheckpoint | null) {
     this.#pagesStarted = saved?.progress.pagesStarted ?? 0;
@@ -150,7 +150,7 @@ export class CrawlCheckpointRecord {
 function outsidePageLedgerSnapshots(
   saved: readonly SafetyLedgerSnapshot[],
   ledgers: readonly SafetyLedger[],
-  pageLedgers: ReadonlySet<SafetyLedger>,
+  pageLedgers: Pick<ReadonlySet<SafetyLedger>, 'has'>,
 ): SafetyLedgerSnapshot[] {
   return [...saved, ...ledgers.filter((ledger) => !pageLedgers.has(ledger)).map((ledger) => ledger.snapshot())];
 }

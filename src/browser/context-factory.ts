@@ -1474,6 +1474,8 @@ export class BrowserContextFactory {
   readonly #egressTunnelAdmission: EgressTunnelAdmission;
   readonly #ledgerFactory: SafetyLedgerFactory;
   readonly #contextLedgers = new WeakMap<BrowserContext, SafetyLedger>();
+  /** Q54b（C-13）: Ledger の Context（`#contextLedgers` の逆。`safetyLedgerSettled` が読む）。 */
+  readonly #ledgerContexts = new WeakMap<SafetyLedger, BrowserContext>();
   /** PERF-03 S5: Ledger ごとの作業の帰属（`attributeToWork` の中で発行した Ledger だけ）。 */
   readonly #ledgerAttributions = new WeakMap<SafetyLedger, ContextWorkAttribution>();
   /** PERF-03 S5: いま `attributeToWork` が同期で作り始めている作業の帰属（Ledger の発行が同期で読む）。それ以外は `null`。 */
@@ -2427,6 +2429,7 @@ export class BrowserContextFactory {
 
     // Context と Ledger の対応は、構築に失敗しても消さない（`getSafetyLedger` で後から取り出せるようにする。設計書 4.3）。
     this.#contextLedgers.set(context, ledger);
+    this.#ledgerContexts.set(ledger, context);
     this.#activeContexts.add(context);
     // 届け方の部品は、Run 全体のキャッシュがある場合に、役割によらず渡す（設計書 4.7、4.10.3）。T44b（P1-1）: 監査の段の送信の扱いの口があれば、読み込み
     // 直しの Context でも、承認したサービスの Origin への要求とページが出す送信を送る（`revisitSends`）。
@@ -2801,6 +2804,15 @@ export class BrowserContextFactory {
       throw new Error('BrowserContext is not owned by this factory');
     }
     return ledger;
+  }
+
+  /**
+   * Q54b（C-13）: `ledger` に、もう記録が増えないか。その Ledger の Context の Guard が閉じ終えた（`CLOSED`。Context を閉じ、事象の受け手を外し、Guard の
+   * 仕事を終えた後）なら真。この factory の Context の Ledger でないもの（自分のタブの Ledger など）と、閉じ終えていない Context（閉じきれずに手放したものを含む）は偽。
+   */
+  safetyLedgerSettled(ledger: SafetyLedger): boolean {
+    const context = this.#ledgerContexts.get(ledger);
+    return context !== undefined && isPassiveRequestGuardClosed(context);
   }
 
   async createPassivePage(context: BrowserContext): Promise<Page> {
