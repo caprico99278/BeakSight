@@ -4377,8 +4377,6 @@ export const LOCAL_UI_NEXT_STEP_TEXT = deepFreeze({
     actions: {
       AUTH_SETUP: LOCAL_UI_AUTH_TEXT.profileDetail.open,
       CREDENTIAL: 'ID とパスワードを登録する',
-      // PL-T: ログインの確かめの画面は、止めた自動ログインを再開する入口だけ（設計書 PL 6 章の最後）。
-      LOGIN_CHECK: LOCAL_UI_AUTH_TEXT.start.openLoginCheck,
       AUDIT_START: LOCAL_UI_AUDIT_TEXT.profileList.startAudit,
     },
   },

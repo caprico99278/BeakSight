@@ -212,8 +212,8 @@ describe('PL-U: the primary button of the empty list of the write steps', () => 
 
 describe('PL-1: the next step after saving (the login check is out of the flow)', () => {
   it('goes from the auth setup to the credential (automated) or to the audit start (manual), and from the credential to the audit start', () => {
-    // 手順の値は、ほかの画面の保存の後のリンク（`NextStepLinks`）が使う。ログインの確かめはどのプロファイルでも使わない手順になった。
-    expect(PROFILE_NEXT_STEPS).toEqual(['AUTH_SETUP', 'CREDENTIAL', 'LOGIN_CHECK', 'AUDIT_START']);
+    // 手順の値は、ほかの画面の保存の後のリンク（`NextStepLinks`）が使う。Q55: どのプロファイルでも使わなかったログインの確かめの手順は外した。
+    expect(PROFILE_NEXT_STEPS).toEqual(['AUTH_SETUP', 'CREDENTIAL', 'AUDIT_START']);
     expect(nextStepAfter('AUTH_SETUP', 'TEST_AUTH_PASSIVE', 'AUTOMATED_LOGIN')).toBe('CREDENTIAL');
     // DEF-424: 開始の確かめの理由を渡したときは、ID とパスワードがないか合わないときだけ、ID とパスワードの手順へ進む。
     expect(nextStepAfter('AUTH_SETUP', 'TEST_AUTH_PASSIVE', 'AUTOMATED_LOGIN', null)).toBe('AUDIT_START');
@@ -222,8 +222,7 @@ describe('PL-1: the next step after saving (the login check is out of the flow)'
     expect(nextStepAfter('AUTH_SETUP', 'TEST_AUTH_PASSIVE', 'MANUAL_SESSION')).toBe('AUDIT_START');
     expect(nextStepAfter('AUTH_SETUP', 'TEST_APPROVED_WRITE', 'MANUAL_SESSION')).toBe('AUDIT_START');
     expect(nextStepAfter('CREDENTIAL', 'TEST_AUTH_PASSIVE', 'AUTOMATED_LOGIN')).toBe('AUDIT_START');
-    expect(nextStepAfter('LOGIN_CHECK', 'TEST_AUTH_PASSIVE', 'AUTOMATED_LOGIN')).toBe('AUDIT_START');
-    expect(nextStepAfter('LOGIN_CHECK', 'TEST_APPROVED_WRITE', 'AUTOMATED_LOGIN')).toBe('AUDIT_START');
+    expect(nextStepAfter('CREDENTIAL', 'TEST_APPROVED_WRITE', 'AUTOMATED_LOGIN')).toBe('AUDIT_START');
     expect(nextStepAfter('AUDIT_START', 'PUBLIC_PASSIVE', 'NONE')).toBeNull();
     for (const step of PROFILE_NEXT_STEPS) {
       expect(LOCAL_UI_NEXT_STEP_TEXT.after.actions[step].length).toBeGreaterThan(0);

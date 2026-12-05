@@ -36,11 +36,10 @@ export const CONTROL_SCHEMA_NAMES = Object.freeze([
   'ui-auth-setup-excluded-paths-save',
   // 資格情報のファイル（Task 26 の設計書 4.1。T26a）。読み書きは `src/control/credentials/credential-store.ts`。
   'credential-file',
-  // ローカルの管理画面の資格情報の登録・変更・入れ直しと、ログインの検証の開始の Server Function の入力（Task 26 の設計書 4.2、4.6。T26e）。
+  // ローカルの管理画面の資格情報の登録・変更・入れ直しの Server Function の入力（Task 26 の設計書 4.2、4.6。T26e。Q55: ログインの検証の開始の入力は外した）。
   'ui-credential-register',
   'ui-credential-change',
   'ui-credential-replace',
-  'ui-login-check-start',
   // 発見の候補（成果物 `discovery.json` の候補の形。Task 27 の設計書 4.1。T27a）。契約は `src/discovery/candidate-contracts.ts`。
   'candidate',
   // READ の確かめの定義の中身（Task 27 の設計書 4.5。T27c）。契約は `src/discovery/read-check-contracts.ts`、検証は `read-check-policy.ts`。
@@ -101,7 +100,6 @@ const schemaIdByName: Readonly<Record<ControlSchemaName, string>> = Object.freez
   'ui-credential-register': 'urn:beaksight:schema:control:ui-credential-register:1',
   'ui-credential-change': 'urn:beaksight:schema:control:ui-credential-change:1',
   'ui-credential-replace': 'urn:beaksight:schema:control:ui-credential-replace:1',
-  'ui-login-check-start': 'urn:beaksight:schema:control:ui-login-check-start:1',
   candidate: 'urn:beaksight:schema:control:candidate:1',
   'read-check-definition': 'urn:beaksight:schema:control:read-check-definition:1',
   'ui-discovery-start': 'urn:beaksight:schema:control:ui-discovery-start:1',

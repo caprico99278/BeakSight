@@ -2,7 +2,6 @@
 // 段と、偽の中核で確かめる（本物の子 process・Chromium・fixture のサーバでの端から端は `audit-worker-automated-login-fork.test.ts`）。
 // - `AUDIT` で自動ログイン: 自動ログインの段だけを行い（手動のログインの段を呼ばない）、成功なら `AUTHENTICATED`（成功の結果）を送って、状態を
 //   監査に渡す。
-// - `LOGIN_CHECK`: 自動ログインの段だけを行い、結果を送って終える（中核を呼ばない。`FINISHED` を送らない。成功の終了コード 0）。
 // - 成功以外: `AUTOMATED_LOGIN_FAILED`（閉じた一覧の結果、送信、`Retry-After` の期限、理由のコード）と `FAILED`（結果）を送り、監査を始めない。
 //   **手動のログインの段へ切り替えない。** 止める要求は `AUTH_RESULT_UNKNOWN` と観測した送信で、終了コード 5。
 // - SHA-256 は、ジョブの種類と自動ログインの指定も含めて求め直す（違えば `AUTH_SETUP_CHANGED`。ログインしない）。
@@ -258,19 +257,6 @@ describe('audit worker session (T26d-2): the automated login', () => {
     expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
   });
 
-  it('ends a successful LOGIN_CHECK without the audit core, without FINISHED, with the exit code 0 (the state is discarded)', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async () => ({ kind: 'AUTHENTICATED', state: STATE }));
-
-    expect(run.manualCalls).toBe(0);
-    expect(run.auditRuns).toEqual([]);
-    expect(meaningful(run).map(({ type }) => type)).toEqual(['AUTH_STATE']);
-    expect(authStatesOf(run)).toEqual([
-      { state: 'AUTHENTICATED', automatedLogin: { result: 'SUCCEEDED', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null } },
-    ]);
-    expect(run.exitCode).toBe(EXIT_CODES.COMPLETE);
-    expect(JSON.stringify(run.sent)).not.toContain('sid');
-  });
-
   it.each([
     ['INVALID_CREDENTIALS (sent)', { kind: 'INVALID_CREDENTIALS', submitted: 'YES', retryAfterUntil: null },
       { result: 'INVALID_CREDENTIALS', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null }],
@@ -282,17 +268,15 @@ describe('audit worker session (T26d-2): the automated login', () => {
       { result: 'AUTH_RESULT_UNKNOWN', submitted: 'UNKNOWN', retryAfterUntil: null, formInvalidReason: null }],
     ['CREDENTIAL_UNAVAILABLE (not sent)', { kind: 'CREDENTIAL_UNAVAILABLE', submitted: 'NO', retryAfterUntil: null },
       { result: 'CREDENTIAL_UNAVAILABLE', submitted: 'NO', retryAfterUntil: null, formInvalidReason: null }],
-  ] as const)('sends AUTOMATED_LOGIN_FAILED with %s and FAILED, and never falls back to the manual login (AUDIT and LOGIN_CHECK)', async (_name, result, report) => {
-    for (const jobKind of ['AUDIT', 'LOGIN_CHECK'] as const) {
-      const run = await runWorker(startOf(jobKind), async () => result as AutomatedLoginStageResult);
-      expect(run.manualCalls, jobKind).toBe(0);
-      expect(run.auditRuns, jobKind).toEqual([]);
-      expect(authStatesOf(run), jobKind).toEqual([{ state: 'AUTOMATED_LOGIN_FAILED', automatedLogin: report }]);
-      expect(failedReasonsOf(run), jobKind).toEqual([report.result]);
-      expect(meaningful(run).map(({ type }) => type), jobKind).toEqual(['AUTH_STATE', 'FAILED']);
-      expect(run.exitCode, jobKind).toBe(FAILURE_EXIT_CODE);
-      expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok), jobKind).toBe(true);
-    }
+  ] as const)('sends AUTOMATED_LOGIN_FAILED with %s and FAILED, and never falls back to the manual login', async (_name, result, report) => {
+    const run = await runWorker(startOf('AUDIT'), async () => result as AutomatedLoginStageResult);
+    expect(run.manualCalls).toBe(0);
+    expect(run.auditRuns).toEqual([]);
+    expect(authStatesOf(run)).toEqual([{ state: 'AUTOMATED_LOGIN_FAILED', automatedLogin: report }]);
+    expect(failedReasonsOf(run)).toEqual([report.result]);
+    expect(meaningful(run).map(({ type }) => type)).toEqual(['AUTH_STATE', 'FAILED']);
+    expect(run.exitCode).toBe(FAILURE_EXIT_CODE);
+    expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
   });
 
   it('sends UNSUPPORTED_AUTH_STATE with the successful result when the login succeeded without a state', async () => {
@@ -306,7 +290,7 @@ describe('audit worker session (T26d-2): the automated login', () => {
   });
 
   it('ends a stopped automated login with AUTH_RESULT_UNKNOWN and the observed submission, the exit code 5 and no FAILED', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async (request, emit) => {
+    const run = await runWorker(startOf('AUDIT'), async (request, emit) => {
       emit({ protocol: WORKER_PROTOCOL_VERSION, type: 'STOP', force: false });
       expect(request.signal.aborted).toBe(true);
       return { kind: 'STOPPED', submitted: 'NO' };
@@ -319,7 +303,7 @@ describe('audit worker session (T26d-2): the automated login', () => {
   });
 
   it('refuses to log in when the digest does not include the same job kind (AUTH_SETUP_CHANGED)', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK', 'AUDIT'), async () => ({ kind: 'AUTHENTICATED', state: STATE }));
+    const run = await runWorker(startOf('AUDIT', 'DISCOVERY'), async () => ({ kind: 'AUTHENTICATED', state: STATE }));
     expect(run.stageRequests).toEqual([]);
     expect(run.manualCalls).toBe(0);
     expect(failedReasonsOf(run)).toEqual(['AUTH_SETUP_CHANGED']);
@@ -331,7 +315,7 @@ describe('audit worker session (T26d-2): the automated login', () => {
 // 載せる（親が試しを 2 回と数える）。応答があった回は、印を載せない（今どおり）。
 describe('audit worker session (DEF-099 fix round 1): the response after the login submission', () => {
   it('reports an unanswered submission with the mark', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async () =>
+    const run = await runWorker(startOf('AUDIT'), async () =>
       ({ kind: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null, responseAfterSubmission: false }));
     expect(authStatesOf(run)).toEqual([{
       state: 'AUTOMATED_LOGIN_FAILED',
@@ -341,7 +325,7 @@ describe('audit worker session (DEF-099 fix round 1): the response after the log
   });
 
   it('reports a stopped stage after an unanswered submission with the mark', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async () => ({ kind: 'STOPPED', submitted: 'YES', responseAfterSubmission: false }));
+    const run = await runWorker(startOf('AUDIT'), async () => ({ kind: 'STOPPED', submitted: 'YES', responseAfterSubmission: false }));
     expect(authStatesOf(run)).toEqual([{
       state: 'AUTOMATED_LOGIN_FAILED',
       automatedLogin: { result: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null, responseAfterSubmission: false },
@@ -349,7 +333,7 @@ describe('audit worker session (DEF-099 fix round 1): the response after the log
   });
 
   it('does not add the mark for an answered submission', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async () => ({ kind: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null }));
+    const run = await runWorker(startOf('AUDIT'), async () => ({ kind: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null }));
     expect(authStatesOf(run)).toEqual([{
       state: 'AUTOMATED_LOGIN_FAILED',
       automatedLogin: { result: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null },

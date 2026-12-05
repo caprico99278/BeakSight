@@ -218,7 +218,8 @@ export type WorkerNoticeKind = (typeof WORKER_NOTICE_KINDS)[number];
  * ジョブの種類（Task 26 の設計書 4.5。T26c で `src/control/job/job-records.ts` に作り、T26d-2 で、ワーカーからも読めるここへ移した。
  * `AUDIT_JOB_KINDS` は、この一覧そのもの）。
  * - `AUDIT`: 監査（公開の監査、手動のログインの後の監査、自動ログインの後の監査）。
- * - `LOGIN_CHECK`: ログインの検証（自動ログインの段だけを行い、結果を送って終わる。Run を作らない。成果物を書かない）。
+ * - `LOGIN_CHECK`: ログインの検証（自動ログインの段だけを行い、結果を送って終わった。Q55 で始める口とワーカーの対応を外した。前に作った行を読むために
+ *   一覧に残す。受けたワーカーは `JOB_KIND_NOT_SUPPORTED` で拒む）。
  * - `DISCOVERY`: 操作の候補の発見（Task 27 の設計書 3 章、4.6。T27c で足した。ワーカーの対応は T27d）。
  * - `READ_CHECK`: READ の確かめ（Task 27 の設計書 3 章、4.5、4.6。T27c で足した。ワーカーの対応は T27e）。
  * - `WRITE_CREATE`: 承認された CREATE の書き込み（Task 30 の設計書 3 章の「記録」。T30d で足した。始める口・IPC の中身・ワーカーの対応は
@@ -727,7 +728,7 @@ interface WorkerMessageBase<Type extends WorkerMessageType> {
 export interface WorkerStartMessage extends WorkerMessageBase<'START'> {
   /** `WORKER_JOB_ID_PATTERN` の形。 */
   readonly jobId: string;
-  /** ジョブの種類（T26d-2。既定の値はない。`LOGIN_CHECK` は、自動ログインの `authentication` を必ず持つ）。 */
+  /** ジョブの種類（T26d-2。既定の値はない）。 */
   readonly jobKind: WorkerJobKind;
   /** ターゲット JSON のリポジトリの root からの相対パス（`isAcceptedTargetConfigPath` を通るもの）。 */
   readonly targetConfigPath: string;
@@ -1832,10 +1833,6 @@ const parentRuleErrors = (message: ParentToWorkerMessage): readonly string[] => 
     if (loginRegistration.credentialRoot !== null && !isCredentialRoot(loginRegistration.credentialRoot)) {
       errors.push('/authentication/loginRegistration/credentialRoot must be a clean absolute path');
     }
-  }
-  // T26d-2: ログインの検証は、自動ログインの指定を必ず持つ（手動のログインと公開の監査では行わない）。
-  if (message.jobKind === WORKER_LOGIN_CHECK_JOB_KIND && message.authentication?.automatedLogin === undefined) {
-    errors.push(`/authentication/automatedLogin is required for ${WORKER_LOGIN_CHECK_JOB_KIND}`);
   }
   // T27d: 発見のジョブは、認証つき（`TEST_AUTH_PASSIVE` と、T28b から `TEST_APPROVED_WRITE` の認証の設定）だけ（Task 27 の設計書 3 章。fail-closed）。
   if (message.jobKind === WORKER_DISCOVERY_JOB_KIND && message.authentication === undefined) {

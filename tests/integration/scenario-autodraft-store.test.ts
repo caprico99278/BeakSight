@@ -49,7 +49,8 @@ import {
 } from '../../src/control/approval/update-autodraft.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
 import { createReadCheck } from '../../src/control/job/read-check-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
+import { createStartingJob } from '../../src/control/job/job-store.js';
+import { recordJobRanToEnd } from '../helpers/job-test-support.js';
 import { saveAuthSetup } from '../../src/control/store/auth-setup-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';
@@ -169,7 +170,7 @@ beforeEach(async () => {
   expect(createStartingJob(database, {
     jobId: DISCOVERY_JOB_ID, jobKind: 'DISCOVERY', profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
   }, () => null)).toEqual({ ok: true });
-  expect(recordLoginCheckFinished(database, DISCOVERY_JOB_ID, 0, DISCOVERED_AT)).toBe(true);
+  recordJobRanToEnd(database, DISCOVERY_JOB_ID, DISCOVERED_AT);
   recordDiscoveryCandidates(database, {
     profileId: PROFILE_ID, jobId: DISCOVERY_JOB_ID, at: DISCOVERED_AT, entries: CANDIDATES.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(DISCOVERY),
   });
@@ -328,7 +329,7 @@ describe('PL-U: the discovery result stays usable after the write mode switch on
     expect(createStartingJob(database, {
       jobId: SWITCH_JOB, jobKind: 'DISCOVERY', profileId: SWITCH_PROFILE, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
     }, () => null)).toEqual({ ok: true });
-    expect(recordLoginCheckFinished(database, SWITCH_JOB, 0, DISCOVERED_AT)).toBe(true);
+    recordJobRanToEnd(database, SWITCH_JOB, DISCOVERED_AT);
     recordDiscoveryCandidates(database, {
       profileId: SWITCH_PROFILE, jobId: SWITCH_JOB, at: DISCOVERED_AT, entries: CANDIDATES.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(SWITCH_DISCOVERY),
     });
@@ -531,7 +532,7 @@ describe('LU-7: the automatic draft of a list row update saved and approved thro
     expect(createStartingJob(database, {
       jobId: LIST_JOB, jobKind: 'DISCOVERY', profileId: LIST_PROFILE, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
     }, () => null)).toEqual({ ok: true });
-    expect(recordLoginCheckFinished(database, LIST_JOB, 0, DISCOVERED_AT)).toBe(true);
+    recordJobRanToEnd(database, LIST_JOB, DISCOVERED_AT);
     recordDiscoveryCandidates(database, {
       profileId: LIST_PROFILE, jobId: LIST_JOB, at: DISCOVERED_AT, entries: candidates.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(discovery),
     });

@@ -13,7 +13,7 @@
  * - T26e（Task 26 の設計書 4.5、4.6）: ジョブの行に種類（監査、ログインの確かめ）を、詳細に自動ログインの試しの結果（結果、送信、`Retry-After` の
  *   期限、フォームの確かめの理由のコード）を足す。開始の画面の要点に、認証の方式と、自動ログインのプロファイルの開始の前の確かめ（資格情報の
  *   メタデータ、暗号化の状態（起動のときの準備の結果）、上限。読むだけ。判定は `audit-start-check.ts`）と、ログインの確かめの画面の確かめの結果を
- *   足す。ログインの確かめの開始（`startLoginCheckFn`。POST だけ）は、ジョブの管理の `startLoginCheck` を呼ぶ。
+ *   足す。Q55: ログインの確かめを始める口は製品から外した（前に作った `LOGIN_CHECK` の行は、今までどおり読んで表示する）。
  */
 import { createServerFn, createServerOnlyFn } from '@tanstack/react-start';
 import type { ConfigErrorKind } from '../../../../src/config/config-error.js';
@@ -1292,10 +1292,6 @@ interface AuditJobKeyRequest {
 interface ProfileKeyRequest {
   readonly profileId: string;
 }
-interface LoginCheckStartRequest {
-  readonly profileId: string;
-  readonly expectedRevision: number;
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Server Functions
@@ -1322,16 +1318,6 @@ export const startAuditJobFn = createServerFn({ method: 'POST' })
       expectedRevision: data.expectedRevision,
       startNew: data.startNew,
     });
-    return result.ok
-      ? { ok: true, jobId: result.job.jobId }
-      : { ok: false, ...startRejectionViewOf(result) };
-  });
-
-/** ログインの確かめを始める（T26e。自動ログインのプロファイルだけ。開始の判断はジョブの管理が開始の直前に行う）。 */
-export const startLoginCheckFn = createServerFn({ method: 'POST' })
-  .validator(requestOf<LoginCheckStartRequest>('ui-login-check-start'))
-  .handler(async ({ data }): Promise<AuditJobStartView> => {
-    const result = await localUiAuditJobs().startLoginCheck({ profileId: data.profileId, expectedRevision: data.expectedRevision });
     return result.ok
       ? { ok: true, jobId: result.job.jobId }
       : { ok: false, ...startRejectionViewOf(result) };

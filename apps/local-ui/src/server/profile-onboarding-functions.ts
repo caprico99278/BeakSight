@@ -139,7 +139,7 @@ const profileStageReadingOf = async (profileId: string): Promise<ProfileStageRea
       },
     writeModeSwitchOffered: writeModeSwitch !== null && writeModeSwitch.authSetupCurrent,
     // OP-1（4.1.3 の 2）: 点検に「毎回手でログインする」が効くか（判定はジョブの管理と同じ 1 か所）。
-    manualLoginEveryTime: manualLoginEveryTimeApplies(stored.profile, WORKER_AUDIT_JOB_KIND),
+    manualLoginEveryTime: manualLoginEveryTimeApplies(stored.profile),
     // DEF-197: 動いている間は、点検をしている段（一覧の「前回の点検」と同じ事実から）。
     running: isAuditRunning(lastJob, lastAuditJob),
   });

@@ -47,7 +47,6 @@ export type JobEnding =
     /** SWAP-2 束 C2a: 引き継ぎのために画面の区切りで止めた（`FINISHED.handedOver`）。ワーカーは次の段を待たずに終わる。 */
     readonly handedOver: boolean;
   }
-  | { readonly kind: 'LOGIN_CHECKED' }
   | { readonly kind: 'ENDED'; readonly state: 'FAILED' | 'INTERRUPTED'; readonly reason: AuditJobFailureReason };
 
 /** 引き継ぎ・結果の読み取り・連鎖の判定が受ける、Run を終えた終わり方（`JobEnding` の `FINISHED`）。 */

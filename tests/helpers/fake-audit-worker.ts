@@ -29,14 +29,12 @@
  *     `blockedRequests`）つきの `AUTH_STATE`（`LOGIN_TIMEOUT`）と、`FAILED`（`LOGIN_TIMEOUT`）を送って終了コード 1。
  *   - `auth-manual-confirm`（ML-a）: `START` の後に `AUTH_STATE`（`AWAITING_LOGIN`）を送って待つ。`LOGIN_CONFIRMED` を受けたら、`loginStage` の項目
  *     （`passedRequests`・`loginObservation`）つきの `AUTH_STATE`（`AUTHENTICATED`）と `RUN_STARTED` を送り、待つ（止める要求で PARTIAL で終える）。
- *   - `auto-login-success`（T26d-2）: `START` の後に `AUTH_STATE`（`AUTHENTICATED`、成功の結果）を送る。`LOGIN_CHECK` なら終了コード 0 で終える
- *     （`FINISHED` を送らない）。`AUDIT` なら `finish` と同じに続ける。
+ *   - `auto-login-success`（T26d-2）: `START` の後に `AUTH_STATE`（`AUTHENTICATED`、成功の結果）を送り、`finish` と同じに続ける。
  *   - `auto-login-failure`（T26d-2）: `START` の後に `AUTH_STATE`（`AUTOMATED_LOGIN_FAILED`、結果は `autoLoginReport`）と、結果を理由にした
  *     `FAILED` を送って終了コード 1。
  *   - `auto-login-crash`（T26d-2）: `START` の後に、何も送らずに終了コード 1 で終える（ログインの途中でワーカーが落ちた）。
  *   - `auto-login-wait`（T26d-2）: `START` の後に何も送らずに待つ（`STOP` で終了コード 5）。
  *   - `auto-login-no-report`（T26d-2）: `START` の後に、結果のない `AUTH_STATE`（`AUTHENTICATED`）を送り、待つ（自動ログインのジョブの違反）。
- *   - `auto-login-run-started`（T26d-2）: `START` の後に、`RUN_STARTED` を送り、待つ（ログインの検証は Run を作らない。違反）。
  *   - `discovery`（T27d）: `START` の後に `AUTH_STATE`（`AUTHENTICATED`）と `RUN_STARTED` を送り、`discovery.json`（`discovery.documentText` の
  *     `__JOB_ID__` を `START` のジョブの ID に置き換えたもの。`null` なら書かない）を `<discovery.outputDirectory>/<Run の ID>/` に書いて、`FINISHED`（件数の要約は `discovery.summary`。`null` なら付けない。
  *     Run の状態は `discovery.runStatus`）を送り、終了コード 0 で終える。
@@ -105,7 +103,7 @@ export const FAKE_WORKER_MODES = Object.freeze([
   'hold', 'finish', 'fail', 'silent', 'no-heartbeat', 'ignore-stop', 'malformed', 'out-of-order', 'mismatched-directory', 'finished-other-run',
   'auth-session-lost', 'auth-timeout', 'auth-early-session-lost', 'auth-awaiting-summary', 'auth-stop-before-start-summary', 'auth-timeout-login-stage',
   'auth-manual-confirm',
-  'auto-login-success', 'auto-login-failure', 'auto-login-crash', 'auto-login-wait', 'auto-login-no-report', 'auto-login-run-started',
+  'auto-login-success', 'auto-login-failure', 'auto-login-crash', 'auto-login-wait', 'auto-login-no-report',
   'discovery', 'discovery-crash',
   'read-check',
   'entry-check',
@@ -501,10 +499,6 @@ process.on('message', (message) => {
     }
     const succeeded = { result: 'SUCCEEDED', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null };
     if (MODE === 'auto-login-success') {
-      if (message.jobKind === 'LOGIN_CHECK') {
-        exitAfter({ ...authState('AUTHENTICATED'), automatedLogin: succeeded }, VALUES.exitCodes.complete);
-        return;
-      }
       send({ ...authState('AUTHENTICATED'), automatedLogin: succeeded });
       send(runStarted);
       exitAfter(finished('COMPLETE', VALUES.exitCodes.complete), VALUES.exitCodes.complete);
@@ -524,10 +518,6 @@ process.on('message', (message) => {
     }
     if (MODE === 'auto-login-no-report') {
       send(authState('AUTHENTICATED'));
-      return;
-    }
-    if (MODE === 'auto-login-run-started') {
-      send(runStarted);
       return;
     }
     if (MODE === 'discovery' || MODE === 'discovery-crash') {

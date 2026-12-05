@@ -28,7 +28,8 @@ import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
+import { createStartingJob } from '../../src/control/job/job-store.js';
+import { recordJobRanToEnd } from '../helpers/job-test-support.js';
 import { createReadCheck } from '../../src/control/job/read-check-store.js';
 import { saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
@@ -175,7 +176,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     expect(createStartingJob(opened, {
       jobId: document.jobId, jobKind: 'DISCOVERY', profileId: PROFILE_ID, profileRevision, startNew: true, createdAt: at,
     }, () => null)).toEqual({ ok: true });
-    expect(recordLoginCheckFinished(opened, document.jobId, 0, at)).toBe(true);
+    recordJobRanToEnd(opened, document.jobId, at);
     recordDiscoveryCandidates(opened, {
       profileId: PROFILE_ID, jobId: document.jobId, at,
       entries: mergeDiscoveryCandidates(discoveryCandidatesOf(document)).map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(document),

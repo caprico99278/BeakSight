@@ -224,7 +224,6 @@ describe('T26e: the automated login check of the start screen and the login chec
 
   it('has no blocker when the credential, the encryption and the limits allow the start', () => {
     expect(automated(ready)).toEqual({ blocker: null, errorCodes: [], authRequired: true, authSetupErrors: [], nextAllowedAt: null });
-    expect(automated(ready, { jobKind: 'LOGIN_CHECK' }).blocker).toBeNull();
   });
 
   it.each([
@@ -243,24 +242,17 @@ describe('T26e: the automated login check of the start screen and the login chec
   });
 
   // OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 2）: 「毎回手でログインする」の自動ログインのプロファイルは、手でログインするので、自動ログインの
-  // 開始の前の確かめと上限を当てない（ジョブの管理と同じ判定 `manualLoginEveryTimeApplies`）。ログインの確かめのジョブには、今どおり当てる。
+  // 開始の前の確かめと上限を当てない（ジョブの管理と同じ判定 `manualLoginEveryTimeApplies`）。
   it('does not apply the automated login checks when the profile logs in by hand every time (OP-1)', () => {
     const limit = decideAutoLoginStart({ attempts: [{ startedAt: '20261011085800', retryAfterUntil: null }], hold: null, now: NOW });
     const manualEveryTime = { ...automatedProfile, loginPreference: 'MANUAL_EVERY_TIME' } satisfies SiteProfile;
     expect(automated({ ...ready, limit }, { profile: manualEveryTime }).blocker).toBeNull();
     expect(automated({ ...ready, credential: null }, { profile: manualEveryTime }).blocker).toBeNull();
-    expect(automated({ ...ready, limit }, { profile: manualEveryTime, jobKind: 'LOGIN_CHECK' }).blocker).toBe('AUTO_LOGIN_RATE_LIMITED');
   });
 
   it('puts the auth setup and the profile checks before the automated login check', () => {
     expect(automated({ ...ready, credential: null }, { storedSetup: null }).blocker).toBe('AUTH_SETUP_MISSING');
     expect(automated({ ...ready, credential: null }, { context: undefined }).blocker).toBe('TARGET_CONFIG_UNAVAILABLE');
-  });
-
-  it('rejects a login check of a profile that does not use the automated login (AUTH_STRATEGY_NOT_EXECUTABLE)', () => {
-    expect(check({ jobKind: 'LOGIN_CHECK' }).blocker).toBe('AUTH_STRATEGY_NOT_EXECUTABLE');
-    expect(check({ jobKind: 'LOGIN_CHECK', profile: publicProfile, storedSetup: null }).blocker).toBe('AUTH_STRATEGY_NOT_EXECUTABLE');
-    expect(check({ jobKind: 'LOGIN_CHECK', status: 'RETIRED' }).blocker).toBe('PROFILE_RETIRED');
   });
 
   it('returns the next allowed time of a job manager rejection as ISO 8601, only for the limit reasons', () => {
@@ -324,14 +316,6 @@ describe('T28b: the start check of a write mode profile', () => {
     expect(check({
       profile: writeAutomatedProfile, jobKind: 'AUDIT', storedSetup: stored({ setup: writeAutomatedSetup }), autoLogin: { ...ready, credential: null },
     }).blocker).toBe('CREDENTIAL_MISSING');
-  });
-
-  it('allows the login check of an automated login write mode profile only', () => {
-    expect(check({ profile: writeProfile, jobKind: 'LOGIN_CHECK' }).blocker).toBe('AUTH_STRATEGY_NOT_EXECUTABLE');
-    expect(check({ profile: writeAutomatedProfile, jobKind: 'LOGIN_CHECK', storedSetup: stored({ setup: writeAutomatedSetup }), autoLogin: ready }))
-      .toEqual({ blocker: null, errorCodes: [], authRequired: true, authSetupErrors: [], nextAllowedAt: null });
-    expect(check({ profile: writeAutomatedProfile, jobKind: 'LOGIN_CHECK', storedSetup: stored({ setup: writeAutomatedSetup }), autoLogin: { ...ready, credential: null } }).blocker)
-      .toBe('CREDENTIAL_MISSING');
   });
 });
 

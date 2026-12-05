@@ -4,12 +4,12 @@
  * - 資格情報の画面（プロファイルの詳細から）: 登録（キーボードだけ。パスワードの不一致の拒否）、変更（ユーザー名だけ、パスワードと停止の解除）、
  *   入れ直し（保存した Origin が認証の設定と違う）、削除（確かめのダイアログ）、ジョブが動いている間の拒否（`CREDENTIAL_IN_USE`）。
  * - 認証の設定の画面の自動ログインの欄（回数は 1 に固定の表示、条件の重なりの誤りを項目に出す）。
- * - ログインの確かめ（`LOGIN_CHECK`）: 始められない理由（`CREDENTIAL_MISSING`、`AUTO_LOGIN_HELD`、`AUTO_LOGIN_RATE_LIMITED` と次に始められる日時、
- *   `AUTH_STRATEGY_NOT_EXECUTABLE`）、止めた状態と解除（確かめのダイアログ）、成功と失敗の結果の表示（ジョブの種類、結果、送信、人がすること）。
+ * - 自動ログイン: 始められない理由（`CREDENTIAL_MISSING`、`AUTO_LOGIN_HELD`、`AUTO_LOGIN_RATE_LIMITED` と次に始められる日時）、止めた状態と解除
+ *   （確かめのダイアログ）、成功と失敗の結果の表示（ジョブの種類、結果、送信、人がすること）。
  *   PL-3（設計書 `2026-10-26-beaksight-plain-ui-design.md` 2 章の判断 1、3 章の 1、6 章の最後）: ログインの確かめの画面は、止めた自動ログインを再開する入口として
  *   要点のパネル（なぜ止まったか、確かめること、主のボタン「確かめたので再開する」）＋詳しい内容 1 つの形にした。ログインだけを試すボタンはなくした（点検の
- *   最初の自動ログインで兼ねる）。ログインの確かめのジョブは、開始の Server Function（`startLoginCheckFn`）で始めて確かめる。始められない理由は、開始の
- *   画面の要点に出る。
+ *   最初の自動ログインで兼ねる）。Q55: ログインの確かめのジョブを始める口は製品から外したので、自動ログインは、自動ログインのサイトの点検
+ *   （開始の Server Function `startAuditJobFn`）で始めて確かめる。始められない理由は、開始の画面の要点に出る。
  * - 監査の開始の画面の自動ログインの案内と上限の状態、環境の状態の画面の暗号化の状態。
  * - 手動のログインのプロファイルでは、資格情報の画面を出さず、直接の要求を拒む。CSRF（403）とスキーマに合わない入力（400）、その応答と画面のサーバの
  *   出力に目印の値がないことは、`server-guards.test.ts` の Server Function の表で確かめる。
@@ -299,14 +299,20 @@ const waitForJobEnd = async (jobId: string): Promise<JobDetail> => {
   );
 };
 
-/**
- * ログインの確かめのジョブ（`LOGIN_CHECK`）を始め、ジョブの画面を開く。ジョブの ID と画面を返す。PL-3（設計書 2 章の判断 1）: ログインの確かめの画面の
- * ログインだけを試すボタンはなくした（点検の最初の自動ログインで兼ねる）ので、ジョブは開始の Server Function で始める。
- */
-const startLoginCheckJob = async (profileId: string): Promise<{ readonly jobId: string; readonly page: Page }> => {
-  const startResult = await valueOf<{ ok: boolean; jobId: string }>('startLoginCheckFn', 'POST', { profileId, expectedRevision: FIRST_REVISION });
-  expect(startResult.ok).toBe(true);
-  return { jobId: startResult.jobId, page: await openPage(`/jobs/${startResult.jobId}`) };
+/** 自動ログインの点検の開始の要求（Q55: ログインの確かめを始める口を外したので、点検の最初の自動ログインで確かめる）。 */
+const auditStartOf = (profileId: string) => ({ profileId, expectedRevision: FIRST_REVISION, startNew: true });
+
+/** 自動ログインのサイトの点検を始める。ジョブの ID を返す。 */
+const startAuditJobOf = async (profileId: string): Promise<{ readonly jobId: string }> => {
+  const startResult = await valueOf<{ ok: boolean; jobId: string }>('startAuditJobFn', 'POST', auditStartOf(profileId));
+  expect(startResult).toMatchObject({ ok: true });
+  return { jobId: startResult.jobId };
+};
+
+/** 自動ログインのサイトの点検を始め、ジョブの画面を開く。ジョブの ID と画面を返す。 */
+const startAutomatedAuditJob = async (profileId: string): Promise<{ readonly jobId: string; readonly page: Page }> => {
+  const { jobId } = await startAuditJobOf(profileId);
+  return { jobId, page: await openPage(`/jobs/${jobId}`) };
 };
 
 /** ジョブの画面で、結果が出るまで待つ（画面は終わるまで読み直す）。 */
@@ -660,7 +666,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect((await credentialFactsOf(REQUEST_FAILED_PROFILE)).kind).toBeNull();
   });
 
-  it('checks the login (LOGIN_CHECK): the success result, the job kind, then AUTO_LOGIN_RATE_LIMITED with the next allowed time', async () => {
+  it('signs in by the automated login of an audit: the success result, the job kind, then AUTO_LOGIN_RATE_LIMITED with the next allowed time', async () => {
     // PL-1（判断 1。前は一覧の行の「ログインを確かめる」から開いた）: 一覧の行は「続ける」だけで、ログインの確かめの画面へは行かない。画面は、止めた自動ログインを
     // 解く入口として残るので、直接開く。
     const rows = await openPage('/');
@@ -672,26 +678,23 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect(await check.getByTestId('login-check-start').count()).toBe(0);
     await screenshot(check, '08-login-check-not-held');
     const postsBefore = nonReadRequests().length;
-    const { jobId, page: list } = await startLoginCheckJob(MAIN_PROFILE);
+    // Q55: 監査は終わるとサイトの画面へ移るので、終わりはサーバで待ち、終わった作業の画面（移らない）を開いて確かめる。
+    const { jobId } = await startAuditJobOf(MAIN_PROFILE);
+    expect(await waitForJobEnd(jobId)).toMatchObject({ jobKind: 'AUDIT', autoLogin: { result: 'SUCCEEDED', submitted: 'YES' } });
+    const list = await openPage(`/jobs/${jobId}`);
     await waitForResultOnPage(list, 'SUCCEEDED');
-    expect(await list.getByTestId('job-kind').getAttribute('data-kind')).toBe('LOGIN_CHECK');
+    expect(await list.getByTestId('job-kind').getAttribute('data-kind')).toBe('AUDIT');
     expect(await list.getByTestId('job-auto-login-submitted').getAttribute('data-submitted')).toBe('YES');
     expect(await list.getByTestId('job-auto-login-description').textContent()).toBe(AUTOMATED_LOGIN_RESULT_CATALOG.SUCCEEDED.description);
-    expect(await list.getByTestId('job-artifacts-empty').count()).toBe(0);
-    // T43a: ログインの確かめの成功の後に、次の手順（監査を始める）と「次にすること」へのリンク。
-    const nextLinks = list.getByTestId('next-step-links');
-    expect(await nextLinks.getByRole('link', { name: LOCAL_UI_NEXT_STEP_TEXT.after.actions.AUDIT_START }).getAttribute('href'))
-      .toBe(`/start/${MAIN_PROFILE}`);
-    expect(await nextLinks.getByRole('link', { name: LOCAL_UI_NEXT_STEP_TEXT.after.openOverview }).getAttribute('href'))
-      .toBe(`/profiles/${MAIN_PROFILE}#next-steps`);
-    await screenshot(list, '09-job-login-check-succeeded');
-    expect(await waitForJobEnd(jobId)).toMatchObject({ jobKind: 'LOGIN_CHECK', autoLogin: { result: 'SUCCEEDED', submitted: 'YES' } });
+    await screenshot(list, '09-job-automated-login-succeeded');
     // 送ったのは、ログインの POST の 1 回だけ。
     expect(nonReadRequests().slice(postsBefore)).toEqual([`POST ${site().authPath('success')}`]);
-    // PL-1（4 章の 7）: 自動ログインをしたばかりなので、サイトの画面は自動ログインの間隔の中。主のボタンを出さず、要点に始められる時刻を出す。
+    // PL-1（4 章の 7）: 自動ログインをしたばかりなので、サイトの画面は自動ログインの間隔の中。始めるボタンを出さず、要点に始められる時刻を出す。
+    // Q55: 点検は結果を作ったので、要点の操作は結果を見るだけ。
     const detail = await openPage(`/profiles/${MAIN_PROFILE}`);
     expect(await profileStageOf(detail, UI_TIMEOUT_MS)).toBe('AUTO_LOGIN_WAIT');
-    expect(await detail.getByTestId('profile-summary').locator('[data-action]').count()).toBe(0);
+    expect(await detail.getByTestId('profile-summary').locator('[data-action]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-action'))))
+      .toEqual(['AUDIT_RESULT']);
     expect(await detail.getByTestId('profile-next-allowed-at').getAttribute('data-next-allowed-at')).not.toBe('');
 
     // PL-3: ログインの確かめの画面は止めていないので、要点は「止まっていません」。間隔の理由と次に始められる日時は、開始の画面の要点に出る（主のボタンは出さない）。
@@ -705,22 +708,20 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect(await start.getByTestId('start-next-allowed-at').count()).toBe(1);
     expect(await start.getByTestId('start-submit').count()).toBe(0);
     // 直接の開始の要求も、ジョブの管理が上限で拒み、次に始められる日時を返す。
-    const rejected = await valueOf<{ ok: boolean; reason: string; nextAllowedAt: string }>(
-      'startLoginCheckFn', 'POST', { profileId: MAIN_PROFILE, expectedRevision: FIRST_REVISION },
-    );
+    const rejected = await valueOf<{ ok: boolean; reason: string; nextAllowedAt: string }>('startAuditJobFn', 'POST', auditStartOf(MAIN_PROFILE));
     expect(rejected).toMatchObject({ ok: false, reason: 'AUTO_LOGIN_RATE_LIMITED' });
     expect(rejected.nextAllowedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u);
   });
 
-  it('shows a failed login check with what the person should do, holds the automated login, and clears the hold together with a change', async () => {
+  it('shows a failed automated login with what the person should do, holds the automated login, and clears the hold together with a change', async () => {
     expect(await valueOf('registerCredentialFn', 'POST', {
       profileId: INVALID_PROFILE, username: USER_OK, password: PASS_WRONG, passwordConfirmation: PASS_WRONG,
     })).toMatchObject({ ok: true, credential: { lastChangeKind: 'CREATED' } });
-    const { jobId, page: check } = await startLoginCheckJob(INVALID_PROFILE);
+    const { jobId, page: check } = await startAutomatedAuditJob(INVALID_PROFILE);
     await waitForResultOnPage(check, 'INVALID_CREDENTIALS');
     expect(await check.getByTestId('job-failure').getAttribute('data-reason')).toBe('INVALID_CREDENTIALS');
     expect(await check.getByText(AUDIT_JOB_FAILURE_REASON_DESCRIPTIONS.INVALID_CREDENTIALS.action).count()).toBe(1);
-    await screenshot(check, '11-job-login-check-invalid');
+    await screenshot(check, '11-job-automated-login-invalid');
     expect(await waitForJobEnd(jobId)).toMatchObject({ autoLogin: { result: 'INVALID_CREDENTIALS', submitted: 'YES' } });
 
     const held = await openPage(`/login-check/${INVALID_PROFILE}`);
@@ -772,9 +773,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect(await valueOf('registerCredentialFn', 'POST', {
       profileId: SLOW_PROFILE, username: USER_OK, password: PASS_OK, passwordConfirmation: PASS_OK,
     })).toMatchObject({ ok: true });
-    const startResult = await valueOf<{ ok: boolean; jobId: string }>('startLoginCheckFn', 'POST', {
-      profileId: SLOW_PROFILE, expectedRevision: FIRST_REVISION,
-    });
+    const startResult = await valueOf<{ ok: boolean; jobId: string }>('startAuditJobFn', 'POST', auditStartOf(SLOW_PROFILE));
     expect(startResult.ok).toBe(true);
     await expect.poll(() => slowPosts, { timeout: JOB_TIMEOUT_MS, interval: POLL_MS }).toBeGreaterThan(0);
     await recordDescendants();
@@ -963,8 +962,6 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
     expect(await check.getByTestId('login-check-not-automated').textContent()).toBe(checkText.summary.notAutomated);
     expect(await check.getByTestId('login-check-start').count()).toBe(0);
     expect(await primaryButtonLabelsInMain(check)).toEqual([]);
-    expect(await valueOf('startLoginCheckFn', 'POST', { profileId: MANUAL_PROFILE, expectedRevision: FIRST_REVISION }))
-      .toMatchObject({ ok: false, reason: 'AUTH_STRATEGY_NOT_EXECUTABLE' });
   });
 
   // T26g-2（T26R の I1）: プロファイルの取り消しで、保存した資格情報を消す。ジョブが動いていて消せないときは、取り消しは成功のまま、
@@ -1004,9 +1001,7 @@ describe.skipIf(!IS_WINDOWS)(`T26e: the automated login screens${IS_WINDOWS ? ''
 
     // ジョブが動いている間は消せない。取り消しは成功のまま、資格情報の画面から消すよう案内する。
     const postsBefore = slowPosts;
-    const startResult = await valueOf<{ ok: boolean; jobId: string }>('startLoginCheckFn', 'POST', {
-      profileId: RETIRE_RUNNING_PROFILE, expectedRevision: FIRST_REVISION,
-    });
+    const startResult = await valueOf<{ ok: boolean; jobId: string }>('startAuditJobFn', 'POST', auditStartOf(RETIRE_RUNNING_PROFILE));
     expect(startResult.ok).toBe(true);
     await expect.poll(() => slowPosts, { timeout: JOB_TIMEOUT_MS, interval: POLL_MS }).toBeGreaterThan(postsBefore);
     await recordDescendants();

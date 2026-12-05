@@ -7,8 +7,8 @@
 //   `control-store-boundary.test.ts` の (f)）。SQL の書き込みの文は、`withWriteTransaction` の引数の中でだけ使う（同じ Gate の (g)）。
 // - 終わりの状態への書き換えは、終わっていない行だけを書き換える（2 回目以降は何もしない。終わりの状態を上書きしない）。
 // - T26d-2: 画面に要る値に、ジョブの種類と、そのジョブの自動ログインの試しの結果（`auto_login_attempts` の行。結果・送信・`Retry-After` の期限・
-//   フォームの確かめの理由のコード。値を持たない）を足した。ログインの検証の成功の終わり（`recordLoginCheckFinished`）と、プロファイルの終わって
-//   いないジョブの有無（`hasActiveJobForProfile`。資格情報の変更の確かめ）も足した。
+//   フォームの確かめの理由のコード。値を持たない）を足した。プロファイルの終わって
+//   いないジョブの有無（`hasActiveJobForProfile`。資格情報の変更の確かめ）も足した。Q55: ログインの検証の成功の終わりの記録は、始める口と一緒に外した。
 // - 読んだ行は、名前つきの一覧と契約の部品（`validateWorkerToParentMessage`、`isRunId`、`isPortableRelativeArtifactPath`）で確かめてから、
 //   凍結した写しにする。壊れた行は `ControlStoreError`（`DATABASE_INTEGRITY_FAILED`）で止める。Q07: ただし一覧の読み取り（`readAllJobs`）は、
 //   今の版の IPC の確かめで決まる 5 つの値（進み、知らせ、止まったページの URL、セッションの切れの証拠、ログインの段のまとめ）が合わない行を捨てず、
@@ -410,9 +410,6 @@ const UPDATE_WRITE_REPORT_CHECK_SQL = `UPDATE jobs SET write_report_check = ?
   WHERE job_id = ? AND write_report_check IS NULL AND job_kind IN (SELECT value FROM json_each(?))`;
 /** 書き込みのジョブの種類（SQL の値の一覧。`?` の位置に JSON の配列で渡す）。 */
 const WRITE_JOB_KINDS_JSON = JSON.stringify(WORKER_WRITE_JOB_KINDS);
-/** ログインの検証の成功の終わり（T26d-2。Run を作らないので、Run の状態と結果の種類は `null` のまま）。 */
-const UPDATE_LOGIN_CHECK_FINISHED_SQL = `UPDATE jobs SET state = 'FINISHED', exit_code = ?, finished_at = ?
-  WHERE job_id = ? AND state IN (SELECT value FROM json_each(?))`;
 const SELECT_UNOWNED_ACTIVE_JOBS_SQL = `SELECT job_id, worker_pid, created_at, last_heartbeat_at FROM jobs
   WHERE state IN (SELECT value FROM json_each(?)) AND job_id NOT IN (SELECT value FROM json_each(?)) ORDER BY job_id`;
 const UPDATE_ONE_INTERRUPTED_SQL = `UPDATE jobs SET state = 'INTERRUPTED', failure_reason = ?, finished_at = ?
@@ -876,14 +873,6 @@ export const recordEnded = (
 ): boolean => withWriteTransaction(database, (connection) => changedOne(connection.prepare(UPDATE_ENDED_SQL).run(
   ended.state, ended.reason, ended.exitCode, ended.at, jobId, ACTIVE_STATES_JSON,
 ).changes));
-
-/**
- * ログインの検証が成功で終わった（T26d-2）: `FINISHED` にする（終了コードは、分かればワーカーの process の終了コード。Run の状態と結果の種類は
- * 持たない）。終わっていない行だけ。
- */
-export const recordLoginCheckFinished = (database: ControlDatabase, jobId: string, exitCode: number | null, at: string): boolean =>
-  withWriteTransaction(database, (connection) =>
-    changedOne(connection.prepare(UPDATE_LOGIN_CHECK_FINISHED_SQL).run(exitCode, at, jobId, ACTIVE_STATES_JSON).changes));
 
 /**
  * プロファイルに、終わっていないジョブがあるか（T26d-2。資格情報の変更と削除を拒むかの確かめ）。PAR-b: `exceptJobId` を渡すと、そのジョブを除く

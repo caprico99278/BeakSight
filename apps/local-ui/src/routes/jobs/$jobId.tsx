@@ -1153,9 +1153,10 @@ function JobDetailPage() {
       {/* 操作さがし・見るだけの確かめが途中で終わったときの、わけと次にすること（次にすることがないときは、詳しい内容）。 */}
       {job.profileJobEnd === null || !profileJobEndHasNextStep(job.profileJobEnd) ? null : <ProfileJobEndReason end={job.profileJobEnd} />}
 
-      {/* T43a（Task 43 の設計書 4.1）: ログインの確かめの成功の後に、次の手順（監査の開始）。 */}
+      {/* T43a（Task 43 の設計書 4.1）: 前に作ったログインの確かめの成功の後に、次の手順（監査の開始）。Q55: ログインの確かめの手順は、ID とパスワードの
+          手順の次にあったので、ID とパスワードの後の次の手順を出す（出るものは今までと同じ）。 */}
       {loginCheck && autoLoginSucceeded && job.currentProfile !== null ? (
-        <NextStepLinks profileId={job.profileId} after="LOGIN_CHECK" mode={job.currentProfile.mode} auth={job.currentProfile.auth} />
+        <NextStepLinks profileId={job.profileId} after="CREDENTIAL" mode={job.currentProfile.mode} auth={job.currentProfile.auth} />
       ) : null}
 
       {/* T30g: 書き込みのジョブの結果（送った値・レコードの番号・変えた所は、テスト用のサイトで確かめるのに使う。7 章）。 */}

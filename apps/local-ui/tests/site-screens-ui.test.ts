@@ -29,7 +29,6 @@ import {
   recordAuthState,
   recordEnded,
   recordFinished,
-  recordLoginCheckFinished,
   recordRunStarted,
 } from '../../../src/control/job/job-store.js';
 import { createReadCheck } from '../../../src/control/job/read-check-store.js';
@@ -2051,7 +2050,10 @@ describe('credential-screens-ui: PL-4', () => {
         .toEqual({ ok: true });
       expect(recordAuthState(database, jobId, 'AUTHENTICATED', null, { scriptLogin: null, blockedRequests: null, observation: { loginFields: FIELDS } }))
         .toBe(true);
-      expect(recordLoginCheckFinished(database, jobId, 0, at)).toBe(true);
+      const runId = 'RUN-20261026000100';
+      expect(recordRunStarted(database, jobId, { runId: runId as never, runDirectory: runId, startedAt: at })).toBe(true);
+      expect(recordFinished(database, jobId, { kind: 'RAN', exitCode: 0, runId: runId as never, runDirectory: runId, runStatus: 'COMPLETE' }, at))
+        .toBe(true);
     });
   };
 

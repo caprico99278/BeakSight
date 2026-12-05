@@ -10,7 +10,6 @@ import {
   WORKER_ENTRY_CHECK_JOB_KIND,
   WORKER_JOB_KINDS_ACCEPTING_AUDIT_SEND_POLICY,
   WORKER_JOB_KINDS_WITH_JOB_BROWSER,
-  WORKER_LOGIN_CHECK_JOB_KIND,
   WORKER_PROTOCOL_VERSION,
   WORKER_READ_CHECK_JOB_KIND,
   type ParentToWorkerMessage,
@@ -104,7 +103,6 @@ export const finishedEndingOf = (job: FinishedSource, message: WorkerMessageOf<'
     (job.phase !== 'STARTED' && job.phase !== 'RUN')
     || (handedOver && job.handover !== 'SENT')
     || !matchesRunStarted(job, message.outcome)
-    || job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND
     || expectsSummary !== (message.discovery !== undefined)
     || expectsReadCheckSummary !== (message.readCheck !== undefined)
     || expectsEntryCheckSummary !== (message.entryCheck !== undefined)

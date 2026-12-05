@@ -1,7 +1,7 @@
 /**
  * ログインの秘密の目印の検査（端から端まで。T25f と T26f を 1 つにした。UI-6。設計書 `2026-11-14-beaksight-slim-and-simplify-design.md` 5.4）。
  * ビルドした画面を一時の root の起動の部品で起動し（`helpers/scenario-marker-flow.ts` の作り。子プロセスの起動の記録つき）、画面から認証つきの監査
- * （手動のログイン）と、自動ログインの資格情報の登録・変更・削除・ログインの確かめ・監査を行って、秘密の目印が、どこにも出ないことを、バイトで
+ * （手動のログイン）と、自動ログインの資格情報の登録・変更・削除・自動ログインの監査を行って、秘密の目印が、どこにも出ないことを、バイトで
  * （UTF-8 と UTF-16LE の両方で）検索して確かめる。
  * - T25f（Task 25 の設計書 4.6、6 章）: 手動のログインの監査。目印は、Cookie の値（回転で替えた値を含む）、localStorage の値、ログインの POST の本文の
  *   資格情報、URL の query に入れた token の値（リンク、画像、移動の先の `code` と `state`）、IndexedDB の値（DEF-139）。URL の query の token は、伏せ字の
@@ -9,7 +9,7 @@
  *   ログイン済み」を同じジョブで確かめる）、(2) セッションの切れで止まった監査と、その再開（UI-6: 前の `auth-ui-flows` の場面 5 の画面の確かめ
  *   「止まったページの URL と案内と認証の設定へのリンク」を同じジョブで確かめる）。
  * - T26f（Task 26 の設計書 4.7、6 章。Windows だけ。本物の DPAPI。資格情報マネージャーは使わない）: (1) 画面での登録（確かめの不一致の拒否の後）→
- *   ログインの確かめ → ユーザー名だけの変更 → 確かめ → パスワードだけの変更 → 確かめ → 削除、(2) 自動ログインの後の監査が COMPLETE、(3) 資格情報の
+ *   自動ログインの監査 → ユーザー名だけの変更 → 監査 → パスワードだけの変更 → 監査 → 削除（Q55: ログインの確かめを始める口を外したので、監査で確かめる）、(2) 自動ログインの後の監査が COMPLETE、(3) 資格情報の
  *   誤りで止まり自動ログインを止める、(4) GET のフォームで止まる（値を入れず送らない）、(5) セッションが切れた監査がログインし直しの間隔を待つ間と、
  *   画面で止めた後（DEF-200）、(6) ログインの POST の途中でワーカーが落ちる（ジョブが動いている間の変更の拒否の応答を含む）。
  * - 対照: 検索の読み方（UTF-8、UTF-16LE、圧縮した ZIP の中、WAL、表の行、PowerShell の `-EncodedCommand`）は最初の対照で、この一時の root の中に
@@ -497,23 +497,23 @@ const snapshotEndedJob = async (page: Page, jobId: string): Promise<void> => {
 };
 
 /**
- * ログインの確かめを始め、ジョブの画面を開く。PL-3: ログインの確かめの画面のログインだけを試すボタンはなくしたので、ジョブは開始の Server Function で
- * 始める。ログインの確かめの画面（止めた自動ログインを再開する入口）は開いて、HTML を集める。
+ * 自動ログインのサイトの点検（1 つの監査のジョブ）を開始の Server Function で始め、ジョブの画面を開く。Q55: ログインの確かめを始める口は外したので、点検の
+ * 最初の自動ログインで確かめる。ログインの確かめの画面（止めた自動ログインを再開する入口）は開いて、HTML を集める。
  */
-const startLoginCheckOnPage = async (profileId: string): Promise<{ readonly page: Page; readonly jobId: string }> => {
+const startAutomatedAuditOnPage = async (profileId: string): Promise<{ readonly page: Page; readonly jobId: string }> => {
   const check = await openAndSnapshot(`/login-check/${profileId}`);
   await check.getByTestId('login-check-summary').waitFor({ timeout: UI_TIMEOUT_MS });
   await snapshot(check);
   const { revision } = await valueOf<{ revision: number }>('auditStartSummaryFn', 'GET', { profileId });
-  const started = await valueOf<{ ok: boolean; jobId: string }>('startLoginCheckFn', 'POST', { profileId, expectedRevision: revision });
+  const started = await valueOf<{ ok: boolean; jobId: string }>('startAuditJobFn', 'POST', { profileId, expectedRevision: revision, startNew: true });
   expect(started.ok).toBe(true);
   addJob(started.jobId, profileId);
   return { page: await openAndSnapshot(`/jobs/${started.jobId}`), jobId: started.jobId };
 };
 
-/** ログインの確かめを始めて、終わるまで待つ。 */
-const loginCheckOnPage = async (profileId: string): Promise<JobDetail> => {
-  const { page, jobId } = await startLoginCheckOnPage(profileId);
+/** 自動ログインのサイトの点検を始めて、終わるまで待つ。 */
+const automatedAuditOnPage = async (profileId: string): Promise<JobDetail> => {
+  const { page, jobId } = await startAutomatedAuditOnPage(profileId);
   const job = await waitForAutoJobEnd(jobId);
   await snapshotEndedJob(page, jobId);
   return job;
@@ -786,14 +786,14 @@ describe('T25f and T26f: no secret marker anywhere after the logins from the scr
     expect(pageJsonsOf(resumedPlaces, MANUAL_LOST_PROFILE).some(({ bytes }) => containsBytes(bytes, `token=${REDACTED}&page=2`))).toBe(true);
   }, SCENARIO_TIMEOUT_MS);
 
-  it.skipIf(!IS_WINDOWS)(`automated login: registers after a mismatch, checks the login, changes the username only and the password only (checking after each), and deletes${IS_WINDOWS ? '' : ` [skipped: ${SKIP_REASON}]`}`, async () => {
+  it.skipIf(!IS_WINDOWS)(`automated login: registers after a mismatch, audits with the automated login, changes the username only and the password only (auditing after each), and deletes${IS_WINDOWS ? '' : ` [skipped: ${SKIP_REASON}]`}`, async () => {
     const fixture = fixtureOf();
     // 確かめの不一致の拒否（誤りの応答）→ 登録。
     expect(await registerOnPage(CHANGE_PROFILE, USER_A, PASS_A, PASS_TYPO)).toBe('CREDENTIAL_CONFIRMATION_MISMATCH');
     expect(await registerOnPage(CHANGE_PROFILE, USER_A, PASS_A)).toBeNull();
     expectOnlyCredentialFiles([CHANGE_PROFILE]);
     const since = fixture.requests.length;
-    expect(await loginCheckOnPage(CHANGE_PROFILE)).toMatchObject({ jobKind: 'LOGIN_CHECK', autoLogin: { result: 'SUCCEEDED', submitted: 'YES' } });
+    expect(await automatedAuditOnPage(CHANGE_PROFILE)).toMatchObject({ jobKind: 'AUDIT', autoLogin: { result: 'SUCCEEDED', submitted: 'YES' } });
     await expectNoMarkerAnywhere('registered and checked');
 
     // ユーザー名だけを変える（fixture の正しいユーザー名も変える）→ 新しいユーザー名でログインが通る。
@@ -801,7 +801,7 @@ describe('T25f and T26f: no secret marker anywhere after the logins from the scr
     validCredentials.username = USER_B;
     expectOnlyCredentialFiles([CHANGE_PROFILE]);
     passMinimumInterval(CHANGE_PROFILE);
-    expect(await loginCheckOnPage(CHANGE_PROFILE)).toMatchObject({ autoLogin: { result: 'SUCCEEDED', submitted: 'YES' } });
+    expect(await automatedAuditOnPage(CHANGE_PROFILE)).toMatchObject({ autoLogin: { result: 'SUCCEEDED', submitted: 'YES' } });
     await expectNoMarkerAnywhere('username changed and checked');
 
     // パスワードだけを変える → 新しいパスワードでログインが通る。
@@ -809,7 +809,7 @@ describe('T25f and T26f: no secret marker anywhere after the logins from the scr
     validCredentials.password = PASS_B;
     expectOnlyCredentialFiles([CHANGE_PROFILE]);
     passMinimumInterval(CHANGE_PROFILE);
-    expect(await loginCheckOnPage(CHANGE_PROFILE)).toMatchObject({ autoLogin: { result: 'SUCCEEDED', submitted: 'YES' } });
+    expect(await automatedAuditOnPage(CHANGE_PROFILE)).toMatchObject({ autoLogin: { result: 'SUCCEEDED', submitted: 'YES' } });
     // 3 回とも、ログインの POST の 1 回だけを送った。
     const loginPost = `POST ${fixture.authPath('success')}`;
     expect(nonReadRequestsOf(fixture.requests, since)).toEqual([loginPost, loginPost, loginPost]);
@@ -874,9 +874,9 @@ describe('T25f and T26f: no secret marker anywhere after the logins from the scr
     const fixture = fixtureOf();
     expect(await registerOnPage(FORM_PROFILE, USER_FORM, PASS_FORM)).toBeNull();
     const since = fixture.requests.length;
-    const job = await loginCheckOnPage(FORM_PROFILE);
+    const job = await automatedAuditOnPage(FORM_PROFILE);
     expect(job).toMatchObject({
-      jobKind: 'LOGIN_CHECK',
+      jobKind: 'AUDIT',
       state: 'FAILED',
       autoLogin: { result: 'LOGIN_FORM_INVALID', submitted: 'NO', formInvalidReason: 'METHOD_NOT_POST' },
     });
@@ -918,7 +918,7 @@ describe('T25f and T26f: no secret marker anywhere after the logins from the scr
   it.skipIf(!IS_WINDOWS)('automated login: closes the attempt as unknown and holds when the worker dies during the login POST, and no marker is anywhere', async () => {
     expect(await registerOnPage(CRASH_PROFILE, USER_CRASH, PASS_CRASH)).toBeNull();
     const postsBefore = slowPosts;
-    const { page, jobId } = await startLoginCheckOnPage(CRASH_PROFILE);
+    const { page, jobId } = await startAutomatedAuditOnPage(CRASH_PROFILE);
     await expect.poll(() => slowPosts, { timeout: JOB_TIMEOUT_MS, interval: POLL_MS }).toBeGreaterThan(postsBefore);
     await recordDescendants();
 
@@ -946,7 +946,7 @@ describe('T25f and T26f: no secret marker anywhere after the logins from the scr
     process.kill(workerPid);
     const job = await waitForAutoJobEnd(jobId);
     await snapshotEndedJob(page, jobId);
-    expect(job).toMatchObject({ jobKind: 'LOGIN_CHECK', state: 'INTERRUPTED', autoLogin: { result: 'AUTH_RESULT_UNKNOWN', submitted: 'UNKNOWN' } });
+    expect(job).toMatchObject({ jobKind: 'AUDIT', state: 'INTERRUPTED', autoLogin: { result: 'AUTH_RESULT_UNKNOWN', submitted: 'UNKNOWN' } });
     expect(await isHeld(CRASH_PROFILE)).toBe(true);
     await expectNoMarkerAnywhere('worker died');
   }, SCENARIO_TIMEOUT_MS);

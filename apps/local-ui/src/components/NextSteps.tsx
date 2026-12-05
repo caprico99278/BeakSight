@@ -38,8 +38,6 @@ function StepLink({ step, profileId, label, primary }: Readonly<{ step: ProfileN
       return <Link to="/auth-setup/$profileId" params={{ profileId }} {...attributes}>{label}</Link>;
     case 'CREDENTIAL':
       return <Link to="/credentials/$profileId" params={{ profileId }} {...attributes}>{label}</Link>;
-    case 'LOGIN_CHECK':
-      return <Link to="/login-check/$profileId" params={{ profileId }} {...attributes}>{label}</Link>;
     case 'AUDIT_START':
       return <Link to="/start/$profileId" params={{ profileId }} {...attributes}>{label}</Link>;
   }

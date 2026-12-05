@@ -22,7 +22,8 @@ import type { AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import { saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
+import { createStartingJob } from '../../src/control/job/job-store.js';
+import { recordJobRanToEnd } from '../helpers/job-test-support.js';
 import { createReadCheck } from '../../src/control/job/read-check-store.js';
 import { saveAuthSetup } from '../../src/control/store/auth-setup-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
@@ -175,7 +176,7 @@ beforeEach(async () => {
   expect(createStartingJob(database, {
     jobId: DISCOVERY_JOB_ID, jobKind: 'DISCOVERY', profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
   }, () => null)).toEqual({ ok: true });
-  expect(recordLoginCheckFinished(database, DISCOVERY_JOB_ID, 0, DISCOVERED_AT)).toBe(true);
+  recordJobRanToEnd(database, DISCOVERY_JOB_ID, DISCOVERED_AT);
   recordDiscoveryCandidates(database, {
     profileId: PROFILE_ID, jobId: DISCOVERY_JOB_ID, at: DISCOVERED_AT,
     entries: mergeDiscoveryCandidates([CREATE_CANDIDATE, LIST_UPDATE_CANDIDATE]).map(discoveryIndexEntryOf),

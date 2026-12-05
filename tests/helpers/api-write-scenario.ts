@@ -27,7 +27,8 @@ import { inferRuleSetContent } from '../../src/control/data-rules/rule-set-infer
 import { readLatestRuleSet, saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
 import { generateScenarioData } from '../../src/control/data-rules/scenario-data.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
+import { createStartingJob } from '../../src/control/job/job-store.js';
+import { recordJobRanToEnd } from './job-test-support.js';
 import { createReadCheck, listReadChecks } from '../../src/control/job/read-check-store.js';
 import { writeStartSpecOf } from '../../src/control/job/write-job-start.js';
 import type { ProfileValidationContext } from '../../src/control/profile-policy.js';
@@ -295,7 +296,7 @@ export const recordSpaDiscoveryJob = (database: ControlDatabase, profileId: stri
   expect(createStartingJob(database, {
     jobId: document.jobId, jobKind: 'DISCOVERY', profileId, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: at,
   }, () => null)).toEqual({ ok: true });
-  expect(recordLoginCheckFinished(database, document.jobId, 0, at)).toBe(true);
+  recordJobRanToEnd(database, document.jobId, at);
   const candidates = mergeDiscoveryCandidates(discoveryCandidatesOf(document));
   recordDiscoveryCandidates(database, {
     profileId, jobId: document.jobId, at, entries: candidates.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(document),

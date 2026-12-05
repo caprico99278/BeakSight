@@ -338,7 +338,7 @@ describe('the return to the running version', () => {
     expect(saveAuthSetup(database, setup, { resolveContext: siteResolver }).ok).toBe(true);
     await credentials.store.register({ profileId: AUTOMATED, loginOrigin: TEST_ORIGIN, username: 'user', password: 'pass' });
     create();
-    const jobId = startedId(await manager.startLoginCheck({ profileId: AUTOMATED, expectedRevision: MIN_PROFILE_REVISION }));
+    const jobId = await start(AUTOMATED);
     childAt(0).exit(1);
     await settled();
     childAt(1).ready();

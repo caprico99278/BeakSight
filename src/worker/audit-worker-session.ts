@@ -26,12 +26,11 @@
  *    （`runAutomatedLoginStage`。`automated-login.ts`）を行う。**手動の方式へ切り替えない**（自動ログインが失敗しても、手動のログインの段を呼ばず、
  *    headed のブラウザを開かない）。SHA-256 は、ジョブの種類と `automatedLogin` も含めて求め直す。結果は、`AUTH_STATE` の `automatedLogin`
  *    （閉じた一覧の結果、送信したか、`Retry-After` の期限、フォームの確かめの理由のコード。値・誤りの文・URL を含まない）で送る。
- *    - 成功: `AUTHENTICATED`（成功の結果）を送る。`AUDIT` は、状態（メモリだけ）を監査に渡す（Task 25 と同じ）。`LOGIN_CHECK` は、状態を捨てて、
- *      Run を作らず、成果物を書かず、監査の Browser を起動せずに、終了コード 0 で終える（`FINISHED` を送らない。親は `AUTH_STATE` で終わりを知る）。
+ *    - 成功: `AUTHENTICATED`（成功の結果）を送り、状態（メモリだけ）をジョブに渡す（Task 25 と同じ）。
  *    - 成功以外: `AUTOMATED_LOGIN_FAILED`（結果つき）と、結果を理由にした `FAILED` を送り、監査を始めずに終了コード 1 で終える。ログインは成功したが
  *      許可 Origin の状態がない場合は、`UNSUPPORTED_AUTH_STATE`（成功の結果つき）と `FAILED`（`UNSUPPORTED_AUTH_STATE`）。
  *    - 止める要求: `AUTOMATED_LOGIN_FAILED`（`AUTH_RESULT_UNKNOWN` と、観測した送信）を送り、`FAILED` を送らずに終了コード 5 で終える。
- *    `LOGIN_CHECK` は、認証つきの Run の確かめ（`assertRunAuthentication`）をしない（Run を作らない）。
+ *    Q55: ログインの検証（`LOGIN_CHECK`）は、始める口と一緒にワーカーの対応も外した（受けたら、下の対応していない種類と同じく拒む）。
  * 8. 発見のジョブ（`DISCOVERY`。T27d。Task 27 の設計書 4.6）: 認証つきの `START` だけ（契約で確かめる）。ログインの段（手動か自動。上の 6・7 の
  *    まま）の後に、監査の中核の代わりに、発見の流れ（`executeDiscovery`。`discovery-run.ts`）を行う。`RUN_STARTED`（新しい Run）、セッションの
  *    切れの `AUTH_STATE`（`SESSION_LOST`）、`FINISHED`（Run のディレクトリと件数の要約だけ。候補は載せない）を送る。発見の流れが渡されて
@@ -77,7 +76,7 @@ import type {
   AuditRunResumeDecision,
   AuditRunResumeDecisionKind,
 } from '../orchestration/audit-run.js';
-import { CONFIG_ERROR_EXIT_CODE, EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../core/exit-codes.js';
+import { CONFIG_ERROR_EXIT_CODE, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../core/exit-codes.js';
 import { classifyCliFailure, type CliFailureKind } from '../orchestration/run-failure.js';
 import { createInterruptHandler, type InterruptHandler } from '../orchestration/interrupt.js';
 import type { CliOutput } from '../core/output-stream.js';
@@ -101,7 +100,6 @@ import {
   WORKER_ENTRY_CHECK_JOB_KIND,
   WORKER_HEARTBEAT_INTERVAL_MS,
   WORKER_JOB_KIND_NOT_SUPPORTED_REASON,
-  WORKER_LOGIN_CHECK_JOB_KIND,
   WORKER_CREDENTIAL_SAVE_FAILED,
   WORKER_CREDENTIAL_SAVE_UNAVAILABLE,
   WORKER_PROTOCOL_VERSION,
@@ -206,7 +204,6 @@ import { createWorkerWriteIpc } from './write-ipc.js';
 export const WORKER_IMPLEMENTED_JOB_KINDS = Object.freeze(
   [
     'AUDIT',
-    WORKER_LOGIN_CHECK_JOB_KIND,
     WORKER_DISCOVERY_JOB_KIND,
     WORKER_READ_CHECK_JOB_KIND,
     // W-FIX（設計書 `2026-11-14-beaksight-slim-and-simplify-design.md` 5.4）: 書き込みの種類（`WRITE_CREATE`・`WRITE_UPDATE`）は、単独の `START` では
@@ -268,9 +265,6 @@ const WORKER_CONFIG_CHANGED_EXIT_CODE = CONFIG_ERROR_EXIT_CODE;
 const WORKER_LOGIN_FAILED_EXIT_CODE = FAILURE_EXIT_CODE;
 /** EL-3: ログイン用の Browser の起動を、起動の部品が閉じた理由で断ったときの `FAILED` の理由（今のワーカーの理由から選んだもの）。 */
 export const LOGIN_BROWSER_LAUNCH_REFUSED_FAILURE_REASON = 'UNEXPECTED_FAILURE' satisfies WorkerFailureReason;
-
-/** ログインの検証が成功したときの終了コード（T26d-2。Run を作らずに、成功で終えた）。 */
-const WORKER_LOGIN_CHECK_SUCCEEDED_EXIT_CODE = EXIT_CODES.COMPLETE;
 
 /**
  * 自動ログインの段の入力（T26d-2。ワーカーの流れが渡す。資格情報のファイルの読み方は、process の組み立て（`audit-worker-process.ts`）が、
@@ -1094,11 +1088,10 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
   };
 
   /**
-   * 自動ログインの段（T26d-2。流れはファイルの先頭の 7）。認証の指定（`RunAuthentication`）を返すのは、`AUDIT` の成功だけ。ほかは、知らせと
+   * 自動ログインの段（T26d-2。流れはファイルの先頭の 7）。認証の指定（`RunAuthentication`）を返すのは、成功だけ。ほかは、知らせと
    * （成功以外なら）`FAILED` を送って終わり始め、`null` を返す。手動のログインの段を呼ばない。
    */
   const automatedLoginStage = async (
-    jobKind: WorkerJobKind,
     authentication: WorkerLoginAuthentication,
     automatedLogin: WorkerStartAutomatedLogin,
     config: AuditConfig,
@@ -1108,11 +1101,6 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     sendAutomatedLoginState(result);
     switch (result.kind) {
       case 'AUTHENTICATED':
-        if (jobKind === WORKER_LOGIN_CHECK_JOB_KIND) {
-          // ログインの検証: 状態は捨てる（監査に渡さない。保存しない）。Run を作らずに終える。
-          exitWith(WORKER_LOGIN_CHECK_SUCCEEDED_EXIT_CODE);
-          return null;
-        }
         return runAuthenticationOf(authentication, result.state);
       case 'STOPPED':
         exitWith(INTERRUPTED_EXIT_CODE);
@@ -1286,9 +1274,9 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     }
     const loginAuthentication: WorkerLoginAuthentication = { ...authentication, setup };
     // T26d-2: 自動ログインの指定があれば、自動ログインの段だけを行う（手動のログインの段へ切り替えない）。契約は、自動ログインの設定のときだけ
-    // 指定があり、ログインの検証は必ず指定を持つことを確かめてある。
+    // 指定があることを確かめてある。
     if (automatedLogin !== null) {
-      return automatedLoginStage(jobKind, loginAuthentication, automatedLogin, config, navigationPacer);
+      return automatedLoginStage(loginAuthentication, automatedLogin, config, navigationPacer);
     }
     const result: LoginStageResult = dependencies.runLoginStage === undefined
       ? { kind: 'AUTH_SETUP_REQUIRED' }
@@ -1708,7 +1696,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
           exitWith(exitCode);
           return;
         }
-        const relogged = await automatedLoginStage(start.jobKind, { ...startAuthentication, setup: startSetup }, startAutomatedLogin, config, stagePacer);
+        const relogged = await automatedLoginStage({ ...startAuthentication, setup: startSetup }, startAutomatedLogin, config, stagePacer);
         if (relogged === null || failureReported || isExiting()) {
           return;
         }
@@ -1982,10 +1970,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         // Run Coordinator のコンストラクタも、守りの二重として同じ確かめをする）で確かめる。状態はログインの前なので空の状態を置く（状態の形の
         // 確かめだけに使い、状態の中身は確かめない）。`crawl.allowedQueryParameters` に伏せ字の一覧の名前があれば `ConfigError` を投げ、下の
         // `catch` が今と同じ `FAILED`（`CONFIG_ERROR`）で終える（`AWAITING_LOGIN` を送らない）。
-        // T26d-2: ログインの検証は Run を作らないので、認証つきの Run の確かめをしない。
-        if (start.jobKind !== WORKER_LOGIN_CHECK_JOB_KIND) {
-          assertRunAuthentication(runAuthenticationOf(start.authentication, PRE_LOGIN_STATE), config);
-        }
+        assertRunAuthentication(runAuthenticationOf(start.authentication, PRE_LOGIN_STATE), config);
         navigationPacer = createNavigationPacer({
           minIntervalMs: config.crawl.minNavigationIntervalMs,
           now: () => dependencies.runDependencies.clock.now(),

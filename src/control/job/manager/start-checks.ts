@@ -238,10 +238,10 @@ export const usesNoLoginAuthentication = (operation: ProfileOperation, profile: 
 
 /**
  * OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 2）: 「毎回手でログインする」（`MANUAL_EVERY_TIME`）のプロファイルは、自動ログインの
- * 設定があっても手でログインする（自動ログインのセレクタを外した設定を渡す。ログインの検証のジョブは自動ログインだけの操作なので、今どおり）。
+ * 設定があっても手でログインする（自動ログインのセレクタを外した設定を渡す）。
  */
-export const startAuthSetupOf = (checked: AuthSetup, profile: SiteProfile, jobKind: StartJobKind): AuthSetup =>
-  (manualLoginEveryTimeApplies(profile, jobKind) && checked.automatedLogin !== null ? { ...checked, automatedLogin: null } : checked);
+export const startAuthSetupOf = (checked: AuthSetup, profile: SiteProfile): AuthSetup =>
+  (manualLoginEveryTimeApplies(profile) && checked.automatedLogin !== null ? { ...checked, automatedLogin: null } : checked);
 
 /**
  * D-11: 検索の確かめの組の行き先の確かめに渡す認証の指定（`START` の認証の指定のうち、行き先の確かめが読む部分）。ジョブの管理は `START` の指定
@@ -255,7 +255,7 @@ export const searchCheckAuthenticationOf = (
   if (checked === null && !usesNoLoginAuthentication(jobKind, profile)) {
     return null;
   }
-  return { setup: checked === null ? null : startAuthSetupOf(checked, profile, jobKind), approvedTestOrigins: [...profile.approvedTestOrigins] };
+  return { setup: checked === null ? null : startAuthSetupOf(checked, profile), approvedTestOrigins: [...profile.approvedTestOrigins] };
 };
 
 /**

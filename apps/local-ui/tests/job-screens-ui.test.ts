@@ -71,6 +71,7 @@ import { DISCOVERY_ARTIFACT_SCHEMA_VERSION } from '../../../src/discovery/discov
 import { newStorageKeyShapesOf } from '../../../src/discovery/login-observation.js';
 import { READ_EVIDENCE_ARTIFACT_SCHEMA_VERSION } from '../../../src/discovery/read-check-evaluation.js';
 import {
+  AUDIT_JOB_KIND_CATALOG,
   DISCOVERY_END_REASON_CATALOG,
   HTTP_METHOD_LABELS,
   LOGIN_TRANSPORT_CATALOG,
@@ -2124,6 +2125,18 @@ describe('login-stage-register-ui: FM-1 the register button and MI-G', () => {
       const manual = await openPage(`/jobs/${JOB_ID}`);
       await rowOf(manual, 0).getByTestId('job-login-stage-register').waitFor({ timeout: UI_TIMEOUT_MS });
       expect(await manual.getByTestId('job-login-stage-edit-draft').count()).toBeGreaterThan(0);
+    });
+
+    // Q55: ログインの確かめを始める口は製品から外したが、前の版が作ったログインの確かめのジョブの行は、一覧と詳細の画面で今までどおり読める（種類の名前つき）。
+    it('keeps a login check job of a previous version readable on the job list and the job page (Q55)', async () => {
+      const label = AUDIT_JOB_KIND_CATALOG.LOGIN_CHECK.label;
+      const list = await openPage('/jobs');
+      const listed = list.locator(`tr[data-job-id="${CHECK_JOB}"] th[data-kind="LOGIN_CHECK"]`);
+      await listed.waitFor({ timeout: UI_TIMEOUT_MS });
+      expect(await listed.textContent()).toContain(label);
+      const page = await openPage(`/jobs/${CHECK_JOB}`);
+      expect(await page.getByTestId('job-kind').getAttribute('data-kind')).toBe('LOGIN_CHECK');
+      expect(await page.getByTestId('job-kind').textContent()).toBe(label);
     });
   });
 });

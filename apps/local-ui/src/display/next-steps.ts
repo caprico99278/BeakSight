@@ -16,8 +16,8 @@
  *   （`AUDIT_RESULT`）にし、「点検を始める」を二次のボタンにする。点検を終えたばかりで移ってきたとき（`arrived=auto`。点検かまとめて実行の作業から）は、
  *   `profileStageAfterAuditArrivalOf` で、どの段でも「結果を見る」を主のボタンにし、元の主のボタン（次の段の操作）を二次のボタンに、元の二次のボタンを
  *   詳しい内容に移す（ボタンは増やさない。移ってきたかは画面の search にしかないので、画面がこの 1 つの部品を呼ぶ）。
- * - 保存の後の次の手順（`nextStepAfter`。ほかの画面の `NextStepLinks`）: 手順の値は 4 つのまま（ログインの確かめの画面の後の段にも使う）。ログインの確かめは、
- *   どのプロファイルでも使わない手順（流れから外した）。
+ * - 保存の後の次の手順（`nextStepAfter`。ほかの画面の `NextStepLinks`）。Q55: どのプロファイルでも使わなかったログインの確かめの手順は外した（始める口を
+ *   製品から外した）。
  * - DEF-424: ID とパスワードを登録する・直す必要があるかは、開始の確かめの理由（`CREDENTIAL_FIX_REASONS`。判定の owner は `auditStartCheckOf`）だけで決める。
  *   サイトの画面の段（`CREDENTIAL_FIX`）、保存の後の次の手順、開始できない理由の欄（`StartReasonDetails`）が、同じ集まりを使う。
  * - 文言は `messages.ts` の `LOCAL_UI_NEXT_STEP_TEXT`（網羅は `catalog-coverage.ts`）。
@@ -35,7 +35,7 @@ import type { AuditStartBlocker } from '../server/audit-start-check';
 import { isExecutableProfile, usesAuthSetup, usesAutomatedLogin, usesDiscovery, usesScenarios } from './labels';
 
 /** 保存の後の次の手順（閉じた一覧。並べる順）。 */
-export const PROFILE_NEXT_STEPS = Object.freeze(['AUTH_SETUP', 'CREDENTIAL', 'LOGIN_CHECK', 'AUDIT_START'] as const);
+export const PROFILE_NEXT_STEPS = Object.freeze(['AUTH_SETUP', 'CREDENTIAL', 'AUDIT_START'] as const);
 export type ProfileNextStep = (typeof PROFILE_NEXT_STEPS)[number];
 
 /**
@@ -49,8 +49,7 @@ export const isCredentialFixReason = (reason: AuditJobStartRejectionReason | nul
   reason !== null && CREDENTIAL_FIX_REASONS.has(reason);
 
 /**
- * その手順を、このモードと認証の方式のプロファイルで使うか（`execution-policy.ts` の行の判定）。PL-1: ログインの確かめは流れから外した（判断 1。点検の
- * 最初の自動ログインが確かめを兼ねる）ので、どのプロファイルでも使わない。DEF-424: 開始の確かめの理由を渡したときは、ID とパスワードの手順を、その理由が
+ * その手順を、このモードと認証の方式のプロファイルで使うか（`execution-policy.ts` の行の判定）。DEF-424: 開始の確かめの理由を渡したときは、ID とパスワードの手順を、その理由が
  * ID とパスワードを直す必要があるときだけ使う（省けば、自動ログインのサイトでいつも使う）。
  */
 const profileNextStepApplies = (
@@ -64,8 +63,6 @@ const profileNextStepApplies = (
       return usesAuthSetup(mode, auth);
     case 'CREDENTIAL':
       return usesAutomatedLogin(mode, auth) && (auditStartBlocker === undefined || isCredentialFixReason(auditStartBlocker));
-    case 'LOGIN_CHECK':
-      return false;
     case 'AUDIT_START':
       return isExecutableProfile(mode, auth);
   }

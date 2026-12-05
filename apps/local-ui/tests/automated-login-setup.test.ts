@@ -25,7 +25,6 @@ import {
   createStartingJob,
   hasActiveJobForProfile,
   recordAuthState,
-  recordLoginCheckFinished,
   recordLoginStageAutoRegistration,
 } from '../../../src/control/job/job-store.js';
 import { getAuthSetup, saveAuthSetup } from '../../../src/control/store/auth-setup-store.js';
@@ -35,7 +34,9 @@ import { createProfile, getProfile, updateProfile } from '../../../src/control/s
 import { formatCompactUtcTimestamp } from '../../../src/core/utc-timestamp.js';
 import { TEST_ORIGIN, TEST_TARGET_PATH, resolveTestContext, testAuthProfile } from '../../../tests/integration/control-profile-fixtures.js';
 import { writeFakeWorker } from '../../../tests/helpers/fake-audit-worker.js';
-import { awaitWorkersExit, createFakeWorkerJobManager, fakeWorkerValuesOf, isJobEnded, waitForJob } from '../../../tests/helpers/job-test-support.js';
+import {
+  awaitWorkersExit, createFakeWorkerJobManager, fakeWorkerValuesOf, isJobEnded, recordJobRanToEnd, waitForJob,
+} from '../../../tests/helpers/job-test-support.js';
 import { createTestCredentialStore, type TestCredentialStore } from '../../../tests/helpers/test-credential-store.js';
 import { createCountingFork } from '../../../tests/helpers/worker-fork.js';
 import {
@@ -141,7 +142,7 @@ const recordManualLoginJob = (
     : { loginFields };
   expect(recordAuthState(database, jobId, 'AUTHENTICATED', null, { scriptLogin: null, blockedRequests: null, observation })).toBe(true);
   // 終わった行にする（ジョブが動いていない状態。終わり方の種類は確かめに関わらない）。
-  expect(recordLoginCheckFinished(database, jobId, 0, at)).toBe(true);
+  recordJobRanToEnd(database, jobId, at);
 };
 
 const leaks = (text: string): boolean => MARKERS.some((marker) => text.includes(marker));
@@ -392,11 +393,11 @@ describe('FM2e: the order of the saves of the automated login', () => {
       now: () => NOW,
       credentials: { root: credentials.root, store: credentials.store },
     });
-    const started = await manager.startLoginCheck({ profileId: PROFILE_ID, expectedRevision: MIN_PROFILE_REVISION + 1 });
+    const started = await manager.startAuditJob({ profileId: PROFILE_ID, expectedRevision: MIN_PROFILE_REVISION + 1, startNew: true });
     expect(started.ok, JSON.stringify(started)).toBe(true);
     if (!started.ok) return;
     const ended = await waitForJob(manager, started.job.jobId, isJobEnded, { limitMs: 20_000 });
-    expect(ended).toMatchObject({ jobKind: 'LOGIN_CHECK', state: 'FINISHED', lastAuthState: 'AUTHENTICATED' });
+    expect(ended).toMatchObject({ jobKind: 'AUDIT', state: 'FINISHED', lastAuthState: 'AUTHENTICATED' });
     const start = worker.received().find((message) => message['type'] === 'START') as { authentication?: Record<string, unknown> } | undefined;
     expect(start?.authentication?.['automatedLogin']).toEqual({ credentialRevision: 1, credentialRoot: credentials.root });
     expect((start?.authentication?.['setup'] as AuthSetup | undefined)?.automatedLogin?.usernameSelector).toBe(FIELDS.username);

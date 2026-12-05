@@ -193,11 +193,10 @@ describe('T22a: validateControlDocument with the profile schema', () => {
       'ui-auth-setup-excluded-paths-save',
       // T26a: 資格情報のファイル（Task 26 の設計書 4.1）。
       'credential-file',
-      // T26e: 画面の資格情報の登録・変更・入れ直しと、ログインの検証の開始の Server Function の入力（Task 26 の設計書 4.2、4.6）。
+      // T26e: 画面の資格情報の登録・変更・入れ直しの Server Function の入力（Task 26 の設計書 4.2、4.6。Q55: ログインの検証の開始の入力は外した）。
       'ui-credential-register',
       'ui-credential-change',
       'ui-credential-replace',
-      'ui-login-check-start',
       // T27a: 発見の候補（成果物 `discovery.json` の候補の形。Task 27 の設計書 4.1）。
       'candidate',
       // T27c: READ の確かめの定義の中身（Task 27 の設計書 4.5）。

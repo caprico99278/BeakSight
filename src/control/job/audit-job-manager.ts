@@ -34,7 +34,7 @@
 //   失ったら（ほかの管理が古いと判定して取り直した）新しいジョブを始めない。ジョブを作るトランザクションと中断に直すトランザクションの中でも、
 //   ロックを持っていることを確かめ直す。`close()` で、自分のロックだけを消す。
 // 自動ログイン（Task 26 の設計書 4.5、4.7。T26d-2）:
-//   - ログインの検証（`startLoginCheck`。ジョブの種類 `LOGIN_CHECK`）と、自動ログインのプロファイルの監査（`startAuditJob`。`AUDIT`）は、監査の開始と
+//   - 自動ログインのプロファイルの監査（`startAuditJob`。`AUDIT`。Q55: ログインの検証 `LOGIN_CHECK` を始める口は外した）は、監査の開始と
 //     同じ確かめの後に、自動ログインの開始の前の確かめ（資格情報のメタデータ `readMetadata`、暗号化 `checkProtection`、上限の判定、
 //     `checkAutoLoginStart`）を行う。上限は、ジョブを作るトランザクションの `guard` の中で `readAutoLoginLimitInputsWith` と
 //     `decideAutoLoginStart` で確かめ直し、通ったら同じトランザクションで試し始めた記録を書く（`createStartingJob` の `autoLoginAttempt`）。拒むときは、
@@ -192,7 +192,6 @@ import {
   WORKER_AUDIT_JOB_KIND,
   WORKER_DISCOVERY_JOB_KIND,
   WORKER_ENTRY_CHECK_JOB_KIND,
-  WORKER_LOGIN_CHECK_JOB_KIND,
   WORKER_PROTOCOL_VERSION,
   WORKER_LOGIN_REGISTRATION_TIMEOUT_MS,
   WORKER_READ_CHECK_JOB_KIND,
@@ -291,7 +290,6 @@ import {
   readJob,
   recordEnded,
   recordFinished,
-  recordLoginCheckFinished,
   recordHeartbeat,
   recordNotice,
   recordAuthState,
@@ -506,8 +504,8 @@ export interface AuditJobStartRequest {
   readonly scope?: AuditPageScopeKind;
 }
 
-/** ログインの検証の開始の依頼（T26d-2。画面から受けた値。形もここで確かめる）。 */
-export interface LoginCheckStartRequest {
+/** プロファイルと改訂だけの開始の依頼（発見・READ の確かめ・入口の確かめが共通に持つ部分。形もここで確かめる）。 */
+interface ProfileRevisionRequest {
   readonly profileId: string;
   /** 画面が読んだプロファイルの改訂。 */
   readonly expectedRevision: number;
@@ -597,8 +595,6 @@ export interface AuditJobProgressBaseline {
 
 export interface AuditJobManager {
   startAuditJob(request: AuditJobStartRequest): Promise<AuditJobStartResult>;
-  /** ログインの検証を始める（T26d-2。自動ログインのプロファイルだけ。Run を作らない）。 */
-  startLoginCheck(request: LoginCheckStartRequest): Promise<AuditJobStartResult>;
   /**
    * 操作の候補の発見を始める（T27d。`TEST_AUTH_PASSIVE` と、T28b から `TEST_APPROVED_WRITE` のプロファイルだけ。開始の確かめは監査と同じ。ジョブの終わりに、`discovery.json` を
    * 読んで候補の索引を更新する）。
@@ -852,8 +848,8 @@ const loginConfirmRejected = (reason: AuditJobLoginConfirmRejectionReason): Audi
 const recordableExitCode = (code: number | null): number | null =>
   code !== null && Number.isSafeInteger(code) && code >= 0 && code <= MAX_WORKER_EXIT_CODE ? code : null;
 
-/** ログインの検証の依頼の形（画面のスキーマとは別に、ここでも確かめる。T26d-2）。 */
-const isLoginCheckRequest = (value: unknown): value is LoginCheckStartRequest =>
+/** プロファイルと改訂だけの依頼の形（画面のスキーマとは別に、ここでも確かめる。T26d-2）。 */
+const isProfileRevisionRequest = (value: unknown): value is ProfileRevisionRequest =>
   isRecord(value)
   && typeof value['profileId'] === 'string'
   && PROFILE_ID_PATTERN.test(value['profileId'])
@@ -864,7 +860,7 @@ const isLoginCheckRequest = (value: unknown): value is LoginCheckStartRequest =>
 /** 書き込みのジョブの開始の依頼の形（T30e。画面のスキーマとは別に、ここでも確かめる。T31f: CREATE と UPDATE で同じ）。 */
 /** 依頼の形（画面のスキーマとは別に、ここでも確かめる）。 */
 const isStartRequest = (value: unknown): value is AuditJobStartRequest => {
-  if (!isLoginCheckRequest(value)) {
+  if (!isProfileRevisionRequest(value)) {
     return false;
   }
   const record = value as unknown as Record<string, unknown>;
@@ -1163,16 +1159,8 @@ class JobManager implements AuditJobManager {
     return this.#start('AUDIT', request.profileId, request.expectedRevision, request.startNew, null, null, checkMachineMemory);
   }
 
-  async startLoginCheck(request: LoginCheckStartRequest): Promise<AuditJobStartResult> {
-    if (this.#closing || !isLoginCheckRequest(request)) {
-      return startRejected('INVALID_REQUEST');
-    }
-    // ログインの検証は Run を作らないので、新しく始めるかの指定は意味を持たない（行には偽を書く）。
-    return this.#start(WORKER_LOGIN_CHECK_JOB_KIND, request.profileId, request.expectedRevision, false);
-  }
-
   async startDiscovery(request: DiscoveryStartRequest): Promise<AuditJobStartResult> {
-    if (this.#closing || !isLoginCheckRequest(request)) {
+    if (this.#closing || !isProfileRevisionRequest(request)) {
       return startRejected('INVALID_REQUEST');
     }
     // 発見のジョブは再開しない（いつも新しい Run）。行には真を書く。
@@ -1205,7 +1193,7 @@ class JobManager implements AuditJobManager {
   }
 
   async startReadCheck(request: ReadCheckStartRequest): Promise<AuditJobStartResult> {
-    if (this.#closing || !isLoginCheckRequest(request)) {
+    if (this.#closing || !isProfileRevisionRequest(request)) {
       return startRejected('INVALID_REQUEST');
     }
     // READ の確かめのジョブは再開しない（いつも新しい Run）。行には真を書く。
@@ -1213,7 +1201,7 @@ class JobManager implements AuditJobManager {
   }
 
   async startEntryCheck(request: EntryCheckStartRequest): Promise<AuditJobStartResult> {
-    if (this.#closing || !isLoginCheckRequest(request)) {
+    if (this.#closing || !isProfileRevisionRequest(request)) {
       return startRejected('INVALID_REQUEST');
     }
     if (request.thenStartAudit !== undefined && typeof request.thenStartAudit !== 'boolean') {
@@ -1563,7 +1551,7 @@ class JobManager implements AuditJobManager {
         authSetupErrors: Object.freeze([...checked.errors]),
       } satisfies AuditJobStartResult);
     }
-    const startSetup = startAuthSetupOf(checked.setup, profile, jobKind);
+    const startSetup = startAuthSetupOf(checked.setup, profile);
     let automatedLogin: WorkerStartAutomatedLogin | null = null;
     if (startSetup.automatedLogin !== null) {
       const preflight = await this.#autoLoginPreflight(profile, startSetup);
@@ -1942,10 +1930,9 @@ class JobManager implements AuditJobManager {
         this.#send(job, workerStartMessageOf(job, job.startSettings, previousNavigationAtMs));
         return;
       case 'RUN_STARTED':
-        // Run のディレクトリは、その Run の ID の名前（新しい Run も、再開する Run も。T24h-1 の M1）。違えば信用しない。ログインの検証は
-        // Run を作らない（T26d-2）。
+        // Run のディレクトリは、その Run の ID の名前（新しい Run も、再開する Run も。T24h-1 の M1）。違えば信用しない。
         // SWAP-2 束 C2a: 引き継いだ続きは、その Run の続きだけ。
-        if (job.phase !== 'STARTED' || message.runDirectory !== message.runId || job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND
+        if (job.phase !== 'STARTED' || message.runDirectory !== message.runId
           || (job.handedOver !== null && (message.runId !== job.handedOver.runId || message.resumeDecision.kind !== 'RESUME'))) {
           this.#violate(job);
           return;
@@ -2165,11 +2152,6 @@ class JobManager implements AuditJobManager {
     // ML-a: 手動のログインの成功の記録（ジョブが終わった後の自動の登録の材料。メモリの中だけ）。
     if (message.state === 'AUTHENTICATED' && !automated && passedRequests !== undefined && job.manualLoginRecords === null) {
       job.manualLoginRecords = { passedRequests, observation: loginObservation };
-    }
-    if (job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND && message.state === 'AUTHENTICATED') {
-      // ログインの検証の成功: Run を作らないので、ここで終わり方を決める（記録はワーカーが終わった後）。
-      this.#settle(job, { kind: 'LOGIN_CHECKED' });
-      this.#awaitExit(job);
     }
   }
 
@@ -2539,8 +2521,6 @@ class JobManager implements AuditJobManager {
       recordEnded(this.#database, job.jobId, { state: 'FAILED', reason: failedReason, exitCode: recordableExitCode(code), at });
     } else if (ending.kind === 'FINISHED') {
       recordFinished(this.#database, job.jobId, ending.outcome, at);
-    } else if (ending.kind === 'LOGIN_CHECKED') {
-      recordLoginCheckFinished(this.#database, job.jobId, recordableExitCode(code), at);
     } else {
       recordEnded(this.#database, job.jobId, { state: ending.state, reason: ending.reason, exitCode: recordableExitCode(code), at });
     }

@@ -41,12 +41,12 @@ export interface AuditAutoLoginSummaryView {
 /**
  * 自動ログインのプロファイルの、開始の前の確かめに要る値を読む（T26e。読むだけ。資格情報のメタデータは、読めない・壊れたファイルを、ないものとして
  * 扱う（ジョブの管理と同じ）。暗号化の状態は、起動のときの準備の結果）。自動ログインのプロファイルでなければ `null`。自動ログインのプロファイルかは、
- * ログインの確かめを許すか（`execution-policy.ts` の `LOGIN_CHECK` の行。T28b で、書き込みのモードの自動ログインも含む）で決める。
+ * 資格情報を使うか（`execution-policy.ts` の `CREDENTIAL` の行。書き込みのモードの自動ログインも含む。Q55 で `LOGIN_CHECK` の行から移した）で決める。
  */
 const autoLoginInputsOf = async (
   profile: SiteProfile,
 ): Promise<{ readonly inputs: AutoLoginStartInputs; readonly summary: AuditAutoLoginSummaryView } | null> => {
-  if (!isProfileOperationAllowed('LOGIN_CHECK', profile.mode, profile.auth)) {
+  if (!isProfileOperationAllowed('CREDENTIAL', profile.mode, profile.auth)) {
     return null;
   }
   let credential: CredentialMetadata | null;

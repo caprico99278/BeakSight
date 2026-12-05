@@ -131,12 +131,10 @@ describe('NL-2: the START without a login (setup is null)', () => {
     }))).toEqual([]);
   });
 
-  it('rejects the registration right after the login and the login check, which need a login', () => {
+  it('rejects the registration right after the login, which needs a login', () => {
     const chain = { stages: ['AUDIT', 'DISCOVERY', 'READ_CHECK'] };
     expect(errorsOf(startOf('AUDIT', { ...noLoginAuthentication('AUDIT'), loginRegistration: { credentialRoot: null } }, { chain })))
       .toContain('/authentication/loginRegistration is allowed only with a login setup');
-    expect(errorsOf(startOf('LOGIN_CHECK', noLoginAuthentication('LOGIN_CHECK'))))
-      .toContain('/authentication/automatedLogin is required for LOGIN_CHECK');
     // 入口の確かめは、今どおり認証の指定を持てない。
     expect(errorsOf(startOf('ENTRY_CHECK', noLoginAuthentication('ENTRY_CHECK'))))
       .toContain('/authentication is not allowed for ENTRY_CHECK');

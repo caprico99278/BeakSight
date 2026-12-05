@@ -1,6 +1,6 @@
 // T26d-2（Task 26 の設計書 3 章、4.4、4.5、4.7）: 自動ログインの IPC の契約（`src/control/worker-protocol.ts`、
 // `schemas/control/worker-message.schema.json`）。
-// - `START` の、ジョブの種類（`AUDIT`・`LOGIN_CHECK`）と、自動ログインのときだけの `automatedLogin: { credentialRevision, credentialRoot }`。
+// - `START` の、ジョブの種類と、自動ログインのときだけの `automatedLogin: { credentialRevision, credentialRoot }`。
 //   資格情報の値・暗号文・ユーザー名の項目は、スキーマで拒む（`additionalProperties: false`）。SHA-256 に、ジョブの種類と `automatedLogin` を含める。
 // - `AUTH_STATE` の自動ログインの結果（閉じた一覧の結果、送信、`Retry-After` の期限、フォームの確かめの理由のコード）。値・誤りの文・URL を持てない。
 // - 値の一覧（ジョブの種類、結果、送信、理由のコード、失敗の理由）が、スキーマと、ほかの owner の一覧と一致する。
@@ -99,7 +99,7 @@ const startOf = (jobKind: string, authentication: unknown): Record<string, unkno
   ...(authentication === undefined ? {} : { authentication }),
 });
 
-const automatedStart = (jobKind: 'AUDIT' | 'LOGIN_CHECK', automatedLogin: unknown = AUTOMATED_LOGIN): Record<string, unknown> => ({
+const automatedStart = (jobKind: 'AUDIT' | 'DISCOVERY', automatedLogin: unknown = AUTOMATED_LOGIN): Record<string, unknown> => ({
   ...startOf(jobKind, {
     ...authenticationOf(AUTOMATED_SETUP, { jobKind, automatedLogin: AUTOMATED_LOGIN }),
     automatedLogin,
@@ -123,7 +123,7 @@ const authState = (state: string, automatedLogin?: unknown): Record<string, unkn
 });
 
 describe('worker protocol (T26d-2): START of the automated login', () => {
-  it.each(['AUDIT', 'LOGIN_CHECK'] as const)('accepts an automated %s START with the credential revision and the credential root', (jobKind) => {
+  it.each(['AUDIT', 'DISCOVERY'] as const)('accepts an automated %s START with the credential revision and the credential root', (jobKind) => {
     const message = automatedStart(jobKind);
     const result = validateParentToWorkerMessage(message);
     expect(result).toEqual({ ok: true, message });
@@ -144,23 +144,21 @@ describe('worker protocol (T26d-2): START of the automated login', () => {
       return message;
     })()],
     ['an unknown job kind', { ...automatedStart('AUDIT'), jobKind: 'LOGIN' }],
-    ['a LOGIN_CHECK without authentication (public)', startOf('LOGIN_CHECK', undefined)],
-    ['a LOGIN_CHECK of the manual login', startOf('LOGIN_CHECK', authenticationOf(MANUAL_SETUP, { jobKind: 'LOGIN_CHECK', automatedLogin: null }))],
     ['an automated setup without automatedLogin', startOf('AUDIT', authenticationOf(AUTOMATED_SETUP, { jobKind: 'AUDIT', automatedLogin: null }))],
     ['a manual setup with automatedLogin', startOf('AUDIT', authenticationOf(MANUAL_SETUP, { jobKind: 'AUDIT', automatedLogin: AUTOMATED_LOGIN }))],
-    ['a credential revision of 0', automatedStart('LOGIN_CHECK', { ...AUTOMATED_LOGIN, credentialRevision: 0 })],
-    ['a credential revision that is not an integer', automatedStart('LOGIN_CHECK', { ...AUTOMATED_LOGIN, credentialRevision: 1.5 })],
-    ['a relative credential root', automatedStart('LOGIN_CHECK', { ...AUTOMATED_LOGIN, credentialRoot: 'local/secrets' })],
-    ['an empty credential root', automatedStart('LOGIN_CHECK', { ...AUTOMATED_LOGIN, credentialRoot: '' })],
-    ['a credential root that is too long', automatedStart('LOGIN_CHECK', { ...AUTOMATED_LOGIN, credentialRoot: `${CREDENTIAL_ROOT}${'a'.repeat(MAX_WORKER_MESSAGE_PATH_LENGTH)}` })],
-    ['a credential root with a line break', automatedStart('LOGIN_CHECK', { ...AUTOMATED_LOGIN, credentialRoot: `${CREDENTIAL_ROOT}\nx` })],
+    ['a credential revision of 0', automatedStart('AUDIT', { ...AUTOMATED_LOGIN, credentialRevision: 0 })],
+    ['a credential revision that is not an integer', automatedStart('AUDIT', { ...AUTOMATED_LOGIN, credentialRevision: 1.5 })],
+    ['a relative credential root', automatedStart('AUDIT', { ...AUTOMATED_LOGIN, credentialRoot: 'local/secrets' })],
+    ['an empty credential root', automatedStart('AUDIT', { ...AUTOMATED_LOGIN, credentialRoot: '' })],
+    ['a credential root that is too long', automatedStart('AUDIT', { ...AUTOMATED_LOGIN, credentialRoot: `${CREDENTIAL_ROOT}${'a'.repeat(MAX_WORKER_MESSAGE_PATH_LENGTH)}` })],
+    ['a credential root with a line break', automatedStart('AUDIT', { ...AUTOMATED_LOGIN, credentialRoot: `${CREDENTIAL_ROOT}\nx` })],
     // 値・暗号文・ユーザー名を足す項目は、スキーマで拒む。
-    ['a password', automatedStart('LOGIN_CHECK', { ...AUTOMATED_LOGIN, password: 'x' })],
-    ['a username', automatedStart('LOGIN_CHECK', { ...AUTOMATED_LOGIN, username: 'x' })],
-    ['a cipher text', automatedStart('LOGIN_CHECK', { ...AUTOMATED_LOGIN, cipherText: 'AQAAANCMnd8B' })],
-    ['the credential next to the authentication', { ...automatedStart('LOGIN_CHECK'), credential: { username: 'x', password: 'y' } }],
-    ['a password on the authentication', startOf('LOGIN_CHECK', {
-      ...authenticationOf(AUTOMATED_SETUP, { jobKind: 'LOGIN_CHECK', automatedLogin: AUTOMATED_LOGIN }),
+    ['a password', automatedStart('AUDIT', { ...AUTOMATED_LOGIN, password: 'x' })],
+    ['a username', automatedStart('AUDIT', { ...AUTOMATED_LOGIN, username: 'x' })],
+    ['a cipher text', automatedStart('AUDIT', { ...AUTOMATED_LOGIN, cipherText: 'AQAAANCMnd8B' })],
+    ['the credential next to the authentication', { ...automatedStart('AUDIT'), credential: { username: 'x', password: 'y' } }],
+    ['a password on the authentication', startOf('AUDIT', {
+      ...authenticationOf(AUTOMATED_SETUP, { jobKind: 'AUDIT', automatedLogin: AUTOMATED_LOGIN }),
       password: 'x',
     })],
   ] as const)('rejects a START with %s', (_name, message) => {
@@ -170,7 +168,7 @@ describe('worker protocol (T26d-2): START of the automated login', () => {
   it('includes the job kind and automatedLogin in the digest', () => {
     const base: WorkerAuthenticationBinding = { jobKind: 'AUDIT', automatedLogin: AUTOMATED_LOGIN };
     const digest = workerAuthenticationDigestOf(AUTOMATED_SETUP, [ORIGIN], base);
-    expect(workerAuthenticationDigestOf(AUTOMATED_SETUP, [ORIGIN], { ...base, jobKind: 'LOGIN_CHECK' })).not.toBe(digest);
+    expect(workerAuthenticationDigestOf(AUTOMATED_SETUP, [ORIGIN], { ...base, jobKind: 'DISCOVERY' })).not.toBe(digest);
     expect(workerAuthenticationDigestOf(AUTOMATED_SETUP, [ORIGIN], { ...base, automatedLogin: { ...AUTOMATED_LOGIN, credentialRevision: 4 } })).not.toBe(digest);
     expect(workerAuthenticationDigestOf(AUTOMATED_SETUP, [ORIGIN], { ...base, automatedLogin: { ...AUTOMATED_LOGIN, credentialRoot: `${CREDENTIAL_ROOT}2` } })).not.toBe(digest);
     expect(workerAuthenticationDigestOf(AUTOMATED_SETUP, [ORIGIN], { ...base, automatedLogin: null })).not.toBe(digest);

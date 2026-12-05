@@ -1,11 +1,11 @@
-// T26d-2（Task 26 の設計書 4.5、4.7）: 自動ログインのジョブ（ログインの検証 `LOGIN_CHECK` と、自動ログインのプロファイルの監査）の、ジョブの管理の
-// 開始の確かめ・上限・記録・終わりと回復。偽のワーカー（`tests/helpers/fake-audit-worker.ts`）を本物の `fork` で起動する（本物のワーカーと Chromium
+// T26d-2（Task 26 の設計書 4.5、4.7）: 自動ログインのジョブ（自動ログインのプロファイルの監査）の、ジョブの管理の開始の確かめ・上限・記録・終わりと回復。
+// Q55: ログインの検証（`LOGIN_CHECK`）を始める口は外したので、監査で確かめる（回復は、前の版が作った `LOGIN_CHECK` の行で確かめる）。偽のワーカー（`tests/helpers/fake-audit-worker.ts`）を本物の `fork` で起動する（本物のワーカーと Chromium
 // での端から端は `audit-worker-automated-login-fork.test.ts`）。時刻は、ジョブの管理の `now` を差し替えて進める。
 // - 開始の前の確かめ: 資格情報なし（`CREDENTIAL_MISSING`）、Origin の違い（`CREDENTIAL_STALE`）、暗号化が使えない（`CREDENTIAL_PROTECTION_UNAVAILABLE`）、
 //   止めている（`AUTO_LOGIN_HELD`）、5 分の間隔・24 時間の上限・`Retry-After`（`AUTO_LOGIN_RATE_LIMITED` と次の時刻）。拒むときは行を作らず、
 //   ワーカーを起動しない。上限は、ジョブを作るトランザクションの中で確かめ直す（同時の 2 つの開始）。
 // - `START` は、ジョブの種類と、資格情報の改訂の番号と根だけを持つ（値・暗号文・ユーザー名を持たない）。
-// - `AUTH_STATE` の結果の記録（結果・送信・`Retry-After` の期限・理由のコード）と、止める規則。ログインの検証の成功は `FINISHED`（Run なし）。
+// - `AUTH_STATE` の結果の記録（結果・送信・`Retry-After` の期限・理由のコード）と、止める規則。
 // - ワーカーが途中で落ちた試しは `AUTH_RESULT_UNKNOWN`・送信 `UNKNOWN` で閉じて止める。画面のサーバの起動の回復で、前の管理の試しを閉じる。
 // - 資格情報を変えてよいか（`CREDENTIAL_IN_USE`）。ワーカーの環境から、デバッグの出力の変数を外す（公開の監査を含む）。
 // - 目印（資格情報の値）は、`START`、ジョブの行と新しい表、管理データのファイルと WAL のどこにも出ない。
@@ -174,7 +174,7 @@ const automatedProfile = (): SiteProfile => ({ ...testAuthProfile(PROFILE_ID, MI
 const register = (store: CredentialStore = credentials.store, loginOrigin = TEST_ORIGIN) =>
   store.register({ profileId: PROFILE_ID, loginOrigin, username: USERNAME_MARKER, password: PASSWORD_MARKER });
 
-const loginCheck = () => Object.freeze({ profileId: PROFILE_ID, expectedRevision: MIN_PROFILE_REVISION });
+const auditStart = () => Object.freeze({ profileId: PROFILE_ID, expectedRevision: MIN_PROFILE_REVISION, startNew: true });
 
 beforeEach(async () => {
   workDirectory = mkdtempSync(join(tmpdir(), 'beaksight-control-auto-login-jobs-'));
@@ -198,11 +198,11 @@ afterEach(async () => {
   rmSync(workDirectory, { recursive: true, force: true });
 });
 
-/** ログインの検証を始めて、終わるまで待つ。 */
-async function runLoginCheck(jobManager: AuditJobManager): Promise<AuditJobView> {
-  const started = await jobManager.startLoginCheck(loginCheck());
+/** 自動ログインのプロファイルの監査を始めて、終わるまで待つ。 */
+async function runAutomatedAudit(jobManager: AuditJobManager): Promise<AuditJobView> {
+  const started = await jobManager.startAuditJob(auditStart());
   if (!started.ok) {
-    throw new Error(`the login check did not start: ${started.reason}`);
+    throw new Error(`the audit did not start: ${started.reason}`);
   }
   return waitForJob(jobManager, started.job.jobId, isJobEnded, WAIT_OPTIONS);
 }
@@ -228,24 +228,22 @@ const leakedPlaces = (jobManager: AuditJobManager): readonly string[] => {
 };
 
 describe('automated login jobs (T26d-2)', () => {
-  describe('START and the result of a login check', () => {
-    it('sends the job kind, the credential revision and the root only, and records a successful login check without a Run', async () => {
+  describe('START and the result of an automated login', () => {
+    it('sends the job kind, the credential revision and the root only, and records a successful automated login', async () => {
       const metadata = await register();
       const worker = fakeWorker('auto-login-success');
       const jobManager = managerWith(worker);
-      const ended = await runLoginCheck(jobManager);
+      const ended = await runAutomatedAudit(jobManager);
 
       expect(ended).toMatchObject({
-        jobKind: 'LOGIN_CHECK',
+        jobKind: 'AUDIT',
         state: 'FINISHED',
         exitCode: EXIT_CODES.COMPLETE,
-        runId: null,
-        runDirectory: null,
-        resultRunStatus: null,
-        endKind: null,
+        runId: FAKE_RUN_ID,
+        resultRunStatus: 'COMPLETE',
         failureReason: null,
         lastAuthState: 'AUTHENTICATED',
-        startNew: false,
+        startNew: true,
         autoLoginAttempt: { result: 'SUCCEEDED', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null },
       });
       const start = worker.received().find((message) => message['type'] === 'START');
@@ -254,14 +252,18 @@ describe('automated login jobs (T26d-2)', () => {
         protocol: WORKER_PROTOCOL_VERSION,
         type: 'START',
         jobId: ended.jobId,
-        jobKind: 'LOGIN_CHECK',
+        jobKind: 'AUDIT',
         targetConfigPath: TEST_TARGET_PATH,
-        startNew: false,
+        startNew: true,
         targetConfigSha256: expect.any(String),
+        // 監査の `START` が持つ、プロファイルの表示と送信の扱いの設定（秘密でない）。
+        profileName: PROFILE_ID,
+        showJobBrowser: true,
+        auditSendPolicy: 'PASS_EXCEPT_DELETE',
         authentication: {
           setup: AUTOMATED_SETUP,
           approvedTestOrigins: [TEST_ORIGIN],
-          authenticationSha256: workerAuthenticationDigestOf(AUTOMATED_SETUP, [TEST_ORIGIN], { jobKind: 'LOGIN_CHECK', automatedLogin }),
+          authenticationSha256: workerAuthenticationDigestOf(AUTOMATED_SETUP, [TEST_ORIGIN], { jobKind: 'AUDIT', automatedLogin }),
           automatedLogin,
         },
       });
@@ -285,10 +287,10 @@ describe('automated login jobs (T26d-2)', () => {
     ] as const)('records %s, and fails the job with the result', async (_name, report, held) => {
       await register();
       const jobManager = managerWith(fakeWorker('auto-login-failure', report));
-      const ended = await runLoginCheck(jobManager);
+      const ended = await runAutomatedAudit(jobManager);
 
       expect(ended).toMatchObject({
-        jobKind: 'LOGIN_CHECK',
+        jobKind: 'AUDIT',
         state: 'FAILED',
         failureReason: report.result,
         exitCode: FAILURE_EXIT_CODE,
@@ -311,7 +313,7 @@ describe('automated login jobs (T26d-2)', () => {
       await register();
       const report = { result: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null, responseAfterSubmission };
       const jobManager = managerWith(fakeWorker('auto-login-failure', report));
-      const ended = await runLoginCheck(jobManager);
+      const ended = await runAutomatedAudit(jobManager);
       expect(ended).toMatchObject({ state: 'FAILED', failureReason: 'AUTH_RESULT_UNKNOWN', lastAuthState: 'AUTOMATED_LOGIN_FAILED' });
       const attempts = rawRows('auto_login_attempts');
       expect(attempts).toHaveLength(rows);
@@ -321,19 +323,13 @@ describe('automated login jobs (T26d-2)', () => {
       await expectWorkersExited(children, WAIT_OPTIONS);
     }, TEST_TIMEOUT_MS);
 
-    it('treats a login check without a result, and a Run of a login check, as protocol violations (and holds the unknown attempt)', async () => {
+    it('treats a successful automated login without a result as a protocol violation (and holds the unknown attempt)', async () => {
       await register();
       const jobManager = managerWith(fakeWorker('auto-login-no-report'));
-      const ended = await runLoginCheck(jobManager);
+      const ended = await runAutomatedAudit(jobManager);
       expect(ended).toMatchObject({ state: 'FAILED', failureReason: 'PROTOCOL_VIOLATION' });
       expect(ended.autoLoginAttempt).toEqual({ result: 'AUTH_RESULT_UNKNOWN', submitted: 'UNKNOWN', retryAfterUntil: null, formInvalidReason: null });
       expect(readAutoLoginHold(database, PROFILE_ID)?.reason).toBe('AUTH_RESULT_UNKNOWN');
-
-      clearAutoLoginHold(database, PROFILE_ID, stampAt(nowMs));
-      nowMs += AUTO_LOGIN_MIN_INTERVAL_MS;
-      await manager?.close();
-      const second = managerWith(fakeWorker('auto-login-run-started'));
-      expect(await runLoginCheck(second)).toMatchObject({ state: 'FAILED', failureReason: 'PROTOCOL_VIOLATION', runId: null });
       await expectWorkersExited(children, WAIT_OPTIONS);
     }, TEST_TIMEOUT_MS);
   });
@@ -342,22 +338,20 @@ describe('automated login jobs (T26d-2)', () => {
     it('rejects a second start within 5 minutes with the next time, and starts again after the interval', async () => {
       await register();
       const jobManager = managerWith(fakeWorker('auto-login-success'));
-      await runLoginCheck(jobManager);
+      await runAutomatedAudit(jobManager);
       const firstStart = nowMs;
 
       nowMs += AUTO_LOGIN_MIN_INTERVAL_MS - SECOND;
-      expect(await jobManager.startLoginCheck(loginCheck())).toEqual({
+      expect(await jobManager.startAuditJob(auditStart())).toEqual({
         ok: false,
         reason: 'AUTO_LOGIN_RATE_LIMITED',
         errors: [],
         nextAllowedAt: stampAt(firstStart + AUTO_LOGIN_MIN_INTERVAL_MS),
       });
-      // 監査の開始も、同じ上限に当たる（自動ログインのプロファイルの監査は、自動ログインを行う）。
-      expect(await jobManager.startAuditJob({ ...loginCheck(), startNew: true })).toMatchObject({ ok: false, reason: 'AUTO_LOGIN_RATE_LIMITED' });
       expect(forks.count()).toBe(1);
 
       nowMs = firstStart + AUTO_LOGIN_MIN_INTERVAL_MS;
-      expect((await runLoginCheck(jobManager)).state).toBe('FINISHED');
+      expect((await runAutomatedAudit(jobManager)).state).toBe('FINISHED');
       expect(forks.count()).toBe(2);
       await expectWorkersExited(children, WAIT_OPTIONS);
     }, TEST_TIMEOUT_MS);
@@ -365,12 +359,12 @@ describe('automated login jobs (T26d-2)', () => {
     it('holds after a failure that was sent (AUTO_LOGIN_HELD with no next time), until the hold is cleared', async () => {
       await register();
       const jobManager = managerWith(fakeWorker('auto-login-failure'));
-      await runLoginCheck(jobManager);
+      await runAutomatedAudit(jobManager);
       nowMs += HOUR;
-      expect(await jobManager.startLoginCheck(loginCheck())).toEqual({ ok: false, reason: 'AUTO_LOGIN_HELD', errors: [], nextAllowedAt: null });
+      expect(await jobManager.startAuditJob(auditStart())).toEqual({ ok: false, reason: 'AUTO_LOGIN_HELD', errors: [], nextAllowedAt: null });
       expect(forks.count()).toBe(1);
       clearAutoLoginHold(database, PROFILE_ID, stampAt(nowMs));
-      expect(await jobManager.startLoginCheck(loginCheck())).toMatchObject({ ok: true });
+      expect(await jobManager.startAuditJob(auditStart())).toMatchObject({ ok: true });
       await expectWorkersExited(children, WAIT_OPTIONS);
     }, TEST_TIMEOUT_MS);
 
@@ -379,12 +373,12 @@ describe('automated login jobs (T26d-2)', () => {
       const deadline = stampAt(START_TIME_MS + RETRY_AFTER_OFFSET_MS);
       const report = { result: 'RATE_LIMITED', submitted: 'YES', retryAfterUntil: deadline, formInvalidReason: null };
       const jobManager = managerWith(fakeWorker('auto-login-failure', report));
-      expect(await runLoginCheck(jobManager)).toMatchObject({ failureReason: 'RATE_LIMITED', autoLoginAttempt: report });
+      expect(await runAutomatedAudit(jobManager)).toMatchObject({ failureReason: 'RATE_LIMITED', autoLoginAttempt: report });
       clearAutoLoginHold(database, PROFILE_ID, stampAt(nowMs));
       nowMs += AUTO_LOGIN_MIN_INTERVAL_MS;
-      expect(await jobManager.startLoginCheck(loginCheck())).toEqual({ ok: false, reason: 'AUTO_LOGIN_RATE_LIMITED', errors: [], nextAllowedAt: deadline });
+      expect(await jobManager.startAuditJob(auditStart())).toEqual({ ok: false, reason: 'AUTO_LOGIN_RATE_LIMITED', errors: [], nextAllowedAt: deadline });
       nowMs = START_TIME_MS + RETRY_AFTER_OFFSET_MS;
-      expect(await jobManager.startLoginCheck(loginCheck())).toMatchObject({ ok: true });
+      expect(await jobManager.startAuditJob(auditStart())).toMatchObject({ ok: true });
       await expectWorkersExited(children, WAIT_OPTIONS);
     }, TEST_TIMEOUT_MS);
 
@@ -393,17 +387,17 @@ describe('automated login jobs (T26d-2)', () => {
       const jobManager = managerWith(fakeWorker('auto-login-success'));
       for (let index = 0; index < AUTO_LOGIN_DAILY_MAX_ATTEMPTS; index += 1) {
         nowMs = START_TIME_MS + index * AUTO_LOGIN_MIN_INTERVAL_MS;
-        expect((await runLoginCheck(jobManager)).state).toBe('FINISHED');
+        expect((await runAutomatedAudit(jobManager)).state).toBe('FINISHED');
       }
       nowMs = START_TIME_MS + AUTO_LOGIN_DAILY_MAX_ATTEMPTS * AUTO_LOGIN_MIN_INTERVAL_MS;
-      expect(await jobManager.startLoginCheck(loginCheck())).toEqual({
+      expect(await jobManager.startAuditJob(auditStart())).toEqual({
         ok: false,
         reason: 'AUTO_LOGIN_RATE_LIMITED',
         errors: [],
         nextAllowedAt: stampAt(START_TIME_MS + AUTO_LOGIN_DAILY_WINDOW_MS),
       });
       nowMs = START_TIME_MS + AUTO_LOGIN_DAILY_WINDOW_MS;
-      expect(await jobManager.startLoginCheck(loginCheck())).toMatchObject({ ok: true });
+      expect(await jobManager.startAuditJob(auditStart())).toMatchObject({ ok: true });
       expect(forks.count()).toBe(AUTO_LOGIN_DAILY_MAX_ATTEMPTS + 1);
       await expectWorkersExited(children, WAIT_OPTIONS);
     }, TEST_TIMEOUT_MS);
@@ -429,7 +423,7 @@ describe('automated login jobs (T26d-2)', () => {
         },
       };
       const jobManager = managerWith(fakeWorker('auto-login-wait'), gated);
-      const results = await Promise.all([jobManager.startLoginCheck(loginCheck()), jobManager.startLoginCheck(loginCheck())]);
+      const results = await Promise.all([jobManager.startAuditJob(auditStart()), jobManager.startAuditJob(auditStart())]);
       const accepted = results.filter((result) => result.ok);
       const rejected = results.filter((result) => !result.ok);
       expect(accepted).toHaveLength(1);
@@ -443,7 +437,7 @@ describe('automated login jobs (T26d-2)', () => {
       await register();
       const missing: FakeWorker = { path: join(workDirectory, 'missing-worker.mjs'), received: () => [] };
       const jobManager = managerWith(missing);
-      const started = await jobManager.startLoginCheck(loginCheck());
+      const started = await jobManager.startAuditJob(auditStart());
       if (!started.ok) throw new Error(started.reason);
       const ended = await waitForJob(jobManager, started.job.jobId, isJobEnded, WAIT_OPTIONS);
       expect(ended).toMatchObject({
@@ -458,14 +452,14 @@ describe('automated login jobs (T26d-2)', () => {
       // 止めていないので、5 分の間隔の後には、また始められる。
       nowMs += AUTO_LOGIN_MIN_INTERVAL_MS;
       await manager?.close();
-      expect(await managerWith(fakeWorker('auto-login-success')).startLoginCheck(loginCheck())).toMatchObject({ ok: true });
+      expect(await managerWith(fakeWorker('auto-login-success')).startAuditJob(auditStart())).toMatchObject({ ok: true });
       await expectWorkersExited(children, WAIT_OPTIONS);
     }, TEST_TIMEOUT_MS);
 
     it('closes the attempt of a worker that exited during the login as AUTH_RESULT_UNKNOWN (UNKNOWN), and holds', async () => {
       await register();
       const jobManager = managerWith(fakeWorker('auto-login-crash'));
-      const ended = await runLoginCheck(jobManager);
+      const ended = await runAutomatedAudit(jobManager);
       expect(ended).toMatchObject({
         state: 'INTERRUPTED',
         failureReason: 'WORKER_EXITED',
@@ -478,7 +472,7 @@ describe('automated login jobs (T26d-2)', () => {
       ]);
       expect(readAutoLoginHold(database, PROFILE_ID)?.reason).toBe('AUTH_RESULT_UNKNOWN');
       nowMs += HOUR;
-      expect(await jobManager.startLoginCheck(loginCheck())).toMatchObject({ ok: false, reason: 'AUTO_LOGIN_HELD' });
+      expect(await jobManager.startAuditJob(auditStart())).toMatchObject({ ok: false, reason: 'AUTO_LOGIN_HELD' });
       await expectWorkersExited(children, WAIT_OPTIONS);
     }, TEST_TIMEOUT_MS);
 
@@ -508,7 +502,7 @@ describe('automated login jobs (T26d-2)', () => {
         [`${RESENT_ATTEMPT_JOB_ID_PREFIX}job-previous-server`, 'AUTH_RESULT_UNKNOWN', 'UNKNOWN'],
       ]);
       expect(readAutoLoginHold(database, PROFILE_ID)?.reason).toBe('AUTH_RESULT_UNKNOWN');
-      expect(await jobManager.startLoginCheck(loginCheck())).toMatchObject({ ok: false, reason: 'AUTO_LOGIN_HELD' });
+      expect(await jobManager.startAuditJob(auditStart())).toMatchObject({ ok: false, reason: 'AUTO_LOGIN_HELD' });
       expect(forks.count()).toBe(0);
     }, TEST_TIMEOUT_MS);
   });
@@ -516,8 +510,7 @@ describe('automated login jobs (T26d-2)', () => {
   describe('the checks before an automated login start', () => {
     it('rejects a profile without a credential, without starting a worker', async () => {
       const jobManager = managerWith(fakeWorker('auto-login-success'));
-      expect(await jobManager.startLoginCheck(loginCheck())).toEqual({ ok: false, reason: 'CREDENTIAL_MISSING', errors: [] });
-      expect(await jobManager.startAuditJob({ ...loginCheck(), startNew: true })).toEqual({ ok: false, reason: 'CREDENTIAL_MISSING', errors: [] });
+      expect(await jobManager.startAuditJob(auditStart())).toEqual({ ok: false, reason: 'CREDENTIAL_MISSING', errors: [] });
       expect(forks.count()).toBe(0);
       expect(jobManager.listAuditJobs()).toEqual([]);
       expect(rawRows('auto_login_attempts')).toEqual([]);
@@ -526,7 +519,7 @@ describe('automated login jobs (T26d-2)', () => {
     it('rejects a credential of another login origin (CREDENTIAL_STALE)', async () => {
       await register(credentials.store, OTHER_TEST_ORIGIN);
       const jobManager = managerWith(fakeWorker('auto-login-success'));
-      expect(await jobManager.startLoginCheck(loginCheck())).toEqual({ ok: false, reason: 'CREDENTIAL_STALE', errors: [] });
+      expect(await jobManager.startAuditJob(auditStart())).toEqual({ ok: false, reason: 'CREDENTIAL_STALE', errors: [] });
       expect(forks.count()).toBe(0);
     });
 
@@ -545,9 +538,7 @@ describe('automated login jobs (T26d-2)', () => {
       });
       expect(await notWindows.readMetadata(PROFILE_ID)).not.toBeNull();
       const jobManager = managerWith(fakeWorker('auto-login-success'), notWindows);
-      expect(await jobManager.startLoginCheck(loginCheck())).toEqual({ ok: false, reason: 'CREDENTIAL_PROTECTION_UNAVAILABLE', errors: [] });
-      expect(await jobManager.startAuditJob({ ...loginCheck(), startNew: true }))
-        .toEqual({ ok: false, reason: 'CREDENTIAL_PROTECTION_UNAVAILABLE', errors: [] });
+      expect(await jobManager.startAuditJob(auditStart())).toEqual({ ok: false, reason: 'CREDENTIAL_PROTECTION_UNAVAILABLE', errors: [] });
       expect(forks.count()).toBe(0);
       expect(jobManager.listAuditJobs()).toEqual([]);
       expect(rawRows('auto_login_attempts')).toEqual([]);
@@ -573,21 +564,7 @@ describe('automated login jobs (T26d-2)', () => {
         waitBeforeRetry: async () => undefined,
       });
       const jobManager = managerWith(fakeWorker('auto-login-success'), broken);
-      expect(await jobManager.startLoginCheck(loginCheck())).toEqual({ ok: false, reason: 'CREDENTIAL_PROTECTION_UNAVAILABLE', errors: [] });
-      expect(forks.count()).toBe(0);
-    });
-
-    it('rejects a login check of a manual login profile and of a public profile', async () => {
-      expect(createProfile(database, testAuthProfile(MANUAL_PROFILE_ID, MIN_PROFILE_REVISION), { resolveContext: resolveTestContext }).ok).toBe(true);
-      expect(saveAuthSetup(database, MANUAL_SETUP, { resolveContext: resolveTestContext }).ok).toBe(true);
-      expect(createProfile(database, publicProfile(PUBLIC_PROFILE_ID, MIN_PROFILE_REVISION), { resolveContext: resolveTestContext }).ok).toBe(true);
-      const jobManager = managerWith(fakeWorker('auto-login-success'));
-      for (const profileId of [MANUAL_PROFILE_ID, PUBLIC_PROFILE_ID]) {
-        expect(await jobManager.startLoginCheck({ profileId, expectedRevision: MIN_PROFILE_REVISION }))
-          .toEqual({ ok: false, reason: 'AUTH_STRATEGY_NOT_EXECUTABLE', errors: [] });
-      }
-      expect(await jobManager.startLoginCheck({ profileId: 'Bad Id', expectedRevision: MIN_PROFILE_REVISION }))
-        .toEqual({ ok: false, reason: 'INVALID_REQUEST', errors: [] });
+      expect(await jobManager.startAuditJob(auditStart())).toEqual({ ok: false, reason: 'CREDENTIAL_PROTECTION_UNAVAILABLE', errors: [] });
       expect(forks.count()).toBe(0);
     });
 
@@ -596,7 +573,7 @@ describe('automated login jobs (T26d-2)', () => {
       expect(createProfile(database, publicProfile(PUBLIC_PROFILE_ID, MIN_PROFILE_REVISION), { resolveContext: resolveTestContext }).ok).toBe(true);
       const jobManager = managerWith(fakeWorker('auto-login-wait'));
       expect(jobManager.checkCredentialChange(PROFILE_ID)).toEqual({ ok: true });
-      const started = await jobManager.startLoginCheck(loginCheck());
+      const started = await jobManager.startAuditJob(auditStart());
       if (!started.ok) throw new Error(started.reason);
       expect(jobManager.checkCredentialChange(PROFILE_ID)).toEqual({ ok: false, reason: 'CREDENTIAL_IN_USE' });
       expect(jobManager.checkCredentialChange(PUBLIC_PROFILE_ID)).toEqual({ ok: true });

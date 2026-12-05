@@ -168,7 +168,6 @@ describe('server-function-contract: the names, the CSRF protection and the input
     ['registerCredentialFn', 'POST', { profileId: PROFILE, username: USER_MARK, password: PASS_MARK, passwordConfirmation: PASS_MARK, extra: 1 }],
     ['changeCredentialFn', 'POST', { profileId: PROFILE, username: USER_MARK, password: null, passwordConfirmation: null }],
     ['replaceCredentialFn', 'POST', { profileId: PROFILE, username: 1, password: PASS_MARK, passwordConfirmation: PASS_MARK, clearHold: false }],
-    ['startLoginCheckFn', 'POST', { profileId: PROFILE, expectedRevision: 0 }],
     // 発見と READ の確かめ（前は discovery-functions.test.ts）。
     ['discoveryPageFn', 'GET', { profileId: 1 }],
     ['startDiscoveryFn', 'POST', { profileId: PROFILE }],
@@ -199,7 +198,6 @@ describe('server-function-contract: the names, the CSRF protection and the input
     'replaceCredentialFn',
     'removeCredentialFn',
     'clearAutoLoginHoldFn',
-    'startLoginCheckFn',
     'startDiscoveryFn',
     'startReadCheckFn',
     'createReadCheckFn',

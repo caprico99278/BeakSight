@@ -501,8 +501,8 @@ describe('manual-login-ui・manual-login-confirm-ui: the screens of the manual l
  * - MI-4（設計書 `doc/design/2026-10-26-beaksight-minimal-input-ux-design.md` 4.4。案のそろった画面の確かめを 4.4 に合わせて直した）: 3 つのセレクタの案が
  *   そろうときは、見える入力は資格情報の 3 欄と「自動ログインにする」だけ（PL-4: セレクタの欄は出さない）。
  * - MI-4（受け入れ条件 3）: プロファイルの詳細の「次にすること」の「次から自動でログインする」（手動のログインの登録の前は、手動のログインで 1 回ログインする
- *   案内）→ 資格情報の 3 欄と確認 → ログインの確かめ、が、認証の設定の画面を開かずに通る。ログインの確かめのジョブは、偽のワーカー（`auto-login-success`）に
- *   替えて行う。
+ *   案内）→ 資格情報の 3 欄と確認 → 自動ログインの点検、が、認証の設定の画面を開かずに通る。点検のジョブは、偽のワーカー（`auto-login-success`）に
+ *   替えて行う（Q55: ログインの確かめを始める口は外したので、点検の最初の自動ログインで確かめる）。
  * - MI-4 の C（設計書 8 章）: 自動ログインに切り替えたプロファイルを、手動のログインへ戻す道（詳しい設定の編集で認証の方式を戻す → 古くなった認証の設定を
  *   保存し直す）の後に、手動のログインの監査と自動の登録が通ること。もう一度切り替えるには、残った資格情報を先に消すこと。
  * - MI-F2 / OP-1 の本物のワーカーの通し（作成の画面 → 手でのログイン → 自動ログインの 2 回目）は、SLIM-GROUP UI-7 で `one-pass-write-flow.test.ts` に任せた。
@@ -895,21 +895,23 @@ describe('automated-login-setup-ui: the one screen of the automated login (FM2e,
         .toMatchObject({ auth: 'AUTOMATED_LOGIN', revision: switched });
 
       // ログインの確かめの画面（停止を解く入口として残す）は、直接開いて確かめる。PL-3（設計書 `2026-10-26-beaksight-plain-ui-design.md` 6 章の最後）: 止めて
-      // いないので、要点は「止まっていません」と主のボタン「点検を始める」で、ログインだけを試すボタンはない。ログインの確かめのジョブは、開始の Server Function で
-      // 始める（偽のワーカーが成功で終える）。
+      // いないので、要点は「止まっていません」と主のボタン「点検を始める」で、ログインだけを試すボタンはない。Q55: 自動ログインは、点検のジョブを開始の
+      // Server Function で始めて確かめる（偽のワーカーが自動ログインと点検を成功で終える）。
       useWorker(loginCheckWorker);
       await page.goto(`${started().origin}/login-check/${FLOW_PROFILE_ID}`);
       await page.waitForURL(`**/login-check/${FLOW_PROFILE_ID}`, { timeout: UI_TIMEOUT_MS });
       expect(await page.getByTestId('login-check-summary').getAttribute('data-state')).toBe('notHeld');
       expect(await page.getByTestId('login-check-open-start').getAttribute('href')).toBe(`/start/${FLOW_PROFILE_ID}`);
       expect(await page.getByTestId('login-check-start').count()).toBe(0);
-      const loginCheckStart = await valueOf<{ ok: boolean; jobId: string }>('startLoginCheckFn', 'POST', { profileId: FLOW_PROFILE_ID, expectedRevision: switched });
-      expect(loginCheckStart.ok).toBe(true);
-      const loginCheckJobId = loginCheckStart.jobId;
-      const checked = await waitForJobViaServerFunctions(readJob, loginCheckJobId, (job) => !job.active, JOB_WAIT);
+      const auditStart = await valueOf<{ ok: boolean; jobId: string }>('startAuditJobFn', 'POST', {
+        profileId: FLOW_PROFILE_ID, expectedRevision: switched, startNew: true,
+      });
+      expect(auditStart.ok).toBe(true);
+      const auditJobId = auditStart.jobId;
+      const checked = await waitForJobViaServerFunctions(readJob, auditJobId, (job) => !job.active, JOB_WAIT);
       expect(checked).toMatchObject({ lastAuthState: 'AUTHENTICATED' });
       const jobs = await valueOf<readonly { jobId: string; jobKind: string; state: string }[]>('listAuditJobsFn', 'GET');
-      expect(jobs.find((listed) => listed.jobId === loginCheckJobId)).toMatchObject({ jobKind: 'LOGIN_CHECK', state: 'FINISHED' });
+      expect(jobs.find((listed) => listed.jobId === auditJobId)).toMatchObject({ jobKind: 'AUDIT', state: 'FINISHED' });
       await page.goto(`${started().origin}/profiles/${FLOW_PROFILE_ID}`);
       // PL-1（4 章の 7）: 自動ログインをしたばかりなので、自動ログインの間隔の中。主のボタンを出さず、要点に始められる時刻を出す。
       expect(await profileStageOf(page, UI_TIMEOUT_MS)).toBe('AUTO_LOGIN_WAIT');

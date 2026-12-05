@@ -804,7 +804,6 @@ describe('T22a: control schema enums and the src/control value arrays', () => {
       'ui-discovery-start',
       // T43c: 画面の入口の確かめの開始の Server Function の入力（Task 43 の設計書 4.3。enum を持たない）。
       'ui-entry-check-start',
-      'ui-login-check-start',
       // FM-1: 画面のログインの段の表の 1 行の「登録する」の Server Function の入力（手動の操作を減らす設計書 2.1。enum を持たない）。
       'ui-login-stage-row-key',
       'ui-login-stage-row-register',

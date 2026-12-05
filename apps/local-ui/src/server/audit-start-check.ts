@@ -20,7 +20,7 @@
 import { validateAuthSetup } from '../../../../src/control/auth/auth-setup-policy.js';
 import type { ProfileValidationErrorCode, SiteProfile } from '../../../../src/control/contracts.js';
 import type { CredentialMetadata, CredentialProtectionState } from '../../../../src/control/credentials/credential-store.js';
-import { operationRequiresAuthSetup, profileOperationRejectionOf } from '../../../../src/control/execution-policy.js';
+import { operationRequiresAuthSetup, profileOperationRejectionOf, type ProfileOperation } from '../../../../src/control/execution-policy.js';
 import type { AuditJobStartResult } from '../../../../src/control/job/audit-job-manager.js';
 import type { AutoLoginLimitDecision } from '../../../../src/control/job/auto-login-limits.js';
 import { checkAutoLoginStart } from '../../../../src/control/job/auto-login-preflight.js';
@@ -64,8 +64,8 @@ export interface AuditStartCheckInput {
   readonly context: ProfileValidationContext | undefined;
   /** 保存してある認証の設定（認証の設定が要るモードでなければ、渡しても使わない）。 */
   readonly storedSetup: StoredAuthSetup | null;
-  /** 確かめるジョブの種類（T26e。省略は監査。T30e: 書き込みのジョブも、操作の行で確かめる）。 */
-  readonly jobKind?: AuditJobKind;
+  /** 確かめるジョブの種類（T26e。省略は監査。T30e: 書き込みのジョブも、操作の行で確かめる。Q55: 操作の行のある、始められる種類だけ）。 */
+  readonly jobKind?: Extract<AuditJobKind, ProfileOperation>;
   /** 自動ログインの開始の前の確かめの値（T26e。自動ログインの設定のときだけ使う。`null` か省略なら、この確かめをしない）。 */
   readonly autoLogin?: AutoLoginStartInputs | null;
   /** 単独の READ の確かめで読む定義の数（T27f・D-11。`standaloneReadChecksOf`。`READ_CHECK` の確かめだけで使う。省略は 0）。 */
@@ -115,7 +115,7 @@ export const auditStartCheckOf = (input: AuditStartCheckInput): AuditStartCheck 
   const autoLogin = input.autoLogin ?? null;
   // OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 2）: 「毎回手でログインする」が効くジョブは、手でログインするので当てない（判定はジョブの管理と同じ 1 か所）。
   const preflight = setupCheck !== null && setupCheck.ok && setupCheck.setup.automatedLogin !== null && validation !== null && validation.ok
-    && autoLogin !== null && !manualLoginEveryTimeApplies(validation.profile, jobKind)
+    && autoLogin !== null && !manualLoginEveryTimeApplies(validation.profile)
     ? checkAutoLoginStart({ profile: validation.profile, authSetup: setupCheck.setup, ...autoLogin })
     : null;
   // T27f・D-11: READ の確かめは、単独の定義と検索の確かめの組を合わせて数える（ジョブの管理と同じ）。組の行き先の確かめは、検証を通った認証の設定で行う。

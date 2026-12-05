@@ -74,15 +74,8 @@ const KIND_VALUE_POSITIONS: readonly RegExp[] = [
 ];
 const KIND_LITERAL_PREFILTER = new RegExp(`'(?:${KIND_ALTERNATIVES})'`, 'u');
 /** (b) の除外（`<ファイル>: <形>` と理由。組 UI-K）。除外の一覧は、このファイルの中の 1 か所だけ。 */
-const KIND_VALUE_EXCLUSIONS: ReadonlyMap<string, string> = new Map([
-  [
-    `${LOCAL_UI_SOURCE_DIRECTORY}/components/NextSteps.tsx: case 'LOGIN_CHECK'`,
-    '「次にすること」の手順の値（`PROFILE_NEXT_STEPS` の `LOGIN_CHECK`。ログインの確かめの画面への手順）で、ジョブの種類ではない',
-  ],
-  [
-    `${LOCAL_UI_SOURCE_DIRECTORY}/display/next-steps.ts: case 'LOGIN_CHECK'`,
-    '「次にすること」の手順の値（`PROFILE_NEXT_STEPS` の owner。ログインの確かめの画面への手順）で、ジョブの種類ではない',
-  ],
+const KIND_VALUE_EXCLUSIONS: ReadonlyMap<string, string> = new Map<string, string>([
+  // Q55: 「次にすること」の手順の値の `LOGIN_CHECK`（ジョブの種類ではない）の 2 件は、手順と一緒に外した。
 ]);
 
 /** (c) ジョブの状態の型の名前（owner と `job-records.ts` の型）。 */
