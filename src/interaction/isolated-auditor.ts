@@ -950,8 +950,8 @@ const hasFreezeEvent = interactionFreezeEventRecorded;
 
 /**
  * 終端（`CLOSED`）に達した後の最終結果を決める。非終端の場合は結果を返さないので、ここには来ない。
- * Q12（B-02）: 後片付けで違反を記録したとき（`cleanupViolation`。close の失敗と、期限の後に読み取りでない要求が通った不調）だけ `OWNER_CLOSE_SAFETY_FAILURE`
- * にする。違反にしない不調（遅れて閉じた close など。Ledger の `ownerCleanupAnomalies`）は結果を変えない（閉じ方の理由は lifecycle に残る）。
+ * Q12（B-02）: 後片付けで違反を記録したとき（`cleanupViolation`）だけ `OWNER_CLOSE_SAFETY_FAILURE` にする。違反は、close の失敗（いつも）と、
+ * 最初の不調（期限切れ・閉じ終わったのに閉じた状態にならない）の後に Guard が違反を記録したこと（方針の外の通過。方針で通した送信は数えない。B-03）。違反にしない不調（遅れて閉じた close など。Ledger の `ownerCleanupAnomalies`）は結果を変えない（閉じ方の理由は lifecycle に残る）。
  * NOT_VERIFIABLE の区分は、最終の状態が作業の状態のまま NOT_VERIFIABLE の場合だけ持つ（BLOCKED_BY_SAFETY にした場合は null）。
  * BLOCKED_BY_SAFETY にした場合の理由の詳細は null（作業の理由と詳細は `work` に残る）。
  */
