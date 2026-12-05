@@ -81,7 +81,8 @@ import { wait } from '../core/deadline.js';
 import { inspectRealArtifactEntry, isInsideDirectory } from '../core/contained-artifact-file.js';
 import { errorCodeOf, errorMessageOrString, safeErrorMessage } from '../core/errors.js';
 import { isRecord } from '../core/guards.js';
-import { isPageId, isRunId } from '../core/ids.js';
+import { createSha256Accumulator, createSha256FingerprintOfBytes, isPageId, isRunId, type Sha256Accumulator } from '../core/ids.js';
+import { replayCheckpointJournal, type CheckpointJournalLine, type CheckpointJournalPosition } from '../core/checkpoint-journal.js';
 import { deepFreeze } from '../core/immutable.js';
 import { jsonPointerOf } from '../core/json-pointer.js';
 import { renameWithRetry } from '../core/rename-retry.js';
@@ -346,6 +347,11 @@ export class ArtifactWriteError extends Error {
 export interface CheckpointStateShape {
   readonly runId: RunId;
   readonly completedPageIds: readonly PageId[];
+  /**
+   * Q41（設計書 4.3.3）: 巡回の記録を journal（`checkpoint/frontier.jsonl`）に置いた保存の、journal の位置。読むときは、journal をこの位置まで読み直した値を
+   * `frontier` に入れる（この欄は残す。再開の最初の保存が、ここから足す）。
+   */
+  readonly frontierJournal?: CheckpointJournalPosition;
 }
 
 /**
@@ -475,6 +481,8 @@ export interface ArtifactWriterOptions {
 const FINISHED_RUN_REMOVED_CHECKPOINT_FILES = Object.freeze([
   Object.freeze({ relativePath: CHECKPOINT_PAGES_ARTIFACT_DIRECTORY, kind: 'directory' }),
   Object.freeze({ relativePath: checkpointArtifactRelativePath('previousState'), kind: 'file' }),
+  // Q41（設計書 4.3.3）: 最後の `FINISHED` の `state.json` は、巡回の記録を丸ごと持つので、journal はページの保存と同じく使わない。
+  Object.freeze({ relativePath: checkpointArtifactRelativePath('frontierJournal'), kind: 'file' }),
 ] as const);
 
 /** ディレクトリの `fsync` ができない環境（`process.platform` の値。設計書 4.3）。 */
@@ -692,6 +700,58 @@ const runDirectoryNameProblem = (runDirectory: string, runId: RunId): string | n
 };
 
 /**
+ * Q41: journal（`path`）の、位置（`position`）までのハッシュ（読んだ保存の位置から足すとき。再開の最初の保存の 1 回だけ）。位置より短い・要約が違うなら `Error`。
+ */
+async function journalPrefixHash(path: string, position: CheckpointJournalPosition): Promise<Sha256Accumulator> {
+  const bytes = await readFile(path);
+  if (bytes.byteLength < position.length) {
+    throw new Error('the frontier journal is shorter than the position to append at');
+  }
+  const prefix = createSha256Accumulator().append(bytes.subarray(0, position.length));
+  if (prefix.sha256 !== position.sha256) {
+    throw new Error('the frontier journal does not match the position to append at');
+  }
+  return prefix;
+}
+
+/**
+ * Q41（設計書 4.3.3）: journal（`relativePath`）を、状態の保存の示す位置（`position`）まで読み直した値（`replayCheckpointJournal`）。例外を投げずに、使えない理由を
+ * 返す（ない・読めない・位置より短い・位置までの中身の要約が違う・行が JSON でない・行の形が違う。理由に中身を入れない）。位置より後ろの行は読まない。
+ */
+async function readCheckpointJournal(runDirectory: string, relativePath: string, position: CheckpointJournalPosition): Promise<CheckpointJsonReading> {
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(artifactFilePath(runDirectory, relativePath));
+  } catch (error) {
+    const code = errorCodeOf(error);
+    return { ok: false, reason: code === 'ENOENT' ? 'does not exist' : `could not be read (${code ?? 'unknown error'})` };
+  }
+  if (bytes.byteLength < position.length) {
+    return { ok: false, reason: `is shorter (${String(bytes.byteLength)} bytes) than the length the state points at (${String(position.length)} bytes)` };
+  }
+  const prefix = bytes.subarray(0, position.length);
+  if (createSha256FingerprintOfBytes(prefix) !== position.sha256) {
+    return { ok: false, reason: 'does not match the digest the state points at' };
+  }
+  const text = prefix.toString('utf8');
+  if (text.length > 0 && !text.endsWith('\n')) {
+    return { ok: false, reason: 'does not end at a line break at the length the state points at' };
+  }
+  let lines: unknown[];
+  try {
+    lines = text.split('\n').slice(0, -1).map((line) => JSON.parse(line) as unknown);
+  } catch {
+    // `SyntaxError` のメッセージは、ファイルの中身の一部を含むことがあるので、理由に入れない。
+    return { ok: false, reason: 'has a line that is not valid JSON' };
+  }
+  try {
+    return { ok: true, value: replayCheckpointJournal(lines) };
+  } catch (error) {
+    return { ok: false, reason: `cannot be replayed: ${safeErrorMessage(error)}` };
+  }
+}
+
+/**
  * 状態の保存の1つのファイル（`source`）を、読んで確かめる（設計書 4.2、4.3、4.7.1）。読む → `JSON.parse` → スキーマ（`checkpoint`）→
  * Run の ID が Run のディレクトリの名前と同じ → `checkState`。使えなければ、そのファイルと理由を返す。ページの保存は読まない
  * （`readCheckpoint` と `readCheckpointState` の共通の部分。Run の ID の確かめは、ここだけで行う）。
@@ -706,10 +766,25 @@ async function readCheckpointStateSource<TState extends CheckpointStateShape>(
   if (!stateReading.ok) {
     return sourceFailure(source, statePath, stateReading.reason);
   }
-  const state = asSchemaValidated<TState>(stateReading.value);
+  let state = asSchemaValidated<TState>(stateReading.value);
   const runIdProblem = runDirectoryNameProblem(runDirectory, state.runId);
   if (runIdProblem !== null) {
     return sourceFailure(source, statePath, runIdProblem);
+  }
+  if (state.frontierJournal !== undefined) {
+    // Q41（設計書 4.3.3）: 巡回の記録は、journal をこの保存の位置まで読み直して作る（合わなければ、この保存は使えない。次の候補に移る）。
+    const journalPath = checkpointArtifactRelativePath('frontierJournal');
+    const journal = await readCheckpointJournal(runDirectory, journalPath, state.frontierJournal);
+    if (!journal.ok) {
+      return sourceFailure(source, journalPath, journal.reason);
+    }
+    const { frontierJournal, ...stored } = stateReading.value as Readonly<Record<string, unknown>>;
+    const whole = { ...stored, frontier: journal.value };
+    const validation = await validateArtifact('checkpoint', whole);
+    if (!validation.ok) {
+      return sourceFailure(source, journalPath, `does not rebuild a state that matches the schema checkpoint: ${validation.errors.join('; ')}`);
+    }
+    state = asSchemaValidated<TState>({ ...whole, frontierJournal });
   }
   const stateProblem = consistencyProblem(() => checkState(state));
   return stateProblem === null ? { ok: true, value: state } : sourceFailure(source, statePath, stateProblem);
@@ -926,6 +1001,8 @@ export class ArtifactWriter {
   readonly #serviceOrigins: readonly string[];
   /** Q15（総合監査 C-02）: 保存の状態（`writeCheckpointState`）の、文字列ごとの結果を覚える伏せ字（ページごとの保存で、巡回の URL を伏せ直さない）。 */
   readonly #checkpointStateUrlSecrets: <TValue>(value: TValue) => TValue;
+  /** Q41: この書き手が返した journal の位置ごとの、その長さまでのハッシュ（次に足すときは、足した分だけを加える）。 */
+  readonly #journalHashes = new WeakMap<CheckpointJournalPosition, Sha256Accumulator>();
   /**
    * この ArtifactWriter の名前の変更（差し替えたファイルの操作の `rename` を、待ち `#wait` で `renameWithRetry` に通したもの）。最後の
    * artifact の書き出し、保存の書き出し、`state.json` から `state.prev.json` への移し替えは、すべてこれを使う。
@@ -1451,6 +1528,57 @@ export class ArtifactWriter {
     const record = encodeCheckpointPageRecord(this.#outgoing(page, { keptUrls: options.keptUrls }));
     await this.#writeFileDurably(path, await checkpointJson('checkpoint-page', path, record));
     return relativePath;
+  }
+
+  /**
+   * Q41（設計書 4.3.3）: 巡回の記録の journal（`checkpoint/frontier.jsonl`）に、1 回の保存の行（`lines`。`src/core/checkpoint-journal.ts` の形。作るのは
+   * 呼び出し側で、ここは中身を知らない）を足し、`fsync` で確定して、足した後の位置を返す。状態の保存（`writeCheckpointState`）の前に呼ぶ。
+   * - `from` は足す前の位置（前に書けた状態の保存の位置。`null` は journal の始まり）。journal を `from` の長さに切り詰めてから足す（状態の保存を置き換える
+   *   前に終わった前の回の、余った行を消す。再開した実行の最初の保存も同じ）。この書き手が返した位置なら、そのハッシュに足した分だけを加える（journal の
+   *   全部を読み直さない）。ほかの位置（読んだ保存の位置）なら、journal の先頭からその長さまでを読み直して、要約が合うことを確かめてから足す。
+   * - 行は、状態の保存と同じ伏せ字（`#outgoing`）を通して 1 行の JSON にし、読み戻した並びを `checkpoint-journal` のスキーマで確かめる。
+   * どの失敗も（スキーマに合わない、要約が合わない、入出力）、`ArtifactWriteError`。スキーマに合わなければ、何も書かない。
+   */
+  async appendCheckpointJournal(
+    runDirectory: string,
+    from: CheckpointJournalPosition | null,
+    lines: readonly CheckpointJournalLine[],
+  ): Promise<CheckpointJournalPosition> {
+    assertRunDirectory(runDirectory, 'appendCheckpointJournal');
+    if (!Array.isArray(lines)) {
+      throw new TypeError('ArtifactWriter.appendCheckpointJournal requires the list of journal lines');
+    }
+    const path = artifactFilePath(runDirectory, checkpointArtifactRelativePath('frontierJournal'));
+    const texts = this.#outgoing(lines, { matchValues: false }, this.#checkpointStateUrlSecrets).map((line) => JSON.stringify(line));
+    let written: unknown;
+    try {
+      written = JSON.parse(`[${texts.join(',')}]`);
+    } catch (error) {
+      throw new ArtifactWriteError(path, error);
+    }
+    const validation = await validateArtifact('checkpoint-journal', written);
+    if (!validation.ok) {
+      throw new ArtifactWriteError(path, new Error(`the lines do not match the schema checkpoint-journal: ${validation.errors.join('; ')}`));
+    }
+    const bytes = Buffer.from(texts.map((text) => `${text}\n`).join(''), 'utf8');
+    try {
+      await mkdir(dirname(path), { recursive: true });
+      const base = from === null ? createSha256Accumulator() : this.#journalHashes.get(from) ?? await journalPrefixHash(path, from);
+      const handle = await open(path, from === null ? 'w' : 'r+');
+      try {
+        await handle.truncate(base.byteLength);
+        await handle.write(bytes, 0, bytes.byteLength, base.byteLength);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      const appended = base.append(bytes);
+      const position: CheckpointJournalPosition = Object.freeze({ length: appended.byteLength, sha256: appended.sha256 });
+      this.#journalHashes.set(position, appended);
+      return position;
+    } catch (error) {
+      throw new ArtifactWriteError(path, error);
+    }
   }
 
   /**

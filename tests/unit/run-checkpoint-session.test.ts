@@ -3,14 +3,16 @@
 // 出力先のロック。`tests/unit/output-start-lock.test.ts`）。
 // 本物の `ArtifactWriter` を書き手にした確かめは、結合テスト（`tests/integration/run-checkpoint.test.ts`）で行う。
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
+import type { CheckpointJournalPosition } from '../../src/core/checkpoint-journal.js';
 import type { PageId } from '../../src/core/contracts.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import {
   checkRunCheckpointConsistency,
   checkRunCheckpointPageConsistency,
-  type RunCheckpoint,
+  storedRunCheckpoint,
   type RunCheckpointPage,
   type RunCheckpointStore,
+  type RunCheckpointStoredState,
 } from '../../src/orchestration/run-checkpoint.js';
 import {
   RUN_CHECKPOINT_SESSION_START_MODES,
@@ -27,8 +29,12 @@ const RUN_DIRECTORY = 'C:/work/output/RUN-20261001000000';
 /** 書き手が呼ばれた順の記録の1件。 */
 type StoreCall =
   | { readonly kind: 'writeCheckpointPage'; readonly runDirectory: string; readonly page: RunCheckpointPage }
-  | { readonly kind: 'writeCheckpointState'; readonly runDirectory: string; readonly state: RunCheckpoint }
+  | { readonly kind: 'appendCheckpointJournal'; readonly runDirectory: string; readonly from: CheckpointJournalPosition | null }
+  | { readonly kind: 'writeCheckpointState'; readonly runDirectory: string; readonly state: RunCheckpointStoredState }
   | { readonly kind: 'cleanUpForResume'; readonly runDirectory: string; readonly completedPageIds: readonly PageId[] };
+
+/** 偽の書き手が返す、巡回の記録の journal の位置（Q41）。 */
+const JOURNAL_POSITION: CheckpointJournalPosition = Object.freeze({ length: 10, sha256: `sha256:${'a'.repeat(64)}` });
 
 /** 偽の書き手。呼ばれた順に `calls` に記録する。振る舞いは、各操作の差し替え口で変える。 */
 function fakeStore(overrides: Partial<RunCheckpointStore> = {}): { readonly store: RunCheckpointStore; readonly calls: StoreCall[] } {
@@ -37,6 +43,10 @@ function fakeStore(overrides: Partial<RunCheckpointStore> = {}): { readonly stor
     writeCheckpointPage: async (runDirectory, page) => {
       calls.push({ kind: 'writeCheckpointPage', runDirectory, page });
       return overrides.writeCheckpointPage === undefined ? `checkpoint/pages/${page.pageId}.json` : overrides.writeCheckpointPage(runDirectory, page);
+    },
+    appendCheckpointJournal: async (runDirectory, from, lines) => {
+      calls.push({ kind: 'appendCheckpointJournal', runDirectory, from });
+      return overrides.appendCheckpointJournal === undefined ? JOURNAL_POSITION : overrides.appendCheckpointJournal(runDirectory, from, lines);
     },
     writeCheckpointState: async (runDirectory, state) => {
       calls.push({ kind: 'writeCheckpointState', runDirectory, state });
@@ -125,7 +135,9 @@ describe('R4a: saving pages and the run state (design 4.3)', () => {
 
     expect(calls).toEqual([
       { kind: 'writeCheckpointPage', runDirectory: RUN_DIRECTORY, page },
-      { kind: 'writeCheckpointState', runDirectory: RUN_DIRECTORY, state },
+      // Q41: 途中の状態は、巡回の記録の変わった分を journal に足してから、その位置を持って書く（新しい Run の最初は、journal の始めから）。
+      { kind: 'appendCheckpointJournal', runDirectory: RUN_DIRECTORY, from: null },
+      { kind: 'writeCheckpointState', runDirectory: RUN_DIRECTORY, state: storedRunCheckpoint(state, JOURNAL_POSITION) },
     ]);
   });
 
@@ -159,7 +171,8 @@ describe('R4a: finishing and abandoning the session (design 4.3.1)', () => {
 
     await session.finish(finalState);
 
-    expect(calls).toEqual([{ kind: 'writeCheckpointState', runDirectory: RUN_DIRECTORY, state: finalState }]);
+    // Q41: 最後の状態は、巡回の記録をそのまま持つ（journal に足さない）。
+    expect(calls).toEqual([{ kind: 'writeCheckpointState', runDirectory: RUN_DIRECTORY, state: storedRunCheckpoint(finalState, null) }]);
     await expect(session.saveState(finalState)).rejects.toThrow(/not active/u);
     await expect(session.finish(finalState)).rejects.toThrow(/not active/u);
   });
@@ -180,7 +193,7 @@ describe('R4a: finishing and abandoning the session (design 4.3.1)', () => {
 
     await expect(session.abandon()).resolves.toBeUndefined();
 
-    expect(kindsOf(calls)).toEqual(['writeCheckpointState']);
+    expect(kindsOf(calls)).toEqual(['appendCheckpointJournal', 'writeCheckpointState']);
     await expect(session.saveState(sampleRunCheckpoint())).rejects.toThrow(/not active/u);
     // 2回目のやめる操作は、何もしない。
     await expect(session.abandon()).resolves.toBeUndefined();
@@ -198,7 +211,7 @@ const REMOVED_PATHS: readonly string[] = Object.freeze([`pages/${PAGE_2}`, `chec
 
 /** 再開の始め方の指定。 */
 const resume = (completedPageIds: readonly PageId[] = COMPLETED_PAGE_IDS): RunCheckpointSessionStartOptions =>
-  Object.freeze({ mode: 'RESUME', completedPageIds });
+  Object.freeze({ mode: 'RESUME', completedPageIds, frontier: sampleRunCheckpoint().frontier, frontierJournal: null });
 
 describe('R4a2a: starting the checkpoint session of a resumed Run (design 4.5)', () => {
   it('cleans up the run directory, and then saves', async () => {

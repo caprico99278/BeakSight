@@ -55,6 +55,7 @@ function recordingStore(target: ArtifactWriter): RunCheckpointStore {
       storeCalls.push(`page ${page.pageId}`);
       return target.writeCheckpointPage(directory, page);
     },
+    appendCheckpointJournal: async (directory, from, lines) => target.appendCheckpointJournal(directory, from, lines),
     writeCheckpointState: async (directory, state) => {
       storeCalls.push(`state ${state.state} [${state.completedPageIds.join(',')}]`);
       await target.writeCheckpointState(directory, state);
@@ -124,7 +125,7 @@ describe('R4a: checkpoints of a new Run with the real ArtifactWriter (resumable 
       'state IN_PROGRESS []',
       ...pageIds.flatMap((pageId, index) => [`page ${pageId}`, `state IN_PROGRESS [${pageIds.slice(0, index + 1).join(',')}]`]),
     ]);
-    expect((await readdir(join(runDirectory, 'checkpoint'))).sort()).toEqual(['pages', 'state.json', 'state.prev.json']);
+    expect((await readdir(join(runDirectory, 'checkpoint'))).sort()).toEqual(['frontier.jsonl', 'pages', 'state.json', 'state.prev.json']);
     expect((await readdir(join(runDirectory, 'checkpoint', 'pages'))).sort()).toEqual(pageIds.map((pageId) => `${pageId}.json`).sort());
   });
 
@@ -183,8 +184,10 @@ describe('R4a: checkpoints of a new Run with the real ArtifactWriter (resumable 
 
     const finished = await readSavedCheckpoint();
     expect(finished.state).toEqual(finalState);
-    expect(await readJson(checkpointFile('previousState'))).toEqual(state);
-    expect((await readdir(join(runDirectory, 'checkpoint'))).sort()).toEqual(['pages', 'state.json', 'state.prev.json']);
+    // Q41: 途中の状態の保存は、巡回の記録を journal（`frontier.jsonl`）の位置で持つ（読んだ `state` は、journal から作り直した記録も持つ）。
+    const { frontier: _frontier, ...storedState } = state;
+    expect(await readJson(checkpointFile('previousState'))).toEqual(storedState);
+    expect((await readdir(join(runDirectory, 'checkpoint'))).sort()).toEqual(['frontier.jsonl', 'pages', 'state.json', 'state.prev.json']);
     expect(storeCalls.at(-1)).toBe(`state FINISHED [${state.completedPageIds.join(',')}]`);
   });
 });

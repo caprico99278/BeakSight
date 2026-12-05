@@ -10,6 +10,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { checkpointArtifactRelativePath, checkpointPageArtifactRelativePath } from '../../src/core/artifact-layout.js';
 import type { PageId } from '../../src/core/contracts.js';
+import type { RunCheckpoint } from '../../src/orchestration/run-checkpoint.js';
+import { ArtifactWriter } from '../../src/report/artifact-writer.js';
 import { startLoopbackHttpServer } from './loopback-server.js';
 
 /** 重いページの fixture のサーバ。 */
@@ -98,6 +100,7 @@ const FINDING_SEQUENCE_STRIDE = 100_000;
 const sequenceText = (sequence: number): string => String(sequence).padStart(SEQUENCE_WIDTH, '0');
 
 interface MutableCheckpointState {
+  frontierJournal?: unknown;
   frontier: { entries: { url: string; pageId: PageId; state: string; skipReason: unknown }[] };
   allocator: { nextPageSequence: number; nextEvidenceSequence: number; nextFindingSequence: number };
   progress: { pagesStarted: number };
@@ -111,7 +114,14 @@ interface MutableCheckpointState {
  */
 export async function inflateCheckpoint(runDirectory: string, templatePageId: PageId, completedPages: number): Promise<InflatedCheckpoint> {
   const statePath = join(runDirectory, checkpointArtifactRelativePath('state'));
-  const state = JSON.parse(await readFile(statePath, 'utf8')) as MutableCheckpointState;
+  // Q41: 止めた保存は、巡回の記録を journal（`frontier.jsonl`）に置くので、書き手の読み方で作り直し、大きな保存は巡回の記録を `state.json` に丸ごと持つ形で書く
+  // （再開の後の最初の保存が、journal を始めから書き直す）。
+  const read = await new ArtifactWriter().readCheckpointState<RunCheckpoint>(runDirectory, () => ({ ok: true }));
+  if (!read.ok || read.source !== 'state') {
+    throw new Error('the checkpoint cannot be read');
+  }
+  const state = structuredClone(read.state) as unknown as MutableCheckpointState;
+  delete state.frontierJournal;
   const template = await readFile(join(runDirectory, checkpointPageArtifactRelativePath(templatePageId)), 'utf8');
   const templateUrl = state.frontier.entries.find(({ pageId }) => pageId === templatePageId)?.url;
   if (templateUrl === undefined || completedPages > state.frontier.entries.length) {

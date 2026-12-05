@@ -1049,8 +1049,15 @@ describe('CLI run: the checkpoint conclusion when the output cannot be written (
 
   const checkpointPath = (runDirectory: string, file: 'state' | 'previousState'): string =>
     artifactFilePath(runDirectory, checkpointArtifactRelativePath(file));
-  const readState = async (runDirectory: string): Promise<unknown> =>
-    JSON.parse(await readFile(checkpointPath(runDirectory, 'state'), 'utf8')) as unknown;
+  // Q41: 途中の状態の保存は、巡回の記録を journal（`frontier.jsonl`）に置くので、書き手の読み方（journal から作り直す）で読む。`state.json` を使えないときは
+  // 失敗にする（前の保存に戻らない）。
+  const readState = async (runDirectory: string): Promise<unknown> => {
+    const read = await new ArtifactWriter().readCheckpointState<RunCheckpoint>(runDirectory, () => ({ ok: true }));
+    expect(read).toMatchObject({ ok: true, source: 'state' });
+    return read.ok ? read.state : undefined;
+  };
+  /** Q41: 途中の状態の保存を読んだ値（巡回の記録に加えて、journal の位置を持つ）。 */
+  const savedInProgress = (checkpoint: RunCheckpoint): unknown => ({ ...checkpoint, frontierJournal: expect.objectContaining({ length: expect.any(Number) }) });
 
   /** 出力の失敗を、日本語の文言と、出力の書き出しの失敗（`ArtifactWriteError`）の1行の詳細で示し、終了コード 1 で終えた。 */
   const expectOutputFailure = (run: OutputFailureRun): void => {
@@ -1086,7 +1093,7 @@ describe('CLI run: the checkpoint conclusion when the output cannot be written (
     expect(run.abandon).toHaveBeenCalledTimes(1);
     expect(run.abandon.mock.invocationCallOrder[0]).toBeGreaterThan(run.finish.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY);
     // 保存は、最後に書けた IN_PROGRESS のまま。
-    expect(await readState(run.runDirectory)).toEqual(SAVED_CHECKPOINT);
+    expect(await readState(run.runDirectory)).toEqual(savedInProgress(SAVED_CHECKPOINT));
   });
 
   it.each([
@@ -1101,7 +1108,7 @@ describe('CLI run: the checkpoint conclusion when the output cannot be written (
       expect(run.abandon).toHaveBeenCalledTimes(1);
       expect(run.finish).not.toHaveBeenCalled();
       // 保存の状態は変えない（出力をやり直せるよう、IN_PROGRESS のまま）。
-      expect(await readState(run.runDirectory)).toEqual(SAVED_CHECKPOINT);
+      expect(await readState(run.runDirectory)).toEqual(savedInProgress(SAVED_CHECKPOINT));
     },
   );
 

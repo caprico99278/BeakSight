@@ -3151,6 +3151,9 @@ describe('RunCoordinator: resuming a Run from its checkpoint (resumable run desi
     expect(recorder.session.start).toHaveBeenCalledWith(resumeFrom.runDirectory, {
       mode: 'RESUME',
       completedPageIds: resumeFrom.checkpoint.completedPageIds,
+      // Q41: 保存の巡回の記録と、その journal の位置（この保存は journal を持たない）も渡す（次の保存が、変わった分だけを足すため）。
+      frontier: resumeFrom.checkpoint.frontier,
+      frontierJournal: null,
     });
     expect(recorder.session.start.mock.invocationCallOrder[0]).toBeLessThan(harness.preflight.mock.invocationCallOrder[0] ?? 0);
     // Run のディレクトリは作らない（前の回のものを使う）。PREFLIGHT は、そのディレクトリで行う。
@@ -7183,7 +7186,9 @@ describe('RunCoordinator: the checkpoint and the IDs of the page works (PERF-03 
     const audited = (calls: readonly AuditCall[]) => calls.map(({ url, pageId }) => [pathOf(url), pageId]);
     expect(audited(resumed.harness.world.auditCalls)).toEqual(audited(harness.world.auditCalls.slice(2)));
     // 確定していない作業のページのディレクトリ（画像）は、終わったページの ID にないので、再開の始めの後始末で消える。
-    expect(resumed.recorder.session.start).toHaveBeenCalledWith(resumeFrom.runDirectory, { mode: 'RESUME', completedPageIds: checkpoint.completedPageIds });
+    expect(resumed.recorder.session.start).toHaveBeenCalledWith(resumeFrom.runDirectory, {
+      mode: 'RESUME', completedPageIds: checkpoint.completedPageIds, frontier: checkpoint.frontier, frontierJournal: null,
+    });
     expect(statusesOf(result)).toEqual(ALL_AUDITED);
     expect(resumed.recorder.states().at(-1)?.completedPageIds).toEqual(recorded.result.pages.map(({ pageId }) => pageId));
     await expectValidRun(result);

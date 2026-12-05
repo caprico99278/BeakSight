@@ -211,6 +211,7 @@ describe('EV-5: a page read again writes its images apart, and the images of the
       writeCheckpointPage: async () => {
         throw new Error('simulated end of the process before the page checkpoint');
       },
+      appendCheckpointJournal: async (directory, from, lines) => writer.appendCheckpointJournal(directory, from, lines),
       writeCheckpointState: async (directory, state) => writer.writeCheckpointState(directory, state),
       cleanUpForResume: async (directory, completedPageIds) => writer.cleanUpForResume(directory, completedPageIds),
     };

@@ -17,7 +17,7 @@
  * - Run のディレクトリからの相対パスが安全かどうかの検証（`isPortableRelativeArtifactPath`、`isPortableArtifactPathSegment`）も、
  *   ここだけで行う（CC-027）。スクリーンショットの収集、`ArtifactWriter`、ChatGPT 用バンドルは、どれもここを使う。
  * - 中断した Run の再開のための保存（チェックポイント）の配置（中断した Run の再開の設計書 4.1）:
- *   - `checkpoint/`: `state.json`、`state.prev.json`
+ *   - `checkpoint/`: `state.json`、`state.prev.json`、`frontier.jsonl`（Q41。巡回の記録の、足すだけの journal。設計書 4.3.3）
  *   - `checkpoint/pages/<pageId>.json`: ページの保存
  *   保存のファイルを読み書きし、消すのは `ArtifactWriter` である。ここは、名前とパスだけを持つ。
  * - PREFLIGHT が Run のディレクトリの直下に作る一時ファイルの名前（接頭辞と接尾辞）も、ここに置く（PREFLIGHT が作り、再開のときの
@@ -403,10 +403,11 @@ export const SCREENSHOT_FILE_NAMES = Object.freeze({
 /** 再開のための保存（チェックポイント）を置く、Run のディレクトリの直下のディレクトリの名前（中断した Run の再開の設計書 4.1）。 */
 export const CHECKPOINT_ARTIFACT_DIRECTORY = 'checkpoint';
 
-/** `checkpoint/` の中のファイルの名前（状態の保存、1つ前の状態の保存。設計書 4.1、4.3）。 */
+/** `checkpoint/` の中のファイルの名前（状態の保存、1つ前の状態の保存、Q41 の巡回の記録の journal。設計書 4.1、4.3、4.3.3）。 */
 export const CHECKPOINT_ARTIFACT_FILE_NAMES = Object.freeze({
   state: 'state.json',
   previousState: 'state.prev.json',
+  frontierJournal: 'frontier.jsonl',
 } as const);
 export type CheckpointArtifactFile = keyof typeof CHECKPOINT_ARTIFACT_FILE_NAMES;
 

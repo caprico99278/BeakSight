@@ -409,8 +409,12 @@ describe('executeAuditRun: the choice of the Run to resume', () => {
     const { observer, calls } = recordingObserver();
     const { dependencies, created } = fakeDependencies({
       run: async ({ session, dependencies: coordinatorDependencies }) => {
-        const completedPageIds = coordinatorDependencies.resumeFrom?.checkpoint.completedPageIds ?? [];
-        await expect(session.start(runDirectory, { mode: 'RESUME', completedPageIds })).resolves.toMatchObject({ ok: true });
+        const checkpoint = coordinatorDependencies.resumeFrom?.checkpoint;
+        if (checkpoint === undefined) {
+          throw new Error('the Run to resume was not passed');
+        }
+        const { completedPageIds, frontier, frontierJournal = null } = checkpoint;
+        await expect(session.start(runDirectory, { mode: 'RESUME', completedPageIds, frontier, frontierJournal })).resolves.toMatchObject({ ok: true });
         return auditRun();
       },
       conclusion: { action: 'ABANDON' },

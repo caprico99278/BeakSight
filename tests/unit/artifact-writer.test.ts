@@ -1164,7 +1164,8 @@ describe('ArtifactWriter: reading the checkpoint (resumable run design 4.2, 4.3)
       ok: false,
       failures: [
         { source: 'state', path: 'checkpoint/state.json', reason: 'is not valid JSON' },
-        { source: 'prev', path: 'checkpoint/state.prev.json', reason: expect.stringMatching(/^does not match the schema checkpoint: \/ must include state/u) },
+        // Q41: 巡回の記録の 2 つの持ち方（丸ごとか journal の位置か）の誤りが、項目の誤りの前に並ぶ。
+        { source: 'prev', path: 'checkpoint/state.prev.json', reason: expect.stringMatching(/^does not match the schema checkpoint: .*\/ must include state;/u) },
       ],
     });
     expect(JSON.stringify(read)).not.toContain(FIXTURE_ORIGIN);

@@ -13,10 +13,10 @@ import {
 import type { NormalizedHttpUrlEvidence } from '../core/evidence-types.js';
 import { isNonNegativeSafeInteger } from '../core/guards.js';
 import { createSha256Fingerprint, isPageId, isSha256Fingerprint } from '../core/ids.js';
-import { deepFreeze } from '../core/immutable.js';
 import type { CrawlEnqueueOptions } from '../crawl/crawl-queue.js';
 import { normalizeUrl } from '../core/normalize-url.js';
-import { CoverageQueue, type CoverageQueueSnapshot } from '../discovery/coverage-queue.js';
+import { checkpointJournalTableLines, type CheckpointJournalLine } from '../core/checkpoint-journal.js';
+import { COVERAGE_QUEUE_JOURNAL_TABLES, CoverageQueue, type CoverageQueueSnapshot } from '../discovery/coverage-queue.js';
 import { stateLocationKeyOf } from '../discovery/state-keys.js';
 import type { IdAllocator } from './id-allocator.js';
 import type { PageWorkId } from './page-work.js';
@@ -189,6 +189,12 @@ interface MutableEntry {
   skipReason: IncompleteReason | null;
   /** COV-4: 待ち行列の状態の ID（場所の鍵。`stateIdOfUrl`）。 */
   readonly stateId: string;
+  /**
+   * Q41: `snapshot` の記録の覚え（状態と理由が変わらない間は同じ凍結した値を渡す。写しと、保存の変わった分の見分けを軽くする）と、覚えたときの理由
+   * （同じ値かを見る）。
+   */
+  stored: CrawlUrlEntry | null;
+  storedReason: IncompleteReason | null;
 }
 
 /**
@@ -205,6 +211,61 @@ const stateIdOfUrl = (url: NormalizedHttpUrlEvidence): string => {
 
 const isCrawlUrlState = (value: unknown): value is CrawlUrlState =>
   typeof value === 'string' && (CRAWL_URL_STATES as readonly string[]).includes(value);
+
+/** Q41: 巡回の記録の写しの表（場所と鍵）。待ち行列の書き出しの表は、その持ち主（`COVERAGE_QUEUE_JOURNAL_TABLES`）が決める。 */
+const FRONTIER_JOURNAL_TABLES = Object.freeze([
+  { at: ['entries'], keyOf: (value: unknown): string => (value as CrawlUrlEntry).url },
+  ...COVERAGE_QUEUE_JOURNAL_TABLES.map(({ name, keyOf }) => ({ at: ['coverage', name], keyOf })),
+  { at: ['openedStructureKeys'], keyOf: (value: unknown): string => value as string },
+  { at: ['openedPresses'], keyOf: (value: unknown): string => openedPressKeyText(value as OpenedPressKey) },
+  { at: ['pageReferences'], keyOf: (value: unknown): string => (value as PageReferenceRecord).pageId },
+] as const satisfies readonly { readonly at: readonly string[]; readonly keyOf: (value: unknown, index: number) => string }[]);
+
+/** 写しの `at` の場所の値（ない欄は `undefined`）。 */
+const valueAt = (snapshot: CrawlFrontierSnapshot, at: readonly string[]): unknown =>
+  at.reduce<unknown>((node, part) => (typeof node === 'object' && node !== null ? (node as Record<string, unknown>)[part] : undefined), snapshot);
+
+/** 写しの、表を空にした形（journal の始まりの行の値）。 */
+const emptyFrontierOf = (snapshot: CrawlFrontierSnapshot): CrawlFrontierSnapshot => ({
+  entries: [],
+  ...(snapshot.coverage === undefined ? {} : { coverage: { format: snapshot.coverage.format, states: [], pending: [], pressed: [], closedChains: [] } }),
+  ...(snapshot.openedStructureKeys === undefined ? {} : { openedStructureKeys: [] }),
+  ...(snapshot.openedPresses === undefined ? {} : { openedPresses: [] }),
+  ...(snapshot.pageReferences === undefined ? {} : { pageReferences: [] }),
+});
+
+/**
+ * Q41（中断した Run の再開の設計書 4.3.3）: 前に保存した写し（`previous`。`null` は journal の始まり）から、今の写し（`next`）にする journal の行
+ * （`src/core/checkpoint-journal.ts` の形）。表ごとに、前と今の同じ値（`snapshot` が使い回す凍結した記録）を `===` で飛ばすので、費用は表の長さの比べと、
+ * そのページで変わった分の行だけになる。前の写しと欄の形（待ち行列の書き出しの版、欄のあるなし）が違えば、始まりの行から書く。読み直すと
+ * （`replayCheckpointJournal`）、`next` と同じ値になる。
+ */
+export function crawlFrontierJournalLines(previous: CrawlFrontierSnapshot | null, next: CrawlFrontierSnapshot): CheckpointJournalLine[] {
+  const empty = emptyFrontierOf(next);
+  const sameShape = previous !== null && JSON.stringify(emptyFrontierOf(previous)) === JSON.stringify(empty);
+  const lines: CheckpointJournalLine[] = sameShape ? [] : [{ at: [], value: empty }];
+  for (const { at, keyOf } of FRONTIER_JOURNAL_TABLES) {
+    const after = valueAt(next, at);
+    if (Array.isArray(after)) {
+      const before = sameShape ? valueAt(previous, at) : [];
+      lines.push(...checkpointJournalTableLines(at, before as readonly unknown[], after as readonly unknown[], keyOf));
+    }
+  }
+  return lines;
+}
+
+/** Q41: `snapshot` の 1 つの記録（凍結した値。状態と理由が変わるまで同じ値を使い回す。理由は写す）。 */
+const storedEntryOf = (entry: MutableEntry): CrawlUrlEntry => {
+  if (entry.stored !== null && entry.stored.state === entry.state && entry.storedReason === entry.skipReason) {
+    return entry.stored;
+  }
+  const { url, depth, pageId, state, skipReason } = entry;
+  entry.stored = Object.freeze({
+    url, depth, pageId, state, skipReason: skipReason === null ? null : Object.freeze({ code: skipReason.code, detail: skipReason.detail }),
+  });
+  entry.storedReason = skipReason;
+  return entry.stored;
+};
 
 /** 深さの上限による `SKIPPED` か（`discover` は、この URL を待ち行列に入れない）。 */
 const isSkippedByDepthLimit = (entry: MutableEntry): boolean =>
@@ -260,6 +321,8 @@ const restoreEntry = (stored: StoredCrawlUrlEntry, index: number, options: Crawl
     state: requeued ? 'QUEUED' : state,
     skipReason: requeued ? null : reason,
     stateId: stateIdOfUrl(normalized.url),
+    stored: null,
+    storedReason: null,
   };
   if (options.maxDepth !== undefined && depth > options.maxDepth && !isSkippedByDepthLimit(entry)) {
     throw invalid(`depth ${depth} exceeds the max depth ${options.maxDepth} without ${MAX_DEPTH_REACHED_REASON.code}`);
@@ -393,19 +456,20 @@ export class CrawlFrontier {
 
   /** すべての URL の記録（発見の順。`entries` と同じ形）と、COV-4 の待ち行列の書き出し。深く凍結した、JSON にできる値。frontier は変えない。 */
   snapshot(): CrawlFrontierSnapshot {
-    return deepFreeze({
-      entries: [...this.#entries.values()].map(({ url, depth, pageId, state, skipReason }) => ({
-        url,
-        depth,
-        pageId,
-        state,
-        skipReason: skipReason === null ? null : { code: skipReason.code, detail: skipReason.detail },
-      })),
+    // Q41: 記録・押した組・画面の表は、凍結した同じ値を使い回す（変わらない記録は、前の写しと同じ値。保存の変わった分を、同じ値かで見分ける）。項目はどれも
+    // 凍結した値なので、配列と全体を凍結すれば深く凍結した値になる（項目をたどり直さない）。
+    return Object.freeze({
+      entries: Object.freeze(Array.from(this.#entries.values(), storedEntryOf)),
       coverage: this.#queue.snapshot(),
-      openedStructureKeys: [...this.#openedStructureKeys.keys()],
-      openedPresses: [...this.#openedPresses.values()].map((press) => ({ ...press })),
-      pageReferences: [...this.#pageReferences.values()].map((reference) => ({ ...reference })),
+      openedStructureKeys: Object.freeze([...this.#openedStructureKeys.keys()]),
+      openedPresses: Object.freeze([...this.#openedPresses.values()]),
+      pageReferences: Object.freeze([...this.#pageReferences.values()]),
     });
+  }
+
+  /** Q41: その URL の今の状態（発見していなければ `undefined`）。 */
+  stateOf(url: string): CrawlUrlState | undefined {
+    return this.#entries.get(url)?.state;
   }
 
   /**
@@ -778,7 +842,7 @@ export class CrawlFrontier {
   /** 初めての URL の記録を作る（ページの ID を採番する。深さが利用者の上限を超えるなら `SKIPPED`、ほかは `DISCOVERED`）。 */
   #addEntry(url: NormalizedHttpUrlEvidence, depth: number): MutableEntry {
     const entry: MutableEntry = {
-      url, depth, pageId: this.#allocator.allocatePageId(), state: 'DISCOVERED', skipReason: null, stateId: stateIdOfUrl(url),
+      url, depth, pageId: this.#allocator.allocatePageId(), state: 'DISCOVERED', skipReason: null, stateId: stateIdOfUrl(url), stored: null, storedReason: null,
     };
     this.#entries.set(url, entry);
     this.#entriesByStateId.set(entry.stateId, entry);

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, type Hash } from 'node:crypto';
 import type { EvidenceId, EvidenceType, FindingId, PageId, RunId } from './contracts.js';
 import { isNonNegativeSafeInteger } from './guards.js';
 import { compareCodeUnits } from './text.js';
@@ -143,6 +143,25 @@ export const createSha256FingerprintOfChunks = async (
   }
   return { byteLength, sha256: `${SHA256_FINGERPRINT_PREFIX}${hash.digest('hex')}` };
 };
+
+/**
+ * Q41（中断した Run の再開の設計書 4.3.3）: 後ろに足していくバイト列の、`createSha256FingerprintOfBytes` と同じ形の SHA-256 と、バイト数。`append` は、足した分
+ * だけをハッシュに加えた新しい値を返す（前の値は変えない。全体を読み直さない）。
+ */
+export interface Sha256Accumulator {
+  readonly byteLength: number;
+  readonly sha256: string;
+  append(bytes: Uint8Array): Sha256Accumulator;
+}
+
+const accumulatorOf = (hash: Hash, byteLength: number): Sha256Accumulator => Object.freeze({
+  byteLength,
+  sha256: `${SHA256_FINGERPRINT_PREFIX}${hash.copy().digest('hex')}`,
+  append: (bytes: Uint8Array): Sha256Accumulator => accumulatorOf(hash.copy().update(bytes), byteLength + bytes.byteLength),
+});
+
+/** Q41: 空のバイト列から始める `Sha256Accumulator`。 */
+export const createSha256Accumulator = (): Sha256Accumulator => accumulatorOf(createHash(SHA256_ALGORITHM), 0);
 
 /** `sha256:<小文字の16進64桁>` の形式の文字列か。 */
 export const isSha256Fingerprint = (value: unknown): value is string =>

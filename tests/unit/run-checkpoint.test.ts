@@ -449,7 +449,8 @@ describe('R2: checkpoint.schema.json rejects broken checkpoints (design 4.2)', (
       value.state = 1;
     }, '/state'],
     ['another schema version', (value: Record<string, unknown>) => {
-      value.schemaVersion = 'checkpoint-schema/2.0';
+      // Q41: 2.0 は今の版（1.0 も読める）なので、どちらでもない版で確かめる。
+      value.schemaVersion = 'checkpoint-schema/3.0';
     }, '/schemaVersion'],
     ['a run ID in another format', (value: Record<string, unknown>) => {
       value.runId = 'run-1';

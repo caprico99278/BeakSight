@@ -501,7 +501,7 @@ describe('artifact layout: creating the run directory exclusively (DEF-009)', ()
 describe('artifact layout: the checkpoint and the PREFLIGHT temporary file (resumable run design 4.1, 4.4, 4.5)', () => {
   it('names the checkpoint directory, its files and the page checkpoint directory', () => {
     expect(CHECKPOINT_ARTIFACT_DIRECTORY).toBe('checkpoint');
-    expect(CHECKPOINT_ARTIFACT_FILE_NAMES).toEqual({ state: 'state.json', previousState: 'state.prev.json' });
+    expect(CHECKPOINT_ARTIFACT_FILE_NAMES).toEqual({ state: 'state.json', previousState: 'state.prev.json', frontierJournal: 'frontier.jsonl' });
     expect(Object.isFrozen(CHECKPOINT_ARTIFACT_FILE_NAMES)).toBe(true);
     expect(CHECKPOINT_PAGES_ARTIFACT_DIRECTORY).toBe('checkpoint/pages');
   });

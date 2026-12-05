@@ -107,7 +107,9 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('checkpoint', '/$defs/execution/properties/endReason/enum', 'RUN_EXECUTION_END_REASONS', NULLABLE),
   mapping('checkpoint', '/$defs/frontierEntry/properties/state/enum', 'CRAWL_URL_STATES'),
   // DUP: 同じ作りの表に入れた、点検を終えたページの深さと、軽い点検・点検を省いたページの記録の深さ。
-  mapping('checkpoint', '/properties/frontier/properties/pageReferences/items/properties/depth/enum', 'PAGE_REFERENCE_DEPTHS'),
+  mapping('checkpoint', '/$defs/frontier/properties/pageReferences/items/properties/depth/enum', 'PAGE_REFERENCE_DEPTHS'),
+  // Q41（設計書 4.3.3）: 読める版の一覧（1.0 は巡回の記録を丸ごと持ち、2.0 は journal に置ける）。
+  mapping('checkpoint', '/properties/schemaVersion/enum', 'RUN_CHECKPOINT_READABLE_SCHEMA_VERSIONS'),
   mapping('page', '/properties/sameness/properties/depth/enum', 'PAGE_SAMENESS_DEPTHS'),
   // page.schema.json: ページとビューポート
   // BN-a（設計書 `2026-10-23-beaksight-bundle-beaksight-block-noise-design.md` 3.1 の 5）: 読める page.json の版と、止めた事象の時点。
@@ -528,7 +530,7 @@ describe('F12: schema enums and the core value arrays', () => {
   it('reads every schema that the mapping table refers to', () => {
     expect([...schemas.keys()].sort()).toEqual([
       // DEF-200: 操作さがしの状態の保存（列挙は、ほかのスキーマの参照だけ）。
-      'action-evidence', 'action-run', 'approval-summary', 'audit', 'checkpoint', 'checkpoint-page', 'discovery', 'discovery-checkpoint', 'entry-check', 'finding', 'page',
+      'action-evidence', 'action-run', 'approval-summary', 'audit', 'checkpoint', 'checkpoint-journal', 'checkpoint-page', 'discovery', 'discovery-checkpoint', 'entry-check', 'finding', 'page',
       'read-evidence', 'report-summary', 'run',
     ]);
   });

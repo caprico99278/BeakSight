@@ -9,6 +9,7 @@ export type ArtifactSchemaName =
   | 'finding'
   | 'checkpoint'
   | 'checkpoint-page'
+  | 'checkpoint-journal'
   | 'discovery'
   | 'discovery-checkpoint'
   | 'read-evidence'
@@ -62,6 +63,8 @@ const schemaIdByName: Readonly<Record<ArtifactSchemaName, string>> = {
   finding: 'urn:beaksight:schema:finding:1.0',
   checkpoint: 'urn:beaksight:schema:checkpoint:1.0',
   'checkpoint-page': 'urn:beaksight:schema:checkpoint-page:1.0',
+  // Q41（中断した Run の再開の設計書 4.3.3）: 巡回の記録の journal（`checkpoint/frontier.jsonl`）の、1 回の保存で足す行の並び。
+  'checkpoint-journal': 'urn:beaksight:schema:checkpoint-journal:1.0',
   // 発見のジョブの成果物 `discovery.json`（Task 27 の設計書の変更履歴「Blocker: T27d」の行の (1)。T27d）。
   discovery: 'urn:beaksight:schema:discovery:1.0',
   // DEF-200: 操作さがしの続きのための状態の保存（`checkpoint/discovery-state.json`）。

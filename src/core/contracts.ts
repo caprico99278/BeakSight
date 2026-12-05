@@ -1219,6 +1219,12 @@ export const RUN_CHECKPOINT_STATES = Object.freeze(['IN_PROGRESS', 'STOPPED', 'F
 export type RunCheckpointState = (typeof RUN_CHECKPOINT_STATES)[number];
 
 /**
+ * 再開のための保存（`checkpoint/state.json`）の、読める `schemaVersion` の閉じた一覧（スキーマの enum と一致させるため、ここに置く）。前（1.0）は
+ * 巡回の記録を丸ごと持つ版、後（2.0。書く版）は巡回の記録を journal（`checkpoint/frontier.jsonl`）に置ける版（中断した Run の再開の設計書 4.3.3。Q41）。
+ */
+export const RUN_CHECKPOINT_READABLE_SCHEMA_VERSIONS = Object.freeze(['checkpoint-schema/1.0', 'checkpoint-schema/2.0'] as const);
+
+/**
  * 1回の実行（起動）の終わり方の閉じた一覧（中断した Run の再開の設計書 4.8）。実行の途中は、終わり方を `null` にする。
  * 値の一覧は、スキーマ（`schemas/checkpoint.schema.json` の実行の記録の `endReason`）の enum と一致させるため、ここに置く
  * （共通部品台帳 2.2。R2 の Blocker B2）。

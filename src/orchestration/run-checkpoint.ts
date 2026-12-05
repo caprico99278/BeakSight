@@ -1,24 +1,26 @@
-import type {
-  CrawlUrlState,
-  EvidenceRecord,
-  IncompleteReason,
-  IncompleteReasonCode,
-  PageAuditResult,
-  PageId,
-  RunCheckpointState,
-  RunEnvironment,
-  RunExecutionAutomaticRelogin,
-  RunExecutionEndReason,
-  RunId,
-  RunLoadOriginRequests,
-  RunLoadRequests,
-  RunRetryRecord,
-  RunStatus,
+import {
+  RUN_CHECKPOINT_READABLE_SCHEMA_VERSIONS,
+  type CrawlUrlState,
+  type EvidenceRecord,
+  type IncompleteReason,
+  type IncompleteReasonCode,
+  type PageAuditResult,
+  type PageId,
+  type RunCheckpointState,
+  type RunEnvironment,
+  type RunExecutionAutomaticRelogin,
+  type RunExecutionEndReason,
+  type RunId,
+  type RunLoadOriginRequests,
+  type RunLoadRequests,
+  type RunRetryRecord,
+  type RunStatus,
 } from '../core/contracts.js';
 import type { AuditPageScopeKind, RunPageScopeRecord } from '../core/audit-page-scope.js';
 import { safeErrorMessage } from '../core/errors.js';
 import type { EffectiveAuditConfig, NormalizedHttpUrlEvidence } from '../core/evidence-types.js';
 import { isRecord } from '../core/guards.js';
+import type { CheckpointJournalLine, CheckpointJournalPosition } from '../core/checkpoint-journal.js';
 import { deepFreeze } from '../core/immutable.js';
 import { REDACTED } from '../core/redaction.js';
 import type { ArtifactValidationResult } from '../core/schema-validator.js';
@@ -38,8 +40,13 @@ import { RunSafetyTotals } from './run-aggregation.js';
 //   （ARCH08 の Gate で、`validateArtifact` を呼べる場所は限られているため。R2 の Blocker B1）。ここでは、スキーマの検証の済んだ値の、
 //   スキーマでは確かめられない整合だけを確かめる。
 
-/** `checkpoint/state.json` の `schemaVersion`（`schemas/checkpoint.schema.json`）。 */
-export const RUN_CHECKPOINT_SCHEMA_VERSION = 'checkpoint-schema/1.0';
+/**
+ * `checkpoint/state.json` の `schemaVersion`（`schemas/checkpoint.schema.json`）。Q41（設計書 4.3.3）: 2.0 は、巡回の記録を journal（`checkpoint/frontier.jsonl`）に
+ * 置ける（`state.json` には journal の位置を書く）。
+ */
+export const RUN_CHECKPOINT_SCHEMA_VERSION = RUN_CHECKPOINT_READABLE_SCHEMA_VERSIONS[1];
+/** Q41: 前の版（巡回の記録を `state.json` に丸ごと持つ）。今までどおり読む（書かない）。 */
+export const PREVIOUS_RUN_CHECKPOINT_SCHEMA_VERSION = RUN_CHECKPOINT_READABLE_SCHEMA_VERSIONS[0];
 /** `checkpoint/pages/<pageId>.json` の `schemaVersion`（`schemas/checkpoint-page.schema.json`）。 */
 /** REC-3: 1.1 は、`result` と `retryEvidence` をディスクの形（`page-schema/2.0`）で書く。1.0 の保存は読まない（新しく始める）。 */
 export const RUN_CHECKPOINT_PAGE_SCHEMA_VERSION = 'checkpoint-page-schema/1.1';
@@ -124,7 +131,8 @@ export interface RunCheckpointAuditStageCounts {
 
 /** `checkpoint/state.json` の値（設計書 4.1。形は `schemas/checkpoint.schema.json`）。 */
 export interface RunCheckpoint {
-  readonly schemaVersion: typeof RUN_CHECKPOINT_SCHEMA_VERSION;
+  /** 作った値は今の版。読んだ値は、前の版（Q41）のこともある。 */
+  readonly schemaVersion: typeof RUN_CHECKPOINT_SCHEMA_VERSION | typeof PREVIOUS_RUN_CHECKPOINT_SCHEMA_VERSION;
   readonly state: RunCheckpointState;
   readonly runId: RunId;
   /** BeakSight の版（最初の実行のもの。版が違えば再開しない）。 */
@@ -140,6 +148,11 @@ export interface RunCheckpoint {
   /** 実行の記録（実行の順。1件以上）。 */
   readonly executions: readonly [RunCheckpointExecution, ...RunCheckpointExecution[]];
   readonly frontier: CrawlFrontierSnapshot;
+  /**
+   * Q41（設計書 4.3.3）: 読んだ保存が巡回の記録を journal に置いていたときの、journal の位置（`frontier` は、journal をここまで読み直した値）。作った値と、
+   * 丸ごと持つ保存から読んだ値にはない。再開の最初の保存は、journal をこの長さに切り詰めて、ここから足す（`RunCheckpointSession`）。
+   */
+  readonly frontierJournal?: CheckpointJournalPosition;
   readonly allocator: IdAllocatorSnapshot;
   readonly progress: RunCheckpointProgress;
   /**
@@ -184,8 +197,25 @@ export interface RunCheckpointAuthentication {
  */
 export const RUN_KIND_DIFFERENCE_PATH = 'authentication';
 
-/** `createRunCheckpoint` の入力（`state.json` の値から `schemaVersion` を除いたもの）。 */
-export type RunCheckpointInput = Omit<RunCheckpoint, 'schemaVersion'>;
+/** `createRunCheckpoint` の入力（`state.json` の値から `schemaVersion` と、読んだ journal の位置を除いたもの）。 */
+export type RunCheckpointInput = Omit<RunCheckpoint, 'schemaVersion' | 'frontierJournal'>;
+
+/**
+ * Q41（設計書 4.3.3）: `checkpoint/state.json` に書く値。巡回の記録を丸ごと持つ（最後の `FINISHED`）か、巡回の記録の代わりに journal の位置を持つ（途中と
+ * `STOPPED`）。作るのは `storedRunCheckpoint`。
+ */
+export type RunCheckpointStoredState =
+  | Omit<RunCheckpoint, 'frontierJournal'>
+  | (Omit<RunCheckpoint, 'frontier' | 'frontierJournal'> & { readonly frontierJournal: CheckpointJournalPosition });
+
+/**
+ * Q41: 状態の保存の値（`checkpoint`）を、`state.json` に書く値にする。`journal` があれば巡回の記録を除いて journal の位置を入れ、`null` なら巡回の記録を
+ * 丸ごと入れる（読んだ journal の位置は、どちらも書かない）。値は写さない（凍結した入力の部分をそのまま使う）。
+ */
+export function storedRunCheckpoint(checkpoint: RunCheckpoint, journal: CheckpointJournalPosition | null): RunCheckpointStoredState {
+  const { frontier, frontierJournal: _read, ...rest } = checkpoint;
+  return journal === null ? { ...rest, frontier } : { ...rest, frontierJournal: { length: journal.length, sha256: journal.sha256 } };
+}
 
 /** `checkpoint/pages/<pageId>.json` の値（設計書 4.1。形は `schemas/checkpoint-page.schema.json`）。 */
 export interface RunCheckpointPage {
@@ -373,7 +403,7 @@ export function inProgressRunCheckpoint(
 
 /** 状態の保存から、状態の保存の中身（`schemaVersion`、状態、保存の時刻、実行の記録を除いたもの）を取る（最後に書けた保存の値。設計書 4.3.2）。 */
 export function runCheckpointContentOf(checkpoint: RunCheckpoint): RunCheckpointContent {
-  const { schemaVersion: _schemaVersion, state: _state, savedAt: _savedAt, executions: _executions, ...content } = checkpoint;
+  const { schemaVersion: _schemaVersion, state: _state, savedAt: _savedAt, executions: _executions, frontierJournal: _journal, ...content } = checkpoint;
   return content;
 }
 
@@ -1066,6 +1096,15 @@ export interface RunCheckpointPageWriteOptions {
 
 export interface RunCheckpointStore {
   writeCheckpointPage(runDirectory: string, page: RunCheckpointPage, options?: RunCheckpointPageWriteOptions): Promise<string>;
-  writeCheckpointState(runDirectory: string, state: RunCheckpoint): Promise<void>;
+  /**
+   * Q41（設計書 4.3.3）: 巡回の記録の journal に、変わった分の行を足して確定し、足した後の位置を返す（`from` の長さに切り詰めてから足す。`null` は journal の
+   * 始まり）。`writeCheckpointState` の前に呼ぶ。
+   */
+  appendCheckpointJournal(
+    runDirectory: string,
+    from: CheckpointJournalPosition | null,
+    lines: readonly CheckpointJournalLine[],
+  ): Promise<CheckpointJournalPosition>;
+  writeCheckpointState(runDirectory: string, state: RunCheckpointStoredState): Promise<void>;
   cleanUpForResume(runDirectory: string, completedPageIds: readonly PageId[]): Promise<readonly string[]>;
 }

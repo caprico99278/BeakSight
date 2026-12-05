@@ -372,6 +372,8 @@ interface MutableState {
   readonly redactedQueryNames: readonly string[];
   readonly pressTrail: readonly CoverageReplayStep[] | null;
   readonly frozenRead: boolean;
+  /** Q41: 書き出しの記録の覚え（状態と構造の鍵が変わらない間は同じ凍結した値を渡す。`snapshot` の写しと、保存の変わった分の見分けを軽くする）。 */
+  stored: CoverageStateRecord | null;
 }
 
 /** 解決した辺（場所の鍵と状態の ID）。 */
@@ -445,6 +447,28 @@ const recordOfState = (state: MutableState): CoverageStateRecord => ({
   ...(state.pressTrail === null ? {} : { pressTrail: state.pressTrail.map((step) => ({ ...step })) }),
   ...(state.frozenRead ? { frozenRead: true as const } : {}),
 });
+
+/** Q41: 状態の書き出しの記録（凍結した値。状態と構造の鍵が変わるまで同じ値を使い回す）。 */
+const storedRecordOf = (state: MutableState): CoverageStateRecord => {
+  const stored = state.stored;
+  if (stored !== null && stored.status === state.status && stored.structureKey === state.structureKey) {
+    return stored;
+  }
+  state.stored = deepFreeze(recordOfState(state));
+  return state.stored;
+};
+
+/**
+ * Q41（中断した Run の再開の設計書 4.3.3）: 書き出し（`CoverageQueueSnapshot`）の表と、その鍵。保存の journal の変わった分の行は、この表ごとに作る
+ * （`src/orchestration/crawl-frontier.ts` の `crawlFrontierJournalLines`）。待ちの一覧は、状態の ID そのものを鍵にする（取り出した状態は消え、新しい状態は
+ * 後ろに足す。印のある状態の割り込みのように並びが変わっても、消して足し直すので、読み直すと同じ並び）。閉じた鎖は足すだけなので、位置を鍵にする。
+ */
+export const COVERAGE_QUEUE_JOURNAL_TABLES = Object.freeze([
+  { name: 'states', keyOf: (value: unknown): string => (value as CoverageStateRecord).stateId },
+  { name: 'pending', keyOf: (value: unknown): string => value as string },
+  { name: 'pressed', keyOf: (value: unknown): string => coveragePressKeyText(value as CoveragePressKey) },
+  { name: 'closedChains', keyOf: (_value: unknown, index: number): string => String(index) },
+] as const satisfies readonly { readonly name: keyof CoverageQueueSnapshot; readonly keyOf: (value: unknown, index: number) => string }[]);
 
 /** COV-2c fix round 4: 凍結の中でだけ読む状態か（押下の並びを持つか、凍結の中でだけ読む印を受け継いだ）。 */
 const isFrozenRequired = (state: Pick<MutableState, 'pressTrail' | 'frozenRead'>): boolean => state.pressTrail !== null || state.frozenRead;
@@ -652,12 +676,14 @@ export class CoverageQueue {
 
   /** 書き出し（深く凍結した、JSON にできる値。伏せる前の URL を含まない。待ち行列は変えない）。 */
   snapshot(): CoverageQueueSnapshot {
-    return deepFreeze({
+    // Q41: 記録・押した辺・閉じた鎖は、凍結した同じ値を使い回す（変わらない記録は、前の書き出しと同じ値）。項目はどれも凍結した値なので、配列と全体を
+    // 凍結すれば深く凍結した値になる（項目をたどり直さない）。
+    return Object.freeze({
       format: COVERAGE_QUEUE_SNAPSHOT_FORMAT,
-      states: [...this.#states.values()].map(recordOfState),
-      pending: this.#pending.filter((id) => this.#state(id).status === 'QUEUED'),
-      pressed: [...this.#pressed.values()].map((key) => ({ ...key })),
-      closedChains: this.#closedChains.map((closure) => ({ ...closure })),
+      states: Object.freeze(Array.from(this.#states.values(), storedRecordOf)),
+      pending: Object.freeze(this.#pending.filter((id) => this.#state(id).status === 'QUEUED')),
+      pressed: Object.freeze([...this.#pressed.values()]),
+      closedChains: Object.freeze([...this.#closedChains]),
     });
   }
 
@@ -833,6 +859,7 @@ export class CoverageQueue {
       pressTrail: isInPageEdge(edge.edge) ? null : replayStepsOf(edge.edge.pressTrail),
       // COV-2c fix round 4: 凍結の中でだけ読む印（移動の辺の印。ページの中の状態は持たない）。
       frozenRead: !isInPageEdge(edge.edge) && edge.edge.frozenRead === true,
+      stored: null,
     });
     if (preferred) {
       this.#pending.splice(this.#preferredCount, 0, edge.stateId);
@@ -1004,6 +1031,7 @@ const restoreState = (value: unknown, index: number, earlier: ReadonlyMap<string
     pressTrail: inPage ? null : pressTrail,
     // COV-2c fix round 4: 凍結の中でだけ読む印（書き出しにないときは偽。真のほかの値は壊れた書き出し）。
     frozenRead: frozenReadOf(value['frozenRead'], invalid),
+    stored: null,
   };
 };
 

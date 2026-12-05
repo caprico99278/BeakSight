@@ -458,7 +458,7 @@ describe('R5a: after the Run, the CLI follows the checkpoint conclusion of the R
     expect(fake.outcome?.code).toBe(EXIT_CODES.COMPLETE);
     expect(fake.finish).toHaveBeenCalledTimes(1);
     expect(fake.abandon).not.toHaveBeenCalled();
-    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['pages/PAGE-000001.json', 'state.json', 'state.prev.json']);
+    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['frontier.jsonl', 'pages/PAGE-000001.json', 'state.json', 'state.prev.json']);
     expect((await readState(fake.runDirectory)).state).toBe('STOPPED');
   });
 
@@ -469,7 +469,7 @@ describe('R5a: after the Run, the CLI follows the checkpoint conclusion of the R
     expect(fake.outcome?.stderr).toBe('');
     expect(fake.abandon).toHaveBeenCalledTimes(1);
     expect(fake.finish).not.toHaveBeenCalled();
-    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['pages/PAGE-000001.json', 'state.json']);
+    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['frontier.jsonl', 'pages/PAGE-000001.json', 'state.json']);
     expect((await readState(fake.runDirectory)).state).toBe('IN_PROGRESS');
   });
 
@@ -496,7 +496,7 @@ describe('R5a: after the Run, the CLI follows the checkpoint conclusion of the R
     expect(fake.abandon).toHaveBeenCalledTimes(1);
     expect(fake.abandon.mock.invocationCallOrder[0]).toBeGreaterThan(fake.finish.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY);
     // 片付けもしない（保存の状態は、最後に書けた IN_PROGRESS のまま）。
-    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['pages/PAGE-000001.json', 'state.json']);
+    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['frontier.jsonl', 'pages/PAGE-000001.json', 'state.json']);
   });
 
   it('warns on stderr with the path when the checkpoint files of the finished Run cannot be removed, and keeps the exit code', async () => {

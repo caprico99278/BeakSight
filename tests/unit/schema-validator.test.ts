@@ -1023,10 +1023,11 @@ describe('validateArtifact', () => {
 
   // R2（中断した Run の再開の設計書 4.2）: 再開のための保存の2つのスキーマ（`state.json` とページの保存）を、スキーマの名前の
   // 閉じた一覧に加えた。保存の内容の詳しい検査は `tests/unit/run-checkpoint.test.ts` にある。
+  // Q41: `state.json` は、読める版の閉じた一覧（1.0 と 2.0）を持つので、違う版の誤りの文は一覧の形になる。
   it.each([
-    ['checkpoint', 'checkpoint-schema/1.0'],
-    ['checkpoint-page', 'checkpoint-page-schema/1.1'],
-  ] as const)('validates %s artifacts with their own schema', async (schemaName, schemaVersion) => {
+    ['checkpoint', 'checkpoint-schema/1.0', '/schemaVersion must be equal to one of the allowed values'],
+    ['checkpoint-page', 'checkpoint-page-schema/1.1', '/schemaVersion must be equal to constant'],
+  ] as const)('validates %s artifacts with their own schema', async (schemaName, schemaVersion, versionError) => {
     await expect(validateArtifact(schemaName, {})).resolves.toMatchObject({
       ok: false,
       errors: expect.arrayContaining(['/ must include schemaVersion']),
@@ -1034,7 +1035,7 @@ describe('validateArtifact', () => {
     await expect(validateArtifact(schemaName, { schemaVersion })).resolves.toMatchObject({ ok: false });
     await expect(validateArtifact(schemaName, validPage)).resolves.toMatchObject({
       ok: false,
-      errors: expect.arrayContaining(['/schemaVersion must be equal to constant']),
+      errors: expect.arrayContaining([versionError]),
     });
   });
 

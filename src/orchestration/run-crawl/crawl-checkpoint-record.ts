@@ -120,7 +120,8 @@ export class CrawlCheckpointRecord {
     return {
       frontier,
       allocator: this.#allocatorToSave(allocator),
-      pagesStarted: this.#pagesStarted - frontier.entries().filter(({ url, state }) => state === 'AUDITING' && this.#unsettledStartedUrls.has(url)).length,
+      // Q41: 確定していない作業の URL だけを見る（保存のたびに、巡回の記録の全部を写さない）。
+      pagesStarted: this.#pagesStarted - [...this.#unsettledStartedUrls].filter((url) => frontier.stateOf(url) === 'AUDITING').length,
       outsidePageSnapshots: outsidePageLedgerSnapshots(this.#savedOutsidePageSnapshots, safetyLedgers, this.#pageLedgers),
       completedPageIds: this.#completedPageIds,
       revisitedPageIds: this.#revisitedPageIds,

@@ -1695,7 +1695,8 @@ export class RunCoordinator {
   }
 
   /**
-   * 保存のセッションを、再開の始め方（`RESUME`。終わったページの ID は、保存の `completedPageIds`）で、前の回の Run のディレクトリで始める
+   * 保存のセッションを、再開の始め方（`RESUME`。終わったページの ID は、保存の `completedPageIds`。Q41: 保存の巡回の記録と、それを置いた journal の位置も
+   * 渡す）で、前の回の Run のディレクトリで始める
    * （中断した Run の再開の設計書 4.5。後始末は、セッションが行う）。始め方が reject した場合は、`RunResumeUnavailableError` を投げる。
    */
   async #resumeCheckpointSession(resume: RunCoordinatorResumeInput, runId: RunId): Promise<void> {
@@ -1706,7 +1707,8 @@ export class RunCoordinator {
     }
     const { runDirectory } = resume;
     try {
-      await session.start(runDirectory, { mode: 'RESUME', completedPageIds: resume.checkpoint.completedPageIds });
+      const { completedPageIds, frontier, frontierJournal } = resume.checkpoint;
+      await session.start(runDirectory, { mode: 'RESUME', completedPageIds, frontier, frontierJournal: frontierJournal ?? null });
     } catch (error) {
       throw new RunResumeUnavailableError({ runId, runDirectory, reason: 'CHECKPOINT_STORE_FAILED', cause: error });
     }
