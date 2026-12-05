@@ -78,7 +78,7 @@ describe('AUD-9a: まとめの鍵の許可の一覧', () => {
   });
 
   it('layout の collector の selector の作り方は、id か tag:nth-of-type の連なりだけで、属性や入力の中身を含まない', () => {
-    const source = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'evidence', 'layout-collector.ts'), 'utf8');
+    const source = readFileSync(join(import.meta.dirname, '..', '..', 'src', 'evidence', 'layout-reader', 'dom.ts'), 'utf8');
     const start = source.indexOf('const selectorFor = (element: Element)');
     const end = source.indexOf('const rectFor = ', start);
     expect(start).toBeGreaterThan(0);

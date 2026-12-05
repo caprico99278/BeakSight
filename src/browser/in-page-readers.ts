@@ -1009,15 +1009,30 @@ const STANDARD_READERS_SOURCE = String(createStandardReadersInPage);
  */
 export type InPageArguments = readonly [unknown?, unknown?];
 
-/** ページの中で読む関数。最初の引数で部品を受け取る。関数の外の値（定数・関数）を参照してはいけない（必要な値は入力で渡す）。 */
-export type InPageReader<A extends InPageArguments, O> = (readers: StandardReaders, ...args: A) => O;
+/**
+ * A-07: 呼ぶ側が部品に足す、ページの中の関数（名前 → 関数）。1 つの読み取りの関心ごとを別の関数に分けるときに使う。読む関数と同じく、関数の外の値を
+ * 参照してはいけない。名前は `StandardReaders` の名前と重ねない。
+ */
+export type InPageParts = Readonly<Record<string, (...args: never[]) => unknown>> & { readonly [K in keyof StandardReaders]?: never };
+
+/** ページの中で読む関数。最初の引数で部品（と、足した関数 `P`）を受け取る。関数の外の値（定数・関数）を参照してはいけない（必要な値は入力で渡す）。 */
+export type InPageReader<A extends InPageArguments, O, P extends InPageParts = Record<never, never>> = (readers: StandardReaders & P, ...args: A) => O;
 
 /**
  * 読む関数 `reader` に部品を組み込み、ページの中で動く 1 つの関数を返す（入力と出力の型は `reader` のまま）。返した関数を、今までの
  * ページの中の関数と同じく `page.evaluate`・`ElementHandle.evaluate`・`page.evaluateHandle`・`readInIsolatedWorld` に渡す。
  * 組み立ては Node の側で行う（呼ぶ側はモジュールの読み込みのときに 1 回だけ呼び、結果を定数に持つ）。
+ * A-07: `parts` を渡すと、その関数を部品に足す（読む関数は `R.<名前>` で呼ぶ）。evaluate の回数は変わらない。
  */
-export function composeInPage<A extends InPageArguments, O>(reader: InPageReader<A, O>): (...args: A) => O {
-  // Node の側で、本文の文字列から関数を作る（ページの中では eval しない）。部品はページの中で、呼ばれるたびに作る。
-  return new Function('first', 'second', `return (${String(reader)})((${STANDARD_READERS_SOURCE})(), first, second);`) as (...args: A) => O;
+export function composeInPage<A extends InPageArguments, O, P extends InPageParts = Record<never, never>>(
+  reader: InPageReader<A, O, P>,
+  parts?: P,
+): (...args: A) => O {
+  // Node の側で、本文の文字列から関数を作る（ページの中では eval しない）。部品はページの中で、呼ばれるたびに作る。足す関数は、オブジェクトの
+  // リテラルで部品に並べる（ページの JS が書き換えられる `Object.assign` などを通さない）。
+  const partSources = Object.entries(parts ?? {}).map(([name, part]) => `${JSON.stringify(name)}: (${String(part)})`);
+  const readers = partSources.length === 0
+    ? `(${STANDARD_READERS_SOURCE})()`
+    : `{ ...(${STANDARD_READERS_SOURCE})(), ${partSources.join(', ')} }`;
+  return new Function('first', 'second', `return (${String(reader)})(${readers}, first, second);`) as (...args: A) => O;
 }
