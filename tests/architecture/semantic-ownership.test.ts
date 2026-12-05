@@ -871,9 +871,9 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     // T27d（Task 27 の設計書の変更履歴「T27b・T27c の報告と T27d の前の判断」の (3)、「Blocker: T27d」の行）: ジョブの管理（親）が、ワーカーが
     // ArtifactWriter で書いた `discovery.json` を読み、成果物のスキーマの検証の owner（`validateArtifact`）で確かめてから、索引を更新する。
     // `src/control/` は ArtifactWriter（`src/report/`。`src/safety/` を読み込む）を import できない（`control-boundary.test.ts` の (b)）ので、
-    // 検証の関数そのものを呼ぶ。検証器は作らない（Ajv は使わない）。
+    // 検証の関数そのものを呼ぶ。検証器は作らない（Ajv は使わない）。Q39（D-04）: 読む所をジョブの管理の結果の読み取りの部品へ移した。
     [
-      'src/control/job/audit-job-manager.ts: validateArtifact(',
+      'src/control/job/manager/job-results.ts: validateArtifact(',
       '発見のジョブの終わりに、ワーカーの書いた discovery.json を、成果物のスキーマで確かめる（Task 27 の設計書の変更履歴「Blocker: T27d」）',
     ],
     // T32g（Task 32 の設計書 4.1 の「親の確かめと画面の配布」）: ジョブの管理（親）が、書き込みのジョブの締めで、ワーカーが ArtifactWriter で

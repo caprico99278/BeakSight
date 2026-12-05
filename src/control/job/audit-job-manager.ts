@@ -102,47 +102,36 @@
 //   手動のログインの自動の登録は、ワーカーが終わったとき（連鎖の最後）に 1 回だけ。「やめる」は連鎖の全体を止める。
 // ワーカーの環境（T26d-2。設計書 4.4）:`fork` に渡す環境から、デバッグの出力を有効にする変数（`WORKER_EXCLUDED_ENVIRONMENT_VARIABLES`）を外す
 //   （すべてのジョブ。ほかの変数は、そのまま渡す）。
+// 部品（D-04。Q39）: 親の側の状態の型 `manager/job-state.ts`、結果のファイルの読み取りと記録 `manager/job-results.ts`、READ の確かめの `START` の定義と検索の
+//   確かめの組 `manager/read-check-launch.ts`、開始の判定のうち値だけで決まるもの `manager/start-checks.ts`、IPC の値だけで決まる部分 `manager/worker-messages.ts`。
+//   状態（追っているジョブ・連鎖・ロック）の持ち主は、このファイルの `JobManager` だけ。部品には型のある値で渡す。
 import { fork, type ChildProcess, type ForkOptions } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import {
-  ACTION_RUN_ARTIFACT_FILE_NAME,
   DISCOVERY_ARTIFACT_FILE_NAME,
   ENTRY_CHECK_ARTIFACT_FILE_NAME,
   READ_EVIDENCE_ARTIFACT_FILE_NAME,
 } from '../../core/artifact-layout.js';
-import { readContainedArtifactFile } from '../../core/contained-artifact-file.js';
-import { MAX_AUTOMATIC_RELOGINS_PER_STAGE, type IncompleteReasonCode, type RunId, type RunStatus } from '../../core/contracts.js';
+import { MAX_AUTOMATIC_RELOGINS_PER_STAGE, type RunId } from '../../core/contracts.js';
 import { isRecord } from '../../core/guards.js';
 import { currentProcessRunLockHost, isProcessRunning } from '../../core/process-lock.js';
-import { sortedKeysJsonOf } from '../../core/sorted-keys-json.js';
 import { formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
 import { isWorkerPresent } from '../../core/worker-presence.js';
 import { deepFreeze } from '../../core/immutable.js';
-import { validateArtifact, type ArtifactSchemaName } from '../../core/schema-validator.js';
 import type { CandidateLocation } from '../../discovery/candidate-contracts.js';
 import {
-  discoveryCandidatesOf,
-  discoveryReadPagePaths,
-  discoverySummaryOf,
-  mergeDiscoveryCandidates,
-  sameJobAuthenticationSummary,
   type DiscoveryDocument,
 } from '../../discovery/discovery-result.js';
 import {
-  readCheckEvidenceTargetOf,
-  readEvidenceSummaryOf,
   type ReadEvidenceDocument,
 } from '../../discovery/read-check-evaluation.js';
-import { VERIFIED_ACTION_RESULT, type ActionRunDocument } from '../actions/action-contracts.js';
+import { VERIFIED_ACTION_RESULT } from '../actions/action-contracts.js';
 import { readWriteResult } from '../actions/write-result-facts.js';
 import { UPDATE_SCENARIO_KIND } from '../../core/scenario-kind.js';
 import { CHECKED_WRITE_SCREENS_SCOPE, isAuditPageScopeKind, type AuditPageScopeKind } from '../../core/audit-page-scope.js';
-import { isReadCheckPageTemplatePath } from '../../discovery/read-check-contracts.js';
-import { searchCheckPlanOf } from '../../discovery/search-check-plan.js';
-import { actionRunMatchesWriteStart } from '../actions/action-api-summary.js';
 import { approvalSummaryFactsOf } from '../actions/approval-summary-facts.js';
 import { approvalExternalFactsOf } from '../approval-external-facts.js';
 import { DEFAULT_MAX_CREATES_PER_RUN, scenarioTransportOf, updateLedgerScenarioIdOf } from '../approval/scenario-contracts.js';
@@ -165,7 +154,6 @@ import {
   settleWriteResult,
   type ExecutionGrantView,
   type WriteOutcomeReport,
-  readVerificationOnlyReadCheckIds,
 } from '../approval/scenario-store.js';
 import { approveUpdateForChain, draftUpdateForCreate } from '../approval/update-autodraft.js';
 import { evaluateRuleSet, planRuleSet } from '../data-rules/field-evaluation.js';
@@ -187,12 +175,11 @@ import {
   writableLoginOriginOf,
   type AutomatedLoginSelectors,
 } from '../auth/automated-login-switch.js';
-import { sessionLostPathPrefixOf, validateAuthSetup } from '../auth/auth-setup-policy.js';
-import { readCheckPagePathRejectionsOf } from '../read-check-page-path.js';
+import { validateAuthSetup } from '../auth/auth-setup-policy.js';
 import { authSetupProposalProfileOf, entryCheckAuthSetupDecisionOf, entryCheckSwitchesToNoLogin, proposedAuthSetupOf } from '../auth/auth-setup-proposal.js';
 import { isAutomatedLoginProfileAuth } from '../auth/credential-destination.js';
 import { startUrlPathOf } from '../../config/target-config-draft.js';
-import { canonicalizeAllowedOrigins, concurrentSiteKeysOf, isOriginInAllowedOrigins } from '../../core/normalize-url.js';
+import { canonicalizeAllowedOrigins, isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import { AUTOMATED_LOGIN_SUBMISSION_NONE, AUTOMATED_LOGIN_UNKNOWN_RESULT } from '../auth/automated-login-results.js';
 import {
   AUTOMATED_LOGIN_AUTH_STRATEGY,
@@ -207,12 +194,11 @@ import {
 } from '../contracts.js';
 import { CREDENTIAL_PLATFORM, CREDENTIAL_PROTECTION_AVAILABLE } from '../credentials/credential-platform.js';
 import { FIRST_CREDENTIAL_REVISION, createCredentialStore, type CredentialMetadata, type CredentialStore } from '../credentials/credential-store.js';
-import { entryCheckSummaryOf, type EntryCheckDocument, type EntryCheckEndReason } from '../entry-check.js';
+import type { EntryCheckDocument, EntryCheckEndReason } from '../entry-check.js';
 import {
   AUTH_SETUP_FREE_OPERATIONS,
   AUTH_SETUP_REQUIRED_AUDIT_MODES,
   operationRequiresAuthSetup,
-  profileOperationRejectionOf,
   type ProfileOperation,
 } from '../execution-policy.js';
 import { isAcceptedTargetConfigPath, validateSiteProfile, type ProfileValidationContext } from '../profile-policy.js';
@@ -228,8 +214,6 @@ import {
   WORKER_AUDIT_JOB_KIND,
   WORKER_DISCOVERY_JOB_KIND,
   WORKER_ENTRY_CHECK_JOB_KIND,
-  WORKER_JOB_KINDS_ACCEPTING_AUDIT_SEND_POLICY,
-  WORKER_JOB_KINDS_WITH_JOB_BROWSER,
   WORKER_LOGIN_CHECK_JOB_KIND,
   WORKER_PROTOCOL_VERSION,
   WORKER_RELOGIN_STAGE_JOB_KINDS,
@@ -241,27 +225,20 @@ import {
   WORKER_AWAITING_LOGIN_STATE,
   WORKER_WRITE_CREATE_JOB_KIND,
   WORKER_WRITE_UPDATE_JOB_KIND,
-  isWorkerStartApiWrite,
-  isWorkerWriteJobKind,
   targetConfigDigestOf,
   validateParentToWorkerMessage,
   validateWorkerToParentMessage,
   workerAuthenticationDigestOf,
   type ParentToWorkerMessage,
   type WorkerAuthState,
-  type WorkerAutomatedLoginReport,
   type WorkerCredentialSaveFailureCode,
   type WorkerCredentialSavedMessage,
   type WorkerJobKind,
   type WorkerChainStageSequence,
   type WorkerNextStageJobKind,
   type WorkerReloginStageJobKind,
-  type WorkerDiscoverySummary,
   type WorkerLoginObservation,
   type WorkerLoginStageBlockedRequests,
-  type WorkerEntryCheckSummary,
-  type WorkerReadCheckSummary,
-  type WorkerRunOutcome,
   type WorkerStartAuthentication,
   type WorkerStartAutomatedLogin,
   type WorkerStartApiWrite,
@@ -271,7 +248,6 @@ import {
   type WorkerToParentMessage,
   type WorkerWriteJobKind,
   type WorkerWriteRecheckRejectionReason,
-  type WorkerWriteSubmissionMessage,
 } from '../worker-protocol.js';
 import {
   AUTO_LOGIN_LIMIT_REJECTION_REASONS,
@@ -298,7 +274,7 @@ import {
   writeBaseDateOf,
   writeStartSpecOf,
 } from './write-job-start.js';
-import { discoveryIndexEntryOf, readDiscoveryIndex, recordDiscoveryCandidates } from './discovery-index-store.js';
+import { readDiscoveryIndex } from './discovery-index-store.js';
 import {
   AUDIT_JOB_EXIT_WAIT_MS,
   AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS,
@@ -329,9 +305,8 @@ import {
   type ControlInstanceLock,
 } from './instance-lock.js';
 import { readMachineMemory, type MachineMemory } from '../../core/machine-resources.js';
-import { hasMemoryForAnotherJob } from './machine-memory.js';
 import { continuesAfterHandover } from './handover-policy.js';
-import { WorkerVersionSelector, type AuditWorkerVersions, type WorkerVersionLaunch } from './worker-versions.js';
+import { WorkerVersionSelector, type AuditWorkerVersions } from './worker-versions.js';
 import {
   activeJobsWith,
   readActiveJobs,
@@ -360,8 +335,7 @@ import {
   type AuditJobView,
   type UnownedActiveJob,
 } from './job-store.js';
-import { checkWriteReport } from './write-report-check.js';
-import { listReadChecks, recordReadCheckResults, type ReadCheckView } from './read-check-store.js';
+import { listReadChecks, type ReadCheckView } from './read-check-store.js';
 import {
   chainAdvanceDecisionOf,
   chainReadCheckDecisionOf,
@@ -385,26 +359,34 @@ import {
   STOPPED_CHAIN_STAGE_STATE,
   STOPPED_CHAIN_STATE,
   type ChainAdvanceDecision,
-  type ChainStageState,
-  type ChainState,
   type ChainStopReason,
   type StageChainView,
 } from './stage-chain-policy.js';
 import { SYSTEM_CLOCK } from '../../core/clock.js';
+import {
+  WRITE_REPORT_RESULT_INVALID,
+  WRITE_RESULT_INVALID_REASON,
+  readJobResult,
+  readRunArtifact,
+  recordJobResult,
+  type JobResultRecording,
+} from './manager/job-results.js';
+import {
+  reloginStageGroupOf,
+  type ChainRun,
+  type FinishedJobEnding,
+  type JobEnding,
+  type JobResultVerdict,
+  type WorkerLaunch,
+  type WorkerPhase,
+  type WriteJobState,
+} from './manager/job-state.js';
+import { readCheckLaunchesOf, searchChecksOf, standaloneReadChecksOf } from './manager/read-check-launch.js';
+import { concurrencyRejectionOf, profileStartCheckOf, type StartJobKind } from './manager/start-checks.js';
+import { finishedEndingOf, isRecordableAutoLoginReport, loginStageOf, workerStartMessageOf } from './manager/worker-messages.js';
 
 /** ターゲット JSON のパスから、検証の文脈を返す（読めなければ `undefined`）。画面のサーバは、`loadConfig` で読む。 */
 
-/**
- * PL-6a（設計書 `2026-10-26-beaksight-plain-ui-design.md` 8.1、設計者の判断 (f)）: 単独の READ の確かめのジョブで読む定義（取り消していない定義のうち、
- * シナリオの照合の専用の印（`verificationOnly`）で参照されていないもの。作った順。L4: 全部）。
- */
-const standaloneReadChecksOf = (database: ControlDatabase, profileId: string): readonly ReadCheckView[] => {
-  const verificationOnly = new Set(readVerificationOnlyReadCheckIds(database, profileId));
-  // L4（COV-7）: 件数で切らない（ジョブは全部の定義を最後まで読む。前は 20 件まで）。
-  // RCA-6（検索の確かめの設計書 2.2）: `{id}` の型の画面の path の定義（書き込みの照合のための定義）は、段で読まない（DEF-235 の段の読み込みをやめた）。
-  return listReadChecks(database, profileId).filter(({ readCheckId, definition }) => !verificationOnly.has(readCheckId)
-    && (definition.targetPagePath === undefined || !isReadCheckPageTemplatePath(definition.targetPagePath)));
-};
 /** SWAP-2 束 C1: 版を読む口（定義は `worker-versions.ts`）。 */
 export type { AuditWorkerVersions } from './worker-versions.js';
 export type AuditJobContextResolver = (
@@ -692,197 +674,8 @@ export interface AuditJobManager {
  */
 const HEARTBEAT_RECORDS_PER_STALE_LIMIT = 2;
 
-/** ジョブの段（親から見たワーカーとのやりとり）。 */
-type WorkerPhase = 'FORKED' | 'STARTED' | 'RUN' | 'DONE';
-
-/**
- * 決まった終わり方（T24h-1 の M2）。ワーカーの process が終わってから、管理データに記録する（記録するまで、ジョブは終わっていない状態の
- * ままで、同時に 1 つの枠を空けない）。
- */
-type JobEnding =
-  | {
-    readonly kind: 'FINISHED';
-    readonly outcome: WorkerRunOutcome;
-    /** 発見のジョブの件数の要約（T27d。発見のジョブの Run を実行した結果だけ。ほかは `null`）。 */
-    readonly discovery: WorkerDiscoverySummary | null;
-    /** READ の確かめのジョブの件数の要約（T27e。READ の確かめのジョブの Run を実行した結果だけ。ほかは `null`）。 */
-    readonly readCheck: WorkerReadCheckSummary | null;
-    /** 入口の確かめのジョブの件数の要約（T43c。入口の確かめのジョブの Run を実行した結果だけ。ほかは `null`）。 */
-    readonly entryCheck: WorkerEntryCheckSummary | null;
-    /** FM2d: まとめて実行の段の未完了の理由のコード（まとめて実行の段の Run を実行した結果だけ。ほかは空）。 */
-    readonly incompleteReasonCodes: readonly IncompleteReasonCode[];
-    /** SWAP-2 束 C2a: 引き継ぎのために画面の区切りで止めた（`FINISHED.handedOver`）。ワーカーは次の段を待たずに終わる。 */
-    readonly handedOver: boolean;
-  }
-  | { readonly kind: 'LOGIN_CHECKED' }
-  | { readonly kind: 'ENDED'; readonly state: 'FAILED' | 'INTERRUPTED'; readonly reason: AuditJobFailureReason };
-
-/**
- * ジョブの結果のファイルを確かめた結果（T27d の発見、T27e の READ の確かめ）。`INVALID` は、読めない・合わない（理由は、ジョブの種類ごとの失敗の
- * 理由）。
- */
-type JobResultVerdict =
-  | { readonly kind: 'DISCOVERY'; readonly document: DiscoveryDocument }
-  | { readonly kind: 'READ_CHECK'; readonly document: ReadEvidenceDocument }
-  /** T32g: `reportCheck` は、報告の確かめの結果（`checkWriteReport`。締めで記録する）。 */
-  | { readonly kind: 'WRITE'; readonly document: ActionRunDocument; readonly reportCheck: WriteReportCheck }
-  /** T43c: 確かめた入口の確かめの成果物（管理データには記録しない）。 */
-  | { readonly kind: 'ENTRY_CHECK'; readonly document: EntryCheckDocument }
-  | { readonly kind: 'INVALID'; readonly reason: AuditJobFailureReason };
-
-/** 入口の確かめの結果を読めないときの、ジョブの失敗の理由（T43c）。 */
-const ENTRY_CHECK_RESULT_INVALID_REASON = 'ENTRY_CHECK_RESULT_INVALID' satisfies AuditJobFailureReason;
-
-/** 入口の確かめの結果を読めない・合わない（T43c）。 */
-const ENTRY_CHECK_RESULT_INVALID: JobResultVerdict = Object.freeze({ kind: 'INVALID', reason: ENTRY_CHECK_RESULT_INVALID_REASON });
-
-/** 発見の結果を読めないときの、ジョブの失敗の理由（T27d）。 */
-const DISCOVERY_RESULT_INVALID_REASON = 'DISCOVERY_RESULT_INVALID' satisfies AuditJobFailureReason;
-
-/** READ の確かめの結果を読めないときの、ジョブの失敗の理由（T27e）。 */
-const READ_CHECK_RESULT_INVALID_REASON = 'READ_CHECK_RESULT_INVALID' satisfies AuditJobFailureReason;
-
-/** 書き込みの結果を読めないときと、確かめ直しで外れたときの、ジョブの失敗の理由（T30e）。 */
-const WRITE_RESULT_INVALID_REASON = 'WRITE_RESULT_INVALID' satisfies AuditJobFailureReason;
+/** 書き込みの段の許可を発行できない・確かめ直しで外れたときの、ジョブの失敗の理由（T30e）。 */
 const WRITE_GRANT_REJECTED_REASON = 'WRITE_GRANT_REJECTED' satisfies AuditJobFailureReason;
-
-/** 書き込みの結果を読めない・合わない（T30e）。 */
-const WRITE_RESULT_INVALID: JobResultVerdict = Object.freeze({ kind: 'INVALID', reason: WRITE_RESULT_INVALID_REASON });
-/** T32g: `action-run.json` を使えなかったジョブの、報告の確かめの結果（報告を照らしていない。配らない）。 */
-const WRITE_REPORT_RESULT_INVALID = 'RESULT_INVALID' satisfies WriteReportCheck;
-
-/** 書き込みのジョブの、親の側の状態（T30e）。 */
-interface WriteJobState {
-  readonly grantId: string;
-  readonly scenarioId: string;
-  readonly scenarioRevision: number;
-  /** 確かめ直しの依頼を受けた。 */
-  recheckRequested: boolean;
-  /** 確かめ直しで許した（送った・分からないの報告は、この後だけ）。 */
-  recheckAllowed: boolean;
-  /** 確かめ直しで拒んだ（2 回目の依頼を含む。`STOP` を送った）。 */
-  rejected: boolean;
-  /** 送信の報告（受けていなければ null）。 */
-  submission: Pick<WorkerWriteSubmissionMessage, 'submission' | 'blockReason'> | null;
-  /** OP-2: まとめて実行の書き込みの段で、次の段へ進む前に書き込みの結果を締めた（ワーカーが終わったときに締め直さない）。 */
-  settled: boolean;
-}
-
-/** 発見の結果を読めない・合わない（T27d）。 */
-const DISCOVERY_RESULT_INVALID: JobResultVerdict = Object.freeze({ kind: 'INVALID', reason: DISCOVERY_RESULT_INVALID_REASON });
-
-/** READ の確かめの結果を読めない・合わない（T27e）。 */
-const READ_CHECK_RESULT_INVALID: JobResultVerdict = Object.freeze({ kind: 'INVALID', reason: READ_CHECK_RESULT_INVALID_REASON });
-
-/** 索引に記録する発見の Run の状態（画面を読んだ Run。`FAILED` と `ABORTED_BY_SAFETY` は記録しない。T27d）。 */
-const DISCOVERY_INDEXED_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>(['COMPLETE', 'PARTIAL']);
-
-/**
- * ワーカーの起動の値（`#launchWorker` の引数。T27d で 1 つの値にまとめた）。SWAP-2 束 C1: この作業の版（`version`）と戻り先（`fallback`）を持つ。同じワーカーで
- * 続ける段（連鎖の次の段・ログインし直し・書き込みの段）は、その作業の版のまま、戻り先なし。
- */
-interface WorkerLaunch extends WorkerVersionLaunch {
-  readonly jobId: string;
-  readonly jobKind: AuditJobKind;
-  readonly profileId: string;
-  readonly outputDirectory: string;
-  readonly targetConfigPath: string;
-  readonly startNew: boolean;
-  readonly targetConfigSha256: string;
-  readonly authentication: WorkerStartAuthentication | null;
-  /** READ の確かめの定義の一覧（T27e。`READ_CHECK` だけ。ほかは `null`）。 */
-  readonly readChecks: readonly WorkerStartReadCheck[] | null;
-  /** RCA-6: 検索の確かめの組（`READ_CHECK` だけ。ほかは `null`）。 */
-  readonly searchChecks: readonly WorkerStartSearchCheck[] | null;
-  /** FM2d: まとめて実行（その段のジョブだけ。ほかは `null`）。 */
-  readonly chain: ChainRun | null;
-  /** FM2d: まとめて実行の段の位置（0 から。まとめて実行でなければ 0）。 */
-  readonly chainStageIndex: number;
-  /** DEF-180: ワーカーが読み込むサイト（ターゲット設定の許可 Origin）。ワーカーが終わった時刻を、この Origin ごとに記録する。 */
-  readonly siteOrigins: readonly string[];
-  /** SWAP-2 束 C2a: 始めたときのプロファイルの改訂（引き継ぐ前と後の確かめ）。 */
-  readonly profileRevision: number;
-  /** SWAP-2 束 C2a: ターゲット設定が Run の時間の上限（`maxRuntimeMs`）を指定したか（引き継がない）。 */
-  readonly runtimeLimited: boolean;
-  /** SWAP-2 束 C2a: 最初の `START` で送った、ブラウザの表示と送信の扱い（引き継いだ続きの `START` も同じ値を送る。まだ送っていなければ `null`）。 */
-  readonly startSettings: ProfileDisplaySettings | null;
-  /** SWAP-2 束 C2a: 引き継いだ続きなら、続ける Run の ID と、引き継いだワーカーの終わり方（ほかは `null`）。 */
-  readonly handedOver: { readonly runId: RunId; readonly ending: Extract<JobEnding, { readonly kind: 'FINISHED' }> } | null;
-}
-
-/**
- * FM2d: まとめて実行の親の側の状態（メモリの中だけ。管理データに書かない。設計の判断 2026-10-22 の 3）。段ごとのジョブの行は今の作りのまま。
- * `chainId` は最初の段のジョブの ID。
- */
-interface ChainRun {
-  readonly chainId: string;
-  readonly profileId: string;
-  /**
-   * 連鎖を始めた時のプロファイルの改訂（連鎖はこの改訂に結ぶ）。OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 1）: ログインの直後の登録で
-   * 親が自分で進めた改訂だけ、ここを進めて受け入れる（ほかの改訂の変化は、今どおり `PROFILE_REVISION_CHANGED` で止める）。
-   */
-  profileRevision: number;
-  readonly stages: WorkerChainStageSequence;
-  /** ターゲット設定の開始の URL（READ の確かめの画面の path の定義の対象の画面を決めるため。開始の直前に読み直したもの）。 */
-  readonly startUrl: string | null;
-  /**
-   * REV-PARALLEL の M-2: ターゲット設定が読む画面の数（`maxPages`）か時間（`maxRuntimeMs`）の上限を指定したか（開始の直前に読み直したもの）。ワーカーは上限のある Run の
-   * 操作のさがしを P=1 にする（`discoveryParallelismOf` の `limited`）ので、真なら 2 本目のログインを付けない（`#laneLoginPreflight`）。
-   */
-  readonly crawlLimited: boolean;
-  /** 段ごとの状態とジョブの ID。 */
-  readonly stageStates: { state: ChainStageState; jobId: string | null }[];
-  state: ChainState;
-  stopReason: ChainStopReason | null;
-  /** 利用者が止めた（画面の「やめる」。連鎖の全体を止める）。 */
-  stopRequested: boolean;
-  /**
-   * OP-2（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.2 の案 C）: 読み取りの段の後の書き込みの段の対象（チェックした画面。連鎖を始めた時に決める。
-   * 空なら書き込みの段はない）。
-   */
-  writeTargets: readonly ChainWriteTarget[];
-  /**
-   * WSO: 「チェックした画面だけ」の点検で、点検の段が読む画面（連鎖を始めた時に決める。サイトの全部の画面の点検は null）。`START` の `chain.checkedScreenPages`。
-   */
-  readonly checkedScreenPages: readonly CandidateLocation[] | null;
-  /**
-   * OP-2 の修正の 3 回目（設計書 4.1.2 の R1）: 最初の書き込みの段の前の、更新の下書きと承認を済ませたか（1 回の点検で 1 回だけ。済ませた後に書き込みの段の対象を
-   * 求め直す）。
-   */
-  updatesPrepared: boolean;
-  /** OP-2: 今の書き込みの段（行っていなければ null）。 */
-  currentWriteStep: ChainWriteStep | null;
-  /**
-   * OP-2: 終えた最後の書き込みの段と、登録が照合まで済んだときの番号（次の段を決める）。DEF-198（設計書 `2026-11-02-beaksight-list-row-update-design.md` 5.9 の 3）:
-   * 登録が照合まで済んだときは、その登録の成果物（締めで確かめた `action-run.json`）のページが決める鍵の値も、番号と一緒に持つ（同じ点検の更新の照らす値。
-   * 連鎖の状態と同じくメモリの中だけ。管理データ・成果物・ログに書かない。連鎖が終われば捨てる）。
-   */
-  lastWrite: {
-    readonly step: ChainWriteStep;
-    readonly createRecordId: string | null;
-    readonly createPageKeyValues?: Readonly<Record<string, string | null>> | null;
-  } | null;
-  /** OP-2: 行った書き込みの段のジョブ（行った順）。 */
-  readonly writeStageJobIds: string[];
-  /**
-   * OP-F（安全のレビューの M-1）: チェックした画面のうち、試せなかった（許可を発行できない・書き込みの準備が通らない）段があったか。あれば、連鎖を「最後まで
-   * 行った」にせず、`WRITE_NOT_TRIED` で終える。
-   */
-  writeNotTried: boolean;
-  /**
-   * DEF-200（設計書 `2026-11-04-beaksight-login-session-design.md` 3.4 の 3）: ログインし直した回数（段の組ごと。見るだけの点検の段と、操作さがしの段（とその後の READ の
-   * 確かめ）を別に数え、どちらも `MAX_AUTOMATIC_RELOGINS_PER_STAGE` 回まで。自動ログインの全体の上限は、別に今の部品で守る）。メモリの中だけ。
-   */
-  readonly relogins: Record<ReloginStageGroup, number>;
-  /** DEF-258: ログインし直しの間隔を待っている間だけ持つ、待ちを打ち切る口（止める要求で abort する）。メモリの中だけ。 */
-  reloginWaitAbort: AbortController | null;
-}
-
-/** DEF-200: ログインし直しの回数を数える段の組（見るだけの点検と、操作さがし以降）。 */
-type ReloginStageGroup = 'AUDIT' | 'DISCOVERY_AND_LATER';
-
-/** DEF-200: 段の種類の、ログインし直しの回数を数える組。 */
-const reloginStageGroupOf = (kind: WorkerReloginStageJobKind): ReloginStageGroup => (kind === WORKER_AUDIT_JOB_KIND ? 'AUDIT' : 'DISCOVERY_AND_LATER');
 
 /**
  * DEF-200: ログインし直す段の種類（閉じた一覧 `WORKER_RELOGIN_STAGE_JOB_KINDS`）。監査と操作さがしは Run の続きから（操作さがしは状態の保存
@@ -917,32 +710,6 @@ const credentialCarriedToLoginDestination = (setup: AuthSetup, carriedBy: { read
   }
   const destinations = loginTransportOf(setup) === FORM_NAVIGATION_TRANSPORT ? setup.loginPostEndpoints : setup.scriptLogin === null ? [] : [setup.scriptLogin];
   return destinations.some(({ origin, path }) => isOriginInAllowedOrigins([origin], carriedBy.origin) && path === carriedBy.path);
-};
-
-/** DEF-300: 検索の確かめの組の行き先を確かめる文脈（ターゲット設定の開始の URL と許可 Origin、ワーカーに渡す認証の指定）。 */
-interface SearchCheckDestinationContext {
-  readonly startUrl: string | null;
-  readonly allowedOrigins: readonly string[];
-  readonly authentication: WorkerStartAuthentication | null;
-}
-
-/**
- * DEF-300（REV-RCA の判断「読まない URL の組は始める前に除く」）: 検索の確かめの組の行き先の path が、読まないパス・読む範囲の外・ログインの画面・危険な語に
- * 当たるか。判定は画面の path の READ の確かめの唯一の owner（`readCheckPagePathRejectionsOf`。ワーカーの事前の判定と同じ出どころ）に任せる。開始の URL が
- * 分からないときは判定しない（ワーカーの事前の判定と Guard が今どおり止める）。
- */
-const searchCheckExcludedPathOf = ({ startUrl, allowedOrigins, authentication }: SearchCheckDestinationContext) => (path: string): boolean => {
-  if (startUrl === null) return false;
-  const setup = authentication?.setup ?? null;
-  const rejections = readCheckPagePathRejectionsOf(path, {
-    startUrl,
-    allowedOrigins,
-    approvedTestOrigins: authentication?.approvedTestOrigins ?? [],
-    excludedPathPrefixes: setup?.excludedPaths ?? [],
-    auditPathPrefixes: setup?.auditPathPrefixes ?? [],
-    sessionLostPathPrefix: setup === null ? null : sessionLostPathPrefixOf(setup),
-  });
-  return rejections.includes('READ_PAGE_PATH_EXCLUDED') || rejections.includes('READ_PAGE_PATH_DANGEROUS_WORD');
 };
 
 /** この管理が起動したワーカー。 */
@@ -1387,33 +1154,15 @@ class JobManager implements AuditJobManager {
     return this.#concurrencyRejectionOf(activeJobsWith(connection), profileId, siteOrigins, checkMachineMemory);
   }
 
-  /**
-   * PAR-b・PAR-c: `#concurrencyRejectionWith` の判定（読んだ終わっていないジョブの行で決める。開始の画面の押す前の確かめと共用）。同じサイトかは、許可 Origin の
-   * 同時に始める判定の鍵（`concurrentSiteKeysOf`。正規の形にし、`www.` の有無を同じとみなす。REV-PAR の I-1・m-2）で比べる。`checkMachineMemory` が偽なら
-   * 空きメモリを確かめない（下調べの後に続けて始める点検。REV-PAR の m-4）。
-   */
+  /** PAR-b・PAR-c: `#concurrencyRejectionWith` の判定（`concurrencyRejectionOf` に、読んだ終わっていないジョブの行とこの管理のジョブを渡す）。 */
   #concurrencyRejectionOf(
     activeJobs: readonly ActiveJobRow[],
     profileId: string,
     siteOrigins: readonly string[],
     checkMachineMemory: boolean,
   ): AuditJobStartRejectionReason | null {
-    if (activeJobs.some((active) => active.profileId === profileId)) {
-      return 'JOB_ALREADY_ACTIVE';
-    }
-    const owned = new Set(this.#ownedJobIds());
-    if (activeJobs.some(({ jobId }) => !owned.has(jobId))) {
-      return 'JOB_ALREADY_ACTIVE';
-    }
-    const running = [...this.#jobs.values()];
-    const siteKeys = concurrentSiteKeysOf(siteOrigins);
-    if (running.some((job) => job.profileId !== profileId && [...concurrentSiteKeysOf(job.siteOrigins)].some((key) => siteKeys.has(key)))) {
-      return 'SITE_ALREADY_ACTIVE';
-    }
-    if (checkMachineMemory && (running.length > 0 || activeJobs.length > 0) && !hasMemoryForAnotherJob(this.#machineMemory())) {
-      return 'MACHINE_MEMORY_LOW';
-    }
-    return null;
+    const facts = { activeJobs, ownedJobIds: this.#ownedJobIds(), running: [...this.#jobs.values()], readMemory: this.#machineMemory };
+    return concurrencyRejectionOf(facts, profileId, siteOrigins, checkMachineMemory);
   }
 
   /**
@@ -1635,7 +1384,7 @@ class JobManager implements AuditJobManager {
    * SLIM W-1）。
    */
   async #start(
-    jobKind: Exclude<Extract<AuditJobKind, ProfileOperation>, WorkerWriteJobKind>,
+    jobKind: StartJobKind,
     profileId: string,
     expectedRevision: number,
     startNew: boolean,
@@ -1649,37 +1398,12 @@ class JobManager implements AuditJobManager {
       return startRejected('CONTROL_INSTANCE_LOCK_LOST');
     }
 
-    // 1. プロファイル、改訂、今実行できるモード。
-    const stored = getProfile(this.#database, profileId);
-    if (stored === null) {
-      return startRejected('PROFILE_NOT_FOUND');
+    // 1. プロファイル、改訂、今実行できるモード（`profileStartCheckOf`）。
+    const profileCheck = profileStartCheckOf(getProfile(this.#database, profileId), expectedRevision, jobKind, chainStages, pageScope);
+    if (!profileCheck.ok) {
+      return startRejected(profileCheck.reason);
     }
-    if (stored.status !== ACTIVE_PROFILE_STATUS) {
-      return startRejected('PROFILE_RETIRED');
-    }
-    if (stored.profile.revision !== expectedRevision) {
-      return startRejected('PROFILE_REVISION_CONFLICT');
-    }
-    // T28b: ジョブの種類ごとに許すモードと認証の方式は、`execution-policy.ts` の閉じた一覧だけで決める（T26d-2 のログインの検証は自動ログインの
-    // プロファイルだけ、T27d・T27e の発見と READ の確かめは認証の設定のあるモードだけ。MI-5 から、書き込みのモードでも監査を許す。監査のジョブの送信の
-    // 扱いは、モードでなくジョブの種類で決まり、読み取りだけのまま）。
-    const operationRejection = profileOperationRejectionOf(jobKind, stored.profile.mode, stored.profile.auth);
-    if (operationRejection !== null) {
-      return startRejected(operationRejection);
-    }
-    // FM2d: まとめて実行は、モードの段の並び（`chainStagesOfMode`）と同じ並びで、どの段の操作もそのモードで許されるときだけ始める。
-    if (chainStages !== null) {
-      const expected = chainStagesOf(stored.profile.mode, pageScope);
-      if (expected !== chainStages) {
-        return startRejected('MODE_NOT_EXECUTABLE');
-      }
-      for (const stageKind of chainStages) {
-        const stageRejection = profileOperationRejectionOf(stageKind, stored.profile.mode, stored.profile.auth);
-        if (stageRejection !== null) {
-          return startRejected(stageRejection);
-        }
-      }
-    }
+    const { stored } = profileCheck;
     // T27e: READ の確かめの定義（取り消していない、人が作った定義）。RCA-6: 始められるかは、検索の確かめの組と合わせて、出力先を決めた後に確かめる。
     const readCheckDefinitions: readonly ReadCheckView[] = jobKind === WORKER_READ_CHECK_JOB_KIND ? standaloneReadChecksOf(this.#database, profileId) : [];
     // T25d: 認証つきの監査は、保存した認証の設定が、今のプロファイルの改訂に結びつくとき（`CURRENT`）だけ始める（ターゲット設定を読む前に
@@ -1778,12 +1502,12 @@ class JobManager implements AuditJobManager {
     const outputDirectory = resolve(this.#repositoryRoot, context.targetConfig.output.directory);
     // T27e: READ の確かめの定義の一覧（対象の候補の画面は、候補を最後に見た発見の成果物から決める）。
     const readChecks = jobKind === WORKER_READ_CHECK_JOB_KIND
-      ? await this.#readCheckLaunches(profileId, readCheckDefinitions, outputDirectory, context.targetConfig.site.startUrl)
+      ? await readCheckLaunchesOf(this.#database, profileId, readCheckDefinitions, outputDirectory, context.targetConfig.site.startUrl)
       : null;
     // RCA-6: 検索の確かめの組（最新の操作さがしの記録から、始める前に作る）。READ の確かめは、人の定義と組が合わせて 1 件以上のときだけ始める。
     // DEF-300: 行き先が読まない path に当たる組は、始める前に除く（M は除いた後の数）。
     const searchChecks = jobKind === WORKER_READ_CHECK_JOB_KIND
-      ? await this.#searchChecksOf(profileId, outputDirectory, {
+      ? await searchChecksOf(this.#database, profileId, outputDirectory, {
         startUrl: context.targetConfig.site.startUrl, allowedOrigins: context.targetConfig.site.allowedOrigins, authentication,
       })
       : null;
@@ -1902,89 +1626,6 @@ class JobManager implements AuditJobManager {
       throw new Error(`the audit job ${jobId} disappeared right after it was created`);
     }
     return Object.freeze({ ok: true, job });
-  }
-
-  /**
-   * READ の確かめの定義を、`START` の定義の一覧にする（T27e）。対象の候補の画面は、索引で対象の候補を最後に見た発見のジョブの `discovery.json`
-   * （出力先の、そのジョブの Run のディレクトリ）から決める。索引にない、ジョブの行や成果物を読めない、成果物に候補がないときは `null`。
-   * T37d（Task 37 の設計書 3.5）: 画面の path の定義の対象の画面は、ターゲット設定の開始の URL（`startUrl`）の Origin と定義の path（ワーカーが同じ
-   * 組み立てで確かめ直す）。開始の URL を渡さない・読めないときは `null`（ワーカーは読まない。IPC の契約も拒む）。
-   * RCA-6（検索の確かめの設計書 2.2）: DEF-235 の番号を埋める所（`recordIds`）は外した（段では `{id}` の型の定義を読まない。`standaloneReadChecksOf`）。
-   */
-  async #readCheckLaunches(
-    profileId: string,
-    definitions: readonly ReadCheckView[],
-    outputDirectory: string,
-    startUrl: string | null,
-  ): Promise<readonly WorkerStartReadCheck[]> {
-    let startOrigin: string | null = null;
-    try {
-      startOrigin = startUrl === null ? null : new URL(startUrl).origin;
-    } catch {
-      startOrigin = null;
-    }
-    const index = readDiscoveryIndex(this.#database, profileId);
-    const documents = new Map<string, DiscoveryDocument | null>();
-    const documentOf = async (jobId: string): Promise<DiscoveryDocument | null> => {
-      if (!documents.has(jobId)) {
-        const runDirectory = readJob(this.#database, jobId)?.runDirectory ?? null;
-        const value = runDirectory === null
-          ? null
-          : await this.#readRunArtifact(outputDirectory, runDirectory, DISCOVERY_ARTIFACT_FILE_NAME, 'discovery');
-        documents.set(jobId, value !== null && (value as DiscoveryDocument).jobId === jobId ? value as DiscoveryDocument : null);
-      }
-      return documents.get(jobId) ?? null;
-    };
-    const launches: WorkerStartReadCheck[] = [];
-    for (const { readCheckId, revision, definition } of definitions) {
-      if (definition.targetPagePath !== undefined) {
-        const targetPage: CandidateLocation | null = startOrigin === null ? null : { origin: startOrigin, path: definition.targetPagePath };
-        launches.push(deepFreeze({ readCheckId, readCheckRevision: revision, targetPage, definition }));
-        continue;
-      }
-      const entry = index.candidates.find(({ identityDigest }) => identityDigest === definition.targetIdentityDigest);
-      const document = entry === undefined ? null : await documentOf(entry.lastSeenJobId);
-      const candidate = document === null
-        ? undefined
-        : discoveryCandidatesOf(document).find(({ identityDigest }) => identityDigest === definition.targetIdentityDigest);
-      const targetPage: CandidateLocation | null = candidate === undefined ? null : { origin: candidate.page.origin, path: candidate.page.path };
-      launches.push(deepFreeze({ readCheckId, readCheckRevision: revision, targetPage, definition }));
-    }
-    return Object.freeze(launches);
-  }
-
-  /**
-   * RCA-6（検索の確かめの設計書 2.2）: 検索の確かめの組（`search-check-plan.ts` の `searchCheckPlanOf`）を、プロファイルの最新の操作さがしのジョブの成果物
-   * `discovery.json` から、始める前に作る（組の数が進み具合の分母）。ジョブがない・Run のディレクトリがない・成果物を読めない・合わないときは空。例外を投げない。
-   */
-  async #searchChecksOf(profileId: string, outputDirectory: string, destination: SearchCheckDestinationContext): Promise<readonly WorkerStartSearchCheck[]> {
-    const { latestJobId } = readDiscoveryIndex(this.#database, profileId);
-    const runDirectory = latestJobId === null ? null : readJob(this.#database, latestJobId)?.runDirectory ?? null;
-    if (runDirectory === null) {
-      return [];
-    }
-    const value = await this.#readRunArtifact(outputDirectory, runDirectory, DISCOVERY_ARTIFACT_FILE_NAME, 'discovery');
-    return value === null || (value as DiscoveryDocument).jobId !== latestJobId
-      ? []
-      : searchCheckPlanOf(value as DiscoveryDocument, searchCheckExcludedPathOf(destination)).combos;
-  }
-
-  /**
-   * 出力先（`outputDirectory`）の Run のディレクトリ（`runDirectory`。出力先からの相対）の成果物（`fileName`）を、リンクをたどらずに読み
-   * （`readContainedArtifactFile`）、成果物のスキーマ（`schema`）で確かめた値を返す（T27d・T27e で共有）。読めない・JSON でない・合わなければ
-   * `null`。例外を投げない。
-   */
-  async #readRunArtifact(outputDirectory: string, runDirectory: string, fileName: string, schema: ArtifactSchemaName): Promise<unknown> {
-    try {
-      const read = await readContainedArtifactFile(outputDirectory, `${runDirectory}/${fileName}`);
-      if (!read.ok) {
-        return null;
-      }
-      const value: unknown = JSON.parse(read.bytes.toString('utf8'));
-      return (await validateArtifact(schema, value)).ok ? value : null;
-    } catch {
-      return null;
-    }
   }
 
   /** DEF-180: ワーカーが終わった時刻を、そのワーカーが読むサイトの Origin ごとに記録する（ただの時刻。待たない。RB-2: ジョブの管理の時計で読む）。 */
@@ -2260,7 +1901,7 @@ class JobManager implements AuditJobManager {
           // T27d: 発見のジョブの Run を実行した結果は、`discovery.json` を読んで確かめてから記録する（読む間も、ジョブは管理の中に残る）。
           // T27e: READ の確かめのジョブの Run を実行した結果も、`read-evidence.json` を読んで確かめてから記録する。
           // FM2d: まとめて実行の途中の段で記録済みなら、読み直さない。
-          return stageJob.recordedResult !== null ? null : this.#readJobResult(stageJob);
+          return stageJob.recordedResult !== null ? null : readJobResult(stageJob);
         })
         .then((verdict) => this.#guarded(() => (verdict === undefined ? undefined : this.#exited(stageJob, code, verdict))))
         .finally(resolveExited);
@@ -2348,43 +1989,7 @@ class JobManager implements AuditJobManager {
         const previousNavigationAtMs = this.#previousNavigationAtMsOf(job.siteOrigins);
         // FM-2・AS-b: プロファイルの表示と送信の扱いの設定は、ジョブの開始のときに読む。SWAP-2 束 C2a: 引き継いだ続きは、最初に送った値のまま。
         job.startSettings ??= readProfileDisplaySettings(this.#database, job.profileId);
-        this.#send(job, {
-          protocol: WORKER_PROTOCOL_VERSION,
-          type: 'START',
-          jobId: job.jobId,
-          jobKind: job.jobKind,
-          targetConfigPath: job.targetConfigPath,
-          startNew: job.startNew,
-          targetConfigSha256: job.targetConfigSha256,
-          ...(job.authentication === null ? {} : { authentication: job.authentication }),
-          ...(job.readChecks === null ? {} : { readChecks: job.readChecks }),
-          ...(job.searchChecks === null ? {} : { searchChecks: job.searchChecks }),
-          // FM-2: Run の Browser を起動するジョブは、プロファイルの表示の設定（既定は表示）を、ジョブの開始のときに読んで渡す。
-          ...(WORKER_JOB_KINDS_WITH_JOB_BROWSER.includes(job.jobKind)
-            ? { showJobBrowser: job.startSettings.showJobBrowser }
-            : {}),
-          // AS-b: 監査・発見・READ の確かめのジョブは、プロファイルの監査の段の送信の扱い（既定は読み取りだけ）を、ジョブの開始のときに読んで渡す。OP-N（設計書
-          // 4.1.7 の N2）: 書き込みのジョブも渡す（書き込みの段の Context にも、監査の段と同じ送信の扱いを当てる）。
-          ...(WORKER_JOB_KINDS_ACCEPTING_AUDIT_SEND_POLICY.includes(job.jobKind)
-            ? { auditSendPolicy: job.startSettings.auditSendPolicy }
-            : {}),
-          // PRE42-BN（2026-10-24 のユーザーの判断）: 監査のジョブは、プロファイルの名前（画面の「名前（profileId）」をそのまま）を渡す。ChatGPT 用バンドルの
-          // ファイル名だけに使う（ワーカーは管理データを読まないので、`START` で渡す。成果物の中身には入れない）。
-          ...(job.jobKind === WORKER_AUDIT_JOB_KIND ? { profileName: job.profileId } : {}),
-          // FM2d: まとめて実行の段の並び（最初の段のジョブだけが `START` を送る）。
-          // OP-2: チェックした画面があれば、読み取りの段の後に書き込みの段を続ける印を入れる。OP-H: 印と一緒に、チェックした画面の数だけを渡す（監査の段の報告が、
-          // この後に登録・更新することを言う。報告は判定しない）。
-          ...(job.chain === null ? {} : {
-            chain: {
-              stages: job.chain.stages,
-              ...(job.chain.writeTargets.length > 0 ? { writeStages: true as const, writeScreenCount: job.chain.writeTargets.length } : {}),
-              // WSO: 「チェックした画面だけ」の点検は、点検の段が読む画面を渡す。
-              ...(job.chain.checkedScreenPages === null ? {} : { checkedScreenPages: job.chain.checkedScreenPages }),
-            },
-          }),
-          ...(previousNavigationAtMs === null ? {} : { previousNavigationAtMs }),
-          ...(job.handedOver === null ? {} : { resumeRunId: job.handedOver.runId }),
-        });
+        this.#send(job, workerStartMessageOf(job, job.startSettings, previousNavigationAtMs));
         return;
       case 'RUN_STARTED':
         // Run のディレクトリは、その Run の ID の名前（新しい Run も、再開する Run も。T24h-1 の M1）。違えば信用しない。ログインの検証は
@@ -2418,132 +2023,9 @@ class JobManager implements AuditJobManager {
         }
         recordNotice(this.#database, job.jobId, message.notice);
         return;
-      case 'AUTH_STATE': {
-        // T25d: 認証つきのジョブだけが送る。セッションの切れ（`SESSION_LOST`）は Run の途中（`RUN_STARTED` の後）だけ、ほかの状態は
-        // ログインの段（`START` の後、`RUN_STARTED` の前）だけ。違えば信用しない。値は持たない（止まったページの URL だけ）。
-        const sessionLost = message.state === WORKER_SESSION_LOST_STATE;
-        // FM2d: まとめて実行の 2 つ目からの段は、ログインの段を持たない（セッションの切れだけを受ける）。
-        // DEF-200: ログインし直して始めたジョブ（段の途中でも）は、ログインの段の結果を 1 回受ける。
-        // NL-2: ログインなし（`setup` が null）のジョブは、ログインの段もセッションの切れの判定も持たないので、受けたら信用しない。
-        // PERF-06 L3: 2 本目のログインの印を付けた操作のさがしの段も、その結果を 1 回受ける。
-        if (job.authentication === null || job.authentication.setup === null || job.phase !== (sessionLost ? 'RUN' : 'STARTED')
-          || (job.chainStageIndex > 0 && !sessionLost && job.relogin === null && job.laneLogin === null)) {
-          this.#violate(job);
-          return;
-        }
-        if (sessionLost) {
-          job.sessionLost = true;
-          // PERF-06 L3（8 章の 1）: 1 本目の系列の確かめの前に切れた＝1 本目も切れていた。2 本目の失敗を今の決まりで止める（ログインし直しの確かめより前に）。
-          if (job.laneLogin !== null && !job.laneLogin.checked) {
-            this.#settleLaneLoginHold(job, false);
-          }
-        }
-        // T26d-2: 自動ログインのジョブのログインの段は、結果つきの状態を 1 回だけ送る。手動のログインのジョブは、結果を送らない。
-        const report = message.automatedLogin;
-        const automated = job.authentication.automatedLogin !== undefined;
-        const expectsReport = automated && !sessionLost;
-        if (expectsReport !== (report !== undefined) || (report !== undefined && job.automatedLoginReported)) {
-          this.#violate(job);
-          return;
-        }
-        if (report !== undefined) {
-          if (!this.#isRecordableReport(report)) {
-            this.#violate(job);
-            return;
-          }
-          job.automatedLoginReported = true;
-          // PERF-06 L3（8 章の 1）: 2 本目のログインが送ったのに成功しなかったら、止めるかを 1 本目の系列の確かめまで待つ（試しは結果で閉じる）。
-          const deferHold = job.laneLogin !== null && autoLoginResultHolds(report.result, report.submitted);
-          if (deferHold && job.laneLogin !== null) {
-            job.laneLogin.holdDeferred = true;
-          }
-          recordAutoLoginResult(this.#database, {
-            ...(deferHold ? { deferHold } : {}),
-            jobId: job.jobId,
-            result: report.result,
-            submitted: report.submitted,
-            retryAfterUntil: report.retryAfterUntil,
-            formInvalidReason: report.formInvalidReason,
-            // DEF-099 fix round 1: 送った後に応答がなかった回は、試しを 2 回と数える（記録の owner が 2 行書く）。
-            ...(report.responseAfterSubmission === undefined ? {} : { responseAfterSubmission: report.responseAfterSubmission }),
-            at: this.#timestamp(),
-          });
-        }
-        // T34e: 手動のログインの段の結果が持つ、数のまとめと、止めた読み取りでない要求の一覧を、ジョブの行に 1 回だけ残す（Run の成果物には入れない）。
-        // T43d: ログインの段で観察したこと（`loginObservation`）も、同じ決まりで 1 回だけ残す。
-        // DEF-139: 状態の名前の記録（`loginStateNames`）も、同じ決まりで 1 回だけ残す。
-        const { scriptLogin, blockedRequests, loginObservation, passedRequests, loginStateNames } = message;
-        // T34R-fix-a（T34R の I-1）: ログインを待っている状態（`WORKER_STOPPED_LOGIN_STAGE_STATE`）が数か一覧を持つのは、止める要求で終わったログインの
-        // 段だけ。止める要求を送っていないジョブの、その形のメッセージは信用しない。
-        // T34R2-fix（T34R2 の M-3）: `START` を送っていないジョブ（`START` の前に止める要求を受け、`START` の代わりに `STOP` を送った）では、ログインの段は
-        // 始まっていないので、その形のメッセージは信用しない。
-        if (
-          message.state === WORKER_STOPPED_LOGIN_STAGE_STATE
-          && (scriptLogin !== undefined || blockedRequests !== undefined || loginObservation !== undefined || passedRequests !== undefined
-            || loginStateNames !== undefined)
-          && (!job.stopRequested || !job.startSent)
-        ) {
-          this.#violate(job);
-          return;
-        }
-        // T34R2-fix（T34R2 の M-4）: スクリプトで送るログインの数は、認証の設定の送り方が `SCRIPT_REQUEST` のジョブだけが送る。フォームの送信のジョブで
-        // 受けたら信用しない（止めた要求の一覧は、どちらの送り方でも受ける）。
-        if (scriptLogin !== undefined && loginTransportOf(job.authentication.setup) === FORM_NAVIGATION_TRANSPORT) {
-          this.#violate(job);
-          return;
-        }
-        // ML-a: 手動のログインの段で通した送信の一覧。DEF-194（設計書 `2026-11-04-beaksight-login-session-design.md` 3.3 の 3）: 自動ログインのジョブの、サイトが自動で
-        // 送る通信として通した一覧も、同じ部品で受ける（契約の確かめ `validateWorkerToParentMessage` が、自動ログインの段の行の理由だけを受ける）。ジョブの行には同じく
-        // 残すが、手動のログインの自動の登録の材料（`manualLoginRecords`）と、ログインの直後の登録には使わない（下の `!automated`）。
-        const loginStage = scriptLogin === undefined && blockedRequests === undefined && loginObservation === undefined && passedRequests === undefined
-          && loginStateNames === undefined
-          ? null
-          : {
-            scriptLogin: scriptLogin ?? null,
-            blockedRequests: blockedRequests ?? null,
-            ...(loginObservation === undefined ? {} : { observation: loginObservation }),
-            ...(passedRequests === undefined ? {} : { passedRequests }),
-            ...(loginStateNames === undefined ? {} : { stateNames: loginStateNames }),
-          };
-        // OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 1）: 値の受け取りのメタデータは、ログインの直後の登録を待つジョブの成功だけが持ち、
-        // 受け取ったのは受け取りを許したジョブだけ。違えば信用しない。
-        const capture = message.credentialCapture;
-        const registration = job.loginRegistration;
-        if (capture !== undefined && (registration === null || registration.phase !== 'WAITING'
-          || (capture.captured && job.authentication.loginRegistration?.credentialRoot === null))) {
-          this.#violate(job);
-          return;
-        }
-        if (message.loginEndDetection !== undefined) {
-          job.loginEndDetection = message.loginEndDetection;
-        }
-        // DEF-138: セッションの切れの証拠（`SESSION_LOST` だけ。契約の確かめは済み）も、ジョブの行に 1 回だけ残す。
-        recordAuthState(this.#database, job.jobId, message.state, message.sessionLostUrl, loginStage, message.sessionLoss ?? null);
-        job.lastAuthState = message.state;
-        // OP-1: ログインの直後の登録を待つジョブは、ここで登録と切り替えを始める（ジョブの終わりの自動の登録はしない）。
-        if (message.state === 'AUTHENTICATED' && !automated && registration !== null && registration.phase === 'WAITING') {
-          registration.phase = 'REGISTERING';
-          const registering = this.#registerRightAfterLogin(job, {
-            passedRequests, observation: loginObservation, captured: capture?.captured === true, carriedBy: capture?.carriedBy ?? null,
-          }).catch((error: unknown) => {
-            this.#onBackgroundError(error);
-            this.#finishLoginRegistration(job, null);
-          });
-          this.#registrations.add(registering);
-          void registering.finally(() => this.#registrations.delete(registering));
-          return;
-        }
-        // ML-a: 手動のログインの成功の記録（ジョブが終わった後の自動の登録の材料。メモリの中だけ）。
-        if (message.state === 'AUTHENTICATED' && !automated && passedRequests !== undefined && job.manualLoginRecords === null) {
-          job.manualLoginRecords = { passedRequests, observation: loginObservation };
-        }
-        if (job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND && message.state === 'AUTHENTICATED') {
-          // ログインの検証の成功: Run を作らないので、ここで終わり方を決める（記録はワーカーが終わった後）。
-          this.#settle(job, { kind: 'LOGIN_CHECKED' });
-          this.#awaitExit(job);
-        }
+      case 'AUTH_STATE':
+        this.#receiveAuthState(job, message);
         return;
-      }
       case 'LANE_CHECKED':
         // PERF-06 L3（8 章の 1）: 2 本目のログインの印を付けた操作のさがしの段の、Run の途中に 1 回だけ。1 本目が無事なら止めない、切れていたら止める。
         if (job.laneLogin === null || job.laneLogin.checked || job.phase !== 'RUN') {
@@ -2581,67 +2063,9 @@ class JobManager implements AuditJobManager {
         job.finalizing = true;
         this.#heartbeat(job);
         return;
-      case 'FINISHED': {
-        // T27d: 件数の要約は、発見のジョブの Run を実行した結果（`RAN`）だけが、必ず持つ（ほかのジョブと結果は持たない）。
-        // T27e: READ の確かめの件数の要約も同じ（READ の確かめのジョブの Run を実行した結果だけが、必ず持つ）。
-        const ran = message.outcome.kind === 'RAN';
-        const expectsSummary = job.jobKind === WORKER_DISCOVERY_JOB_KIND && ran;
-        const expectsReadCheckSummary = job.jobKind === WORKER_READ_CHECK_JOB_KIND && ran;
-        // T43c: 入口の確かめの件数の要約も同じ（入口の確かめのジョブの Run を実行した結果だけが、必ず持つ）。
-        const expectsEntryCheckSummary = job.jobKind === WORKER_ENTRY_CHECK_JOB_KIND && ran;
-        // FM2d: まとめて実行の段の Run を実行した結果だけが、未完了の理由のコードを必ず持つ（ほかは持たない）。
-        // SWAP-2 束 C2a: 引き継ぎの印は、`HANDOVER` を送った点検のジョブだけ。印のある結果は、連鎖でなくても理由のコードを持つ。
-        const handedOver = message.handedOver === true;
-        const expectsReasonCodes = (job.chain !== null || handedOver) && ran;
-        if (
-          (job.phase !== 'STARTED' && job.phase !== 'RUN')
-          || (handedOver && job.handover !== 'SENT')
-          || !this.#matchesRunStarted(job, message.outcome)
-          || job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND
-          || expectsSummary !== (message.discovery !== undefined)
-          || expectsReadCheckSummary !== (message.readCheck !== undefined)
-          || expectsEntryCheckSummary !== (message.entryCheck !== undefined)
-          || expectsReasonCodes !== (message.incompleteReasonCodes !== undefined)
-        ) {
-          this.#violate(job);
-          return;
-        }
-        const ending: Extract<JobEnding, { readonly kind: 'FINISHED' }> = {
-          kind: 'FINISHED',
-          outcome: message.outcome,
-          discovery: message.discovery ?? null,
-          readCheck: message.readCheck ?? null,
-          entryCheck: message.entryCheck ?? null,
-          incompleteReasonCodes: message.incompleteReasonCodes ?? [],
-          handedOver,
-        };
-        this.#settle(job, ending);
-        if (handedOver) {
-          // SWAP-2 束 C2a: 続けてよければ、ワーカーの終わりの後に続きを起こす（`#continueHandedOver`）。続けなければ、この終わり方で終わる（連鎖はワーカーの終わりの
-          // ときに止める。ワーカーは次の段を待たないので、`CHAIN_END` は送らない）。
-          if (!this.#instanceLockLost && continuesAfterHandover({
-            stopRequested: job.stopRequested || job.chain?.stopRequested === true || this.#closing,
-            sessionLost: job.sessionLost,
-            stageRunStatus: ending.outcome.runStatus,
-            incompleteReasonCodes: ending.incompleteReasonCodes,
-          })) {
-            job.handover = 'ACCEPTED';
-          }
-          this.#awaitExit(job);
-          return;
-        }
-        // FM2d: まとめて実行の途中の段は、ワーカーを終えさせずに、次の段へ進めるかを決める（ワーカーは `NEXT_STAGE`・`CHAIN_END` を待つ）。
-        const { chain } = job;
-        if (chain !== null && this.#chainAwaitsParent(job, chain)) {
-          void this.#advanceChain(job, chain).catch((error: unknown) => {
-            this.#onBackgroundError(error);
-            this.#guarded(() => this.#stopChainAt(job, chain, 'NEXT_STAGE_REJECTED'));
-          });
-          return;
-        }
-        this.#awaitExit(job);
+      case 'FINISHED':
+        this.#receiveFinished(job, message);
         return;
-      }
       case 'WRITE_RECHECK_REQUEST': {
         // T30e: 書き込みのジョブの `START` の後だけ。2 回目は、拒む結果を返して止める。
         const write = job.write;
@@ -2680,6 +2104,158 @@ class JobManager implements AuditJobManager {
         }
         return;
     }
+  }
+
+  /** `AUTH_STATE` を受ける（`#receive` から。ログインの段の結果とセッションの切れ）。 */
+  #receiveAuthState(job: TrackedJob, message: Extract<WorkerToParentMessage, { readonly type: 'AUTH_STATE' }>): void {
+    // T25d: 認証つきのジョブだけが送る。セッションの切れ（`SESSION_LOST`）は Run の途中（`RUN_STARTED` の後）だけ、ほかの状態は
+    // ログインの段（`START` の後、`RUN_STARTED` の前）だけ。違えば信用しない。値は持たない（止まったページの URL だけ）。
+    const sessionLost = message.state === WORKER_SESSION_LOST_STATE;
+    // FM2d: まとめて実行の 2 つ目からの段は、ログインの段を持たない（セッションの切れだけを受ける）。
+    // DEF-200: ログインし直して始めたジョブ（段の途中でも）は、ログインの段の結果を 1 回受ける。
+    // NL-2: ログインなし（`setup` が null）のジョブは、ログインの段もセッションの切れの判定も持たないので、受けたら信用しない。
+    // PERF-06 L3: 2 本目のログインの印を付けた操作のさがしの段も、その結果を 1 回受ける。
+    if (job.authentication === null || job.authentication.setup === null || job.phase !== (sessionLost ? 'RUN' : 'STARTED')
+      || (job.chainStageIndex > 0 && !sessionLost && job.relogin === null && job.laneLogin === null)) {
+      this.#violate(job);
+      return;
+    }
+    if (sessionLost) {
+      job.sessionLost = true;
+      // PERF-06 L3（8 章の 1）: 1 本目の系列の確かめの前に切れた＝1 本目も切れていた。2 本目の失敗を今の決まりで止める（ログインし直しの確かめより前に）。
+      if (job.laneLogin !== null && !job.laneLogin.checked) {
+        this.#settleLaneLoginHold(job, false);
+      }
+    }
+    // T26d-2: 自動ログインのジョブのログインの段は、結果つきの状態を 1 回だけ送る。手動のログインのジョブは、結果を送らない。
+    const report = message.automatedLogin;
+    const automated = job.authentication.automatedLogin !== undefined;
+    const expectsReport = automated && !sessionLost;
+    if (expectsReport !== (report !== undefined) || (report !== undefined && job.automatedLoginReported)) {
+      this.#violate(job);
+      return;
+    }
+    if (report !== undefined) {
+      if (!isRecordableAutoLoginReport(report)) {
+        this.#violate(job);
+        return;
+      }
+      job.automatedLoginReported = true;
+      // PERF-06 L3（8 章の 1）: 2 本目のログインが送ったのに成功しなかったら、止めるかを 1 本目の系列の確かめまで待つ（試しは結果で閉じる）。
+      const deferHold = job.laneLogin !== null && autoLoginResultHolds(report.result, report.submitted);
+      if (deferHold && job.laneLogin !== null) {
+        job.laneLogin.holdDeferred = true;
+      }
+      recordAutoLoginResult(this.#database, {
+        ...(deferHold ? { deferHold } : {}),
+        jobId: job.jobId,
+        result: report.result,
+        submitted: report.submitted,
+        retryAfterUntil: report.retryAfterUntil,
+        formInvalidReason: report.formInvalidReason,
+        // DEF-099 fix round 1: 送った後に応答がなかった回は、試しを 2 回と数える（記録の owner が 2 行書く）。
+        ...(report.responseAfterSubmission === undefined ? {} : { responseAfterSubmission: report.responseAfterSubmission }),
+        at: this.#timestamp(),
+      });
+    }
+    // T34e: 手動のログインの段の結果が持つ、数のまとめと、止めた読み取りでない要求の一覧を、ジョブの行に 1 回だけ残す（Run の成果物には入れない）。
+    // T43d: ログインの段で観察したこと（`loginObservation`）も、同じ決まりで 1 回だけ残す。
+    // DEF-139: 状態の名前の記録（`loginStateNames`）も、同じ決まりで 1 回だけ残す。
+    const { scriptLogin, blockedRequests, loginObservation, passedRequests, loginStateNames } = message;
+    // T34R-fix-a（T34R の I-1）: ログインを待っている状態（`WORKER_STOPPED_LOGIN_STAGE_STATE`）が数か一覧を持つのは、止める要求で終わったログインの
+    // 段だけ。止める要求を送っていないジョブの、その形のメッセージは信用しない。
+    // T34R2-fix（T34R2 の M-3）: `START` を送っていないジョブ（`START` の前に止める要求を受け、`START` の代わりに `STOP` を送った）では、ログインの段は
+    // 始まっていないので、その形のメッセージは信用しない。
+    if (
+      message.state === WORKER_STOPPED_LOGIN_STAGE_STATE
+      && (scriptLogin !== undefined || blockedRequests !== undefined || loginObservation !== undefined || passedRequests !== undefined
+        || loginStateNames !== undefined)
+      && (!job.stopRequested || !job.startSent)
+    ) {
+      this.#violate(job);
+      return;
+    }
+    // T34R2-fix（T34R2 の M-4）: スクリプトで送るログインの数は、認証の設定の送り方が `SCRIPT_REQUEST` のジョブだけが送る。フォームの送信のジョブで
+    // 受けたら信用しない（止めた要求の一覧は、どちらの送り方でも受ける）。
+    if (scriptLogin !== undefined && loginTransportOf(job.authentication.setup) === FORM_NAVIGATION_TRANSPORT) {
+      this.#violate(job);
+      return;
+    }
+    // ML-a: 手動のログインの段で通した送信の一覧。DEF-194（設計書 `2026-11-04-beaksight-login-session-design.md` 3.3 の 3）: 自動ログインのジョブの、サイトが自動で
+    // 送る通信として通した一覧も、同じ部品で受ける（契約の確かめ `validateWorkerToParentMessage` が、自動ログインの段の行の理由だけを受ける）。ジョブの行には同じく
+    // 残すが、手動のログインの自動の登録の材料（`manualLoginRecords`）と、ログインの直後の登録には使わない（下の `!automated`）。
+    const loginStage = loginStageOf(message);
+    // OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 1）: 値の受け取りのメタデータは、ログインの直後の登録を待つジョブの成功だけが持ち、
+    // 受け取ったのは受け取りを許したジョブだけ。違えば信用しない。
+    const capture = message.credentialCapture;
+    const registration = job.loginRegistration;
+    if (capture !== undefined && (registration === null || registration.phase !== 'WAITING'
+      || (capture.captured && job.authentication.loginRegistration?.credentialRoot === null))) {
+      this.#violate(job);
+      return;
+    }
+    if (message.loginEndDetection !== undefined) {
+      job.loginEndDetection = message.loginEndDetection;
+    }
+    // DEF-138: セッションの切れの証拠（`SESSION_LOST` だけ。契約の確かめは済み）も、ジョブの行に 1 回だけ残す。
+    recordAuthState(this.#database, job.jobId, message.state, message.sessionLostUrl, loginStage, message.sessionLoss ?? null);
+    job.lastAuthState = message.state;
+    // OP-1: ログインの直後の登録を待つジョブは、ここで登録と切り替えを始める（ジョブの終わりの自動の登録はしない）。
+    if (message.state === 'AUTHENTICATED' && !automated && registration !== null && registration.phase === 'WAITING') {
+      registration.phase = 'REGISTERING';
+      const registering = this.#registerRightAfterLogin(job, {
+        passedRequests, observation: loginObservation, captured: capture?.captured === true, carriedBy: capture?.carriedBy ?? null,
+      }).catch((error: unknown) => {
+        this.#onBackgroundError(error);
+        this.#finishLoginRegistration(job, null);
+      });
+      this.#registrations.add(registering);
+      void registering.finally(() => this.#registrations.delete(registering));
+      return;
+    }
+    // ML-a: 手動のログインの成功の記録（ジョブが終わった後の自動の登録の材料。メモリの中だけ）。
+    if (message.state === 'AUTHENTICATED' && !automated && passedRequests !== undefined && job.manualLoginRecords === null) {
+      job.manualLoginRecords = { passedRequests, observation: loginObservation };
+    }
+    if (job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND && message.state === 'AUTHENTICATED') {
+      // ログインの検証の成功: Run を作らないので、ここで終わり方を決める（記録はワーカーが終わった後）。
+      this.#settle(job, { kind: 'LOGIN_CHECKED' });
+      this.#awaitExit(job);
+    }
+  }
+
+  /** `FINISHED` を受ける（`#receive` から。終わり方を決め、引き継ぎ・まとめて実行の次の段・ワーカーの終わりを待つのどれかへ進む）。 */
+  #receiveFinished(job: TrackedJob, message: Extract<WorkerToParentMessage, { readonly type: 'FINISHED' }>): void {
+    const ending = finishedEndingOf(job, message);
+    if (ending === null) {
+      this.#violate(job);
+      return;
+    }
+    this.#settle(job, ending);
+    if (ending.handedOver) {
+      // SWAP-2 束 C2a: 続けてよければ、ワーカーの終わりの後に続きを起こす（`#continueHandedOver`）。続けなければ、この終わり方で終わる（連鎖はワーカーの終わりの
+      // ときに止める。ワーカーは次の段を待たないので、`CHAIN_END` は送らない）。
+      if (!this.#instanceLockLost && continuesAfterHandover({
+        stopRequested: job.stopRequested || job.chain?.stopRequested === true || this.#closing,
+        sessionLost: job.sessionLost,
+        stageRunStatus: ending.outcome.runStatus,
+        incompleteReasonCodes: ending.incompleteReasonCodes,
+      })) {
+        job.handover = 'ACCEPTED';
+      }
+      this.#awaitExit(job);
+      return;
+    }
+    // FM2d: まとめて実行の途中の段は、ワーカーを終えさせずに、次の段へ進めるかを決める（ワーカーは `NEXT_STAGE`・`CHAIN_END` を待つ）。
+    const { chain } = job;
+    if (chain !== null && this.#chainAwaitsParent(job, chain)) {
+      void this.#advanceChain(job, chain).catch((error: unknown) => {
+        this.#onBackgroundError(error);
+        this.#guarded(() => this.#stopChainAt(job, chain, 'NEXT_STAGE_REJECTED'));
+      });
+      return;
+    }
+    this.#awaitExit(job);
   }
 
   /** 送る直前の確かめ直しを拒む（T30e）: 拒む結果を返し、`STOP` を送る（ジョブは `FAILED`（`WRITE_GRANT_REJECTED`）で終わる）。 */
@@ -2816,7 +2392,7 @@ class JobManager implements AuditJobManager {
       }
       // T40a: API のシナリオの `{id}` の型の画面の READ は、開始の URL の Origin と型の path を対象の画面にする（FORM のシナリオは上で画面の READ を
       // 拒んでいるので、今までどおり候補の READ だけ）。
-      const [launch] = await this.#readCheckLaunches(profileId, [readCheck], input.outputDirectory, input.startUrl);
+      const [launch] = await readCheckLaunchesOf(this.#database, profileId, [readCheck], input.outputDirectory, input.startUrl);
       const spec = writeStartSpecOf({
         scenario: revision.scenario, evidence: revision.evidence, grantId: grant.grantId, values: generated.values, readCheck,
         targetPage: launch?.targetPage ?? null,
@@ -2856,30 +2432,6 @@ class JobManager implements AuditJobManager {
       this.#onBackgroundError(error);
       return 'WRITE_GRANT_REJECTED';
     }
-  }
-
-  /** 自動ログインの結果を記録できるか（T26d-2。`Retry-After` の期限が、実在する時刻か）。 */
-  #isRecordableReport(report: WorkerAutomatedLoginReport): boolean {
-    if (report.retryAfterUntil === null) {
-      return true;
-    }
-    try {
-      dateOfCompactUtcTimestamp(report.retryAfterUntil);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
-   * 結果の Run の ID と Run のディレクトリが、`RUN_STARTED` で受けたものと同じか（T24h-1 の M1）。`RUN_STARTED` を受けていなければ、
-   * Run を実行した結果（`RAN`）ではないこと（Run を始めなかった結果だけ）。
-   */
-  #matchesRunStarted(job: TrackedJob, outcome: WorkerRunOutcome): boolean {
-    if (job.runStarted === null) {
-      return outcome.kind !== 'RAN';
-    }
-    return outcome.runId === job.runStarted.runId && outcome.runDirectory === job.runStarted.runDirectory;
   }
 
   /**
@@ -3008,7 +2560,7 @@ class JobManager implements AuditJobManager {
   #recordExitedJob(job: TrackedJob, ending: JobEnding, code: number | null, result: JobResultVerdict | null, at: string): AuditJobFailureReason | null {
     let failedReason = job.recordedResult !== null
       ? job.recordedResult.failedReason
-      : (ending.kind === 'FINISHED' && result !== null ? this.#recordJobResult(job, result, at) : null);
+      : (ending.kind === 'FINISHED' && result !== null ? recordJobResult(this.#resultRecording(), job, result, at) : null);
     // T30e: 書き込みのジョブは、ジョブを終わりの状態にする前に、書き込みの結果を必ず 1 回締める。確かめ直しで拒んだジョブは `WRITE_GRANT_REJECTED`、
     // Run を実行した結果の `action-run.json` を使えなかったジョブは `WRITE_RESULT_INVALID` で `FAILED`。
     if (job.write !== null && !job.write.settled) {
@@ -3077,10 +2629,10 @@ class JobManager implements AuditJobManager {
 
   /**
    * FM2d（設計書 `2026-10-19-beaksight-fewer-manual-steps-design.md` 3A.1）: まとめて実行の途中の段の `FINISHED` の後に、次の段へ進むかを決めて進める。
-   * 1. 段の結果のファイルを読み、記録する（発見の索引。今の決め方 `#readJobResult`・`#recordJobResult`）。読む間も、段のジョブの行は動いている状態のまま
+   * 1. 段の結果のファイルを読み、記録する（発見の索引。今の決め方 `readJobResult`・`recordJobResult`）。読む間も、段のジョブの行は動いている状態のまま
    *    （ほかのジョブは始まらない）。
    * 2. 進むかを純粋な判定（`chainAdvanceDecisionOf`）で決める（止める要求、段の結果、理由のコード、セッションの切れ、改訂）。
-   * 3. 次が READ の確かめなら、定義の件数を見る（0 件なら READ を行わずに連鎖を終える）。対象の画面は、索引を記録した後に今の決め方（`#readCheckLaunches`）で
+   * 3. 次が READ の確かめなら、定義の件数を見る（0 件なら READ を行わずに連鎖を終える）。対象の画面は、索引を記録した後に今の決め方（`readCheckLaunchesOf`）で
    *    決め、待った後にもう一度判定する。
    * 4. 進むなら、今の段の行を締めることと次の段の行を作ることを、await を挟まずに続けて行い（`#advanceToNextStage`）、`NEXT_STAGE` を送る。止めるなら
    *    `CHAIN_END` を送り、ワーカーの終わりを待つ（行はワーカーが終わったときに記録する）。
@@ -3102,11 +2654,11 @@ class JobManager implements AuditJobManager {
         return;
       }
       if (job.recordedResult === null) {
-        const verdict = await this.#readJobResult(job);
+        const verdict = await readJobResult(job);
         if (job.processExited) {
           return;
         }
-        job.recordedResult = { failedReason: verdict === null ? null : this.#recordJobResult(job, verdict, this.#timestamp()) };
+        job.recordedResult = { failedReason: verdict === null ? null : recordJobResult(this.#resultRecording(), job, verdict, this.#timestamp()) };
       }
       // DEF-258: ログインし直す前に人が止めたなら、人が止めた理由で止める。
       this.#stopChainAt(job, chain, job.stopRequested || chain.stopRequested ? 'USER_STOPPED' : 'SESSION_LOST');
@@ -3117,11 +2669,11 @@ class JobManager implements AuditJobManager {
       this.#stopChainAt(job, chain, 'NEXT_STAGE_REJECTED');
       return;
     }
-    const verdict = await this.#readJobResult(job);
+    const verdict = await readJobResult(job);
     if (job.processExited) {
       return;
     }
-    const failedReason = verdict === null ? null : this.#recordJobResult(job, verdict, this.#timestamp());
+    const failedReason = verdict === null ? null : recordJobResult(this.#resultRecording(), job, verdict, this.#timestamp());
     job.recordedResult = { failedReason };
     // PERF-06 L4: 操作のさがしの段へ移るなら、2 本目のログインの開始の前の確かめ（await はここまで。下の判定と行の作りの間に挟まない）。
     const laneLogin = nextKind === WORKER_DISCOVERY_JOB_KIND ? await this.#laneLoginPreflight(job, chain) : null;
@@ -3147,7 +2699,7 @@ class JobManager implements AuditJobManager {
       const definitions = standaloneReadChecksOf(this.#database, chain.profileId);
       // RCA-6: 検索の確かめの組（同じ連鎖の操作さがしの段の記録から作る。索引は記録した後）。人の定義と合わせて 0 件なら行わない。
       // DEF-300: 行き先の確かめは、この段のジョブの認証の指定と許可 Origin、連鎖を始めた時の開始の URL で行う（次の段のジョブに渡すのと同じ値）。
-      searchChecks = await this.#searchChecksOf(chain.profileId, job.outputDirectory, {
+      searchChecks = await searchChecksOf(this.#database, chain.profileId, job.outputDirectory, {
         startUrl: chain.startUrl, allowedOrigins: job.siteOrigins, authentication: job.authentication,
       });
       if (job.processExited) {
@@ -3165,7 +2717,7 @@ class JobManager implements AuditJobManager {
         this.#awaitExit(job);
         return;
       }
-      readChecks = await this.#readCheckLaunches(chain.profileId, definitions, job.outputDirectory, chain.startUrl);
+      readChecks = await readCheckLaunchesOf(this.#database, chain.profileId, definitions, job.outputDirectory, chain.startUrl);
       if (job.processExited) {
         return;
       }
@@ -3261,7 +2813,7 @@ class JobManager implements AuditJobManager {
         database: this.#database, repositoryRoot: this.#repositoryRoot, credentialStore: this.#credentials(),
       });
       const runDirectory = readJob(this.#database, discoveryJobId)?.runDirectory ?? null;
-      const value = runDirectory === null ? null : await this.#readRunArtifact(job.outputDirectory, runDirectory, DISCOVERY_ARTIFACT_FILE_NAME, 'discovery');
+      const value = runDirectory === null ? null : await readRunArtifact(job.outputDirectory, runDirectory, DISCOVERY_ARTIFACT_FILE_NAME, 'discovery');
       if (job.processExited || external === null || value === null || (value as DiscoveryDocument).jobId !== discoveryJobId) {
         return;
       }
@@ -3298,8 +2850,8 @@ class JobManager implements AuditJobManager {
    * OP-2: 書き込みの段の結果を締める（ワーカーが終わったときの締め `#recordExitedJob` と同じ部品と順。次の段へ進む前に 1 回だけ。締めた印を付ける）。記録した
    * 失敗の理由（なければ `null`）を返す。
    */
-  #settleChainWriteStage(job: TrackedJob, write: WriteJobState, ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>, result: JobResultVerdict | null, at: string): AuditJobFailureReason | null {
-    let failedReason: AuditJobFailureReason | null = result === null ? null : this.#recordJobResult(job, result, at);
+  #settleChainWriteStage(job: TrackedJob, write: WriteJobState, ending: FinishedJobEnding, result: JobResultVerdict | null, at: string): AuditJobFailureReason | null {
+    let failedReason: AuditJobFailureReason | null = result === null ? null : recordJobResult(this.#resultRecording(), job, result, at);
     const fromDocument = this.#settleWrite(job, result, at);
     write.settled = true;
     if (write.rejected) {
@@ -3318,8 +2870,8 @@ class JobManager implements AuditJobManager {
    * OP-2: 書き込みの段の後。結果のファイルを読み、書き込みの結果を締め、残りの書き込みを続けるか（`chainWriteAdvanceDecisionOf`。結果が分からない・安全の違反・
    * ログインの切れ・止める要求・改訂の変化なら止める）を決める。続けるなら次の書き込みの段へ。
    */
-  async #advanceAfterWriteStage(job: TrackedJob, chain: ChainRun, ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>, write: WriteJobState): Promise<void> {
-    const verdict = await this.#readJobResult(job);
+  async #advanceAfterWriteStage(job: TrackedJob, chain: ChainRun, ending: FinishedJobEnding, write: WriteJobState): Promise<void> {
+    const verdict = await readJobResult(job);
     if (job.processExited) {
       return;
     }
@@ -3366,7 +2918,7 @@ class JobManager implements AuditJobManager {
    * 3. 書き込みの準備（`#prepareWrite`。許可の消費、値の生成、書き込みの指定、送る前の記録）。止まったら、その段の行を `FAILED` にし、予約を締めて次へ。
    * 4. ワーカーの今の段を置き換え、`NEXT_STAGE`（書き込みの指定つき）を送る。
    */
-  async #advanceToWriteStage(job: TrackedJob, chain: ChainRun, ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>): Promise<void> {
+  async #advanceToWriteStage(job: TrackedJob, chain: ChainRun, ending: FinishedJobEnding): Promise<void> {
     if (!chain.updatesPrepared) {
       // OP-2 の修正の 3 回目（R1）: 最初の書き込みの段の前に 1 回だけ、この点検の操作さがしの結果で、更新がまだない画面の更新の下書きと承認を行い、対象を求め直す。
       chain.updatesPrepared = true;
@@ -3570,7 +3122,7 @@ class JobManager implements AuditJobManager {
   #advanceToNextStage(
     job: TrackedJob,
     chain: ChainRun,
-    ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>,
+    ending: FinishedJobEnding,
     nextKind: WorkerNextStageJobKind,
     readChecks: readonly WorkerStartReadCheck[] | null,
     searchChecks: readonly WorkerStartSearchCheck[] | null,
@@ -3707,7 +3259,7 @@ class JobManager implements AuditJobManager {
    * 4. 新しいジョブに移り、`RELOGIN_STAGE`（回数つき）を送る。ジョブの記録は、監査は同じ Run（`run_id`）と `start_new = 0` で前のジョブに結び、READ の確かめは連鎖の
    *    メモリの中で結ぶ（管理データの版は変えない）。
    */
-  async #reloginStage(job: TrackedJob, chain: ChainRun, ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>): Promise<boolean> {
+  async #reloginStage(job: TrackedJob, chain: ChainRun, ending: FinishedJobEnding): Promise<boolean> {
     const kind = job.jobKind as WorkerReloginStageJobKind;
     const automatedLogin = job.authentication?.automatedLogin;
     if (!RELOGIN_ENABLED_STAGE_KINDS.has(kind) || automatedLogin === undefined || job.authentication === null) {
@@ -3784,11 +3336,11 @@ class JobManager implements AuditJobManager {
     const credentialRevision = preflight.automatedLogin.credentialRevision;
     // 段の結果を記録する（READ の確かめの途中までの結果。監査は結果のファイルを読まない）。
     if (job.recordedResult === null) {
-      const verdict = await this.#readJobResult(job);
+      const verdict = await readJobResult(job);
       if (job.processExited) {
         return false;
       }
-      job.recordedResult = { failedReason: verdict === null ? null : this.#recordJobResult(job, verdict, this.#timestamp()) };
+      job.recordedResult = { failedReason: verdict === null ? null : recordJobResult(this.#resultRecording(), job, verdict, this.#timestamp()) };
     }
     // 最後の await の後。ここから送るまでは同期で進む（行を締め、試しを記録し、`RELOGIN_STAGE` を送る）。
     if (reloginCancelled()) {
@@ -3901,12 +3453,12 @@ class JobManager implements AuditJobManager {
    */
   async #searchCheckProgressOf(
     job: TrackedJob,
-    ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>,
+    ending: FinishedJobEnding,
   ): Promise<{ readonly executedKeys: ReadonlySet<string>; readonly sessionLostKey: string | null }> {
     const { runDirectory } = ending.outcome;
     const value = runDirectory === null
       ? null
-      : await this.#readRunArtifact(job.outputDirectory, runDirectory, READ_EVIDENCE_ARTIFACT_FILE_NAME, 'read-evidence');
+      : await readRunArtifact(job.outputDirectory, runDirectory, READ_EVIDENCE_ARTIFACT_FILE_NAME, 'read-evidence');
     if (value === null || (value as ReadEvidenceDocument).jobId !== job.jobId) {
       return { executedKeys: new Set(), sessionLostKey: null };
     }
@@ -4009,7 +3561,7 @@ class JobManager implements AuditJobManager {
 
   /**
    * WSO: 「チェックした画面だけ」の点検で、点検の段が読む画面（読む画面の決め方は `checkedScreenPagesOf`）。チェックした画面ごとに、登録の画面と、登録と更新の
-   * 照合の READ の画面（書き込みの段と同じ決め方 `#readCheckLaunches`）、一覧の行の更新の一覧の画面を、関係する画面にする。読めないシナリオは飛ばす。
+   * 照合の READ の画面（書き込みの段と同じ決め方 `readCheckLaunchesOf`）、一覧の行の更新の一覧の画面を、関係する画面にする。読めないシナリオは飛ばす。
    */
   async #checkedScreenPages(
     profileId: string,
@@ -4028,7 +3580,7 @@ class JobManager implements AuditJobManager {
       const at = (path: string | null): CandidateLocation | null => (path === null ? null : { origin, path });
       const readCheckId = scenario.current.verification.readVerification?.readCheckId;
       const readCheck = readChecks.find((check) => check.readCheckId === readCheckId);
-      const [launch] = readCheck === undefined ? [] : await this.#readCheckLaunches(profileId, [readCheck], outputDirectory, startUrl);
+      const [launch] = readCheck === undefined ? [] : await readCheckLaunchesOf(this.#database, profileId, [readCheck], outputDirectory, startUrl);
       return [
         launch?.targetPage ?? null,
         at(readListPagePathForWriteOf(scenario.current, scenario.evidence)),
@@ -4380,7 +3932,7 @@ class JobManager implements AuditJobManager {
     if (entryCheck === null || entryCheck.runDirectory === null) {
       return null;
     }
-    const value = await this.#readRunArtifact(job.outputDirectory, entryCheck.runDirectory, ENTRY_CHECK_ARTIFACT_FILE_NAME, 'entry-check');
+    const value = await readRunArtifact(job.outputDirectory, entryCheck.runDirectory, ENTRY_CHECK_ARTIFACT_FILE_NAME, 'entry-check');
     const document = value === null ? null : value as EntryCheckDocument;
     return document === null || document.jobId !== entryCheck.jobId || document.proposal === null ? null : selectorsOf(document.proposal.selectors);
   }
@@ -4487,109 +4039,6 @@ class JobManager implements AuditJobManager {
   }
 
   /**
-   * ジョブの結果のファイルを読んで確かめる（T27d の発見、T27e の READ の確かめ）。Run を実行した結果（`FINISHED` の `RAN`）でなければ、または発見と
-   * READ の確かめでなければ `null`（今までどおりに記録する）。例外を投げない。
-   */
-  async #readJobResult(job: TrackedJob): Promise<JobResultVerdict | null> {
-    const ending = job.ending;
-    if (ending?.kind !== 'FINISHED' || ending.outcome.kind !== 'RAN') {
-      return null;
-    }
-    if (job.jobKind === WORKER_DISCOVERY_JOB_KIND) {
-      return this.#readDiscoveryResult(job, ending);
-    }
-    if (job.jobKind === WORKER_READ_CHECK_JOB_KIND) {
-      return this.#readReadCheckResult(job, ending);
-    }
-    if (isWorkerWriteJobKind(job.jobKind)) {
-      return this.#readWriteResult(job, ending);
-    }
-    if (job.jobKind === WORKER_ENTRY_CHECK_JOB_KIND) {
-      return this.#readEntryCheckResult(job, ending);
-    }
-    return null;
-  }
-
-  /**
-   * 入口の確かめのジョブの結果（`entry-check.json`）を読んで確かめる（T43c）。出力先の Run のディレクトリの `entry-check.json` を、リンクをたどらずに
-   * 読み、成果物のスキーマ（`entry-check`）、ジョブの ID、Run の ID、Run Status、`FINISHED` の件数の要約と、ファイルから求めた要約の一致を確かめる。
-   * どれかが通らなければ `INVALID`（ジョブは `ENTRY_CHECK_RESULT_INVALID`）。例外を投げない。管理データには結果を記録しない（成果物が正）。
-   */
-  async #readEntryCheckResult(job: TrackedJob, ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>): Promise<JobResultVerdict> {
-    const { runId, runDirectory, runStatus } = ending.outcome;
-    const reported = ending.entryCheck;
-    if (runDirectory === null || reported === null) {
-      return ENTRY_CHECK_RESULT_INVALID;
-    }
-    const value = await this.#readRunArtifact(job.outputDirectory, runDirectory, ENTRY_CHECK_ARTIFACT_FILE_NAME, 'entry-check');
-    if (value === null) {
-      return ENTRY_CHECK_RESULT_INVALID;
-    }
-    const document = value as EntryCheckDocument;
-    const summary = entryCheckSummaryOf(document);
-    if (
-      document.jobId !== job.jobId
-      || document.runId !== runId
-      || document.runStatus !== runStatus
-      || summary.endReason !== reported.endReason
-      || summary.loginPage !== reported.loginPage
-      || summary.proposedSelectors !== reported.proposedSelectors
-    ) {
-      return ENTRY_CHECK_RESULT_INVALID;
-    }
-    return Object.freeze({ kind: 'ENTRY_CHECK', document });
-  }
-
-  /**
-   * 書き込みのジョブの結果（`action-run.json`）を読んで確かめる（T30e）。出力先の Run のディレクトリの `action-run.json` を、リンクをたどらずに読み、
-   * 成果物のスキーマ（`action-run`）、ジョブの ID、Run の ID、プロファイル、シナリオと版、許可、送信の報告（受けていれば同じ送信の状態と止めた理由）を
-   * 確かめる。T31f: `update`（UPDATE の記録）は、UPDATE のジョブだけが持ち、対象の ID が `START` で写した値（許可の対象の ID）と同じ。どれかが
-   * 通らなければ `INVALID`。例外を投げない。
-   */
-  async #readWriteResult(job: TrackedJob, ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>): Promise<JobResultVerdict> {
-    const { runId, runDirectory } = ending.outcome;
-    const write = job.write;
-    if (runDirectory === null || write === null) {
-      return WRITE_RESULT_INVALID;
-    }
-    const value = await this.#readRunArtifact(job.outputDirectory, runDirectory, ACTION_RUN_ARTIFACT_FILE_NAME, 'action-run');
-    if (value === null) {
-      return WRITE_RESULT_INVALID;
-    }
-    const document = value as ActionRunDocument;
-    const reported = write.submission;
-    if (
-      document.jobId !== job.jobId
-      || document.runId !== runId
-      || document.profileId !== job.profileId
-      || document.scenarioId !== write.scenarioId
-      || document.scenarioRevision !== write.scenarioRevision
-      || document.grantId !== write.grantId
-      // T30f: seed の記録は、START で送ったものと同じ（ほかの生成の記録を書いた成果物は使わない）。
-      || job.writeSpec === null
-      || sortedKeysJsonOf(document.seedRecord) !== sortedKeysJsonOf(job.writeSpec.seedRecord)
-      || (reported !== null && (document.submission !== reported.submission || document.blockReason !== reported.blockReason))
-      // T41b: API の更新の START も対象の ID を持つ（`update.targetRecordId`）。記録の対象の ID は、form と同じく START の対象の ID と同じ。
-      || (document.update?.targetRecordId ?? null) !== (job.writeSpec.update?.targetRecordId ?? null)
-      // T40c（Task 40 の設計書 3.4）: 版 1.1 の送り方と API の要約が、`START` の書き込みの指定（承認した API の指定）と同じ（FORM の START には
-      // FORM の記録だけ。手書きの確かめ `actionRunRuleErrors` を含む）。
-      || !actionRunMatchesWriteStart(document, isWorkerStartApiWrite(job.writeSpec) ? job.writeSpec.api : null)
-    ) {
-      return WRITE_RESULT_INVALID;
-    }
-    // T32g: 報告（2 つの JSON、HTML、バンドル）を照らす（`START` の承認の要約の事実との一致は、親のメモリにあるここでだけ照らせる）。
-    const reportCheck = await checkWriteReport({
-      actionRun: document,
-      approvalFacts: job.writeSpec.approvalFacts,
-      readFile: async (fileName) => {
-        const read = await readContainedArtifactFile(job.outputDirectory, `${runDirectory}/${fileName}`);
-        return read.ok ? read.bytes : null;
-      },
-    });
-    return Object.freeze({ kind: 'WRITE', document, reportCheck });
-  }
-
-  /**
    * 書き込みの結果を締める（T30e。ジョブの終わりで必ず 1 回。ジョブを終わりの状態にする前）。`START` を送っていなければ送らずに止めたとして締める。
    * `action-run.json` を使えたら、その中身を `settleWriteResult` に渡す（判定は締めの部品が決め直す）。使えない・食い違う・締められないときは、送信の
    * 報告から（`NOT_SENT` なら `NOT_SENT`、ほかは `UNKNOWN`）締める。`action-run.json` から締めたかを返す。
@@ -4636,160 +4085,6 @@ class JobManager implements AuditJobManager {
         readVerification: null, submittedAt: null, at };
     this.#guarded(() => settleWriteResult(this.#database, fallback));
     return false;
-  }
-
-  /**
-   * 発見のジョブの結果（`discovery.json`）を読んで確かめる（T27d。Task 27 の設計書の変更履歴「T27b・T27c の報告と T27d の前の判断」の (3)、
-   * 「Blocker: T27d」の行）。
-   * - 出力先（開始の直前のターゲット設定）の、Run のディレクトリの `discovery.json` を、リンクをたどらずに読む（`#readRunArtifact`）。
-   * - 成果物のスキーマ（`discovery`）、ジョブの ID、Run の ID、Run Status、`FINISHED` の件数の要約と、ファイルから求めた件数の一致を確かめる。
-   * どれかが通らなければ `INVALID`。例外を投げない。
-   */
-  async #readDiscoveryResult(job: TrackedJob, ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>): Promise<JobResultVerdict> {
-    const { runId, runDirectory, runStatus } = ending.outcome;
-    if (runDirectory === null) {
-      return DISCOVERY_RESULT_INVALID;
-    }
-    const value = await this.#readRunArtifact(job.outputDirectory, runDirectory, DISCOVERY_ARTIFACT_FILE_NAME, 'discovery');
-    if (value === null) {
-      return DISCOVERY_RESULT_INVALID;
-    }
-    const document = value as DiscoveryDocument;
-    const summary = discoverySummaryOf(document);
-    const reported = ending.discovery;
-    if (
-      document.jobId !== job.jobId
-      || document.runId !== runId
-      || document.runStatus !== runStatus
-      || reported === null
-      || summary.pagesRead !== reported.pagesRead
-      || summary.pagesNotRead !== reported.pagesNotRead
-      || summary.candidates !== reported.candidates
-      // T37a（Task 37 の設計書 3.1）: 監査の段の数も、成果物と同じ（どちらもないか、同じ数）。
-      || !sameJobAuthenticationSummary(summary.authentication, reported.authentication)
-    ) {
-      return DISCOVERY_RESULT_INVALID;
-    }
-    return Object.freeze({ kind: 'DISCOVERY', document });
-  }
-
-  /**
-   * READ の確かめのジョブの結果（`read-evidence.json`）を読んで確かめる（T27e）。出力先の Run のディレクトリの `read-evidence.json` を、リンクを
-   * たどらずに読み、成果物のスキーマ（`read-evidence`）、ジョブの ID、Run の ID、Run Status、`FINISHED` の件数の要約、定義の一覧（`START` の定義と
-   * 同じ ID・版・対象の識別の digest が同じ順）を確かめる。どれかが通らなければ `INVALID`。例外を投げない。
-   */
-  async #readReadCheckResult(job: TrackedJob, ending: Extract<JobEnding, { readonly kind: 'FINISHED' }>): Promise<JobResultVerdict> {
-    const { runId, runDirectory, runStatus } = ending.outcome;
-    if (runDirectory === null || job.readChecks === null) {
-      return READ_CHECK_RESULT_INVALID;
-    }
-    const value = await this.#readRunArtifact(job.outputDirectory, runDirectory, READ_EVIDENCE_ARTIFACT_FILE_NAME, 'read-evidence');
-    if (value === null) {
-      return READ_CHECK_RESULT_INVALID;
-    }
-    const document = value as ReadEvidenceDocument;
-    const summary = readEvidenceSummaryOf(document);
-    const reported = ending.readCheck;
-    const started = job.readChecks;
-    // T37d: 対象（種類、候補の識別の digest、画面の path）も、開始の定義と同じ（`readCheckEvidenceTargetOf` の形で比べる）。
-    const sameChecks = document.checks.length === started.length && document.checks.every((check, index) => {
-      const startedCheck = started[index];
-      if (startedCheck === undefined || check.readCheckId !== startedCheck.readCheckId || check.readCheckRevision !== startedCheck.readCheckRevision) {
-        return false;
-      }
-      const target = readCheckEvidenceTargetOf(startedCheck.definition);
-      return check.targetKind === target.targetKind
-        && check.targetIdentityDigest === target.targetIdentityDigest
-        && check.targetPagePath === target.targetPagePath;
-    });
-    // RCA-6: 検索の確かめの組も、開始の組と同じ鍵が同じ順（件数の要約の組の数と誤りの数も、成果物と同じ）。
-    const startedSearch = job.searchChecks ?? [];
-    const sameSearchChecks = document.searchChecks.length === startedSearch.length
-      && document.searchChecks.every((check, index) => check.key === startedSearch[index]?.key);
-    if (
-      document.jobId !== job.jobId
-      || document.runId !== runId
-      || document.runStatus !== runStatus
-      || reported === null
-      || summary.checks !== reported.checks
-      || summary.executed !== reported.executed
-      || summary.searchChecks !== reported.searchChecks
-      || summary.searchCheckErrors !== reported.searchCheckErrors
-      || !sameSearchChecks
-      // T37a（Task 37 の設計書 3.1）: 監査の段の数も、成果物と同じ（どちらもないか、同じ数）。
-      || !sameJobAuthenticationSummary(summary.authentication, reported.authentication)
-      || !sameChecks
-    ) {
-      return READ_CHECK_RESULT_INVALID;
-    }
-    return Object.freeze({ kind: 'READ_CHECK', document });
-  }
-
-  /**
-   * 確かめたジョブの結果を記録する（T27d の発見の索引、T27e の READ の確かめの結果）。ジョブを終わりにする書き込みの前に、別のトランザクションで
-   * 行う（途中で落ちたら、記録は済みでジョブは中断になる）。記録できたら（記録しない Run も）`null`、読めない・合わない・記録できなければ、ジョブの
-   * 失敗の理由を返す。
-   */
-  #recordJobResult(job: TrackedJob, result: JobResultVerdict, at: string): AuditJobFailureReason | null {
-    switch (result.kind) {
-      case 'INVALID':
-        return result.reason;
-      case 'DISCOVERY':
-        return this.#recordDiscoveryIndex(job, result.document, at) ? null : DISCOVERY_RESULT_INVALID_REASON;
-      case 'READ_CHECK':
-        return this.#recordReadCheckResults(job, result.document, at) ? null : READ_CHECK_RESULT_INVALID_REASON;
-      case 'WRITE':
-        // T30e: 書き込みの結果は、`#exited` の締め（`#settleWrite`）が記録する。
-        return null;
-      case 'ENTRY_CHECK':
-        // T43c: 入口の確かめの結果は記録しない（成果物が正。画面は確かめた成果物を読む）。
-        return null;
-    }
-  }
-
-  /**
-   * 確かめた発見の結果を、候補の索引に記録する（T27d）。画面を読んだ Run（Run Status が `COMPLETE` か `PARTIAL`）だけ、同じ識別の digest の候補を
-   * まとめ（`mergeDiscoveryCandidates`）、読み切れた画面の path（`discoveryReadPagePaths`）とともに、1 つのトランザクションで書く
-   * （`recordDiscoveryCandidates`）。記録できたか（記録しない Run も真）を返す。索引が受けない形なら偽。
-   */
-  #recordDiscoveryIndex(job: TrackedJob, document: DiscoveryDocument, at: string): boolean {
-    if (!DISCOVERY_INDEXED_RUN_STATUSES.has(document.runStatus)) {
-      return true;
-    }
-    try {
-      recordDiscoveryCandidates(this.#database, {
-        profileId: job.profileId,
-        jobId: job.jobId,
-        at,
-        entries: mergeDiscoveryCandidates(discoveryCandidatesOf(document)).map(discoveryIndexEntryOf),
-        readPagePaths: discoveryReadPagePaths(document),
-      });
-      return true;
-    } catch (error) {
-      if (!(error instanceof RangeError)) {
-        this.#onBackgroundError(error);
-      }
-      return false;
-    }
-  }
-
-  /**
-   * 確かめた READ の確かめの結果を、`read_check_results` に記録する（T27e）。確かめた定義（`EXECUTED`）の結果を、1 つのトランザクションで書く
-   * （`recordReadCheckResults`。定義の版が今の版と違う結果は、記録の部品が書かない）。記録できたか（確かめた定義が 0 件でも真）を返す。記録の部品が
-   * 受けない形なら偽（何も書かない）。
-   */
-  #recordReadCheckResults(job: TrackedJob, document: ReadEvidenceDocument, at: string): boolean {
-    try {
-      recordReadCheckResults(this.#database, document.checks.flatMap((check) => (check.state === 'EXECUTED'
-        ? [{ jobId: job.jobId, readCheckId: check.readCheckId, readCheckRevision: check.readCheckRevision, result: check.result, at }]
-        : [])));
-      return true;
-    } catch (error) {
-      if (!(error instanceof RangeError)) {
-        this.#onBackgroundError(error);
-      }
-      return false;
-    }
   }
 
   /**
@@ -4900,6 +4195,11 @@ class JobManager implements AuditJobManager {
 
   #timestamp(): string {
     return formatCompactUtcTimestamp(this.#now(), 'audit job time');
+  }
+
+  /** D-04: 確かめたジョブの結果の記録先（`recordJobResult` に渡す。呼ぶたびに作る）。 */
+  #resultRecording(): JobResultRecording {
+    return { database: this.#database, onBackgroundError: this.#onBackgroundError };
   }
 
   // -------------------------------------------------------------------------------------------------------------

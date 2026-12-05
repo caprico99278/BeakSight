@@ -159,7 +159,7 @@ beforeAll(async () => {
     const spec = writeStartSpecOf({
       uniqueEachRunFieldNames: uniqueFieldNames,
       scenario: revision.scenario, evidence: revision.evidence, grantId: GRANT_ID, values: valuesFor(revision.scenario.fieldNames, index), readCheck,
-      // ジョブの管理（`#readCheckLaunches`）と同じく、画面の path の定義の対象の画面は、開始の URL の Origin とその path。
+      // ジョブの管理（`readCheckLaunchesOf`。`src/control/job/manager/read-check-launch.ts`）と同じく、画面の path の定義の対象の画面は、開始の URL の Origin とその path。
       targetPage: { origin: site.appOrigin, path: chosenReadPath }, profileId: PROFILE_ID,
       seedRecord: {
         seed: 'e'.repeat(SHA256_HEX_LENGTH) as never,
