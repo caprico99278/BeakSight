@@ -12,6 +12,7 @@ import {
   ContextConstructionError,
   type InteractionGuardedSession,
 } from '../../src/browser/context-factory.js';
+import type { WorkContextFactory } from '../../src/browser/work-context-factory.js';
 import type { AuditConfig, Viewport } from '../../src/config/types.js';
 import type {
   EvidenceRecord,
@@ -27,9 +28,12 @@ import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { discoverInteractionCandidates } from '../../src/interaction/discover-candidates.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor, type PageAuditorDependencies } from '../../src/orchestration/page-auditor.js';
+import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { createAuditRunSafetyLedger } from '../../src/safety/safety-ledger.js';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
 import { browserOpeningPageAfterNewContext } from '../helpers/browser-opening-page.js';
+import { browserSharedForRun } from '../helpers/browser-proxies.js';
+import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
@@ -374,7 +378,67 @@ describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
   });
+
+  // Q56（B-04）: ページの終わりに閉じ直しても閉じきれない Context は、Run の終わり（Browser を閉じる所）に残らない。
+  it('leaves no Context in the browser after the Run when the session never closes', async () => {
+    const server = await startFixtureServer();
+    servers.push(server);
+    const outputDirectory = await mkdtemp(join(tmpdir(), 'beaksight-page-auditor-interaction-run-'));
+    temporaryDirectories.push(outputDirectory);
+    const interactionContexts: BrowserContext[] = [];
+    const openInteractionContexts = (): number => interactionContexts.filter((context) => testContextsOf(browser).includes(context)).length;
+    let openAtFinalizing: number | null = null;
+    await new RunCoordinator({
+      config: createTestConfig(server.origin, MANY_TOGGLES_PAGE, INTERACTION_ONLY),
+      // Run の終わりの Browser の close() は、Run が作った Context を閉じる（Browser の process は、この後のテストが使う）。
+      launchBrowser: async () => browserSharedForRun(browser),
+      createSafetyLedger: createAuditRunSafetyLedger,
+      clock: SYSTEM_CLOCK,
+      outputDirectory,
+      progressWatchQuietLimitMs: TEST_RUN_PROGRESS_QUIET_LIMIT_MS,
+      // Run の Page Auditor は、Interaction の session を作業の factory（`workContextFactory`）で作る。
+      createPageAuditor: ({ workContextFactory, ...dependencies }) => new PageAuditor({
+        ...dependencies,
+        workContextFactory: () => withUnclosableInteraction(requiredWorkContextFactory(workContextFactory)(), interactionContexts),
+      }),
+      onFinalizing: () => {
+        openAtFinalizing = openInteractionContexts();
+      },
+    }).run();
+
+    // 手放した Context は、ページの終わりの閉じ直しの後も、Run の終わりの段に入るまで開いていた。
+    expect(openAtFinalizing).toBeGreaterThan(0);
+    expect(testContextsOf(browser)).toHaveLength(0);
+  });
 });
+
+/** Run が Page Auditor に渡す作業の factory（渡さなければ、テストの前提が崩れたので止める）。 */
+function requiredWorkContextFactory(given: PageAuditorDependencies['workContextFactory']): () => WorkContextFactory {
+  if (given === undefined) {
+    throw new Error('the Run must pass its work context factory to the Page Auditor');
+  }
+  return given;
+}
+
+/**
+ * Interaction の session の close() が、呼んでも Context を閉じない（終端に達しない）factory の Proxy。作った session の Context を `opened` に足す。
+ * ほかのプロパティは本物の factory のもの（関数は本物に束縛する）。
+ */
+function withUnclosableInteraction<T extends Pick<WorkContextFactory, 'createInteractionSession'>>(real: T, opened: BrowserContext[]): T {
+  return new Proxy(real, {
+    get(target, property) {
+      if (property === 'createInteractionSession') {
+        return async (viewport: Viewport): Promise<InteractionGuardedSession> => {
+          const session = await target.createInteractionSession(viewport);
+          opened.push(session.page.context());
+          return { ...session, close: async () => undefined };
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
 
 describe('PageAuditor Interaction stage failures', () => {
   it('records COLLECTOR_INCOMPLETE with interaction:<reason> when auditInteraction throws, and leaves no Context', async () => {
