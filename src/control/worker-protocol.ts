@@ -715,6 +715,16 @@ export const WORKER_START_TIMEOUT_MS = 10_000;
  */
 export const WORKER_HEARTBEAT_INTERVAL_MS = 2_000;
 
+/**
+ * DEF-143（設計書 `2026-10-20-beaksight-worker-heartbeat-heavy-steps-design.md` 4 章の判断）: ワーカーが「Run の終わり」の段の知らせ（`RUN_FINALIZING`）を
+ * 送った後の、`HEARTBEAT` が来ない時間の上限（ms。15 分）。その段（集計・成果物の書き出し・止めたときの片付け）は、大きな Run では main thread を長く
+ * 占め、その間は合図を送れない（実テスト環境の 139 ページ・168 MB で 20 秒を超えた）。過ぎたら、今と同じく止めて `INTERRUPTED`（`WORKER_UNRESPONSIVE`）。
+ * ワーカーの process の終わりは、この上限によらず、すぐ見つける。
+ * Q57（D-08）: 親を失ったワーカーも、親が切れた時から、終わりの段を含めてこの上限を過ぎたら、自分で終わる（`audit-worker-session.ts`）。親とワーカーが
+ * 同じ上限を使うので、定義を IPC の契約に置く（ワーカーはジョブの管理 `src/control/job/` を参照しない）。
+ */
+export const AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS = 15 * MINUTE_MS;
+
 // ---------------------------------------------------------------------------------------------------------------
 // メッセージの型
 // ---------------------------------------------------------------------------------------------------------------

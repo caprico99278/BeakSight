@@ -188,6 +188,7 @@ import type { ControlDatabase } from '../store/control-database.js';
 import { getProfile, readProfileDisplaySettings, type ProfileDisplaySettings, type StoredProfile } from '../store/profile-store.js';
 import { ACTIVE_PROFILE_STATUS } from '../store/profile-records.js';
 import {
+  AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS,
   MAX_WORKER_EXIT_CODE,
   WORKER_AUDIT_JOB_KIND,
   WORKER_DISCOVERY_JOB_KIND,
@@ -249,7 +250,6 @@ import {
 import { readDiscoveryIndex } from './discovery-index-store.js';
 import {
   AUDIT_JOB_EXIT_WAIT_MS,
-  AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS,
   AUDIT_JOB_LOCK_LOST_KILL_AFTER_MS,
   AUDIT_JOB_UNOWNED_WORKER_STALE_AFTER_MS,
   AUDIT_JOB_FORCE_STOP_KILL_AFTER_MS,

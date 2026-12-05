@@ -59,7 +59,9 @@
  * 止め方（CLI のシグナルの受け方 `createInterruptHandler` を共用し、受けた回数を `STOP`・Ctrl+C・切断で共通に数える）:
  * - `STOP`: 1 回目は止める印（今のページを終えてから止まる。Run の終了コード）。`force` の `STOP` と 2 回目は、終了コード 5 ですぐに終える。
  * - コンソールの Ctrl+C（同じコンソールの子も受ける）: 入口が `INTERRUPT_SIGNALS` に登録する。数え方は `STOP` と同じ。
- * - 親との IPC の切断: 止める印を付けて、Run を終えてから終える。
+ * - 親との IPC の切断: 止める印を付けて、Run を終えてから終える。Q57（D-08）: 切れた時から、終わりの段を含めて上限
+ *   （`AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS`。親が終わりの段を待つ上限と同じ）を過ぎても終わっていなければ、待たずに終了コード 5 で終える。生存の印
+ *   （`worker-presence.ts`）は OS が process の終わりで放し、起動した Chromium は Playwright が process の終わりで kill する（新しい待ちを作らない）。
  * - `START` の前の `STOP`・Ctrl+C・切断: Run を始めずに、終了コード 5 で終える。
  *
  * 送るメッセージも、送る前に `validateWorkerToParentMessage` で確かめる。形が違えば（自分の誤り）、送らずに `FAILED`（`PROTOCOL_VIOLATION`）を
@@ -94,6 +96,7 @@ import {
   type AutomatedLoginSubmission,
 } from '../control/auth/automated-login-results.js';
 import {
+  AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS,
   HANDED_OVER_REASON_CODE,
   WORKER_AUTOMATED_LOGIN_FAILED_STATE,
   WORKER_DISCOVERY_JOB_KIND,
@@ -422,6 +425,8 @@ export interface AuditWorkerDependencies {
   readonly saveCapturedCredential?: (request: WorkerCredentialSaveRequest) => Promise<number | null>;
   /** OP-1: ログインの直後の登録の返事を待つ時間（ms。省略すると `WORKER_LOGIN_REGISTRATION_TIMEOUT_MS`）。 */
   readonly loginRegistrationTimeoutMs?: number;
+  /** Q57: 親が切れた後に、自分で終えるまでの上限（ms。省略すると `AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS`）。 */
+  readonly orphanedExitTimeoutMs?: number;
 }
 
 /** OP-1: 受け取った資格情報を書く口の入力（値は `credential` の中だけ。JSON・文字列に出ない）。 */
@@ -818,6 +823,10 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
   const exited = new Promise<number>((resolvePromise) => {
     resolveExited = resolvePromise;
   });
+  /** `exit` を呼んだ（2 回目からは呼ばない）。 */
+  let exitCalled = false;
+  /** Q57: 親が切れた後の上限のタイマー（切れる前は `undefined`）。 */
+  let orphanedExitTimer: NodeJS.Timeout | undefined;
 
   /** 終わり始めたか（FM2d: 待った後に読み直す。型の絞り込みを残さない）。 */
   const isExiting = (): boolean => stage === 'EXITING';
@@ -839,6 +848,17 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     clearInterval(heartbeat);
   };
 
+  /** `exit` を 1 回だけ呼ぶ（Q57: 親が切れた後の上限のタイマーも止める）。 */
+  const finishExit = (code: number): void => {
+    if (exitCalled) {
+      return;
+    }
+    exitCalled = true;
+    clearTimeout(orphanedExitTimer);
+    resolveExited(code);
+    dependencies.exit(code);
+  };
+
   /** 送ったメッセージが送り終わるのを（上限まで）待ってから、`exit` を呼ぶ。2 回目からは何もしない。 */
   const exitWith = (code: number): void => {
     if (stage === 'EXITING') {
@@ -855,8 +875,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     void Promise.race([pendingSends, flushLimit]).then(async () => {
       clearTimeout(flushTimer);
       await closeBrowserLease(browserLease);
-      resolveExited(code);
-      dependencies.exit(code);
+      finishExit(code);
     });
   };
 
@@ -2119,6 +2138,14 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
 
   channel.onMessage(receive);
   channel.onDisconnect(() => {
+    // Q57（D-08）: 親が切れた時から数える。終わりの段（`exitWith` の片付けを含む）が上限を過ぎても終わらなければ、待たずに終える（タイマーは unref。
+    // 上限の前に終われば、`finishExit` が止める）。
+    orphanedExitTimer ??= setTimeout(() => {
+      stage = 'EXITING';
+      stopTimers();
+      finishExit(INTERRUPTED_EXIT_CODE);
+    }, dependencies.orphanedExitTimeoutMs ?? AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS);
+    orphanedExitTimer.unref();
     if (stage === 'EXITING') {
       return;
     }
@@ -2134,6 +2161,9 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
       exitWith(FAILURE_EXIT_CODE);
     },
     exited,
-    dispose: stopTimers,
+    dispose: () => {
+      stopTimers();
+      clearTimeout(orphanedExitTimer);
+    },
   };
 }

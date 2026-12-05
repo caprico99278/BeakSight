@@ -12,6 +12,7 @@ import { EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/
 import { ConfigError } from '../../src/config/config-error.js';
 import type { AuditConfig, AuditConfigOverrides } from '../../src/config/types.js';
 import {
+  AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS,
   WORKER_PROTOCOL_VERSION,
   targetConfigDigestOf,
   validateWorkerToParentMessage,
@@ -157,6 +158,8 @@ function startHarness(options: {
   readonly createRunCoordinator?: AuditRunDependencies['createRunCoordinator'];
   /** RB-6: 設定の読み込みの最小の間隔（省略すると設定に `crawl` を入れない）。 */
   readonly minNavigationIntervalMs?: number;
+  /** Q57: 親を失った後に自分で終わるまでの上限（省略すると本番の値）。 */
+  readonly orphanedExitTimeoutMs?: number;
 } = {}): Harness {
   const reads = [...(options.targetConfigReads ?? [TARGET_CONFIG_BYTES])];
   const readCalls: string[] = [];
@@ -199,6 +202,7 @@ function startHarness(options: {
     },
     startTimeoutMs: START_TIMEOUT_MS,
     heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
+    ...(options.orphanedExitTimeoutMs === undefined ? {} : { orphanedExitTimeoutMs: options.orphanedExitTimeoutMs }),
   });
   workers.push(worker);
   return {
@@ -612,6 +616,48 @@ describe('audit worker session: stopping', () => {
 
     expect(await harness.worker.exited).toBe(EXIT_CODES.PARTIAL);
     expect(harness.exits).toEqual([EXIT_CODES.PARTIAL]);
+  });
+
+  // Q57（D-08）: 親を失ったワーカーは、終わりの段を含めて、上限（親が終わりの段を待つ上限と同じ）を過ぎたら、自分で終了コード 5 で終わる。
+  it('exits by itself with the exit code 5 when the Run has not ended within the limit after the parent disconnected', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const harness = startHarness();
+      harness.channel.emit(START);
+      await harness.runStarted;
+      harness.channel.disconnect();
+
+      await vi.advanceTimersByTimeAsync(AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS - 1);
+      expect(harness.exits).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.exits).toEqual([INTERRUPTED_EXIT_CODE]);
+      expect(await harness.worker.exited).toBe(INTERRUPTED_EXIT_CODE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['the Run ends before the limit after the parent disconnected', true],
+    ['the parent stays connected', false],
+  ] as const)('does not exit by the limit when %s', async (_name, disconnects) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const orphanedExitTimeoutMs = 1_000;
+      const harness = startHarness({ orphanedExitTimeoutMs });
+      harness.channel.emit(START);
+      await harness.runStarted;
+      if (disconnects) {
+        harness.channel.disconnect();
+        harness.outcome.resolve(ranOutcome(EXIT_CODES.PARTIAL));
+        expect(await harness.worker.exited).toBe(EXIT_CODES.PARTIAL);
+      }
+
+      await vi.advanceTimersByTimeAsync(orphanedExitTimeoutMs * 2);
+      expect(harness.exits).toEqual(disconnects ? [EXIT_CODES.PARTIAL] : []);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

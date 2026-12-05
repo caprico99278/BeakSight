@@ -5,7 +5,6 @@
 // ここの一覧には値を後ろに足してよい。
 import { AUTOMATED_LOGIN_FAILURE_RESULTS, type AutomatedLoginFailureResult } from '../auth/automated-login-results.js';
 import { CREDENTIAL_CHANGE_KINDS } from '../credentials/credential-store.js';
-import { MINUTE_MS } from '../../core/time-units.js';
 import {
   AUDIT_JOB_STATES,
   FAILED_AUDIT_JOB_STATE,
@@ -227,13 +226,6 @@ export const AUDIT_JOB_HEARTBEAT_TIMEOUT_MS = WORKER_HEARTBEAT_INTERVAL_MS * AUD
 /** 見張りが確かめる間隔（ms。合図の間隔と同じ）。 */
 export const AUDIT_JOB_WATCHDOG_INTERVAL_MS = WORKER_HEARTBEAT_INTERVAL_MS;
 
-/**
- * DEF-143（設計書 `2026-10-20-beaksight-worker-heartbeat-heavy-steps-design.md` 4 章の判断）: ワーカーが「Run の終わり」の段の知らせ（`RUN_FINALIZING`）を
- * 送った後の、`HEARTBEAT` が来ない時間の上限（ms。15 分）。その段（集計・成果物の書き出し・止めたときの片付け）は、大きな Run では main thread を長く
- * 占め、その間は合図を送れない（実テスト環境の 139 ページ・168 MB で 20 秒を超えた）。過ぎたら、今と同じく止めて `INTERRUPTED`（`WORKER_UNRESPONSIVE`）。
- * ワーカーの process の終わりは、この上限によらず、すぐ見つける。
- */
-export const AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS = 15 * MINUTE_MS;
 
 /**
  * DEF-143: 見張りの回の遅れの上限（ms。途絶えの上限の半分）。見張りの間隔より、この量を超えて遅れた回は、親自身の main thread が止まっていたとみなし、
