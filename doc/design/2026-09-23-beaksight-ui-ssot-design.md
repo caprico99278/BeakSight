@@ -156,7 +156,7 @@ Task 12からTask 15の設計では、この追補設計書で定めた表示の
 | GATE-UI03 | HTMLのタグを含む文字列が、HTML部品のファイル以外にない | `src/report/**`（`src/report/html-components.ts` を除く） |
 | GATE-UI04 | 表示用の集計関数を呼んでいるのが、表示用モデルの組み立て処理だけである | `src/**`（`src/report/view-model.ts` を除く） |
 | GATE-UI05 | 表示カタログに、Severity、各種Status、Finding category、Evidenceの種類の全値が揃っている。書式関数が「未観測」を0や空文字にしない | `src/presentation/**` を実行して確かめる |
-| GATE-UI06 | 日本語の文（ひらがな・カタカナ・漢字を含む文字列リテラル）が、文言カタログとRule定義以外にない。コメントは対象外 | `src/**`（`src/presentation/messages.ts`、`src/presentation/catalog.ts`、`src/audit/*-rules.ts` を除く） |
+| GATE-UI06 | 日本語の文（ひらがな・カタカナ・漢字を含む文字列リテラル）が、文言カタログとRule定義以外にない。コメントは対象外 | `src/**`（`src/presentation/messages.ts`（2026-12-05 の Q59 から、文は `src/presentation/messages/` の下のファイル。入口は公開し直すだけ）、`src/presentation/catalog.ts`、`src/audit/*-rules.ts` を除く） |
 
 GATE-UI01〜04と06は、ソースコードの文字列を調べる静的な検査です。GATE-UI05は、カタログのモジュールを読み込んで値を調べる、実行時の検査です。
 

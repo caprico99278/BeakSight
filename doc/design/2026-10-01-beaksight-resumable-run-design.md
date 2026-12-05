@@ -211,6 +211,13 @@ Run の状態（`state.json`）:
   - journal のまとめ直しは作らない（1,000 ページで約 80MB の見込み）。再開のときに journal を全部読み直す費用は未測定。
   - 測った値（保存 1 回、壁時計の中央値）: 2,100 URL で 40.3ms → 9.2ms、書き出し 1,519KiB → 76KiB。21,000 URL で 316.6ms → 15.6ms、書き出し 15,025KiB → 80KiB。
 
+#### 操作さがしの保存（2026-12-05 品質改善 Q54a。C-12）
+
+- 操作さがしの途中の保存（`checkpoint/discovery-state.json`）も、同じ部品（`checkpoint-journal.ts`）で、足すだけの journal（`checkpoint/discovery-state.jsonl`）に変わった分だけ書く。版は `discovery-checkpoint-schema/3.0`。`2.0`（全体を書いた形）も読む。書く順（journal に足して fsync → 位置を持つ状態の保存）と、長さで切り SHA-256 を照らす読み方は、上と同じ。
+- 上と違う 2 点: (1) 操作さがしには終わった（`FINISHED`）保存がないので、全体を書き直して journal を消すことはしない。終わった後も、状態の保存と journal を残す。(2) `state.prev.json` の候補はない。使えない保存なら、今までどおり続きは `RESUME_UNAVAILABLE` で止まる。
+- 進み具合の数は、`CoverageQueue.progressCounts()` で写しを作らずに数える。
+- 測った値（合成の待ち行列）: 5,000 画面で、保存 1 回 228〜284ms・9.1MB → 5.5〜5.8ms・3.8KiB。再開のときの読み直し 1 回は 72ms → 114ms。
+
 ### 4.4 二重の起動を防ぐ（監査中の印。2026-11-15 の SPEC-2 fix round 2 で、OS が放す排他にした）
 
 - 監査中の印は、出力先ごとの 1 つの排他とする。OS が、持ち主の process の終わり（強制終了を含む）と同時に必ず放すものを使い、ファイルを作らない。古さを推し量らない（PID・時刻・端末の起動の時刻を見ない）。部品は `src/core/run-exclusion.ts` の `acquireRunExclusion`。
