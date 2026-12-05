@@ -473,6 +473,7 @@ run.json に、次の環境の事実を記録する（設計書 18.1）。
   - `blockedActions`、`blockedRequestsByMethod`、違反、記録の切り詰めは、この登録にあるすべての Ledger の snapshot からだけ集計する。
     - 対象は、PREFLIGHT、環境の事実、metadata の取得、各ページ（Passive、Interaction、幅の走査）、再試行の前の試行の Ledger である。
     - Page Auditor が例外を投げた場合も、その試行の Ledger は登録にあるので、漏れない。
+    - 2026-12-05 から（Q54b。C-13）: ページを確定したときに、ページの保存に入れた Ledger のうち、Context の Guard が閉じ終えて（`CLOSED`）違反を持たないものは、snapshot を保存の足し込み（`savedSafety`。`RunSafetyTotals`）に足して、登録から外す。閉じ終えた後は記録が増えないので、値は Browser を閉じた後の snapshot と同じ。閉じきれずに手放した Context の Ledger と、違反を持つ Ledger は、Run の終わりまで登録に残す（後に届いた記録も集計に入り、違反の一覧の順も変わらない）。合成の測りで、Ledger 10,000 個の持ち分は 77MiB から 0.3MiB になった。
   - ページの `safety` の Evidence は、Rule の入力として、そのまま残す。
   - `guardEnabled` は、PREFLIGHT で Guard の有効を確かめた場合に真とする。
 

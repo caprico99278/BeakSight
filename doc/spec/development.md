@@ -72,7 +72,7 @@ fixture の全体の監査のテスト（このファイルの最初の場面）
 | --- | --- | --- |
 | `test:fast` | 単体の系（unit の project: `tests/unit`、`tests/component`、`tests/architecture`） | いつも（変更のたび） |
 | `test:safety` | 安全の一覧（`SAFETY_TEST_FILES`。Guard・Context・中継・ブラウザ自身の通信の検査など 32 ファイル）を既定の Chromium で流し、続けて CLI の回の一覧（`CLI_CHROMIUM_TEST_FILES`）を CLI の Chromium で流します。2 つの Chromium の組は、両方の Chromium に広げます | 安全に関わる変更のとき |
-| `test:preship` | 速い組の全部、安全の一覧の回、安全の CLI の回、本番のビルドの 7 本を順に流します。Chromium を起こす 3 回は `--no-file-parallelism` でファイルを 1 本ずつ流します（時間は測った後に書く） | 版を作るたび（本番の監査と同じ端末で流せる） |
+| `test:preship` | 速い組の全部、安全の一覧の回、安全の CLI の回、本番のビルドの 7 本を順に流します。Chromium を起こす 3 回は `--no-file-parallelism` でファイルを 1 本ずつ流します（約 25 分。2026-12-05 の測り。速い組 1 分 50 秒・安全の一覧 10 分・CLI の回 4 分・本番のビルド 9 分） | 版を作るたび（本番の監査と同じ端末で流せる） |
 | `test:integration` | 結合（`tests/integration`）のうち、重い組でないもの（integration の project） | 変えた所に関係するものを、ファイルを指定して流す |
 | `test:heavy` | 結合のうち、重い組（`HEAVY_TEST_FILES`。heavy の project） | 全部の組の中で |
 | `test:ui` | 画面とそのサーバのテスト（`apps/local-ui/tests/`。3 つのファイルを同時に流します） | 全部の組の中で。画面を変えたときは関係するファイルだけ |

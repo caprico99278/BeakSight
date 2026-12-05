@@ -40,7 +40,7 @@
 
 | 項目 | owner | この設計での扱い |
 | --- | --- | --- |
-| <例: URL正規化> | `src/crawl/normalize-url.ts` | <変更なし / 利用のみ / 拡張> |
+| <例: URL正規化> | `src/core/normalize-url.ts` | <変更なし / 利用のみ / 拡張> |
 
 第二のownerを作らないこと、`src/**` にtarget固有情報を入れないことを、この設計がどう守るかを書く。
 
