@@ -25,6 +25,14 @@ if (ALLOWED_PUSH.test(command) && cwd === MAIN_REPO) {
   process.exit(0);
 }
 
+// 例外（2026-12-04 ユーザー指示）: 品質改善の実装者の写し（Agent の worktree）の中でだけ、
+// `git commit [-q] -m "..." [-m "..."]` ちょうどだけを通す（--amend・-a・連結・ほかのフォルダは通さない）。
+const WORKTREE_ROOT = 'c:/develop/github-repo/beaksight/.claude/worktrees/';
+const ALLOWED_COMMIT = /^\s*git\s+commit(?:\s+-q)?(?:\s+-m\s+(?:"[^"\n]*"|'[^'\n]*'))+\s*$/;
+if (ALLOWED_COMMIT.test(command) && cwd.startsWith(WORKTREE_ROOT)) {
+  process.exit(0);
+}
+
 // git（git.exe を含む）の後に、-C <path> や -c <key=value>、--xxx などのオプションが続き、
 // その次のサブコマンドが commit または push であるものを検出する。
 const GIT_COMMIT_OR_PUSH =

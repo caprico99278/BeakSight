@@ -15,6 +15,7 @@ BeakSight を開発する人のための、npm のスクリプト、ローカル
 | `npm run test:integration` | 結合のテストのうち、重い組でないものを実行します。 |
 | `npm run test:heavy` | 結合のテストのうち、重い組を実行します。 |
 | `npm run test:safety` | 安全の一覧を既定の Chromium で実行し、続けて CLI の回の一覧を CLI の Chromium で実行します。 |
+| `npm run test:preship` | 出す前の組を実行します。速い組の全部（unit の project）、安全の CLI の回（`CLI_CHROMIUM_TEST_FILES` を CLI の Chromium で）、本番のビルドの 7 本（`SLOW_BUILT_PRODUCT_TEST_FILES`）を順に流します。Chromium を起こす 2 回は、ファイルを 1 本ずつ流します。先に `build`・`build:ui` をしなくてかまいません。 |
 | `npm run test:full` | 全部の組（ルートの全部、CLI の回、画面のテスト）を順に実行します（`build` と `build:ui` の後）。 |
 | `npm run verify` | `typecheck`、`build`、`build:ui`、`typecheck:ui`、`test:full` を順に実行します（全部を確かめます）。 |
 | `npm run build:ui` | 管理画面を、同じ形でビルドします（`apps/local-ui/builds/<版>/`）。 |
@@ -71,6 +72,7 @@ fixture の全体の監査のテスト（このファイルの最初の場面）
 | --- | --- | --- |
 | `test:fast` | 単体の系（unit の project: `tests/unit`、`tests/component`、`tests/architecture`） | いつも（変更のたび） |
 | `test:safety` | 安全の一覧（`SAFETY_TEST_FILES`。Guard・Context・中継・ブラウザ自身の通信の検査など 32 ファイル）を既定の Chromium で流し、続けて CLI の回の一覧（`CLI_CHROMIUM_TEST_FILES`）を CLI の Chromium で流します。2 つの Chromium の組は、両方の Chromium に広げます | 安全に関わる変更のとき |
+| `test:preship` | 速い組の全部、安全の CLI の回、本番のビルドの 7 本を順に流します。Chromium を起こす 2 回は `--no-file-parallelism` でファイルを 1 本ずつ流します（約 14 分。2026-12-05 の測り。メモリの最大 62.9%） | 版を作るたび（本番の監査と同じ端末で流せる） |
 | `test:integration` | 結合（`tests/integration`）のうち、重い組でないもの（integration の project） | 変えた所に関係するものを、ファイルを指定して流す |
 | `test:heavy` | 結合のうち、重い組（`HEAVY_TEST_FILES`。heavy の project） | 全部の組の中で |
 | `test:ui` | 画面とそのサーバのテスト（`apps/local-ui/tests/`。3 つのファイルを同時に流します） | 全部の組の中で。画面を変えたときは関係するファイルだけ |
@@ -81,8 +83,9 @@ fixture の全体の監査のテスト（このファイルの最初の場面）
 - ルートの Vitest は、unit の project を先に流し、そのあとに integration と heavy の project を一緒に流します（`sequence.groupOrder`）。単体の時間の検査と、ブラウザを使う結合が CPU を取り合わないようにするためです。結合の並列の数は `vitest.config.ts` の `INTEGRATION_MAX_WORKERS`（今は 6）です。
 - 画面のテストは、`apps/local-ui/vitest.config.ts` の `UI_MAX_WORKERS`（今は 3）の数のファイルを同時に流します。どのファイルも、一時の root（管理データ、画面のサーバのロック、出力）をファイルごとに OS の一時のフォルダに作り、port は空きのもの（127.0.0.1 の 0 で得たもの）を使い、process の残りは自分が起動した画面のサーバの子孫だけを数えます。画面のテストを足すときも、この形にします（リポジトリの `local-data/`・`node_modules/.vite`・製品の既定の port 4317 を使いません）。
 - 1 つのファイルだけを流すときは、組を選ばずに `npx vitest run <ファイル>` を使います（`--project` を付けると、その project に入っていないファイルは流れません）。
-- `test:safety` と `test:full` は、途中の回が失敗しても残りの回を流し、終わりに回ごとの結果を出します。どれかが失敗すれば、終了コードは 1 です。中断（Ctrl+C）の後は、次の回を始めません。
-- `test:safety` と `test:full` の後ろに付けた引数（`npm run test:safety -- --reporter=json --outputFile=out.json` など）は、どの回の Vitest にも渡します。`--outputFile` のファイルは、回ごとに名前を分けます（`out.safety-default.json`、`out.safety-cli.json`、`out.root.json`、`out.ui.json`）。
+- `test:safety`・`test:full`・`test:preship` は、途中の回が失敗しても残りの回を流し、終わりに回ごとの結果を出します。どれかが失敗すれば、終了コードは 1 です。中断（Ctrl+C）の後は、次の回を始めません。
+- `test:safety`・`test:full`・`test:preship` の後ろに付けた引数（`npm run test:safety -- --reporter=json --outputFile=out.json` など）は、どの回の Vitest にも渡します。`--outputFile` のファイルは、回ごとに名前を分けます（`out.safety-default.json`、`out.safety-cli.json`、`out.root.json`、`out.ui.json`、`out.unit.json`、`out.built-product.json`）。
+- 結合（integration）と重い組（heavy）の project は、並列の数（`maxWorkers`）を自分の設定に持つため、コマンドの `--maxWorkers=1` は届きません。ブラウザを同時に 1 本にしたいときは `--no-file-parallelism` を付けます（2026-12-05 Q42 の発見。vitest のソースを読んだ推測で、実際の並列の数は数えていません）。
 - 同じ場面を何回もくり返して確かめるテスト（ロックの取り合い、ポップアップと閉じる処理の競合など）の回数は、`tests/helpers/test-rounds.ts` にだけ書いています（テストのファイルは `roundsOf` で読みます）。場面ごとに、ふだんの組の値と全部の組の値を持ちます。全部の組の値は、減らす前の回数です（安全の確かめの強さは、全部の組では変わりません）。ふだんの組の値は、競合の場面を少なくとも 1 回は通る数で、止めた証拠の確かめはふだんの組でも行います。全部の組の値は `test:full` のときだけ使います（ファイルを 1 つだけ全部の回数で流すときは、`BEAKSIGHT_TEST_TIER=full` を付けます）。
 - 大きなテストのファイルは、並列で流せるように分けています。分けたファイルの本文と共通の補助は、テストでないモジュール（`*-cases.ts`）に 1 つだけ置き、分けたテストのファイルは、そこが公開する登録の関数を呼びます（`isolated-interaction-cases.ts` と、それを流す `isolated-interaction-*.test.ts`）。テストの名前は、分ける前と同じです。
 - Chromium（Playwright）の版を上げるときは、`node tests/run-suite.mjs chromium-upgrade` を流します。Chromium の振る舞いに依る「誤って違反・失敗にしない」確かめ（`tests/suites.ts` の `CHROMIUM_UPGRADE_TEST_FILES`）と安全の一覧を、両方の Chromium で流します。この束は、区切りの遅い組では流しません。

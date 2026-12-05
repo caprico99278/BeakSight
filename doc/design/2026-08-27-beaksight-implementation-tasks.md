@@ -206,9 +206,9 @@ immutable AuditConfig
 | Semantic                     | Owner                              |
 | ---------------------------- | ---------------------------------- |
 | Effective configuration      | `src/config/load-config.ts`        |
-| URL canonicalization         | `src/crawl/normalize-url.ts`       |
-| URL admission                | `src/crawl/admission-policy.ts`    |
-| Link extraction              | `src/crawl/discover-links.ts`      |
+| URL canonicalization         | `src/core/normalize-url.ts`        |
+| URL admission                | `src/core/admission-policy.ts`     |
+| Link extraction              | `src/browser/discover-links.ts`    |
 | Crawl queue authority        | `src/crawl/crawl-queue.ts`         |
 | Passive HTTP authority       | `src/safety/request-policy.ts`     |
 | Interaction admission        | `src/safety/interaction-policy.ts` |
@@ -220,14 +220,16 @@ immutable AuditConfig
 | Final artifact serialization | `src/report/artifact-writer.ts`    |
 | Navigation pacing（ページの読み込みの間隔） | `src/crawl/navigation-pacer.ts` |
 | Site load record（サイトへの負荷の記録） | `src/crawl/load-meter.ts` |
-| Resource delivery after Passive ALLOW（Run 全体のキャッシュと、送らない要求） | `src/browser/resource-delivery.ts` |
+| Resource delivery after Passive ALLOW（Run 全体のキャッシュと、送らない要求） | `src/safety/resource-delivery.ts` |
 | Run checkpoint content and resumption（再開のための保存の中身と、再開の判定） | `src/orchestration/run-checkpoint.ts` |
 | Run checkpoint session（保存、ロック、ハートビート） | `src/orchestration/run-checkpoint-session.ts` |
 | Site unavailability（サイトの不調とみなす読み込みの失敗の判定） | `src/orchestration/site-availability.ts` |
 | Run page storage（Run の中のページの結果の置き場所と、メモリの中だけの圧縮の書式） | `src/core/run-page-store.ts` |
-| Browser port（ブラウザに頼む段ごとの口。`AuditLoadPorts` など。判定は持たない） | 型は各段の流れ。本物は `src/browser/playwright/`（例 `audit-load-ports.ts`） |
+| Browser port（ブラウザに頼む段ごとの口。`AuditLoadPorts` など。判定は持たない） | 型は各段の流れ。本物の組み立ては `src/orchestration/audit-load-ports.ts`（Playwright の部品は `src/browser/playwright/`） |
 
 > 2026-10-01 追補: 表の最後の5行は、ユーザーの承認を得た追補設計書 `2026-10-01-beaksight-site-load-control-design.md`（第5章）と `2026-10-01-beaksight-resumable-run-design.md`（第5章）で加えた owner である。許可の判定（Passive HTTP authority）は、引き続き `request-policy.ts` だけが行い、届け方の部品は、許可された要求の届け方（ネットワーク、キャッシュから返す、送らない）を選ぶだけである。保存とロックのファイルの読み書きは、引き続き `artifact-writer.ts` だけが行う。
+
+> 2026-12-05 追補（品質改善 Q43 の再監査）: Q26・Q26b でファイルの置き場所を移した 5 行の path を、今の置き場所に直した（owner の意味と数は変えていない）。
 
 > 2026-10-05 追補: 最後の行（Site unavailability）は、ユーザーの判断を反映した追補設計書 `2026-10-05-beaksight-site-unavailability-stop-design.md`（第2章、第4章）で加えた owner である。不調で止めた後の実行の終わり方と保存の終わり方は、引き続き `run-checkpoint.ts` だけが決める。
 

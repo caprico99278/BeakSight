@@ -278,7 +278,7 @@ Page Auditor は、発見した Interaction の候補を、機械的に除外さ
 #### 4.5.8 Interaction の後片付けの失敗
 
 - `InteractionOwnerCleanupError` が起きた場合は、4.3 のとおりに扱う。
-  - エラーが保持する閉じ直しの口（`abandoned.retryClose`）で、1回閉じ直す。閉じきれなければ、レーンの手放した Context の一覧に入れ、ページの終わりにもう一度閉じ直す（Q13・B-04。待つのは `INTERACTION_CLEANUP_ALLOWANCE_MS` まで）。閉じ直すたびに、最初の不調の後に読み取りでない送信が通っていないかを比べ直し、通っていれば違反として記録する（DEF-417 の比べ）。
+  - エラーが保持する閉じ直しの口（`abandoned.retryClose`）で、1回閉じ直す。閉じきれなければ、レーンの手放した Context の一覧に入れ、ページの終わりにもう一度閉じ直す（Q13・B-04。待つのは `INTERACTION_CLEANUP_ALLOWANCE_MS` まで）。閉じ直すたびに、最初の不調の後の違反の数を比べ直し、方針の外の違反があれば `OWNER_CLOSE_SAFETY_FAILURE` にする。方針で許した送信は違反に数えず、`INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED` として記録だけする（DEF-417 の比べ。Q25・B-03 で改めた。2026-12-05 再監査で直した）。
   - Desktop のビューポートを `PARTIAL` にし、理由を `COLLECTOR_INCOMPLETE`、`interaction:cleanup` とする。
   - エラーが保持する Safety の snapshot も、Evidence と違反の集計に含める。
 - そのページの残りの候補は、監査しない。件数は、4.5.7 と同じように記録する。
@@ -493,7 +493,7 @@ run.json に、次の環境の事実を記録する（設計書 18.1）。
 | `failedRequiredWork` | 次の2つの和<br>・`FAILED` のページの数<br>・`EXECUTION_FAILED` の Interaction の数 |
 | `notVerifiedRequiredWork` | `NOT_VERIFIABLE` の Interaction のうち、区分が `CHECK_NOT_COMPLETED` のものの数（I15a） |
 | `incompleteCollectorCount` | `PARTIAL` のビューポートの数 |
-| `requiredArtifactsValid` | すべての `PageAuditResult` と Finding が、`validateArtifact` で page と finding のスキーマに合う |
+| `requiredArtifactsValid` | すべての `PageAuditResult` と Finding が、`validateArtifact` で page と finding のスキーマに合う（2026-12-04 Q51b: Coordinator の終わりは Finding だけを確かめ、page は書き手（`ArtifactWriter.writeRun`）が伏せてディスクの形にした中身で確かめる。合わなければ書き手が偽にして Run Status を導き直す） |
 | `timedOutRequiredWork`、`blockedRequiredWork`、`notObservedRequiredWork` | 0 |
 
 - `timedOutRequiredWork` などを 0 にするのは、該当する事実が、すでに `PARTIAL` のビューポートと理由に含まれているためである。

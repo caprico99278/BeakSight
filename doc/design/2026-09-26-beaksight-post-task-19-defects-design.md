@@ -57,7 +57,7 @@ Task 19 の検証（Windows とクラウドの環境）で、次の3件を不具
 
 直さない。理由は次のとおり。
 
-- `npm run test:unit` の対象は `tests/unit` と `tests/component` である。`tests/component` の4ファイル（`browser-settings`、`dom-collector`、`visibility`、`context-factory`）は、もともと Chromium を起動する。`test:unit` は、ブラウザのない環境で動くことを約束していない。
+- `npm run test:unit` の対象は `tests/unit` と `tests/component` である。`tests/component` の4ファイル（`browser-settings`、`dom-collector`、`visibility`、`context-factory`）は、もともと Chromium を起動する。`test:unit` は、ブラウザのない環境で動くことを約束していない。（2026-12-04 追記: `test:unit` は品質改善の Q31 で消した。今のテストの組は `tests/suites.ts` が決める）
 - 対象の describe（「C8: real collector output from local fixtures」）は、同じファイルの `validPage` などの見本のデータ（約 800 行）を使う。別のファイルへ移すと、見本のデータの複製か、大きな切り出しが要る。得られるものに比べて、変更が大きい。
 - Chromium のない環境での失敗は、Chromium を入れれば解消する（2026-09-26 のクラウドの verify で、このファイルは PASS した）。
 

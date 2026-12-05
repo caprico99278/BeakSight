@@ -35,6 +35,7 @@ Run のディレクトリの名前は、Run の ID（`RUN-YYYYMMDDHHmmss`。開�
     checkpoint/                     再開のための保存（「中断と再開」）
       state.json                    Run の状態の保存（最後に監査を終えたページまで）
       state.prev.json               1つ前の state.json
+      frontier.jsonl                巡回の記録の変わった分（途中の Run だけ）
       pages/
         PAGE-000001.json            監査を終えたページの保存
 ```
@@ -71,6 +72,7 @@ Run のディレクトリの名前は、Run の ID（`RUN-YYYYMMDDHHmmss`。開�
 | --- | --- | --- |
 | `checkpoint/state.json` | Run の状態（巡回の記録、ID の採番、実効の設定、起動の記録、サイトへの負荷の記録など） | robots.txt と sitemap.xml の取得の後と、ページの監査が1つ終わるたびに、置き換えます。 |
 | `checkpoint/state.prev.json` | 1つ前の `state.json` | `state.json` を置き換える前に、今の `state.json` をこの名前に移します。 |
+| `checkpoint/frontier.jsonl` | 巡回の記録（見つけた URL ごとの記録と、待ち行列）の、前の保存から変わった分 | 途中の保存のたびに、変わった分だけを後ろに足します。`state.json` は、このファイルのどこまでを使うかを持ちます。最後まで終えた Run では、巡回の記録を `state.json` に丸ごと書き、このファイルは消します。 |
 | `checkpoint/pages/<pageId>.json` | 監査を終えたページの結果 | そのページの監査が終わったときに、1回だけ書きます。 |
 
 - 最後まで終えた Run では、`checkpoint/` に `state.json` だけが残ります。ページの保存（`checkpoint/pages/`。出力の `page.json` とほぼ同じ中身）と `state.prev.json` は、使わないので消します。
