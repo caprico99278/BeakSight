@@ -13,14 +13,14 @@
 // SLIM BD-2: 送信の扱いは本番の既定の PASS_EXCEPT_DELETE だけ（発見の凍結の中は扱いによらず何も送らない。READ_ONLY の回は外した）。両方の Chromium に広げるのは
 // fix round 2〜4 の「目印がサーバに届かない」の 1 場面（`BOTH_CHROMIUM_LAUNCHERS`。遅い組では CLI の起動の設定の 1 つ）。ほかは組の先頭の回だけで、Browser を
 // 発見の流れどうしで共有する（`useSharedRunBrowser`）。
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
-import { DISCOVERY_ARTIFACT_FILE_NAME, DISCOVERY_CHECKPOINT_RELATIVE_PATH, artifactFilePath } from '../../src/core/artifact-layout.js';
+import { DISCOVERY_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { AUDIT_SEND_PASS_EXCEPT_DELETE } from '../../src/core/audit-send-policy.js';
 import { wait } from '../../src/core/deadline.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
@@ -31,6 +31,7 @@ import type { RunAuthentication } from '../../src/orchestration/authenticated-ru
 import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import { executeDiscoveryRun, type DiscoveryCheckpointOptions, type DiscoveryRunOutcome } from '../../src/worker/discovery-run.js';
 import { BOTH_CHROMIUM_LAUNCHERS, useSharedRunBrowser } from '../helpers/chromium.js';
+import { discoveryCheckpointTextOf } from '../helpers/discovery-checkpoint-files.js';
 import { COVERAGE_SAFETY_MANY_BUTTONS, coverageSafetySiteHandler, type CoverageSafetyArrival } from '../helpers/coverage-safety-site.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
@@ -156,8 +157,7 @@ const discover = async (
   const document = JSON.parse(readFileSync(artifactFilePath(outcome.runDirectory, DISCOVERY_ARTIFACT_FILE_NAME), 'utf8')) as DiscoveryDocument;
   const validation = await validateArtifact('discovery', document);
   expect(validation.ok ? [] : validation.errors).toEqual([]);
-  const checkpointFile = artifactFilePath(outcome.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH);
-  const checkpointText = existsSync(checkpointFile) ? readFileSync(checkpointFile, 'utf8') : null;
+  const checkpointText = discoveryCheckpointTextOf(outcome.runDirectory);
   return { outcome, document, checkpointText, watchdogFired, stopAt };
 };
 

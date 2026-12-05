@@ -5,17 +5,17 @@
 //   書き込み（esr）、開き手の移り先の編集の画面（opener）。
 // - 並列度は依存の注入（`discoveryParallelism`）だけ。認証の指定はログインのないサイトの形（セッションの切れの path が null）。送信の扱いは本番の既定
 //   `PASS_EXCEPT_DELETE`。checkpoint はいつも書く（意味の比べが最後の待ち行列を読む）。
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import type { Browser } from 'playwright';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
-import { DISCOVERY_ARTIFACT_FILE_NAME, DISCOVERY_CHECKPOINT_RELATIVE_PATH, artifactFilePath } from '../../src/core/artifact-layout.js';
+import { DISCOVERY_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { AUDIT_SEND_PASS_EXCEPT_DELETE } from '../../src/core/audit-send-policy.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
-import type { CoverageQueueSnapshot } from '../../src/discovery/coverage-queue.js';
 import type { DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { executeDiscoveryRun, type DiscoveryCheckpointOptions, type DiscoveryRunOutcome } from '../../src/worker/discovery-run.js';
 import type { CoverageSafetyArrival } from './coverage-safety-site.js';
+import { discoveryCheckpointTextOf, readDiscoveryCheckpointDocument } from './discovery-checkpoint-files.js';
 import type { DiscoveryMeaningRun } from './discovery-meaning.js';
 import { recordingLoadsWithInterval, type RecordedLoad } from './navigation-pacer.js';
 import { createTestConfig } from './test-config.js';
@@ -125,11 +125,10 @@ export async function runParallelDiscovery(options: DiscoveryParallelRunOptions)
   const elapsedMs = Date.now() - startedAt;
   if (outcome.kind !== 'RAN') throw new Error(`the discovery did not run: ${outcome.kind}`);
   const documentText = readFileSync(artifactFilePath(outcome.runDirectory, DISCOVERY_ARTIFACT_FILE_NAME), 'utf8');
-  const checkpointFile = artifactFilePath(outcome.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH);
-  if (!existsSync(checkpointFile)) throw new Error('the discovery wrote no checkpoint');
-  const checkpointText = readFileSync(checkpointFile, 'utf8');
+  const checkpointText = discoveryCheckpointTextOf(outcome.runDirectory);
+  if (checkpointText === null) throw new Error('the discovery wrote no checkpoint');
   const document = JSON.parse(documentText) as DiscoveryDocument;
-  const checkpoint = JSON.parse(checkpointText) as { readonly coverage: CoverageQueueSnapshot; readonly sharedLayoutDigests?: readonly string[] };
+  const checkpoint = await readDiscoveryCheckpointDocument(outcome.runDirectory);
   return {
     outcome, document, documentText, checkpointText, elapsedMs, loads: recorded.loads,
     meaningRun: { document, checkpoint: { coverage: checkpoint.coverage, ...(checkpoint.sharedLayoutDigests === undefined ? {} : { sharedLayoutDigests: checkpoint.sharedLayoutDigests }) } },

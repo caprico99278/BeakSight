@@ -52,6 +52,12 @@ export const DISCOVERY_ARTIFACT_READABLE_SCHEMA_VERSIONS = Object.freeze([DISCOV
 export type DiscoveryArtifactSchemaVersion = (typeof DISCOVERY_ARTIFACT_READABLE_SCHEMA_VERSIONS)[number];
 
 /**
+ * 操作さがしの続きのための状態の保存（`checkpoint/discovery-state.json`。`src/worker/discovery-run.ts`）の、読める版（スキーマの `schemaVersion` の enum）。
+ * 前（2.0）は待ち行列などを全体で持つ版、後（3.0。書く版）は待ち行列などを journal（`checkpoint/discovery-state.jsonl`）に置く版（Q54a。C-12）。
+ */
+export const DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS = Object.freeze(['discovery-checkpoint-schema/2.0', 'discovery-checkpoint-schema/3.0'] as const);
+
+/**
  * ジョブの終わり方の詳しい理由（T37a。閉じた一覧。発見と READ の確かめの成果物の任意の項目 `endReasonDetail`）。
  * - `session-key`: ログインの状態の鍵がなくなったことで、セッションの切れとみなした（終わり方は `AUTH_SESSION_LOST`。値の owner は
  *   `src/core/contracts.ts` の `SESSION_KEY_LOST_DETAIL`。Run の理由の `detail` と同じ値）。セッションの切れの path による切れは、この項目を持たない。

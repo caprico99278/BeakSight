@@ -374,6 +374,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('discovery', '/$defs/searchTrigger/properties/reads/items/properties/method/enum', 'SEARCH_READ_METHODS'),
   mapping('discovery', '/$defs/searchTrigger/properties/reads/items/properties/resourceType/enum', 'SEARCH_READ_RESOURCE_TYPES'),
   // COV-2: 操作さがしの checkpoint の再帰の待ち行列の書き出し（値の一覧は `src/discovery/coverage-queue.ts`）。
+  // Q54a（C-12）: 操作さがしの状態の保存の読める版（全体を持つ 2.0 と、journal に置く 3.0）。
+  mapping('discovery-checkpoint', '/properties/schemaVersion/enum', 'DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS'),
   mapping('discovery-checkpoint', '/$defs/edgeKind/enum', 'COVERAGE_EDGE_KINDS'),
   mapping('discovery-checkpoint', '/$defs/state/properties/status/enum', 'COVERAGE_STATE_STATUSES'),
   mapping('discovery-checkpoint', '/properties/coverage/properties/closedChains/items/properties/reason/enum', 'COVERAGE_CHAIN_CLOSE_REASONS'),
@@ -530,7 +532,7 @@ describe('F12: schema enums and the core value arrays', () => {
   it('reads every schema that the mapping table refers to', () => {
     expect([...schemas.keys()].sort()).toEqual([
       // DEF-200: 操作さがしの状態の保存（列挙は、ほかのスキーマの参照だけ）。
-      'action-evidence', 'action-run', 'approval-summary', 'audit', 'checkpoint', 'checkpoint-journal', 'checkpoint-page', 'discovery', 'discovery-checkpoint', 'entry-check', 'finding', 'page',
+      'action-evidence', 'action-run', 'approval-summary', 'audit', 'checkpoint', 'checkpoint-journal', 'checkpoint-page', 'discovery', 'discovery-checkpoint', 'discovery-checkpoint-journal', 'entry-check', 'finding', 'page',
       'read-evidence', 'report-summary', 'run',
     ]);
   });

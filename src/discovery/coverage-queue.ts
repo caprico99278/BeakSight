@@ -525,6 +525,13 @@ export class CoverageQueue {
   readonly #rebuildWhenKnown = new Set<string>();
   /** 作り直しとして渡した状態の ID。 */
   readonly #rebuilding = new Set<string>();
+  /** Q54a（C-12）: 読み終えた（`READ`）状態の数（`progressCounts` が写しを作らずに返す）。 */
+  #readCount = 0;
+
+  /** Q54a（C-12）: 見つけた状態の数と、読み終えた（`READ`）状態の数（進み具合。写しを作らずに数える）。 */
+  progressCounts(): { readonly discovered: number; readonly read: number } {
+    return { discovered: this.#states.size, read: this.#readCount };
+  }
 
   /** 取り出せる状態がないか（終わり）。 */
   get isFinished(): boolean {
@@ -624,6 +631,7 @@ export class CoverageQueue {
     const shape = locationShapeOf(state.url, state.frame, state.openedRegion);
     const newStructure = !this.#seenStructureKeys.has(outcome.structureKey);
     state.status = 'READ';
+    this.#readCount += 1;
     state.structureKey = outcome.structureKey;
     this.#seenStructureKeys.add(outcome.structureKey);
     this.#seenPairs.add(pairOf(state.locationKey, outcome.structureKey));
@@ -703,6 +711,9 @@ export class CoverageQueue {
     states.forEach((value: unknown, index) => {
       const state = restoreState(value, index, queue.#states);
       queue.#states.set(state.stateId, state);
+      if (state.status === 'READ') {
+        queue.#readCount += 1;
+      }
       queue.#locationKeys.add(state.locationKey);
       if (state.observedStructureKey !== null) {
         queue.#seenPairs.add(pairOf(state.locationKey, state.observedStructureKey));

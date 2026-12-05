@@ -38,6 +38,7 @@ import {
   CHECKPOINT_ARTIFACT_DIRECTORY,
   CHECKPOINT_PAGES_ARTIFACT_DIRECTORY,
   DISCOVERY_ARTIFACT_FILE_NAME,
+  DISCOVERY_CHECKPOINT_JOURNAL_RELATIVE_PATH,
   DISCOVERY_CHECKPOINT_RELATIVE_PATH,
   ENTRY_CHECK_ARTIFACT_FILE_NAME,
   PAGES_ARTIFACT_DIRECTORY,
@@ -1378,7 +1379,7 @@ export class ArtifactWriter {
    * DEF-200（設計書 `2026-11-04-beaksight-login-session-design.md` 3.4 の 9）: 操作さがしの続きのための状態の保存を、Run のディレクトリの
    * `checkpoint/discovery-state.json` に書く。書き方は `writeDiscovery` と同じ（URL の伏せ字の 1 か所 `#outgoing` を通してから `discovery-checkpoint` のスキーマで
    * 検証し、合わなければ何も書かずに `ArtifactWriteError`。一時ファイルに書いて名前を変える）。値は発見の成果物と同じ範囲の事実だけ（資格情報・token・入れた値を
-   * 持たない）。
+   * 持たない）。Q54a: 待ち行列などを journal に置く保存は、先に `appendDiscoveryCheckpointJournal` で行を足し、その位置（`journal`）を持つ値をここで書く。
    */
   async writeDiscoveryCheckpoint<TDocument extends object>(runDirectory: string, document: TDocument): Promise<string> {
     return this.#writeJobDocument('writeDiscoveryCheckpoint', 'discovery-checkpoint', DISCOVERY_CHECKPOINT_RELATIVE_PATH, runDirectory, document);
@@ -1386,7 +1387,8 @@ export class ArtifactWriter {
 
   /**
    * DEF-200: 操作さがしの続きのための状態の保存を読み、`discovery-checkpoint` のスキーマで確かめる（例外を投げない。ない・読めない・JSON でない・形が違うなら
-   * `null`）。Run・ジョブ・認証の設定・ターゲット設定の一致は、呼ぶ側（`src/worker/discovery-run.ts`）が確かめる。結果は深く凍結する。
+   * `null`）。Run・ジョブ・認証の設定・ターゲット設定の一致は、呼ぶ側（`src/worker/discovery-run.ts`）が確かめる。結果は深く凍結する。Q54a: journal を使う
+   * 保存（`discovery-checkpoint-schema/3.0`）は、journal を読み直した値を入れた全体（と `journal`）を返す。全体を書いた前の版（2.0）は、そのまま返す。
    */
   async readDiscoveryCheckpoint(runDirectory: string): Promise<unknown> {
     assertRunDirectory(runDirectory, 'readDiscoveryCheckpoint');
@@ -1396,7 +1398,21 @@ export class ArtifactWriter {
     } catch {
       return null;
     }
-    return (await validateArtifact('discovery-checkpoint', value)).ok ? deepFreeze(value) : null;
+    if (!(await validateArtifact('discovery-checkpoint', value)).ok) {
+      return null;
+    }
+    if (!isRecord(value) || value['journal'] === undefined) {
+      return deepFreeze(value);
+    }
+    // Q54a（C-12。設計書 4.3.3 と同じ読み方）: 待ち行列などは、journal を状態の保存の位置まで読み直して作る（短い・要約が違う・読み直せないなら使えない）。
+    // 作り直した値の全体を、全体を書いた保存と同じスキーマで確かめ、位置（`journal`）を添えて返す（続きの最初の保存が、ここから足す）。
+    const { journal, ...stored } = value;
+    const replayed = await readCheckpointJournal(runDirectory, DISCOVERY_CHECKPOINT_JOURNAL_RELATIVE_PATH, journal as CheckpointJournalPosition);
+    if (!replayed.ok || !isRecord(replayed.value)) {
+      return null;
+    }
+    const whole = { ...replayed.value, ...stored };
+    return (await validateArtifact('discovery-checkpoint', whole)).ok ? deepFreeze({ ...whole, journal }) : null;
   }
 
   /**
@@ -1549,16 +1565,44 @@ export class ArtifactWriter {
       throw new TypeError('ArtifactWriter.appendCheckpointJournal requires the list of journal lines');
     }
     const path = artifactFilePath(runDirectory, checkpointArtifactRelativePath('frontierJournal'));
-    const texts = this.#outgoing(lines, { matchValues: false }, this.#checkpointStateUrlSecrets).map((line) => JSON.stringify(line));
+    return this.#appendJournal(path, 'checkpoint-journal', from, this.#outgoing(lines, { matchValues: false }, this.#checkpointStateUrlSecrets));
+  }
+
+  /**
+   * Q54a（C-12）: 操作さがしの状態の保存の journal（`checkpoint/discovery-state.jsonl`）に、1 回の保存の行を足して確定し、足した後の位置を返す。決まりは
+   * `appendCheckpointJournal` と同じ（`from` の長さに切り詰めてから足す。状態の保存（`writeDiscoveryCheckpoint`）の前に呼ぶ）。行は、状態の保存と同じ伏せ字
+   * （`writeDiscoveryCheckpoint` と同じ `#outgoing`）を通し、`discovery-checkpoint-journal` のスキーマで確かめる。どの失敗も `ArtifactWriteError`。
+   */
+  async appendDiscoveryCheckpointJournal(
+    runDirectory: string,
+    from: CheckpointJournalPosition | null,
+    lines: readonly CheckpointJournalLine[],
+  ): Promise<CheckpointJournalPosition> {
+    assertRunDirectory(runDirectory, 'appendDiscoveryCheckpointJournal');
+    if (!Array.isArray(lines)) {
+      throw new TypeError('ArtifactWriter.appendDiscoveryCheckpointJournal requires the list of journal lines');
+    }
+    const path = artifactFilePath(runDirectory, DISCOVERY_CHECKPOINT_JOURNAL_RELATIVE_PATH);
+    return this.#appendJournal(path, 'discovery-checkpoint-journal', from, this.#outgoing(lines));
+  }
+
+  /** Q41・Q54a: 伏せた行（`lines`）を 1 行ずつの JSON にしてスキーマ（`schema`）で確かめ、journal（`path`）を `from` に切り詰めて足し、`fsync` して位置を返す。 */
+  async #appendJournal(
+    path: string,
+    schema: 'checkpoint-journal' | 'discovery-checkpoint-journal',
+    from: CheckpointJournalPosition | null,
+    lines: readonly CheckpointJournalLine[],
+  ): Promise<CheckpointJournalPosition> {
+    const texts = lines.map((line) => JSON.stringify(line));
     let written: unknown;
     try {
       written = JSON.parse(`[${texts.join(',')}]`);
     } catch (error) {
       throw new ArtifactWriteError(path, error);
     }
-    const validation = await validateArtifact('checkpoint-journal', written);
+    const validation = await validateArtifact(schema, written);
     if (!validation.ok) {
-      throw new ArtifactWriteError(path, new Error(`the lines do not match the schema checkpoint-journal: ${validation.errors.join('; ')}`));
+      throw new ArtifactWriteError(path, new Error(`the lines do not match the schema ${schema}: ${validation.errors.join('; ')}`));
     }
     const bytes = Buffer.from(texts.map((text) => `${text}\n`).join(''), 'utf8');
     try {
