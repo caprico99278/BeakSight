@@ -16,16 +16,12 @@ import type { BeakSightBlockRelation, BeakSightBlockRelationReason } from '../co
 import type {
   Finding,
   FindingCategory,
-  InteractionStatus,
-  PageAuditStatus,
-  RunStatus,
   Severity,
   ViewportProfile,
 } from '../core/contracts.js';
 import {
   BLOCKED_EVENT_PHASES,
   type BlockedEventPhase,
-  type InteractionNotVerifiableKind,
   type ScreenshotCaptureType,
 } from '../core/evidence-types.js';
 import { classifyUrl } from '../core/admission-policy.js';
@@ -33,10 +29,6 @@ import {
   BEAKSIGHT_BLOCK_RELATION_CATALOG,
   BLOCKED_EVENT_PHASE_CATALOG,
   FINDING_CATEGORY_CATALOG,
-  INTERACTION_NOT_VERIFIABLE_KIND_CATALOG,
-  INTERACTION_STATUS_CATALOG,
-  PAGE_AUDIT_STATUS_CATALOG,
-  RUN_STATUS_CATALOG,
   SCREENSHOT_CAPTURE_TYPE_CATALOG,
   SEVERITY_CATALOG,
   VIEWPORT_PROFILE_CATALOG,
@@ -219,17 +211,6 @@ export const renderBadge = (spec: DisplaySpec, value: string): SafeHtml<'fragmen
   );
 
 export const renderSeverityBadge = (severity: Severity): SafeHtml<'fragment'> => renderBadge(SEVERITY_CATALOG[severity], severity);
-
-export const renderRunStatusBadge = (status: RunStatus): SafeHtml<'fragment'> => renderBadge(RUN_STATUS_CATALOG[status], status);
-
-export const renderPageAuditStatusBadge = (status: PageAuditStatus): SafeHtml<'fragment'> =>
-  renderBadge(PAGE_AUDIT_STATUS_CATALOG[status], status);
-
-export const renderInteractionStatusBadge = (status: InteractionStatus): SafeHtml<'fragment'> =>
-  renderBadge(INTERACTION_STATUS_CATALOG[status], status);
-
-export const renderNotVerifiableKindBadge = (kind: InteractionNotVerifiableKind): SafeHtml<'fragment'> =>
-  renderBadge(INTERACTION_NOT_VERIFIABLE_KIND_CATALOG[kind], kind);
 
 // ---------------------------------------------------------------------------------------------------------------
 // 表

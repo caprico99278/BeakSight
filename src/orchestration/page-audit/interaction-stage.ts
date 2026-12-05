@@ -54,7 +54,6 @@ import { loadWaitRequestsOf, PressLeftOutTally, pressScopeOf, type PressEnd } fr
 import {
   INTERACTION_STOP_REASONS,
   InteractionRecordOrder,
-  interactionKeyOf,
   interactionStoppedReason,
   reusedInteractionPayloadOf,
   type ExpandableState,
@@ -163,7 +162,7 @@ export async function auditInteractions(context: InteractionStageContext, state:
       context.pacer.releaseNavigationPermit();
       // M-1: 自分の画面の違反・crash・範囲の外への移動でも、待ちを終える。
       await stages.waitWhileUsable(
-        awaitBeforeDeadline(context.memory.earlierInteractionChecksSettled(interactionKeyOf(state, target)), context.watch.runDeadlineAtMs),
+        awaitBeforeDeadline(context.memory.earlierInteractionChecksSettled(interactionReuseKeyOf(state.profile, target.candidate, target.trail)), context.watch.runDeadlineAtMs),
         context.safetyViolationDetected,
       );
       if (!mayAudit(target.index, remaining)) {
@@ -592,7 +591,7 @@ async function auditOneInteraction(
   // DEF-317（ユーザーの判断 2026-11-26）: 同じ Run・同じビューポートで前の画面が確かめ、結果の決まった候補（入れ子は押した並びも同じ）は、読み込み直さずに
   // （隔離した Context も、間隔の待ちと許可もない）最初の画面の記録を参照する印つきで記録する。Safety の記録は最初の画面にあるので足さない（指摘を二重に作らない）。
   // DEF-324: 読み込みで別の URL へ移った画面（302 の先など）でも使い回す。移った先の辺は、Passive の読み込みの最終の URL から作る（`auditPageOutcomeOf`）。
-  const key = interactionKeyOf(state, target);
+  const key = interactionReuseKeyOf(state.profile, target.candidate, target.trail);
   const reused = context.memory.decidedInteraction(key);
   if (reused !== null) {
     context.memory.endInteractionCheck(key);
@@ -643,7 +642,8 @@ async function auditOneInteraction(
     // 決着済みなので何もしない。候補には見せたままの待ちはない）。
     context.pacer.releaseNavigationPermit();
     // DEF-327: 確かめ終えた（結果は、この前に記録した）。待つ後の作業を起こす（DEF-373: 点呼で選んだ候補。残した候補の印は残す）。
-    context.memory.endInteractionCheck(interactionKeyOf(state, group?.checked() ?? target));
+    const checked = group?.checked() ?? target;
+    context.memory.endInteractionCheck(interactionReuseKeyOf(state.profile, checked.candidate, checked.trail));
   }
 }
 
@@ -658,14 +658,14 @@ function recordObservedInteraction(context: InteractionStageContext, state: Coll
   target.trace?.leftOut(why ?? 'OBSERVED_IN_ROLL_CALL');
   recordReusableInteraction(context, state, target, recorded, snapshot);
   state.safety.interactionSnapshots.push({ snapshot, candidateIndex: target.index });
-  context.memory.endInteractionCheck(interactionKeyOf(state, target));
+  context.memory.endInteractionCheck(interactionReuseKeyOf(state.profile, target.candidate, target.trail));
 }
 
 /** DEF-317: 結果が決まり、画面に依らない（辺になる URL の変化がなく、開いた状態の監査が途中で終わっていない）なら、後の画面で使い回せるように記録する。 */
 function recordReusableInteraction(context: InteractionStageContext, state: CollectionState, target: InteractionTarget, recorded: EvidenceRecord, snapshot: SafetyLedgerSnapshot): void {
   if (recorded.type === 'interaction' && interactionReusable(state.url, recorded.payload, snapshot, state.reasons)) {
     const source = { pageId: state.pageId, evidenceId: recorded.evidenceId, payload: recorded.payload };
-    context.memory.recordDecidedInteraction(interactionKeyOf(state, target), source);
+    context.memory.recordDecidedInteraction(interactionReuseKeyOf(state.profile, target.candidate, target.trail), source);
     // DEF-390 の 5 章: ほかのページの、同じ鍵の候補のためにも覚える。DEF-415: もう一度見つけられないで終わった主の画面の候補は、主の画面の候補だけが引く鍵で覚える。
     if (target.shared !== undefined && sharedAcrossPages(recorded.payload)) {
       context.memory.recordDecidedInteraction(target.shared.key, source);

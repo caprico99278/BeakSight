@@ -26,29 +26,20 @@ import {
   PRODUCTION_RUN_DEPENDENCIES,
   executeAuditRun,
   writeAuditRunOutputs,
-  type AuditRunCheckpointWarning,
   type AuditRunDependencies,
   type AuditRunOptions,
   type AuditRunOutcome,
-  type AuditRunResumeDecision,
-  type AuditRunStart,
-  type AuditRunStartNotice,
 } from '../orchestration/audit-run.js';
 import type { CliStreams } from './main.js';
 import {
-  checkpointFinishFailedLines,
-  differentConfigRunLines,
   differentVersionRunLines,
-  finalizingRunLines,
-  finishedCheckpointCleanupFailedLines,
-  resumingRunLines,
   runDirectoryUnavailableLines,
   runNoticeLines,
   runProgressLines,
+  runResumeNoticeLines,
   runResumeUnavailableLines,
   runStartedLines,
   runSummaryLines,
-  unreadableCheckpointLines,
 } from './output.js';
 import { joinLines, type CliOutput } from '../core/output-stream.js';
 import { runActiveInOutputDirectoryText } from '../presentation/messages.js';
@@ -60,44 +51,6 @@ export type RunCommandDependencies = AuditRunDependencies;
 
 /** `run` の指定（CLI の引数から決まるもの）。監査の中核の指定と同じものである。 */
 export type RunAuditCommandOptions = AuditRunOptions;
-
-/** 開始の知らせ（`AuditRunStartNotice`）の行。 */
-function startNoticeLines(notice: AuditRunStartNotice): readonly string[] {
-  switch (notice.kind) {
-    case 'CHECKPOINT_UNREADABLE':
-      return unreadableCheckpointLines(notice.runId);
-    case 'CONFIG_DIFFERS':
-      return differentConfigRunLines(notice.runId, notice.differences);
-  }
-}
-
-/** 再開の判断（`AuditRunResumeDecision`）の行（新しい Run では、なし）。 */
-function resumeDecisionLines(decision: AuditRunResumeDecision): readonly string[] {
-  switch (decision.kind) {
-    case 'NEW_RUN':
-      return [];
-    case 'RESUME':
-      return resumingRunLines(decision.runId, decision.completedPages);
-    case 'FINALIZE_ONLY':
-      return finalizingRunLines(decision.runId);
-  }
-}
-
-/** 開始の前の知らせの行（開始の知らせ、再開の知らせの順）。 */
-const runStartingNoticeLines = (start: AuditRunStart): readonly string[] => [
-  ...start.notices.flatMap(startNoticeLines),
-  ...resumeDecisionLines(start.resumeDecision),
-];
-
-/** 保存の終わり方の警告（`AuditRunCheckpointWarning`）の行。 */
-function checkpointWarningLines(warning: AuditRunCheckpointWarning): readonly string[] {
-  switch (warning.kind) {
-    case 'CHECKPOINT_FINISH_FAILED':
-      return checkpointFinishFailedLines();
-    case 'CHECKPOINT_CLEANUP_FAILED':
-      return finishedCheckpointCleanupFailedLines(warning.path);
-  }
-}
 
 /**
  * Run を実行し、書き出して、結果を表示する（中核は `executeAuditRun`。出し方は、ファイルの先頭の説明）。終了コードを返す。
@@ -120,7 +73,8 @@ export async function runAuditCommand(
   try {
     outcome = await executeAuditRun(config, dependencies, options, {
       onRunStarting: (start) => {
-        const notices = runStartingNoticeLines(start);
+        // 開始の知らせ、再開の知らせの順。
+        const notices = [...start.notices, start.resumeDecision].flatMap(runResumeNoticeLines);
         if (notices.length > 0) {
           writeStdoutLines(notices);
         }
@@ -162,7 +116,7 @@ export async function runAuditCommand(
     case 'RAN':
       await writeRunSummary(outcome, streams.stdout);
       for (const warning of outcome.checkpointWarnings) {
-        await streams.stderr.write(joinLines(checkpointWarningLines(warning)));
+        await streams.stderr.write(joinLines(runResumeNoticeLines(warning)));
       }
       return outcome.exitCode;
   }

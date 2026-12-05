@@ -23,16 +23,11 @@ import {
 import { resolveRunCommandDependencies, runCli } from '../../src/cli/main.js';
 import {
   MAX_LISTED_CONFIG_DIFFERENCES,
-  checkpointFinishFailedLines,
-  differentConfigRunLines,
   differentVersionRunLines,
-  finalizingRunLines,
-  finishedCheckpointCleanupFailedLines,
-  resumingRunLines,
   runNoticeLines,
   runProgressLines,
+  runResumeNoticeLines,
   runSummaryLines,
-  unreadableCheckpointLines,
   usageLines,
 } from '../../src/cli/output.js';
 import { joinLines, streamOutput, type CliOutput } from '../../src/core/output-stream.js';
@@ -51,6 +46,7 @@ import {
   RUN_EXECUTION_END_REASONS,
   type AuditRunResult,
   type RunExecutionEndReason,
+  type RunId,
   type RunLoad,
   type RunProgressReport,
   type RunSummary,
@@ -1593,13 +1589,17 @@ describe('CLI run: the stop signal', () => {
 // R5a（中断した Run の再開の設計書 4.7.1 の「知らせ」）: 再開の流れの1行。文言は `messages.ts`、数の書式は `format.ts`、一覧を短くする
 // 書式は `truncatedListText` のもの。
 describe('CLI run: the notices of the resume', () => {
-  const RUN_ID = 'RUN-20261001000000';
+  const RUN_ID = 'RUN-20261001000000' as RunId;
+  const differentConfigRunLines = (differences: readonly string[]): readonly string[] =>
+    runResumeNoticeLines({ kind: 'CONFIG_DIFFERS', runId: RUN_ID, differences });
+  const resumingRunLines = (completedPages: number): readonly string[] =>
+    runResumeNoticeLines({ kind: 'RESUME', runId: RUN_ID, runDirectory: 'C:/out/RUN-20261001000000', completedPages });
 
   it('lists at most MAX_LISTED_CONFIG_DIFFERENCES paths of the different items, and adds the number of the rest', () => {
     expect(MAX_LISTED_CONFIG_DIFFERENCES).toBe(5);
-    expect(differentConfigRunLines(RUN_ID, ['crawl.maxPages'])).toEqual([differentConfigRunText(RUN_ID, 'crawl.maxPages')]);
-    expect(differentConfigRunLines(RUN_ID, ['a', 'b', 'c', 'd', 'e'])).toEqual([differentConfigRunText(RUN_ID, 'a、b、c、d、e')]);
-    expect(differentConfigRunLines(RUN_ID, ['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toEqual([
+    expect(differentConfigRunLines(['crawl.maxPages'])).toEqual([differentConfigRunText(RUN_ID, 'crawl.maxPages')]);
+    expect(differentConfigRunLines(['a', 'b', 'c', 'd', 'e'])).toEqual([differentConfigRunText(RUN_ID, 'a、b、c、d、e')]);
+    expect(differentConfigRunLines(['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toEqual([
       '設定が違うため、途中の Run（RUN-20261001000000）は再開しません（違う項目: a、b、c、d、e、ほか 2 件）。新しい Run を始めます。',
     ]);
   });
@@ -1615,19 +1615,20 @@ describe('CLI run: the notices of the resume', () => {
   });
 
   it('shows the number of the finished pages in the resume notice as the progress line does', () => {
-    expect(resumingRunLines(RUN_ID, 3)).toEqual([
+    expect(resumingRunLines(3)).toEqual([
       '途中の Run（RUN-20261001000000。監査を終えたページ 3件）を、続きから再開します。最初から始めるには --new を付けてください。',
     ]);
-    expect(resumingRunLines(RUN_ID, 1234)).toEqual([
+    expect(resumingRunLines(1234)).toEqual([
       resumingRunText(RUN_ID, cliCountText(CLI_TEXT.progress.pagesFinished, formatCount(1234))),
     ]);
-    expect(resumingRunLines(RUN_ID, 1234)[0]).toContain('監査を終えたページ 1,234件');
+    expect(resumingRunLines(1234)[0]).toContain('監査を終えたページ 1,234件');
   });
 
-  it('shows one line for the other notices', () => {
-    expect(unreadableCheckpointLines(RUN_ID)).toEqual([unreadableCheckpointText(RUN_ID)]);
-    expect(finalizingRunLines(RUN_ID)).toEqual([finalizingRunText(RUN_ID)]);
-    expect(checkpointFinishFailedLines()).toEqual([CLI_TEXT.resume.finishFailed]);
-    expect(finishedCheckpointCleanupFailedLines('C:\out\pages')).toEqual([finishedCheckpointCleanupFailedText('C:\out\pages')]);
+  it('shows no line for a new Run, and one line for the other notices', () => {
+    expect(runResumeNoticeLines({ kind: 'NEW_RUN' })).toEqual([]);
+    expect(runResumeNoticeLines({ kind: 'CHECKPOINT_UNREADABLE', runId: RUN_ID })).toEqual([unreadableCheckpointText(RUN_ID)]);
+    expect(runResumeNoticeLines({ kind: 'FINALIZE_ONLY', runId: RUN_ID, runDirectory: 'C:/out/RUN-20261001000000' })).toEqual([finalizingRunText(RUN_ID)]);
+    expect(runResumeNoticeLines({ kind: 'CHECKPOINT_FINISH_FAILED' })).toEqual([CLI_TEXT.resume.finishFailed]);
+    expect(runResumeNoticeLines({ kind: 'CHECKPOINT_CLEANUP_FAILED', path: 'C:\out\pages' })).toEqual([finishedCheckpointCleanupFailedText('C:\out\pages')]);
   });
 });

@@ -62,7 +62,7 @@ import {
   runArtifactDirectory,
   type CheckpointArtifactFile,
 } from '../core/artifact-layout.js';
-import { artifactJsonObjectChunks, serializeArtifactJson } from '../core/artifact-json.js';
+import { artifactJsonBytes, artifactJsonObjectChunks, serializeArtifactJson } from '../core/artifact-json.js';
 import { runOnlyFindingsByPageFindingIds } from '../core/audit-artifact-findings.js';
 import { decodeCheckpointPageRecord, encodeCheckpointPageRecord, encodePageRecord } from '../core/page-record-codec.js';
 import type {
@@ -111,7 +111,7 @@ import {
   type RecordedRequestUrlRedactionTable,
 } from '../safety/redact.js';
 import { forEachPageArtifactInWorkers, pageArtifactWorkerCountOf, type WrittenPageArtifact } from './page-artifact-workers.js';
-import { reportSummaryBytesOf, type ReportSummaryDocument } from './report-summary.js';
+import type { ReportSummaryDocument } from './report-summary.js';
 
 /** audit.json の `schemaVersion`（`schemas/audit.schema.json`）。 */
 const AUDIT_ARTIFACT_SCHEMA_VERSION = 'audit-schema/2.0';
@@ -273,7 +273,7 @@ export interface RunPresentationFiles {
   readonly reportHtml?: string | Iterable<string>;
   /**
    * PL-R（plain UI の設計書 14 章、13 章の 13）: 報告の小さなまとめ（`report-summary.json`。`reportSummaryDocumentOf` で、報告と同じ表示用モデルから作ったもの）。
-   * 成果物の JSON の書式（`reportSummaryBytesOf`）で書く。
+   * 成果物の JSON の書式（`artifactJsonBytes`）で書く。
    */
   readonly reportSummary?: ReportSummaryDocument;
   /**
@@ -1313,7 +1313,7 @@ export class ArtifactWriter {
     if (files.reportSummary !== undefined) {
       await writeFileAtomically(
         artifactFilePath(written.runDirectory, REPORT_SUMMARY_ARTIFACT_FILE_NAME),
-        reportSummaryBytesOf(files.reportSummary),
+        artifactJsonBytes(files.reportSummary),
         this.#rename,
       );
       writtenFiles.push(REPORT_SUMMARY_ARTIFACT_FILE_NAME);

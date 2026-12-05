@@ -6,7 +6,6 @@
  * - 持つのは、件数と Run の ID と Run Status だけ（URL・文言・サイトの値を持たない）。
  * - ファイルは書かない。書くのは `ArtifactWriter.writePresentation` だけである（ARCH08）。
  */
-import { artifactJsonBytes } from '../core/artifact-json.js';
 import type { RunId, RunStatus, Severity } from '../core/contracts.js';
 import type { ReportViewModel } from './view-model.js';
 
@@ -35,6 +34,3 @@ export const reportSummaryDocumentOf = (viewModel: ReportViewModel): ReportSumma
   findingCounts: { ...viewModel.summary.findingCounts.bySeverity },
   notFullyCheckedPageCount: viewModel.overview.notFullyCheckedPageCount,
 });
-
-/** 報告の小さなまとめのバイト列（成果物の JSON の書式。`artifactJsonBytes`）。 */
-export const reportSummaryBytesOf = (document: ReportSummaryDocument): Uint8Array => artifactJsonBytes(document);

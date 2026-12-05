@@ -77,6 +77,7 @@ export const isRunId = (value: unknown): value is RunId => hasSequenceIdShape(va
 /** `createPageId` が作る形（`PAGE-` と、6桁以上の ASCII の数字。スキーマの pattern と同じ）の文字列か（C16d）。 */
 export const isPageId = (value: unknown): value is PageId => hasSequenceIdShape(value, PAGE_ID_PREFIX);
 
+/** Evidence の ID（`EV-<種類の頭>-<番号>`。ID の形の持ち主はこのファイル）。 */
 export const createEvidenceId = (type: EvidenceType, sequence: number): EvidenceId =>
   `EV-${formatEvidencePrefix(type)}-${formatSequence(sequence)}` as EvidenceId;
 
@@ -96,6 +97,7 @@ export const createFindingFingerprint = (input: FindingFingerprintInput): string
   return createSha256Fingerprint(normalizedInput);
 };
 
+/** 要求の ID（`REQ-<番号>`。ID の形の持ち主はこのファイル）。 */
 export const createRequestId = (sequence: number): string => `REQ-${formatSequence(sequence)}`;
 
 const SHA256_FINGERPRINT_PREFIX = 'sha256:';

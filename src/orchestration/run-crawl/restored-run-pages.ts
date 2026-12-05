@@ -83,6 +83,7 @@ const auditedOpenedStructureKeysOf = (evidence: readonly EvidenceRecord[]): read
     ? [record.payload.openedState.structureKey]
     : []));
 
+/** 値が、復元したページの置き場所か（印 `RESTORED_RUN_PAGES_KIND` の持ち主はこのファイル）。 */
 export const isRestoredRunPages = (value: unknown): value is RestoredRunPages => isRecord(value) && value.kind === RESTORED_RUN_PAGES_KIND;
 
 /**

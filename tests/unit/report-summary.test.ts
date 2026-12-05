@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { writeAuditRunOutputs } from '../../src/orchestration/audit-run.js';
 import { REPORT_SUMMARY_ARTIFACT_FILE_NAME, RUN_ARTIFACT_FILE_NAMES, bundleFileName, runArtifactDirectory } from '../../src/core/artifact-layout.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { REPORT_SUMMARY_SCHEMA_VERSION, reportSummaryBytesOf, reportSummaryDocumentOf } from '../../src/report/report-summary.js';
+import { REPORT_SUMMARY_SCHEMA_VERSION, reportSummaryDocumentOf } from '../../src/report/report-summary.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { auditRun, edgeCaseAuditRun, siteStringsShapedLikeReferencesAuditRun } from '../helpers/audit-run-fixture.js';
 
@@ -45,13 +45,6 @@ describe('reportSummaryDocumentOf: the small summary for the job screen (PL-R)',
     const { notFullyCheckedPageCount: _omitted, ...missing } = document;
     expect(await validateArtifact('report-summary', missing)).toMatchObject({ ok: false });
   });
-
-  it('writes the bytes as JSON with a final LF', () => {
-    const document = reportSummaryDocumentOf(buildReportViewModel(auditRun()));
-    const text = new TextDecoder().decode(reportSummaryBytesOf(document));
-    expect(text.endsWith('\n')).toBe(true);
-    expect(JSON.parse(text)).toEqual(document);
-  });
 });
 
 describe('writeAuditRunOutputs: the small summary is written with the report (PL-R)', () => {
@@ -62,7 +55,9 @@ describe('writeAuditRunOutputs: the small summary is written with the report (PL
     const outputs = await writeAuditRunOutputs(result, outputDirectory);
     const runDirectory = runArtifactDirectory(outputDirectory, outputs.runId);
     expect(readdirSync(runDirectory)).toContain(REPORT_SUMMARY_ARTIFACT_FILE_NAME);
-    const written: unknown = JSON.parse(readFileSync(join(runDirectory, REPORT_SUMMARY_ARTIFACT_FILE_NAME), 'utf8'));
+    const text = readFileSync(join(runDirectory, REPORT_SUMMARY_ARTIFACT_FILE_NAME), 'utf8');
+    expect(text.endsWith('\n')).toBe(true);
+    const written: unknown = JSON.parse(text);
     expect(written).toEqual(reportSummaryDocumentOf(buildReportViewModel(result)));
     expect(await validateArtifact('report-summary', written)).toEqual({ ok: true });
   });

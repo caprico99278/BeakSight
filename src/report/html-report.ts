@@ -43,6 +43,7 @@ import {
   INTERACTION_STATUS_CATALOG,
   MEASUREMENT_SERVICE_CATALOG,
   MEASUREMENT_SERVICE_GROUP_CATALOG,
+  PAGE_AUDIT_STATUS_CATALOG,
   REPORT_CATEGORY_SECTION_CATALOG,
   REPORT_SECTION_CATALOG,
   REPORT_SECTIONS,
@@ -98,15 +99,11 @@ import {
   renderFileLink,
   renderFindingRow,
   renderFindingTable,
-  renderInteractionStatusBadge,
   renderInternalLink,
   renderKeyValueList,
   renderMutedText,
-  renderNotVerifiableKindBadge,
-  renderPageAuditStatusBadge,
   renderParagraph,
   renderReferenceList,
-  renderRunStatusBadge,
   renderScreenshotRef,
   renderSection,
   renderSeverityBadge,
@@ -507,7 +504,7 @@ function renderSummary(summary: RunSummaryView, level: SectionHeadingLevel): rea
       renderKeyValueList([
         {
           label: RUN_SUMMARY_TEXT.runStatus,
-          value: joinWithSpace([renderRunStatusBadge(summary.runStatus), htmlText(RUN_STATUS_CATALOG[summary.runStatus].description)]),
+          value: joinWithSpace([renderBadge(RUN_STATUS_CATALOG[summary.runStatus], summary.runStatus), htmlText(RUN_STATUS_CATALOG[summary.runStatus].description)]),
         },
         { label: text.runId, value: renderCode(summary.runId) },
         { label: RUN_SUMMARY_TEXT.target, value: renderCode(summary.targetId) },
@@ -685,7 +682,7 @@ function renderOverview(context: RenderContext, viewModel: ReportViewModel, leve
     subsection(level, text.scopeHeading, OVERVIEW_ANCHORS.scope, [
       renderKeyValueList([
         { label: text.site, value: renderUrl(summary.startUrl, context.allowedOrigins) },
-        { label: text.result, value: joinWithSpace([renderRunStatusBadge(summary.runStatus), htmlText(RUN_STATUS_CATALOG[summary.runStatus].description)]) },
+        { label: text.result, value: joinWithSpace([renderBadge(RUN_STATUS_CATALOG[summary.runStatus], summary.runStatus), htmlText(RUN_STATUS_CATALOG[summary.runStatus].description)]) },
         { label: text.discoveredPages, value: formatCount(summary.coverage.discovered) },
         { label: text.checkedPages, value: formatCount(overview.checkedPageCount) },
       ]),
@@ -747,8 +744,8 @@ function interactionRow(context: RenderContext, item: InteractionView): SafeHtml
     joinWithSpace([renderUrl(item.pageUrl, context.allowedOrigins), pageLink(context, item.pageId)]),
     item.viewport === null ? renderMutedText(REPORT_COMPONENT_TEXT.viewportIndependent) : VIEWPORT_PROFILE_CATALOG[item.viewport].label,
     interactionTargetPlain(item),
-    renderInteractionStatusBadge(item.status),
-    item.notVerifiableKind === null ? none() : renderNotVerifiableKindBadge(item.notVerifiableKind),
+    renderBadge(INTERACTION_STATUS_CATALOG[item.status], item.status),
+    item.notVerifiableKind === null ? none() : renderBadge(INTERACTION_NOT_VERIFIABLE_KIND_CATALOG[item.notVerifiableKind], item.notVerifiableKind),
     // OP-3（PL 14 章）: 理由はやさしい説明だけ（コード・詳細・証拠は記録の段の `interactionRecordRow`）。
     overviewReasonText(item.reason),
   ]);
@@ -938,7 +935,7 @@ const plainReasonList = (reasons: readonly ReasonView[]): Fragment => renderRefe
 function viewportRow(context: RenderContext, view: ViewportView): SafeHtml<'row'> {
   return renderTableRow([
     VIEWPORT_PROFILE_CATALOG[view.viewport].label,
-    renderPageAuditStatusBadge(view.status),
+    renderBadge(PAGE_AUDIT_STATUS_CATALOG[view.status], view.status),
     renderUrl(view.requestedUrl, context.allowedOrigins),
     view.finalUrl === null ? formatNotObserved() : renderUrl(view.finalUrl, context.allowedOrigins),
     view.incompleteReasons.length === 0 ? none() : plainReasonList(view.incompleteReasons),
@@ -986,7 +983,7 @@ function renderPage(context: RenderContext, view: PageView, index: number, level
     ...(view.samenessNote === null ? [] : [renderParagraph(view.samenessNote)]),
     renderKeyValueList([
       { label: text.url, value: renderUrl(view.pageUrl, context.allowedOrigins) },
-      { label: text.status, value: renderPageAuditStatusBadge(view.status) },
+      { label: text.status, value: renderBadge(PAGE_AUDIT_STATUS_CATALOG[view.status], view.status) },
       { label: HTML_REPORT_TEXT.findingCount, value: formatCount(view.findingCounts.total) },
       { label: text.reasons, value: view.incompleteReasons.length === 0 ? none() : plainReasonList(view.incompleteReasons) },
     ]),

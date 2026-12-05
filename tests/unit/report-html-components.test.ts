@@ -23,21 +23,18 @@ import {
   escapeHtml,
   htmlText,
   joinHtml,
+  renderBadge,
   renderCode,
   renderDocument,
   renderEvidenceRef,
   renderFileLink,
   renderFindingRow,
   renderFindingTable,
-  renderInteractionStatusBadge,
   renderInternalLink,
   renderKeyValueList,
   renderMutedText,
-  renderNotVerifiableKindBadge,
-  renderPageAuditStatusBadge,
   renderParagraph,
   renderReferenceList,
-  renderRunStatusBadge,
   renderScreenshotRef,
   renderSection,
   renderSectionHeading,
@@ -133,16 +130,16 @@ describe('badges', () => {
 
   it('renders every status value of every catalog', () => {
     for (const status of RUN_STATUSES) {
-      expect(renderRunStatusBadge(status).html).toContain(RUN_STATUS_CATALOG[status].label);
+      expect(renderBadge(RUN_STATUS_CATALOG[status], status).html).toContain(RUN_STATUS_CATALOG[status].label);
     }
     for (const status of PAGE_AUDIT_STATUSES) {
-      expect(renderPageAuditStatusBadge(status).html).toContain(PAGE_AUDIT_STATUS_CATALOG[status].label);
+      expect(renderBadge(PAGE_AUDIT_STATUS_CATALOG[status], status).html).toContain(PAGE_AUDIT_STATUS_CATALOG[status].label);
     }
     for (const status of INTERACTION_STATUSES) {
-      expect(renderInteractionStatusBadge(status).html).toContain(INTERACTION_STATUS_CATALOG[status].label);
+      expect(renderBadge(INTERACTION_STATUS_CATALOG[status], status).html).toContain(INTERACTION_STATUS_CATALOG[status].label);
     }
     for (const kind of INTERACTION_NOT_VERIFIABLE_KINDS) {
-      expect(renderNotVerifiableKindBadge(kind).html).toContain(INTERACTION_NOT_VERIFIABLE_KIND_CATALOG[kind].label);
+      expect(renderBadge(INTERACTION_NOT_VERIFIABLE_KIND_CATALOG[kind], kind).html).toContain(INTERACTION_NOT_VERIFIABLE_KIND_CATALOG[kind].label);
     }
   });
 });

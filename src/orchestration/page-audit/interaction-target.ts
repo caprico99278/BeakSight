@@ -14,9 +14,9 @@ import type {
 } from '../../interaction/isolated-auditor.js';
 import type { InteractionCandidate } from '../../safety/interaction-policy.js';
 import type { OpenedTrailState } from '../opened-state.js';
-import { interactionReuseKeyOf, type InteractionReuseSource } from '../run-audit-memory.js';
+import type { InteractionReuseSource } from '../run-audit-memory.js';
 import { SITE_UNAVAILABLE_SKIP_REASON } from '../site-availability.js';
-import { SAFETY_VIOLATION_ABORT_CODE, type CollectionState, type PendingOpenedState } from './viewport-state.js';
+import { SAFETY_VIOLATION_ABORT_CODE, type PendingOpenedState } from './viewport-state.js';
 
 /**
  * サイトの不調を検知したことを表す理由のコード（サイトが応答しないときに Run を止める設計書 3.1）。始めなかったビューポートの理由
@@ -115,10 +115,6 @@ export interface InteractionGroupCheck {
   /** 確かめた候補のほかの、まだ見ていない候補の数。 */
   readonly restAfterChecked: () => number;
 }
-
-/** DEF-317: 候補の、Run で 1 回にする鍵（このビューポートの）。 */
-export const interactionKeyOf = (state: Pick<CollectionState, 'profile'>, { candidate, trail }: InteractionTarget): string =>
-  interactionReuseKeyOf(state.profile, candidate, trail);
 
 /**
  * DEF-327: 候補を後に回しても、記録の並びを候補の順に保つ。候補ごとに、その間に各記録の末尾へ足された範囲を覚え（`collect`）、候補の順に並べ直す（`restore`。
