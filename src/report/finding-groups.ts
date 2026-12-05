@@ -48,7 +48,7 @@ export const FINDING_GROUP_CONFIDENCE_BY_BASIS: Readonly<Record<RuleVerification
 });
 
 /** 発生がこの数より少ない、文書の構造から見た候補の群は、1 段下げる（同じ作りの所で繰り返し見えたことが、候補の裏づけになるため）。 */
-export const FINDING_GROUP_REPEATED_OCCURRENCE_COUNT = 2;
+const FINDING_GROUP_REPEATED_OCCURRENCE_COUNT = 2;
 
 const lower = (confidence: FindingGroupConfidence): FindingGroupConfidence =>
   FINDING_GROUP_CONFIDENCES[Math.min(FINDING_GROUP_CONFIDENCES.indexOf(confidence) + 1, FINDING_GROUP_CONFIDENCES.length - 1)] ?? 'LOW';

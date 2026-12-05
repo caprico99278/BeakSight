@@ -15,7 +15,7 @@ export const FOCUSED_CONTROL_HIDDEN_RULE_ID = 'FOCUSED_CONTROL_HIDDEN';
  * AUD-3（設計書 `2026-11-19-beaksight-audit-result-review-fixes-design.md` 6.2 の 5）: 通常の Tab の確かめの結果の閉じた一覧。`SHOWN` は届いて見えた（直の
  * focus の判定の `APPEARS` と同じ読み）、`HIDDEN` は届いたが隠れたまま、`NOT_REACHED` は届かなかった。
  */
-export const SEQUENTIAL_TAB_OUTCOMES = Object.freeze(['SHOWN', 'HIDDEN', 'NOT_REACHED'] as const);
+const SEQUENTIAL_TAB_OUTCOMES = Object.freeze(['SHOWN', 'HIDDEN', 'NOT_REACHED'] as const);
 export type SequentialTabOutcome = (typeof SEQUENTIAL_TAB_OUTCOMES)[number];
 
 /** AUD-3: 1 つの項目の、通常の Tab の確かめの結果（確かめなかった項目は `null`）。 */

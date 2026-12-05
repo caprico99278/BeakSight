@@ -23,7 +23,7 @@ export type AuditSendFactoryOptions = Pick<BrowserContextFactoryOptions, 'auditS
  * 送信の扱いの口に渡す危険な語（既定の一覧の後に、URL の判定の足す語）。SD-2: 前の通信の層だけの語（`AUDIT_SEND_EXTRA_DANGEROUS_TERMS`）は外し、SD-1 の操作の前の
  * 判定の語の一覧（`src/discovery/classification-words.ts`）から読む（値は同じ。凍結の段の読み取りから除く語を変えない）。
  */
-export const AUDIT_SEND_DANGEROUS_TERMS: readonly string[] = Object.freeze([...DEFAULT_EXCLUDED_URL_WORDS, ...DESTRUCTIVE_ACTION_URL_EXTRA_WORDS]);
+const AUDIT_SEND_DANGEROUS_TERMS: readonly string[] = Object.freeze([...DEFAULT_EXCLUDED_URL_WORDS, ...DESTRUCTIVE_ACTION_URL_EXTRA_WORDS]);
 
 /** 口を作らないときの値（今のまま読み取りだけ）。 */
 const NO_AUDIT_SEND: AuditSendFactoryOptions = Object.freeze({});

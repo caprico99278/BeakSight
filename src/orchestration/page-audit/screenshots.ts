@@ -394,7 +394,7 @@ export function withHiddenFrameCount<T extends { readonly stateMark?: EvidenceSt
  * `pages/<pageId>/retry-<retryAttempt>/<ビューポート>/<ファイル名>`。DEF-007）は、配置の owner（`src/core/artifact-layout.ts`。
  * 設計書 6.1.8、CC-023）の関数で組み立てる。ここでは、撮影の関数に渡す形にまとめるだけである。
  */
-export function screenshotCapturePaths(
+function screenshotCapturePaths(
   rootDirectory: string,
   pageId: PageId,
   profile: ViewportProfile,

@@ -75,7 +75,7 @@ export type { CapturedLoginCredential };
 import { observeLoginPageStart, observeLoginStageEnd } from './login-stage-observation.js';
 
 /** 人がログインするのを待つ時間の上限（ms。10 分。Task 25 の設計書 4.4）。過ぎたら `LOGIN_TIMEOUT`。 */
-export const LOGIN_WAIT_TIMEOUT_MS = 600_000;
+const LOGIN_WAIT_TIMEOUT_MS = 600_000;
 
 /**
  * ログインの段の状態を確かめる間隔（ms）。ページの中の読み取り（URL と要素の有無）だけで、サイトへの要求を増やさない。RB-2: 観察の窓の一式の

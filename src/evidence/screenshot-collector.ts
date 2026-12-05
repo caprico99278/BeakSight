@@ -55,7 +55,7 @@ export interface ScreenshotCaptureOptions {
 }
 
 /** AUD-2c: 撮る画像の指定の閉じた一覧。 */
-export const SCREENSHOT_CAPTURE_PARTS = Object.freeze(['VIEWPORT', 'FULL_PAGE', 'BOTH'] as const);
+const SCREENSHOT_CAPTURE_PARTS = Object.freeze(['VIEWPORT', 'FULL_PAGE', 'BOTH'] as const);
 export type ScreenshotCaptureParts = (typeof SCREENSHOT_CAPTURE_PARTS)[number];
 
 /**

@@ -398,7 +398,7 @@ export interface DataRequestEndpoints {
 const DATA_REQUEST_RESOURCE_TYPES: ReadonlySet<string> = new Set(['fetch', 'xhr', 'image', 'font', 'stylesheet', 'script']);
 
 /** L2: 進みの見張りが終えるまでに、ブラウザが返さなかった header と転送量の読み取りの文。 */
-export const NETWORK_READ_UNRETURNED_TEXT = 'The browser did not return this value before the progress watch ended';
+const NETWORK_READ_UNRETURNED_TEXT = 'The browser did not return this value before the progress watch ended';
 const UNRETURNED_HEADERS: HeaderObservation = Object.freeze({
   evidence: Object.freeze({ status: 'FAILED', errorText: NETWORK_READ_UNRETURNED_TEXT }),
   truncated: false,
@@ -412,7 +412,7 @@ const UNRETURNED_ERROR_CONTEXT = (approvedService: boolean): ResponseErrorContex
 /**
  * DEF-245 の続き: 写しの時点で要求が終わっていない（ページが本文を読まない要求で、Chromium が終わりの事象を出さない）ので、本文を待たなかった応答の文。
  */
-export const NETWORK_RESPONSE_NOT_ENDED_TEXT = 'The request had not ended when the evidence was taken, so its body was not read';
+const NETWORK_RESPONSE_NOT_ENDED_TEXT = 'The request had not ended when the evidence was taken, so its body was not read';
 const NOT_ENDED_BODY_TEXT = NETWORK_RESPONSE_NOT_ENDED_TEXT;
 
 const LOAD_PHASE: BlockedEventPhase = 'LOAD';

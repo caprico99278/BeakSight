@@ -188,7 +188,7 @@ const WORD_QUERY_VALUE = /^[^\d/:]+$/u;
 const MAX_WORD_QUERY_VALUE_LENGTH = 32;
 
 /** DUP: データに見える path の区切りか（番号・UUID（`isRecordIdLikePathSegment`）、日付、数字を含む英数字の番号）。 */
-export const isDataLikePathSegment = (segment: string): boolean => isRecordIdLikePathSegment(segment) || NUMBERED_DATA_SEGMENT.test(segment);
+const isDataLikePathSegment = (segment: string): boolean => isRecordIdLikePathSegment(segment) || NUMBERED_DATA_SEGMENT.test(segment);
 
 /** DUP: データを抜いた path（データに見える区切りを、すべて `{id}` にする）。 */
 export const dataFreePathOf = (path: string): string =>
@@ -212,7 +212,7 @@ export const dataFreeQueryItemsOf = (params: URLSearchParams): readonly string[]
   .sort(compareCodeUnits);
 
 /** COV-2: 状態の型にした識別の digest の入力の形の印（版つき）。 */
-export const CANDIDATE_STATE_TEMPLATE_IDENTITY_DIGEST_FORMAT = 'beaksight-candidate-state-template-identity/1';
+const CANDIDATE_STATE_TEMPLATE_IDENTITY_DIGEST_FORMAT = 'beaksight-candidate-state-template-identity/1';
 
 /**
  * COV-2（網羅の設計書 `2026-11-09-beaksight-coverage-by-state-design.md` 3.1 の 2、3.3）: 状態の構造の鍵と、操作さがしの押す組の鍵に入れる、候補の型にした

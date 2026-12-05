@@ -159,7 +159,7 @@ export const notificationOverlayAfterTimeout = (progress: NotificationDismissalP
   (progress.current === null ? UNREADABLE_NOTIFICATION_OVERLAY : Object.freeze({ ...progress.current, truncated: true }));
 
 /** DEF-210: 期限までに通知の枠の処理が戻らなかったときの事実（読めなかった）。 */
-export const UNREADABLE_NOTIFICATION_OVERLAY: NotificationOverlayEvidence = Object.freeze({
+const UNREADABLE_NOTIFICATION_OVERLAY: NotificationOverlayEvidence = Object.freeze({
   readStatus: 'FAILED', frames: Object.freeze([]), pressCount: 0, navigated: false, truncated: false,
 });
 

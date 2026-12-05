@@ -217,7 +217,7 @@ export type AuditJobLoginAutoRegistration = (
 };
 
 /** OP-1: 自動ログインへの切り替えの結果（閉じた一覧）。 */
-export const AUDIT_JOB_LOGIN_AUTO_REGISTRATION_SWITCHES = Object.freeze(['SWITCHED', 'NOT_AVAILABLE'] as const);
+const AUDIT_JOB_LOGIN_AUTO_REGISTRATION_SWITCHES = Object.freeze(['SWITCHED', 'NOT_AVAILABLE'] as const);
 export type AuditJobLoginAutoRegistrationSwitch = (typeof AUDIT_JOB_LOGIN_AUTO_REGISTRATION_SWITCHES)[number];
 
 /**

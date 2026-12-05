@@ -31,7 +31,7 @@ export const EMPTY_RULE_CONTENT: RuleSetContent = Object.freeze({ fieldRules: []
 export const defaultRuleSetIdOf = (scenarioId: string): string => controlDefaultRuleSetIdOf(scenarioId);
 
 /** 判定に渡す規則の集まり（保存した最新の版か、まだなければ人の規則のない空の版）。 */
-export const ruleSetForEvaluationOf = (scenario: ScenarioView, saved: RuleSetRevision | null): RuleSetRevision => saved ?? {
+const ruleSetForEvaluationOf = (scenario: ScenarioView, saved: RuleSetRevision | null): RuleSetRevision => saved ?? {
   schemaVersion: RULE_SET_SCHEMA_VERSION,
   ruleSetId: defaultRuleSetIdOf(scenario.scenarioId),
   scenarioId: scenario.scenarioId,

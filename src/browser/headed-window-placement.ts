@@ -48,7 +48,7 @@ const isFiniteNumber = (value: unknown): value is number => typeof value === 'nu
 /**
  * `Emulation.getScreenInfos` の答えから、主の画面（`isPrimary`。なければ最初の画面）の作業領域を取り出す。形が違う・大きさが正でなければ `null`。
  */
-export function workAreaOfScreenInfos(answer: unknown): HeadedWorkArea | null {
+function workAreaOfScreenInfos(answer: unknown): HeadedWorkArea | null {
   const screens = (answer as { readonly screenInfos?: unknown } | null | undefined)?.screenInfos;
   if (!Array.isArray(screens) || screens.length === 0) {
     return null;

@@ -85,7 +85,7 @@ const RULE_VERSION = 1;
 // ---------------------------------------------------------------------------------------------------------------
 
 /** 幅ごとの結果から作る Finding の同一性の要素の名前（設計書 5.1.1）。値は幅の10進の文字列。 */
-export const STRESS_WIDTH_IDENTITY_FIELD_NAME = 'stressWidth';
+const STRESS_WIDTH_IDENTITY_FIELD_NAME = 'stressWidth';
 
 interface LayoutSource {
   readonly evidenceId: EvidenceId;

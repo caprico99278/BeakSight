@@ -105,8 +105,8 @@ const ATTRIBUTE_PART_SEPARATORS = /[-_.:[\]]/u;
  * セレクタの案に固有の決まり（FM2R の確かめ直しの R-2。共通の判定 `isValueLikeText` は URL の path の伏せ字でも使うので、その意味は変えず、ここだけで
  * 狭く足す）: この桁数以上の 16 進だけの部分と、この桁数以上の数字の連なりを含む部分は、案に使わない。
  */
-export const MIN_SELECTOR_SECRET_HEX_LENGTH = 16;
-export const MIN_SELECTOR_SECRET_DIGIT_RUN_LENGTH = 10;
+const MIN_SELECTOR_SECRET_HEX_LENGTH = 16;
+const MIN_SELECTOR_SECRET_DIGIT_RUN_LENGTH = 10;
 const SELECTOR_SECRET_HEX = new RegExp(`^[0-9A-Fa-f]{${String(MIN_SELECTOR_SECRET_HEX_LENGTH)},}$`, 'u');
 const SELECTOR_SECRET_DIGIT_RUN = new RegExp(`[0-9]{${String(MIN_SELECTOR_SECRET_DIGIT_RUN_LENGTH)},}`, 'u');
 

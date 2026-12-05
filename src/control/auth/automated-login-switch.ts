@@ -121,7 +121,7 @@ const NO_FAILURE_CONDITIONS = Object.freeze(Object.fromEntries(AUTOMATED_LOGIN_F
   AutomatedLoginSetup['failureConditions'];
 
 /** 切り替えた後の認証の設定（次の改訂、回数の上限 1、3 つのセレクタ。失敗の条件は今のものか、使わない）。 */
-export const automatedLoginSetupOf = (setup: AuthSetup, profileRevision: number, selectors: AutomatedLoginSelectors): AuthSetup => ({
+const automatedLoginSetupOf = (setup: AuthSetup, profileRevision: number, selectors: AutomatedLoginSelectors): AuthSetup => ({
   ...setup,
   profileRevision,
   maxLoginAttempts: AUTOMATED_LOGIN_MAX_LOGIN_ATTEMPTS,

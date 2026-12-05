@@ -33,7 +33,7 @@ import {
 import { autoDraftScenarioFactsOf, humanRulesAttachedOf, updateForCreateStateReader, type AutoDraftClock } from './update-autodraft.js';
 
 /** 行のチェックの状態（閉じた一覧。文言はカタログ `LOCAL_UI_WRITE_SCREENS_TEXT.states`）。 */
-export const WRITE_SCREEN_ROW_STATES = Object.freeze(['CHECKED', 'CHECKABLE', 'RECHECK_NEEDED', 'NOT_CHECKABLE'] as const);
+const WRITE_SCREEN_ROW_STATES = Object.freeze(['CHECKED', 'CHECKABLE', 'RECHECK_NEEDED', 'NOT_CHECKABLE'] as const);
 export type WriteScreenRowState = (typeof WRITE_SCREEN_ROW_STATES)[number];
 
 /**

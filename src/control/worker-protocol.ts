@@ -348,7 +348,7 @@ export type WorkerLoginFormInvalidReason = (typeof WORKER_LOGIN_FORM_INVALID_REA
 export const WORKER_LOGIN_FORM_INVALID_RESULT = 'LOGIN_FORM_INVALID' satisfies AutomatedLoginResult;
 
 /** 資格情報の改訂の番号の最小値（資格情報のファイルの `credentialRevision` は 1 から。プロファイルの改訂と同じ値）。 */
-export const MIN_WORKER_CREDENTIAL_REVISION = MIN_PROFILE_REVISION;
+const MIN_WORKER_CREDENTIAL_REVISION = MIN_PROFILE_REVISION;
 
 /**
  * 認証の状態の知らせ（`AUTH_STATE`）の値（Task 25 の設計書 4.4。T25d）。値と秘密を含まない。
@@ -1696,7 +1696,7 @@ const isSessionLossPath = (value: string): boolean => {
  * DEF-138: セッションの切れの証拠の、スキーマで書けない規則の誤り（形は確かめ済み）。path の表記、段階と method の文字、鍵の名前の案の形（ログインの段の観察と
  * 同じ決まり `isLoginObservedStorageKeyShape`）を確かめる。成果物の書き手とジョブの管理の読み直しも、同じ規則を使う。
  */
-export const sessionLossErrors = (evidence: SessionLossEvidence, pointer: string): readonly string[] => {
+const sessionLossErrors = (evidence: SessionLossEvidence, pointer: string): readonly string[] => {
   const errors: string[] = [];
   if (evidence.stage !== null && !isCleanCharacters(evidence.stage)) {
     errors.push(`${pointer}/stage must not contain control characters or lone surrogates`);

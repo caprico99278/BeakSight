@@ -9,7 +9,7 @@
 // - `pending:<別>:<種類>`: load の事象の直前まで終わっていなかった要求の件数。
 
 /** 要求の種類（Playwright の `resourceType` をまとめた閉じた一覧）。 */
-export const LOAD_WAIT_KINDS = Object.freeze(['DOCUMENT', 'SCRIPT', 'STYLESHEET', 'IMAGE', 'MEDIA', 'FONT', 'FETCH_XHR', 'OTHER'] as const);
+const LOAD_WAIT_KINDS = Object.freeze(['DOCUMENT', 'SCRIPT', 'STYLESHEET', 'IMAGE', 'MEDIA', 'FONT', 'FETCH_XHR', 'OTHER'] as const);
 export type LoadWaitKind = (typeof LOAD_WAIT_KINDS)[number];
 
 const KIND_BY_RESOURCE_TYPE: Readonly<Record<string, LoadWaitKind>> = Object.freeze({
@@ -17,7 +17,7 @@ const KIND_BY_RESOURCE_TYPE: Readonly<Record<string, LoadWaitKind>> = Object.fre
 });
 
 /** Playwright の `resourceType` から種類を決める（一覧にない物は `OTHER`）。 */
-export const loadWaitKindOf = (resourceType: string): LoadWaitKind => KIND_BY_RESOURCE_TYPE[resourceType] ?? 'OTHER';
+const loadWaitKindOf = (resourceType: string): LoadWaitKind => KIND_BY_RESOURCE_TYPE[resourceType] ?? 'OTHER';
 
 /** 数える要求（Playwright の `Request` の、使う口だけ）。 */
 export interface LoadWaitRequest {

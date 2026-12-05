@@ -29,7 +29,7 @@ import { sha256HexOfText } from './ids.js';
 /** パイプ・socket の名前の接頭辞。 */
 const RUN_EXCLUSION_NAME_PREFIX = 'beaksight-run-';
 /** 名前に使う、出力先のディレクトリの同一性の SHA-256（16 進）の先頭の桁数（128 bit。macOS の socket のパスの長さの上限に収まる）。 */
-export const RUN_EXCLUSION_DIGEST_LENGTH = 32;
+const RUN_EXCLUSION_DIGEST_LENGTH = 32;
 /** 抽象の名前空間の Unix socket を使う環境（`process.platform` の値）。 */
 const ABSTRACT_SOCKET_PLATFORM = 'linux';
 /** 名前つきのパイプを使う環境か（Windows。資格情報の Gate (x) の除外。パイプの名前の形を選ぶためで、資格情報の保存とは意味が違う）。 */
@@ -44,7 +44,7 @@ const SOCKET_FILE_SUFFIX = '.sock';
 const ADDRESS_IN_USE_CODE = 'EADDRINUSE';
 
 /** 出力先のディレクトリの `dev` と `ino` を読めない（0 のファイルシステム）。排他は使えない（止まる側）。 */
-export class OutputDirectoryIdentityUnavailableError extends Error {
+class OutputDirectoryIdentityUnavailableError extends Error {
   constructor() {
     super('the output directory has no device and file number to name the run exclusion');
     this.name = 'OutputDirectoryIdentityUnavailableError';
@@ -55,7 +55,7 @@ export class OutputDirectoryIdentityUnavailableError extends Error {
  * 出力先のディレクトリの同一性（排他の名前の元。この 1 か所だけで決める）。ディレクトリの `dev` と `ino`（`stat` の `bigint`）で、パスの綴りは
  * 使わない。ディレクトリがなければ、`stat` の誤りで reject する。`dev` か `ino` が 0 なら `OutputDirectoryIdentityUnavailableError`。
  */
-export async function outputDirectoryIdentity(outputDirectory: string): Promise<string> {
+async function outputDirectoryIdentity(outputDirectory: string): Promise<string> {
   const { dev, ino } = await stat(outputDirectory, { bigint: true });
   if (dev === 0n || ino === 0n) {
     throw new OutputDirectoryIdentityUnavailableError();

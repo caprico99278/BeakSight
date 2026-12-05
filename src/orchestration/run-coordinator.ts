@@ -554,14 +554,14 @@ export class RunNotResumableError extends Error {
  * - `AUDIT_STAGE_COUNTS_MISSING`: スクリプトで送るログインの監査の Run（監査の段の口がある）の再開で、保存に監査の段の数（`load.auditStageCounts`。
  *   承認したサービスの Origin への要求の上限の数を含む）がない（Run の全体の上限を数え直せないので、再開しない）。
  */
-export const RUN_NOT_RESUMABLE_DETAILS = Object.freeze(['AUDIT_STAGE_COUNTS_MISSING'] as const);
+const RUN_NOT_RESUMABLE_DETAILS = Object.freeze(['AUDIT_STAGE_COUNTS_MISSING'] as const);
 export type RunNotResumableDetail = (typeof RUN_NOT_RESUMABLE_DETAILS)[number];
 
 /**
  * 再開のときに、保存のセッションを始められなかった理由の閉じた一覧（中断した Run の再開の設計書 4.4）。
  * - `CHECKPOINT_STORE_FAILED`: 始め方が reject した（後始末を消せなかった。出力先のロックを作れなかった）。
  */
-export const RUN_RESUME_UNAVAILABLE_REASONS = Object.freeze(['CHECKPOINT_STORE_FAILED'] as const);
+const RUN_RESUME_UNAVAILABLE_REASONS = Object.freeze(['CHECKPOINT_STORE_FAILED'] as const);
 export type RunResumeUnavailableReason = (typeof RUN_RESUME_UNAVAILABLE_REASONS)[number];
 
 /**

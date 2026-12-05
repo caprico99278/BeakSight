@@ -23,7 +23,7 @@ export const POOR_WEB_VITAL_THRESHOLDS = Object.freeze({
 } as const satisfies Readonly<Record<keyof WebVitalsEvidence, number>>);
 
 /** 遅い記録とみなす指標（読み込みの速さの指標。この順）。 */
-export const SLOW_LOAD_METRICS = Object.freeze(['LCP', 'FCP', 'TTFB'] as const satisfies readonly (keyof WebVitalsEvidence)[]);
+const SLOW_LOAD_METRICS = Object.freeze(['LCP', 'FCP', 'TTFB'] as const satisfies readonly (keyof WebVitalsEvidence)[]);
 export type SlowLoadMetric = (typeof SLOW_LOAD_METRICS)[number];
 
 /** データの要求とみなす資源の分類。 */

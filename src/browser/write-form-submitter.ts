@@ -142,7 +142,7 @@ import { SYSTEM_CLOCK } from '../core/clock.js';
  * フォームを読む・値を入れる・送る、それぞれを待つ長さ（ms）。L12b（T23）: 前の上限（ログインと同じ 10 秒）を撤廃し、書き込みの入力の部品の共通の値
  * （`WRITE_STEP_TIMEOUT_MS`。L0 の反応なしの長さ）にした。
  */
-export const WRITE_FORM_STEP_TIMEOUT_MS = WRITE_STEP_TIMEOUT_MS;
+const WRITE_FORM_STEP_TIMEOUT_MS = WRITE_STEP_TIMEOUT_MS;
 
 /**
  * 止めた理由（閉じた一覧。確かめの理由、入力と送信の理由の順）。

@@ -113,7 +113,7 @@ import { forEachPageArtifactInWorkers, pageArtifactWorkerCountOf, type WrittenPa
 import { reportSummaryBytesOf, type ReportSummaryDocument } from './report-summary.js';
 
 /** audit.json の `schemaVersion`（`schemas/audit.schema.json`）。 */
-export const AUDIT_ARTIFACT_SCHEMA_VERSION = 'audit-schema/2.0';
+const AUDIT_ARTIFACT_SCHEMA_VERSION = 'audit-schema/2.0';
 
 // ---------------------------------------------------------------------------------------------------------------
 // 再試行の前の試行の Evidence と、可視テキスト
@@ -376,7 +376,7 @@ export interface CheckpointConsistencyChecks<TState extends CheckpointStateShape
  * - `state`: `checkpoint/state.json`
  * - `prev`: `checkpoint/state.prev.json`（`state.json` が使えない場合に使う。設計書 4.3）
  */
-export const CHECKPOINT_READ_SOURCES = Object.freeze(['state', 'prev'] as const);
+const CHECKPOINT_READ_SOURCES = Object.freeze(['state', 'prev'] as const);
 export type CheckpointReadSource = (typeof CHECKPOINT_READ_SOURCES)[number];
 
 const CHECKPOINT_READ_SOURCE_FILES = Object.freeze({

@@ -218,7 +218,7 @@ export const candidateFieldViewOf = (candidate: DiscoveryCandidate, field: Candi
 };
 
 /** T37c: probe の結果を、画面に返す値にする（項目を選んで写す。ヘッダの名前と目印の対応は返さない）。 */
-export const submissionProbeViewOf = (probe: SubmissionProbeRecord): SubmissionProbeView => ({
+const submissionProbeViewOf = (probe: SubmissionProbeRecord): SubmissionProbeView => ({
   result: probe.result,
   reason: probe.reason,
   shape: probe.shape === null

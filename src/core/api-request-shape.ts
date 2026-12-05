@@ -83,7 +83,7 @@ function browserSuppliedHeaderNameList() {
   ] as const;
 }
 /** ブラウザが付けるヘッダの名前の始まり（小文字）。 */
-export const BROWSER_SUPPLIED_HEADER_NAME_PREFIXES = Object.freeze(['sec-'] as const);
+const BROWSER_SUPPLIED_HEADER_NAME_PREFIXES = Object.freeze(['sec-'] as const);
 
 /** ページが付けたヘッダの名前か（ブラウザが付ける名前の閉じた一覧と始まりに当たらない。小文字で比べる）。 */
 export const isPageSuppliedHeaderName = (name: string): boolean => {
@@ -141,7 +141,7 @@ export type ApiRequestOriginShape =
   | { readonly kind: 'OTHER' };
 
 /** 番号を持つ、承認した Origin の区分（DEF-220）。 */
-export const APPROVED_API_SHAPE_ORIGIN_KINDS = Object.freeze(['APPROVED_API', 'APPROVED_TEST'] as const);
+const APPROVED_API_SHAPE_ORIGIN_KINDS = Object.freeze(['APPROVED_API', 'APPROVED_TEST'] as const);
 /** DEF-227: 承認した Origin の区分の閉じた集合（上の一覧から作る。区分の値の判定で、URL の許可ではない）。 */
 const APPROVED_API_SHAPE_ORIGIN_KIND_SET: ReadonlySet<string> = new Set<string>(APPROVED_API_SHAPE_ORIGIN_KINDS);
 

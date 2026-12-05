@@ -15,7 +15,7 @@ export const PAGE_WORK_STATES = Object.freeze(['WAITING', 'RUNNING', 'AWAITING_C
 export type PageWorkState = (typeof PAGE_WORK_STATES)[number];
 
 /** 1 つの作業の試行の上限（設計者の判断 2026-11-25: DUP の作り直しは 1 ページに 1 回まで）。 */
-export const MAX_PAGE_WORK_PASS = 2;
+const MAX_PAGE_WORK_PASS = 2;
 
 /** 作業の識別（URL・秘密を入れない）。 */
 export interface PageWorkId {

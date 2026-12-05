@@ -146,7 +146,7 @@ const PATH_SEPARATOR = '/';
  * 値を読めない秘密に見える名前の欄など、その画面で書き込みの手順を作れない欄の誤り（欄に結び付くが、候補を作れない理由にする）。作成の画面の候補を作れない
  * 理由（`formCandidateRejectionOf`）と同じ一覧。
  */
-export const FORM_UNUSABLE_SCREEN_REASONS: ReadonlySet<ScenarioDraftRejectionReason> = new Set([
+const FORM_UNUSABLE_SCREEN_REASONS: ReadonlySet<ScenarioDraftRejectionReason> = new Set([
   'SCENARIO_UPDATE_FORM_HAS_SECRET_LIKE_FIELD',
   'SCENARIO_UPDATE_FORM_HAS_SECRET_LIKE_STATE_FIELD',
   'SCENARIO_FORM_HAS_UNREADABLE_SECRET_FIELD',
@@ -200,7 +200,7 @@ const probeErrorsOf = (draft: unknown, candidate: DiscoveryCandidate): readonly 
  * 候補からフォームの形の書き込みの手順を作れない理由（送る欄なしの下書きの、候補の誤りの最初。作れるなら null）。欄ごとの誤り（送る欄に選ぶべき欄など）と、
  * 書き換えの指定の入力で直せる誤りは数えない。その画面で作れない欄の誤り（`FORM_UNUSABLE_SCREEN_REASONS`）は数える。
  */
-export const formCandidateRejectionOf = (profileId: string, candidate: DiscoveryCandidate): ScenarioDraftRejectionReason | null => {
+const formCandidateRejectionOf = (profileId: string, candidate: DiscoveryCandidate): ScenarioDraftRejectionReason | null => {
   const errors = probeErrorsOf(formScenarioProbeDraftOf(profileId, candidate, []), candidate);
   return errors.find((error) => FORM_UNUSABLE_SCREEN_REASONS.has(error.code))?.code
     ?? errors.find((error) => error.fieldName === null && error.readCheckId === null && !SCENARIO_UPDATE_INPUT_REASONS.has(error.code))?.code
@@ -236,7 +236,7 @@ const withoutTrailingSeparator = (path: string): string => path.replace(/\/+$/u,
  * 登録の ID の型（推測。根拠 `FORM_RECORD_ID_FROM_UPDATE_CANDIDATE`。なければ `FORM_RECORD_ID_FROM_CREATE_ACTION`）: 同じ表の書き換えの候補（送信先が同じ Origin で、送信先の型の `{id}` の前の path が登録の
  * 送信先の path）の、送信先の型と画面の型（同じなら 1 つ）。候補の順で最初の 1 つ。なければ null。
  */
-export const formRecordIdOf = (create: DiscoveryCandidate, candidates: readonly DiscoveryCandidate[]): DraftValue<FormRecordIdSpec> | null => {
+const formRecordIdOf = (create: DiscoveryCandidate, candidates: readonly DiscoveryCandidate[]): DraftValue<FormRecordIdSpec> | null => {
   const fromUpdate = formRecordIdFromUpdateOf(create, candidates);
   const action = create.action;
   if (fromUpdate !== null || action === null) {
@@ -287,7 +287,7 @@ const answerParameterOf = (candidate: DiscoveryCandidate): string | null =>
  * 答え合わせの候補（推測。根拠 `ANSWER_READ_FROM_SEARCH_CANDIDATE`）と、決められない理由。検索・一覧の候補（分類 `READ`、送信先が登録の送信先と同じ Origin）
  * のうち、送れる文字の欄を持つもの。送信先の path が登録の送信先の path と同じ候補を先に、ほかは候補の順。
  */
-export const formAnswerReadOf = (create: DiscoveryCandidate, candidates: readonly DiscoveryCandidate[]): {
+const formAnswerReadOf = (create: DiscoveryCandidate, candidates: readonly DiscoveryCandidate[]): {
   readonly answerRead: DraftValue<FormAnswerRead> | null;
   readonly gap: Extract<FormAutoDraftGap, 'ANSWER_READ_NO_CANDIDATE' | 'ANSWER_READ_NO_TEXT_FIELD'> | null;
 } => {

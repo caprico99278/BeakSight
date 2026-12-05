@@ -62,7 +62,7 @@ function readErrorDisplayTextsReader(
 const readErrorDisplayTextsInPage = composeInPage(readErrorDisplayTextsReader);
 
 /** 読んだ文から、誤りの語が見つかった所と語を作る（`ERROR_DISPLAY_SOURCES` の順。語は所ごとに重なりなし、一覧の順）。 */
-export function errorDisplayOfTexts(texts: RawErrorDisplayTexts): ErrorDisplayEvidence {
+function errorDisplayOfTexts(texts: RawErrorDisplayTexts): ErrorDisplayEvidence {
   const matches = ERROR_DISPLAY_SOURCES.flatMap((source) => {
     const found = new Set(texts[source].flatMap((text) => errorDisplayWordsIn(text)));
     const words = errorDisplayWordsIn([...found].join('\n'));

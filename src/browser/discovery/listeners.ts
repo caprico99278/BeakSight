@@ -24,7 +24,7 @@ import { readWithDiscoveryCdpSession, sendDiscoveryCdpCommand } from './cdp-sess
 import { SHADOW_ROOT_STEP, type ProbedElement } from './probe.js';
 
 /** この部品が送る CDP の命令の閉じた一覧（読むだけの命令）。 */
-export const DISCOVERY_LISTENER_CDP_COMMANDS = Object.freeze([
+const DISCOVERY_LISTENER_CDP_COMMANDS = Object.freeze([
   'DOM.getDocument',
   'DOM.resolveNode',
   'DOMDebugger.getEventListeners',

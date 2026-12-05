@@ -30,7 +30,7 @@ export const IDLE_TAB_PRESS_STATE: TabPressState = Object.freeze({
 });
 
 /** 押下も hold もないか（表から行を外してよいか）。 */
-export const isTabPressIdle = (state: TabPressState): boolean =>
+const isTabPressIdle = (state: TabPressState): boolean =>
   state.notificationPress === null && !state.scrollKeyPress && !state.dialogPress && !state.dialogPressHold;
 
 /** Context の効き目（判定の口に渡す印と、数え分けに使う真偽）。 */

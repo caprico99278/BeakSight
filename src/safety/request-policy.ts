@@ -422,7 +422,7 @@ export interface LoginStagePolicy extends SubmissionStagePolicy {
  * DEF-193: 自動ログインの段の口が通す、今の決まりなら止める読み取りでない要求の理由（閉じた一覧）。登録のない読み取りでない要求と、token の送信先への query の
  * 違う送信（サイトのスクリプトの token の更新）。ほかの理由（2 回目のログインの送信、登録した送信の上限・送り方の違い）は止めたまま。
  */
-export const AUTOMATED_LOGIN_PASS_THROUGH_REASONS = Object.freeze(['UNREGISTERED_NON_READ', 'TOKEN_REQUEST_QUERY_MISMATCH'] as const);
+const AUTOMATED_LOGIN_PASS_THROUGH_REASONS = Object.freeze(['UNREGISTERED_NON_READ', 'TOKEN_REQUEST_QUERY_MISMATCH'] as const);
 export type AutomatedLoginPassThroughReason = (typeof AUTOMATED_LOGIN_PASS_THROUGH_REASONS)[number];
 
 /**
@@ -624,7 +624,7 @@ export type PassiveRequestPolicyOptions = LoginStageRequestPolicy | NonLoginRequ
  * - `DISCOVERY`: 操作さがし。凍結の読み取りの決まり（`isFrozenReadAdmissible`）に当たる読み取りだけを今の判定にかける（ほかは止める）。main frame の文書の
  *   移動は止める（届けずに記録する）。
  */
-export const NOTIFICATION_PRESS_MODES = Object.freeze(['AUDIT', 'DISCOVERY'] as const);
+const NOTIFICATION_PRESS_MODES = Object.freeze(['AUDIT', 'DISCOVERY'] as const);
 export type NotificationPressMode = (typeof NOTIFICATION_PRESS_MODES)[number];
 
 /** DEF-210: 閉じる押下の期間の決まりで止めた要求の理由（`BLOCKED_REQUEST_REASONS` の値）。 */

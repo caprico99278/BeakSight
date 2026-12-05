@@ -157,7 +157,7 @@ export function reconcileBeakSightBlockKinds(kinds: readonly (BeakSightBlockRefK
  *   定まらない印）。
  * - 要求の種類が先読みのもの（`prefetch`・`signedexchange`。どちらの出どころでも）。
  */
-export const BEAKSIGHT_BLOCK_SPECULATIVE_MARK = 'speculative' as const satisfies keyof BlockedRequestEvent & keyof BlockedAuditExclusionEvent & keyof BlockedClosingRequestEvent;
+const BEAKSIGHT_BLOCK_SPECULATIVE_MARK = 'speculative' as const satisfies keyof BlockedRequestEvent & keyof BlockedAuditExclusionEvent & keyof BlockedClosingRequestEvent;
 const SPECULATIVE_RESOURCE_TYPES: ReadonlySet<string> = new Set(['prefetch', 'signedexchange']);
 
 /** 先読みの印を持ちうる、止めた要求の記録（network の Evidence の失敗のように、印を持たない記録も渡せる）。 */

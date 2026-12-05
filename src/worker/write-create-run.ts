@@ -1556,7 +1556,7 @@ async function apiListRowWriteOnStage(
  * 一覧の画面の照合の READ（行の確かめつき）が一致したときだけ一致（ほかは照合できない null）。窓を開き直さないので、保つ欄とページが決める鍵は照合せず、証拠に
  * 入れない（送る時に Guard が前の値と照らしている）。前の値がなければ null。
  */
-export const apiListRowUpdateEvidenceOf = (
+const apiListRowUpdateEvidenceOf = (
   prior: ApiUpdateFieldValues | null,
   values: Readonly<Record<string, string | null>>,
   readResult: ActionRunReadVerification['result'] | null,

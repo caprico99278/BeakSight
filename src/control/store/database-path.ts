@@ -12,8 +12,8 @@ export const CONTROL_DATA_DIRECTORY_NAME = 'local-data';
 export const CONTROL_DATABASE_FILE_NAME = 'beaksight-control.sqlite';
 
 /** DEF-146: 画面のサーバが終わったときの記録のファイルを置く、管理データのフォルダの下のフォルダの名前と、ファイルの名前。 */
-export const UI_SERVER_LOG_DIRECTORY_NAME = 'logs';
-export const UI_SERVER_LOG_FILE_NAME = 'ui-server.log';
+const UI_SERVER_LOG_DIRECTORY_NAME = 'logs';
+const UI_SERVER_LOG_FILE_NAME = 'ui-server.log';
 
 /** DEF-146: 画面のサーバが終わったときの記録のファイルの場所（`<リポジトリの根>/local-data/logs/ui-server.log`。絶対パス）。 */
 export const resolveUiServerLogPath = (repoRoot: string): string => {

@@ -74,7 +74,7 @@ import { writePrecheckDetailOfJob } from './write-results';
 
 
 /** チェックの保存を拒む理由（閉じた一覧。文言はカタログ `LOCAL_UI_WRITE_SCREENS_TEXT.rejections`）。 */
-export const WRITE_SCREEN_CHECK_REJECTIONS = Object.freeze([
+const WRITE_SCREEN_CHECK_REJECTIONS = Object.freeze([
   'PROFILE_NOT_FOUND',
   'MODE_SWITCH_FAILED',
   'SCREEN_NOT_DRAFTABLE',

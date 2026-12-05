@@ -40,7 +40,7 @@ export const CAPTURE_WORLD_NAME = 'beaksight-login-capture';
 /** isolated world にだけ見える binding の名前。 */
 const CAPTURE_BINDING_NAME = 'beaksightLoginCapture';
 /** 写す読み取りでない要求の数の上限（超えた要求は写さない）。 */
-export const MAX_CAPTURE_REQUESTS = 50;
+const MAX_CAPTURE_REQUESTS = 50;
 
 /** 読み取りの script の入力（binding の名前と、ユーザー名の欄の type）。 */
 interface CaptureInput {

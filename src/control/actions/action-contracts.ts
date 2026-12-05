@@ -41,7 +41,7 @@ import type { CandidateFieldType } from '../../core/candidate-field-types.js';
 export const ACTION_RUN_SCHEMA_VERSION = 'action-run-schema/1.2';
 
 /** PL-6a: 前の版 1.1 の印（読み手は受ける。書き手は書かない）。 */
-export const ACTION_RUN_PREVIOUS_SCHEMA_VERSION = 'action-run-schema/1.1';
+const ACTION_RUN_PREVIOUS_SCHEMA_VERSION = 'action-run-schema/1.1';
 
 /**
  * `action-run.json` の読み手が受ける版（T40c。スキーマの `schemaVersion` の enum と同じ）。LG-4（テストの組の設計書 3.7.3）: 前の版 1.0 は捨てた。PL-6a: 1.1
@@ -383,7 +383,7 @@ export const actionRunPrecheckDetailOf = (
  * - `CHANGED_OTHERWISE`: そのほかの一致しない欄がある（副作用の疑い）。
  * - `UNDETERMINED`: 更新の後の画面を読めない・照合できない欄がある。
  */
-export const FORM_UPDATE_POSTCHECKS = Object.freeze(['UPDATED', 'UNCHANGED', 'CHANGED_OTHERWISE', 'UNDETERMINED'] as const);
+const FORM_UPDATE_POSTCHECKS = Object.freeze(['UPDATED', 'UNCHANGED', 'CHANGED_OTHERWISE', 'UNDETERMINED'] as const);
 export type FormUpdatePostcheck = (typeof FORM_UPDATE_POSTCHECKS)[number];
 
 // ---------------------------------------------------------------------------------------------------------------

@@ -28,7 +28,7 @@ import type {
  * - `LEDGER_READ_CHECK_UNUSABLE`: 台帳の照合の READ の定義を使えない（取り消した、形が合わない）。
  * - `CHANGED_FIELD_NOT_TEXT`: フォームの形で、変える欄に文字の欄がない（作った値で探せない。書き換えの後の照合はできる）。
  */
-export const UPDATE_VERIFICATION_COPY_UNAVAILABLE_REASONS = Object.freeze([
+const UPDATE_VERIFICATION_COPY_UNAVAILABLE_REASONS = Object.freeze([
   'LEDGER_READ_VERIFICATION_MISSING',
   'LEDGER_READ_CHECK_UNUSABLE',
   'CHANGED_FIELD_NOT_TEXT',

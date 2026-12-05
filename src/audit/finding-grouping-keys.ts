@@ -33,7 +33,7 @@ export const GROUPING_KEY_FIELD_NAMES = Object.freeze([
 export const LINK_KEY_FIELD_NAMES = Object.freeze(['focusItem'] as const);
 
 /** 結びだけの鍵の名前か。 */
-export const isLinkKeyFieldName = (name: string): boolean => (LINK_KEY_FIELD_NAMES as readonly string[]).includes(name);
+const isLinkKeyFieldName = (name: string): boolean => (LINK_KEY_FIELD_NAMES as readonly string[]).includes(name);
 
 /**
  * AUD-5（設計書 `2026-11-19-beaksight-audit-result-review-fixes-design.md` 8 章）: fingerprint に入れず、候補群の鍵には入れる「区分」の鍵の名前（Rule の下書きの
@@ -52,7 +52,7 @@ export type GroupClassKeyFieldName = (typeof GROUP_CLASS_KEY_FIELD_NAMES)[number
  * AUD-5: 確信度を 1 段下げる指摘の区分の閉じた一覧（`INTENDED_PLACEMENT` は画像の上に意図して置いた部品の候補、`SAME_TEMPLATE` は同じ画面の別のデータ）。
  * AUD-6（S-11）: `SINGLE_MEASUREMENT` は性能の 1 回だけの測り（測り直さない）。RVP-5: `UNREFERENCED_ID` は、参照する要素のない重なった id。
  */
-export const LOWERED_FINDING_CLASSES = Object.freeze(['INTENDED_PLACEMENT', 'SAME_TEMPLATE', 'SINGLE_MEASUREMENT', 'UNREFERENCED_ID'] as const);
+const LOWERED_FINDING_CLASSES = Object.freeze(['INTENDED_PLACEMENT', 'SAME_TEMPLATE', 'SINGLE_MEASUREMENT', 'UNREFERENCED_ID'] as const);
 export type LoweredFindingClass = (typeof LOWERED_FINDING_CLASSES)[number];
 
 /** AUD-5: 下書きの `linkKeys` に置ける名前か（結びだけの鍵か、区分の鍵）。 */

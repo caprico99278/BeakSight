@@ -30,7 +30,7 @@ import { PAGE_READINESS_RULE_IDS, stateReadyOf } from './page-readiness.js';
 import { combinedInclusion, inclusionInImage, TARGET_IMAGE_INCLUSION_TOLERANCE_PX } from './target-image-inclusion.js';
 
 /** 矩形の役目（指摘の要素・覆う要素・覆われる要素）。 */
-export const FINDING_IMAGE_REGION_ROLES = Object.freeze(['TARGET', 'OVERLAY', 'COVERED'] as const);
+const FINDING_IMAGE_REGION_ROLES = Object.freeze(['TARGET', 'OVERLAY', 'COVERED'] as const);
 export type FindingImageRegionRole = (typeof FINDING_IMAGE_REGION_ROLES)[number];
 
 /**
@@ -38,7 +38,7 @@ export type FindingImageRegionRole = (typeof FINDING_IMAGE_REGION_ROLES)[number]
  * - `EVIDENCE_WITHOUT_STATE`: 指摘の Evidence に、集めた状態（`capture`）がない（AUD-2a より前の記録など）。
  * - `NO_SCREENSHOT_OF_STATE`: 同じ状態（幅の走査の指摘は、同じ幅）の viewport の画像がない（画像を撮らない設定・撮れなかった・前の版の記録など）。
  */
-export const FINDING_IMAGE_UNAVAILABLE_REASONS = Object.freeze(['EVIDENCE_WITHOUT_STATE', 'NO_SCREENSHOT_OF_STATE'] as const);
+const FINDING_IMAGE_UNAVAILABLE_REASONS = Object.freeze(['EVIDENCE_WITHOUT_STATE', 'NO_SCREENSHOT_OF_STATE'] as const);
 export type FindingImageUnavailableReason = (typeof FINDING_IMAGE_UNAVAILABLE_REASONS)[number];
 
 /** 画像の座標の矩形（px。左上が原点）。 */
@@ -145,7 +145,7 @@ const holdReasonOf = (targetInImage: TargetImageInclusion | null): FindingHoldRe
  * - `NOT_RECORDED`: 矩形を記録する前の版の記録。
  * - `TARGET_NOT_IN_EVIDENCE`: 指摘の目印（`target`）の要素が、Evidence の違反の要素にない（目印を残さない selector など）。
  */
-export const FINDING_REGION_UNAVAILABLE_REASONS = Object.freeze([
+const FINDING_REGION_UNAVAILABLE_REASONS = Object.freeze([
   ...ACCESSIBILITY_TARGET_REGION_REASONS,
   'NOT_RECORDED',
   'TARGET_NOT_IN_EVIDENCE',

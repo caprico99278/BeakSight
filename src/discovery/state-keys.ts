@@ -26,10 +26,10 @@ import { DISCOVERY_STATE_WORDS } from './classification-words.js';
 import { pageTemplatePathOf } from './fingerprint.js';
 
 /** 場所の鍵の入力の形の印（版つき）。 */
-export const STATE_LOCATION_KEY_FORMAT = 'beaksight-state-location/1';
+const STATE_LOCATION_KEY_FORMAT = 'beaksight-state-location/1';
 
 /** 構造の鍵の入力の形の印（版つき）。 */
-export const STATE_STRUCTURE_KEY_FORMAT = 'beaksight-state-structure/3';
+const STATE_STRUCTURE_KEY_FORMAT = 'beaksight-state-structure/3';
 
 /** 場所の鍵の入力。`frame`・`openedRegion` は呼び出し側の印（最上位の文書・開いた枠なしは `null`）。 */
 export interface StateLocationInput {

@@ -48,7 +48,7 @@ import type { DiscoverySettlePolicy, InFlightRequestCounter } from '../browser/d
 import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 1 つの欄の、読み取りで返す候補の最大の数（数そのものは全部数える。返す事実の大きさを抑える）。 */
-export const MAX_ENTRY_FIELD_CANDIDATES = 20;
+const MAX_ENTRY_FIELD_CANDIDATES = 20;
 
 /** ページの中で読んだ、1 つの候補の要素の事実（値は持たない）。 */
 interface InPageCandidate extends EntryElementFacts {

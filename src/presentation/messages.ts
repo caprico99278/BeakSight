@@ -23,7 +23,7 @@ export const NOT_OBSERVED_TEXT = '未観測';
  * 画面のたたんだ区画（`apps/local-ui/src/components/AdvancedSettings.tsx`）の見出しの語の 1 か所（PL-3・PL-T。設計書
  * `2026-10-26-beaksight-plain-ui-design.md` 3 章の 1）。文の中で区画を指すときも、この語を読む（前は「詳しい設定」）。
  */
-export const ADVANCED_SETTINGS_SUMMARY_TEXT = '詳しい内容';
+const ADVANCED_SETTINGS_SUMMARY_TEXT = '詳しい内容';
 /** 文の中で区画を指すときの形（「詳しい内容」）。 */
 const ADVANCED_SETTINGS_REF_TEXT = `「${ADVANCED_SETTINGS_SUMMARY_TEXT}」`;
 
@@ -295,7 +295,7 @@ export const evidenceSufficiencyEntries = (
  * BN-c: 指摘と BeakSight の遮断の関係の理由のコード（`BEAKSIGHT_BLOCK_RELATION_REASONS`）ごとの、日本語の説明。HTML レポートの Finding の行が使う（バンドルの JSON は
  * コードのまま）。
  */
-export const BEAKSIGHT_BLOCK_RELATION_REASON_DESCRIPTIONS = deepFreeze({
+const BEAKSIGHT_BLOCK_RELATION_REASON_DESCRIPTIONS = deepFreeze({
   TARGET_REQUEST_BLOCKED: '指摘の対象の要求を、BeakSight が止めました。',
   TARGET_NAVIGATION_BLOCKED: '行き先のページの移動を、BeakSight が止めました。',
   MAIN_FRAME_NAVIGATION_BLOCKED: 'BeakSight が画面の移動を止めた後に、エラーの画面を測ったことが、記録から分かります。',
@@ -552,7 +552,7 @@ export const nextStepOfIncompleteReason = (code: IncompleteReasonCode): string =
  * PIR: 点検の範囲の外へ移ったので点検しなかった読み込みの失敗（`isOutsideAuditScopeNavigation`。コードは `NAVIGATION_FAILED` で、detail が鍵）の、理由の説明と
  * 次にできること。範囲の外は、点検してよいサイトの外のほか、読まないページや危険な語のアドレスも含む。
  */
-export const OUTSIDE_AUDIT_SCOPE_NAVIGATION_TEXT = deepFreeze({
+const OUTSIDE_AUDIT_SCOPE_NAVIGATION_TEXT = deepFreeze({
   description: '点検の範囲の外へ移るページなので、点検しませんでした。',
   nextStep:
     '移る先は、点検してよいサイトの外か、読まないページなどです。移る先も点検したいときは、そのページをブラウザで開いて移る先を確かめ、点検してよいサイトのアドレスに入っているかを見直してください。',

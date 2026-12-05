@@ -122,7 +122,7 @@ export function waitsWithPageShown(facts: {
  * - `FAMILY`（DEF-403。設計書 `2026-12-02-beaksight-def-403-same-family-pages-design.md`）: 作りの鍵では `FULL` だが、家族の鍵（同じ親の下の同じ作り）の
  *   しっかり点検した 1 件目がある画面。幅の走査とフォーカスの確かめを 1 件目に任せ、ほかの段（ボタンの確かめを含む）は `FULL` と同じに行う。
  */
-export const PAGE_AUDIT_DEPTHS = Object.freeze(['FULL', 'LIGHT', 'SAME', 'FAMILY'] as const);
+const PAGE_AUDIT_DEPTHS = Object.freeze(['FULL', 'LIGHT', 'SAME', 'FAMILY'] as const);
 export type PageAuditDepth = (typeof PAGE_AUDIT_DEPTHS)[number];
 
 /** DUP: 深さで決まる段（Desktop の主の読み込み・DOM・layout・links は、どの深さでも行う）。設定で止めた段は、設定のとおり行わない。 */

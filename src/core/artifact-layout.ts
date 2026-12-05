@@ -348,7 +348,7 @@ export const RETRY_ARTIFACT_DIRECTORY_PREFIX = 'retry-';
  * EV-5（設計者の判断 2026-11-16）: 時間切れの後の再開で読み直したページのスクリーンショットを置くディレクトリの名前の接頭辞（`pages/<pageId>/revisit-<番号>/`。
  * 番号は、そのページの読み直しの順。前の結果の画像を上書きしないため。読み直しを採ったときだけ、そのページの結果がここを指す）。
  */
-export const REVISIT_ARTIFACT_DIRECTORY_PREFIX = 'revisit-';
+const REVISIT_ARTIFACT_DIRECTORY_PREFIX = 'revisit-';
 
 /** EV-5: 番号つきのディレクトリの名前（`<接頭辞><正の整数>`）の番号（違えば `null`）。 */
 const numberedDirectoryIndexOf = (name: string, prefix: string): number | null => {
@@ -517,7 +517,7 @@ export function screenshotRelativePath(
 }
 
 /** DEF-376: 縦に長いページの全体の画像を分けた、2 枚目からの画像を置くディレクトリの名前の接頭辞（`part-<何枚目か>`。1 枚目は今までの所）。 */
-export const FULL_PAGE_PART_DIRECTORY_PREFIX = 'part-';
+const FULL_PAGE_PART_DIRECTORY_PREFIX = 'part-';
 
 /** DEF-376: 全体の画像のパス `path`（区切りは `/`）の、`part` 枚目（1 から）の画像のパス。1 枚目は `path` のまま、2 枚目からはファイルの前に `part-<n>/` を置く。 */
 export function fullPagePartRelativePath(path: string, part: number): string {

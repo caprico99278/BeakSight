@@ -3659,19 +3659,19 @@ const readyCheckMsOf = (given: number | undefined): number => given ?? observati
 export class DocumentUnusableError extends Error {}
 
 /** DEF-289（DQ の案 1）: 1 手の的の要素が文書から消えたので、1 手を待つのをやめた（`stepOnUsableDocument` の `targetGone`）。 */
-export class TargetVanishedError extends Error {}
+class TargetVanishedError extends Error {}
 
 /**
  * QUIET-1（設計書 `2026-11-24-beaksight-discovery-stuck-step-design.md` 2.1）: 欄・選択肢への 1 手の的の要素が文書から消えたので、1 手を見放した（入れていない。
  * 押し直さない。呼ぶ側は押せなかった扱いにする）。
  */
-export class FieldVanishedError extends Error {}
+class FieldVanishedError extends Error {}
 
 /**
  * QUIET-1: 的の要素が文書にない（`absent`）状態が、落ち着きの静まりの窓（`PAGE_SETTLING_PACING.stableWindowMs`）続いたら真（`stepOnUsableDocument` の
  * `targetGone` に渡す）。一時だけ外れて戻る要素では真にしない（REV-DQF の Important-1 と同じ考え）。新しい長さは足さない。
  */
-export const absentThroughStableWindow = (absent: () => Promise<boolean>, now: () => number = SYSTEM_CLOCK.now): (() => Promise<boolean>) => {
+const absentThroughStableWindow = (absent: () => Promise<boolean>, now: () => number = SYSTEM_CLOCK.now): (() => Promise<boolean>) => {
   let since: number | null = null;
   return async () => {
     if (!(await absent())) {
@@ -3688,7 +3688,7 @@ export const absentThroughStableWindow = (absent: () => Promise<boolean>, now: (
  * QUIET-1: 欄・選択肢への 1 手（期限なし）を、文書を使える間だけ、かつ的の要素が文書にある間だけ待つ。合図つきの locator（`locator`）が要素を返さない状態が
  * 窓の長さ続いたら、`FieldVanishedError` を投げる（見放した 1 手は、合図の受け手を外した後は要素に合わないので、後から入れない）。
  */
-export const fieldStepOnUsableDocument = <T>(
+const fieldStepOnUsableDocument = <T>(
   page: Page,
   locator: Locator,
   step: PromiseLike<T>,
@@ -3889,7 +3889,7 @@ async function watchPressReaction(page: Page): Promise<{ readonly stop: () => Pr
  * 待ちを終える。ページの中の読み取りが返らなくなっても、1 画面の見張りまで待たない）。見放した待ちは、もう読むだけなので、この page に 1 手を重ねない。
  * WBF（DEF-291 の C）: 欄に入れた後、押す前の待ちにも使う（最短の長さは置かない。新しい長さを足さない）。例外を投げない（文書が使えないとき）。
  */
-export async function settleOnUsableDocument(page: Page, afterPress: Pick<AfterPressWait, 'dataActivity' | 'recordUnusable'>): Promise<void> {
+async function settleOnUsableDocument(page: Page, afterPress: Pick<AfterPressWait, 'dataActivity' | 'recordUnusable'>): Promise<void> {
   await stepOnUsableDocument(page, settleAfterAction(page, afterPress.dataActivity), afterPress.recordUnusable).catch((error: unknown) => {
     if (!(error instanceof DocumentUnusableError)) throw error;
   });
@@ -3933,7 +3933,7 @@ export function watchAiRequests(page: Page): { readonly stop: () => boolean } {
  * ページに何もしない）。凍結の段では、Guard が通した読み取りだけが応答を受ける（読み取りでない送信は届かない）。応答のない失敗は状態なし（null）で集め、BeakSight が
  * 止めた失敗（`isBlockedByClientFailure`）は集めない。URL は形を作る間だけメモリに置く（呼ぶ側が `searchReadRecordOf` で形にして捨てる）。
  */
-export function watchSearchReads(page: Page): SearchReadWatch {
+function watchSearchReads(page: Page): SearchReadWatch {
   const facts: SearchReadFacts[] = [];
   let open = true;
   const onResponse = (response: Response): void => {
@@ -4467,7 +4467,7 @@ export interface SubmissionProbeLoopPort {
 }
 
 /** 本物の口（Playwright の page と、その Context の観察の口）。 */
-export const submissionProbeLoopPortOf = (page: Page, observation: SubmissionObservation): SubmissionProbeLoopPort => Object.freeze<SubmissionProbeLoopPort>({
+const submissionProbeLoopPortOf = (page: Page, observation: SubmissionObservation): SubmissionProbeLoopPort => Object.freeze<SubmissionProbeLoopPort>({
   observationActive: () => observation.active,
   endObservation: () => {
     observation.end();

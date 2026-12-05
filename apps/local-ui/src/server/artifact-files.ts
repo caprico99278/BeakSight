@@ -122,7 +122,7 @@ const attachmentContentDispositionOf = (fileName: string): string => {
  * ジョブの詳細に出す成果物の種類（表示の文言は画面の側で選ぶ）。T27f: 発見のジョブの `discovery.json` と、READ の確かめのジョブの
  * `read-evidence.json` を足した（どちらも、値・トークン・選択肢の label を持たない成果物。URL は書くときに伏せ字を通してある）。
  */
-export const JOB_ARTIFACT_KINDS = Object.freeze([
+const JOB_ARTIFACT_KINDS = Object.freeze([
   'REPORT',
   'RUN_JSON',
   'AUDIT_JSON',

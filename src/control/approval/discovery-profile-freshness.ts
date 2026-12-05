@@ -63,7 +63,7 @@ const onlyKeysChangedInNextRevision = (older: Record<string, unknown>, newer: Re
  * Origin、認証の方式、モードなど、ほかの項目は同じ（操作さがしの中身は変わらない）。認証の設定は別の表なので、ここでは見ない（ログインの希望の保存は認証の
  * 設定を書かない）。
  */
-export const isLoginPreferenceStep = (older: unknown, newer: unknown): boolean => {
+const isLoginPreferenceStep = (older: unknown, newer: unknown): boolean => {
   if (!isRecord(older) || !isRecord(newer)) {
     return false;
   }

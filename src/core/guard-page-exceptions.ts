@@ -99,8 +99,8 @@ export const isBeakSightDisabledFeaturePageError = (error: PageErrorIdentity): b
  * BN-c（設計書 3.3）: 捕まえない fetch の失敗の、Chromium の例外の名前と文言（設計書 2 章の「ブラウザ側に残る決まった形」）。BeakSight が止めた fetch もこの形になるが、
  * どの呼び出しかの記録はないので、表示用モデルの区分では、同じ読み込みでデータの要求を止めていれば `POSSIBLE` にとどめる。
  */
-export const FETCH_FAILURE_ERROR_NAME = 'TypeError';
-export const FETCH_FAILURE_MESSAGE = 'Failed to fetch';
+const FETCH_FAILURE_ERROR_NAME = 'TypeError';
+const FETCH_FAILURE_MESSAGE = 'Failed to fetch';
 
 /** 捕捉されない例外が、捕まえない fetch の失敗の形か（BN-c）。 */
 export const isFetchFailurePageError = (error: PageErrorIdentity): boolean =>

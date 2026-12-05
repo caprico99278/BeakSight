@@ -145,7 +145,7 @@ export interface AutomatedLoginSetupView {
  * MI-4: 切り替えの画面のセレクタの案のもと（閉じた一覧。使う順）。PL-4: 画面には出さない（案のもとの説明の文言はなくした）。値は案のもとの名前で、ジョブの種類の
  * 値（`WORKER_JOB_KINDS`）と重ならない名前にする（意味が違うため）。
  */
-export const AUTOMATED_LOGIN_PROPOSAL_SOURCES = Object.freeze(['MANUAL_LOGIN_OBSERVATION', 'ENTRY_CHECK_PROPOSAL'] as const);
+const AUTOMATED_LOGIN_PROPOSAL_SOURCES = Object.freeze(['MANUAL_LOGIN_OBSERVATION', 'ENTRY_CHECK_PROPOSAL'] as const);
 export type AutomatedLoginProposalSource = (typeof AUTOMATED_LOGIN_PROPOSAL_SOURCES)[number];
 
 /** 資格情報の画面の値（値を持たない）。 */

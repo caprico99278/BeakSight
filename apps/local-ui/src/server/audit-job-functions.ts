@@ -313,7 +313,7 @@ export type JobSummaryResult = JobSummaryActiveResult | JobSummaryFinishedResult
  * 点検の HTML の報告（結果を見る）。`OPEN_WRITE_REPORT`: 書き込みの報告（結果を見る）。`START_AUDIT`: 入口の確かめの後の「点検を始める」。`OPEN_DISCOVERY`・
  * `OPEN_READ_CHECKS`: 操作さがし・見るだけの確かめの結果の画面。
  */
-export const JOB_SUMMARY_PRIMARY_ACTIONS = Object.freeze([
+const JOB_SUMMARY_PRIMARY_ACTIONS = Object.freeze([
   'CONFIRM_LOGIN',
   'OPEN_REPORT',
   'OPEN_WRITE_REPORT',
@@ -536,7 +536,7 @@ export interface AuditStageChainStartView extends AuditStartCheckView {
 }
 
 /** PL-3: 開始の画面の主のボタンが始めるものの閉じた一覧（まとめて実行か、点検だけか）。 */
-export const AUDIT_PRIMARY_START_KINDS = Object.freeze(['STAGE_CHAIN', 'AUDIT_ONLY'] as const);
+const AUDIT_PRIMARY_START_KINDS = Object.freeze(['STAGE_CHAIN', 'AUDIT_ONLY'] as const);
 export type AuditPrimaryStartKind = (typeof AUDIT_PRIMARY_START_KINDS)[number];
 
 /** PL-3: 開始の画面の主のボタンが始めるものと、その始められない理由。 */

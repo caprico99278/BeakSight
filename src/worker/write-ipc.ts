@@ -15,7 +15,7 @@ import {
 } from '../control/worker-protocol.js';
 
 /** ワーカーの側だけで決める、許さない理由（親の理由のほか）。 */
-export const WORKER_LOCAL_RECHECK_REJECTION_REASONS = Object.freeze(['RECHECK_TIMEOUT', 'RECHECK_ALREADY_REQUESTED'] as const);
+const WORKER_LOCAL_RECHECK_REJECTION_REASONS = Object.freeze(['RECHECK_TIMEOUT', 'RECHECK_ALREADY_REQUESTED'] as const);
 export type WorkerLocalRecheckRejectionReason = (typeof WORKER_LOCAL_RECHECK_REJECTION_REASONS)[number];
 
 /** 確かめ直しの結果（許す、または許さない理由）。 */

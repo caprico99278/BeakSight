@@ -14,11 +14,11 @@ import { DRAFT_PROBE_LEDGER_SCENARIO_ID, DRAFT_PROBE_PATH_TEMPLATE, UNCONFIRMED_
 import { UPDATE_SCENARIO_KIND } from './scenario-contracts.js';
 
 /** 選べない理由（閉じた一覧。画面の文言はカタログ）。 */
-export const UPDATE_CHANGED_FIELD_UNAVAILABLE_REASONS = Object.freeze(['UPDATE_CHANGED_FIELD_NOT_FOUND'] as const);
+const UPDATE_CHANGED_FIELD_UNAVAILABLE_REASONS = Object.freeze(['UPDATE_CHANGED_FIELD_NOT_FOUND'] as const);
 export type UpdateChangedFieldUnavailableReason = (typeof UPDATE_CHANGED_FIELD_UNAVAILABLE_REASONS)[number];
 
 /** 選んだ根拠（閉じた一覧。選ぶ順）。 */
-export const UPDATE_CHANGED_FIELD_GROUNDS = Object.freeze(['SENT_BY_CREATE', 'ON_CREATE_SCREEN', 'OTHER_FIELD'] as const);
+const UPDATE_CHANGED_FIELD_GROUNDS = Object.freeze(['SENT_BY_CREATE', 'ON_CREATE_SCREEN', 'OTHER_FIELD'] as const);
 export type UpdateChangedFieldGround = (typeof UPDATE_CHANGED_FIELD_GROUNDS)[number];
 
 /** 欄 1 つの事実。 */

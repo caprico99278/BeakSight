@@ -43,7 +43,7 @@ export const HTTP_ERROR_CLASS_RULE_IDS = Object.freeze(['HTTP_4XX', 'RESOURCE_4X
 export type HttpErrorClassRuleId = (typeof HTTP_ERROR_CLASS_RULE_IDS)[number];
 
 /** 画面の誤りの表示の状態の閉じた一覧（あった・なかった・分からない）。 */
-export const ERROR_DISPLAY_STATES = Object.freeze(['SHOWN', 'NOT_SHOWN', 'UNKNOWN'] as const);
+const ERROR_DISPLAY_STATES = Object.freeze(['SHOWN', 'NOT_SHOWN', 'UNKNOWN'] as const);
 export type ErrorDisplayState = (typeof ERROR_DISPLAY_STATES)[number];
 
 /** データの要求とみなす資源の種類（Playwright の `resourceType`）。 */

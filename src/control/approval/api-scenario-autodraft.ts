@@ -747,7 +747,7 @@ export const commonReadPageTemplateOf = (createPagePath: string): DraftValue<str
  * 画面の 1 つ上の path（`readListPagePathOf`）が、点検の段のリンクの path（`auditLinkPaths`）にあるときだけ、その path。期待は「作った値を含む」のまま（シナリオの
  * 期待。下書きの確かめと IPC が、生成した値と比べる期待を求める）。
  */
-export const listReadPageOf = (createPagePath: string, auditLinkPaths: readonly string[]): DraftValue<string> | null => {
+const listReadPageOf = (createPagePath: string, auditLinkPaths: readonly string[]): DraftValue<string> | null => {
   const list = readListPagePathOf(createPagePath);
   return list !== null && auditLinkPaths.includes(list) ? draftValueOf(list, 'READ_PAGE_LIST_OF_CREATE_PAGE') : null;
 };
@@ -967,7 +967,7 @@ export const autoDraftScenarioIdOf = (unique: string): string => {
 };
 
 /** 自動の下書きが作ったシナリオの id か。 */
-export const isAutoDraftScenarioId = (scenarioId: string): boolean => scenarioId.startsWith(AUTO_DRAFT_SCENARIO_ID_PREFIX);
+const isAutoDraftScenarioId = (scenarioId: string): boolean => scenarioId.startsWith(AUTO_DRAFT_SCENARIO_ID_PREFIX);
 
 /** 表示のときに求め直す入力。 */
 export interface AutoDraftInferredItemsInput {

@@ -16,19 +16,19 @@ import type { PageArtifactContext, PreparedPageArtifact } from './artifact-write
  * worker の数の上限（Q50 の試作と Q51a の測り: 10 MB 前後のページ 20 枚で、4 本で頭打ち。8 本は 4 本より遅い。メインのスレッドの書き込みと、圧縮の
  * threadpool も同じ CPU を使う）。
  */
-export const PAGE_ARTIFACT_WORKER_LIMIT = 4;
+const PAGE_ARTIFACT_WORKER_LIMIT = 4;
 
 /**
  * worker 1 本に見込むメモリ（Q51a の測り: 10 MB 前後のページ 20 枚を 1 本で順に処理して、worker のヒープの最大は used 207 MiB・total 330 MiB。これに
  * page.json のバイト列と圧縮の領域が加わる。もっと大きいページの余裕を見て、約 3 倍）。
  */
-export const PAGE_ARTIFACT_WORKER_MEMORY_BYTES = 1024 * 1024 * 1024;
+const PAGE_ARTIFACT_WORKER_MEMORY_BYTES = 1024 * 1024 * 1024;
 
 /**
  * worker 1 本に見込む仕事の最小（置き場所の圧縮した本体のバイト数）。Q51a の測り: このスレッドだけの 2 回目は、圧縮した本体 1 MB あたり約 0.9 秒（10 MB 前後の
  * ページ 20 枚、17.3 MB で 15.5 秒）、worker の起動（部品の読み込みと ajv の組み立て）は 0.8〜1.0 秒。起動と同じだけの仕事がない worker は、速くしない。
  */
-export const PAGE_ARTIFACT_STORED_BYTES_PER_WORKER = 1_000_000;
+const PAGE_ARTIFACT_STORED_BYTES_PER_WORKER = 1_000_000;
 
 /** 1 つの worker に、同時に渡しておくページの数の上限に掛ける数（処理を待たせないため、本数の 2 倍まで先に渡す）。 */
 const PAGES_AHEAD_PER_WORKER = 2;

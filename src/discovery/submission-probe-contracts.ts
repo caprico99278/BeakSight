@@ -241,7 +241,7 @@ export const SAME_STATE_PRESSED_PROBE_REASON = 'SAME_STATE_PRESSED' satisfies Su
  * `formaction` が http(s) でないスキーム（`mailto:`・`tel:`・独自のスキームなど）を指す（押す前に見分けた）か、押下で外部スキームへ移ろうとした（Guard が
  * 止めて違反を記録した）。押す回数は使わない。
  */
-export const SUBMISSION_PROBE_ONLY_NOT_EXECUTABLE_REASONS = Object.freeze(['EXTERNAL_SCHEME', 'OPENER_SIDE_REQUEST', 'AI_GENERATION_REQUEST'] as const);
+const SUBMISSION_PROBE_ONLY_NOT_EXECUTABLE_REASONS = Object.freeze(['EXTERNAL_SCHEME', 'OPENER_SIDE_REQUEST', 'AI_GENERATION_REQUEST'] as const);
 export type SubmissionProbeOnlyNotExecutableReason = (typeof SUBMISSION_PROBE_ONLY_NOT_EXECUTABLE_REASONS)[number];
 /** DEF-144: 外部スキームで押さなかった理由（成果物の数 `externalSchemeProbesOf` が数える理由）。 */
 export const EXTERNAL_SCHEME_PROBE_REASON = 'EXTERNAL_SCHEME' satisfies SubmissionProbeOnlyNotExecutableReason;
@@ -254,7 +254,7 @@ export const OPENER_SIDE_REQUEST_PROBE_REASON = 'OPENER_SIDE_REQUEST' satisfies 
 /**
  * AIW の 4（ユーザーの判断 2026-11-20）: 押下で AI の送信が出た。登録・更新を試せる候補にしない（書き込みの段で AI の生成を呼ばない。型は残す）。
  */
-export const AI_GENERATION_REQUEST_PROBE_REASON = 'AI_GENERATION_REQUEST' satisfies SubmissionProbeOnlyNotExecutableReason;
+const AI_GENERATION_REQUEST_PROBE_REASON = 'AI_GENERATION_REQUEST' satisfies SubmissionProbeOnlyNotExecutableReason;
 
 /**
  * AIW の 4: AI の送信が出た押下の記録に、AI の操作の印（`aiAction`）を付け、登録・更新（`API_CREATE`・`API_UPDATE`）なら試せない形（`NOT_EXECUTABLE`・
@@ -796,7 +796,7 @@ export const hasSubmissionProbeConfirmWord = (submitterWords: readonly string[])
   submitterWords.some((word) => CONFIRM_WORDS.has(word));
 
 /** DEF-208-4（A）: 共通の枠のボタンの識別の digest の形の名前。 */
-export const SHARED_LAYOUT_IDENTITY_DIGEST_FORMAT = 'beaksight-shared-layout-identity/1';
+const SHARED_LAYOUT_IDENTITY_DIGEST_FORMAT = 'beaksight-shared-layout-identity/1';
 
 /** DEF-208-4（A）: 共通の枠のボタンの識別の事実（値と画面の path を持たない）。 */
 export interface SharedLayoutIdentityFacts {

@@ -50,7 +50,7 @@ const WITHOUT_INNER_CONTROL = ':not(:has(a,button,input,select,[role="button"],[
  * B4（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 6）: 認証つきの候補の選び方。公開の選び方に、選択の欄・チェックボックス、並べ替えの見出し、
  * 行き先のないリンクのページ送り、行のメニューとその項目、切り替え（押さなかった記録を残すため）を足す。
  */
-export const AUTHENTICATED_INTERACTION_CANDIDATE_SELECTOR = [
+const AUTHENTICATED_INTERACTION_CANDIDATE_SELECTOR = [
   INTERACTION_CANDIDATE_SELECTOR,
   'select',
   'input[type="checkbox" i]',

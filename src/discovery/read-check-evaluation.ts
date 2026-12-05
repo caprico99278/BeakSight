@@ -146,7 +146,7 @@ export type ReadCheckDetail = (typeof READ_CHECK_DETAILS)[number];
 /**
  * 監査の段の詳しい理由（T37d。読んで照らした定義を `UNDETERMINED` にする 2 つ。`READ_CHECK_DETAILS` の一部）。
  */
-export const READ_CHECK_AUDIT_STAGE_DETAILS = Object.freeze(['SERVICE_READ_REFUSED', 'AUDIT_STAGE_REQUEST_BLOCKED'] as const satisfies readonly ReadCheckDetail[]);
+const READ_CHECK_AUDIT_STAGE_DETAILS = Object.freeze(['SERVICE_READ_REFUSED', 'AUDIT_STAGE_REQUEST_BLOCKED'] as const satisfies readonly ReadCheckDetail[]);
 export type ReadCheckAuditStageDetail = (typeof READ_CHECK_AUDIT_STAGE_DETAILS)[number];
 
 /** 詳しい理由ごとの結果（`EXPECTATIONS_EVALUATED` は、期待と照らした結果。ここでは null）。 */

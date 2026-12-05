@@ -80,7 +80,7 @@ export async function measureArtifactFileOrNull(files: BundleArtifactFiles, rela
 }
 
 /** 参照の種類（ページの記録 `page.json`、見える文字 `visible-text.txt`、スクリーンショット）。 */
-export const ARTIFACT_REFERENCE_KINDS = Object.freeze(['PAGE_JSON', 'VISIBLE_TEXT', 'SCREENSHOT'] as const);
+const ARTIFACT_REFERENCE_KINDS = Object.freeze(['PAGE_JSON', 'VISIBLE_TEXT', 'SCREENSHOT'] as const);
 export type ArtifactReferenceKind = (typeof ARTIFACT_REFERENCE_KINDS)[number];
 
 /** ページの成果物のファイルへの参照の 1 件（パスごとに 1 件）。 */

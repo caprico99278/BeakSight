@@ -233,7 +233,7 @@ export const CANCELED_DOCUMENT_EVIDENCE_RECEIVED_EVENT_YIELDS = 16;
  * 覚えておく数の上限。診断（`evidence-dropped-at-capacity`）だけに使い、違反にするかの判定には使わない。L10: 時間では捨てない（session を閉じても
  * 消さない）。覚えきれない ID の診断は `evidence-not-received` になる（数の累計には数える）。
  */
-export const MAX_DROPPED_CANCELED_DOCUMENT_IDS = 256;
+const MAX_DROPPED_CANCELED_DOCUMENT_IDS = 256;
 /**
  * DEF-052（設計書 2.2）: 一時停止の ID が無効な形の命令の失敗を、取り消しの証拠がないために違反にしたときの理由の語（閉じた一覧）。
  * - `NETWORK_ID_MISSING`: 一時停止の通知に `networkId` がない（証拠と対応付けられない）。
@@ -463,7 +463,7 @@ export function admitsFrozenReads(options: Pick<PassiveRequestGuardOptions, 'sub
  * 出口の中継の凍結の理由の閉じた一覧（DEF-085 fix round 3）。`CONTEXT_CLOSE` は Guard が Context を閉じる直前、`INTERACTION_FREEZE` は Guard が
  * 凍結の段に入った直後。中継の拒否を Safety Ledger に記録するかは、factory がこの理由で決める（閉じる直前の凍結の後の拒否は、記録しない）。
  */
-export const EGRESS_FREEZE_CAUSES = Object.freeze(['CONTEXT_CLOSE', 'INTERACTION_FREEZE'] as const);
+const EGRESS_FREEZE_CAUSES = Object.freeze(['CONTEXT_CLOSE', 'INTERACTION_FREEZE'] as const);
 export type EgressFreezeCause = (typeof EGRESS_FREEZE_CAUSES)[number];
 
 /** 監査の段の除外の指定の写し（取り付けの後に呼び出し側が配列を書き換えても、判定は変わらない）。 */
@@ -520,12 +520,12 @@ export { AUDIT_SEND_PASS_EXCEPT_DELETE };
  * AS-c fix round 1（I-1。設計書 5 章の「AS-c fix round 1 の Blocker」の行）: Guard がほかの Origin へ送る CORS の事前確認の、送ってから応答を受け終わるまでの
  * 上限（ms。中継への接続から数える）。過ぎたら、ブラウザの事前確認を拒む応答で満たす。
  */
-export const AUDIT_SEND_PREFLIGHT_TIMEOUT_MS = 10_000;
+const AUDIT_SEND_PREFLIGHT_TIMEOUT_MS = 10_000;
 
 /**
  * DEF-276-relay: 文書の WebSocket の中継の、握手（中継への接続から 101 まで）と、こちらから閉じるときの上限（ms）。過ぎたら、ページには失敗として閉じる。
  */
-export const WEBSOCKET_RELAY_HANDSHAKE_TIMEOUT_MS = 10_000;
+const WEBSOCKET_RELAY_HANDSHAKE_TIMEOUT_MS = 10_000;
 
 /**
  * DEF-276-relay（REV-DEF276 の M-2）: 文書の WebSocket の中継の、送りの列（まだサーバへ書き出していない bytes）の上限（16MiB）。超える送りでは、接続を切って
@@ -1099,7 +1099,7 @@ function loginStageStateOf(monitor: LoginStageMonitor): LoginStageScriptState {
 }
 
 /** 書き込みの段の送信の報告の、POST を通したか（T30b）。`SENT` は、Guard が承認の POST を CDP の層で通した（通そうとした）こと。 */
-export const WRITE_SUBMISSION_STATES = Object.freeze(['NOT_SENT', 'SENT'] as const);
+const WRITE_SUBMISSION_STATES = Object.freeze(['NOT_SENT', 'SENT'] as const);
 export type WriteSubmissionState = (typeof WRITE_SUBMISSION_STATES)[number];
 
 /**
@@ -2087,14 +2087,14 @@ export function isChromiumPdfViewerFrameUrl(url: string): boolean {
 type ExternalNavigationSource = 'CDP_STARTED' | 'CDP_WINDOW_OPEN' | 'CDP_UNREACHABLE' | 'REQUEST';
 
 /** EL-12: 同じ移動の別の出どころの事象を、同じ移動とみなす時間（ms）。両方の事象は、同じ移動について数 ms の差で届く。 */
-export const EXTERNAL_NAVIGATION_DUPLICATE_WINDOW_MS = 5_000;
+const EXTERNAL_NAVIGATION_DUPLICATE_WINDOW_MS = 5_000;
 
 /**
  * EL-12: 外部スキームへの移動を、出どころ（`ExternalNavigationSource`）が違っても 1 回だけ記録するための登録（Context ごと）。
  * `admit(source, url, now)` は、まだ同じ出どころが付いていない、期限の中の同じ URL の検出があれば、その出どころを足して偽（記録しない）を返す。
  * なければ新しい検出として覚えて真（記録する）を返す。同じ出どころの 2 回目は、別の移動として真を返す（別の移動を隠さない）。
  */
-export class ExternalNavigationDetections {
+class ExternalNavigationDetections {
   #entries: { readonly url: string; readonly expiresAt: number; readonly sources: Set<ExternalNavigationSource> }[] = [];
 
   admit(source: ExternalNavigationSource, url: string, now: number): boolean {
@@ -2123,7 +2123,7 @@ function isIgnoredCdpNavigationUrl(url: string): boolean {
  * EL-12: `Page.frameStartedNavigating`・`Page.frameNavigated`・`Page.windowOpen` の事象から、移動の URL と frame の ID を読む（読めなければ `null`）。
  * `Page.frameNavigated` は `frame.unreachableUrl`（ブロックのエラーの頁の元の URL）と `frame.id` を読む。
  */
-export function externalNavigationFactsOf(
+function externalNavigationFactsOf(
   method: string,
   params: unknown,
 ): { readonly source: Exclude<ExternalNavigationSource, 'REQUEST'>; readonly url: string; readonly frameId: string | null } | null {
@@ -2150,7 +2150,7 @@ export function externalNavigationFactsOf(
 }
 
 /** EL-12: 外部スキームの移動の検出に使う CDP の事象の名前（page の session と OOPIF の session の両方で聞く）。 */
-export const EXTERNAL_NAVIGATION_CDP_EVENTS = Object.freeze(['Page.frameStartedNavigating', 'Page.windowOpen', 'Page.frameNavigated'] as const);
+const EXTERNAL_NAVIGATION_CDP_EVENTS = Object.freeze(['Page.frameStartedNavigating', 'Page.windowOpen', 'Page.frameNavigated'] as const);
 
 interface ExpectedCdpFailure {
   readonly method: string;
@@ -4067,7 +4067,7 @@ export const SERVICE_WORKER_REGISTRATION_BLOCK_INIT_SCRIPT = `(() => {
  * Direct Sockets（`UDPSocket`・`TCPSocket`）は文書にない。`WebTransport`（QUIC の UDP）は、出口の中継を付けた Context では、文書からも Worker
  * からも UDP の受け口に何も届かなかった（中継の設定のためと推測。Chromium の資料では確かめていない）。
  */
-export const WEBRTC_BLOCKED_GLOBAL_NAMES = Object.freeze(['RTCPeerConnection', 'webkitRTCPeerConnection'] as const);
+const WEBRTC_BLOCKED_GLOBAL_NAMES = Object.freeze(['RTCPeerConnection', 'webkitRTCPeerConnection'] as const);
 
 /**
  * WebRTC の入口を塞ぐ、Context の初期化のスクリプト（DEF-124 の主な防御。Service Worker の `SERVICE_WORKER_REGISTRATION_BLOCK_INIT_SCRIPT` と

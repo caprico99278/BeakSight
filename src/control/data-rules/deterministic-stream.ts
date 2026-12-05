@@ -13,7 +13,7 @@ import { isSha256Fingerprint, sha256HexOfText } from '../../core/ids.js';
 import { sortedKeysJsonOf } from '../../core/sorted-keys-json.js';
 
 /** seed と列のブロックの形式の版（形式を変えたら上げる。同じ入力から前と違う値になるため）。 */
-export const DATA_SEED_FORMAT_VERSION = 1;
+const DATA_SEED_FORMAT_VERSION = 1;
 
 /** seed の形（SHA-256 の小文字の 16 進 64 桁）。 */
 const DATA_SEED_PATTERN = /^[0-9a-f]{64}$/u;
@@ -54,7 +54,7 @@ const UPPER_WORD_SHIFT = WORD_BITS * 2 - SAFE_INTEGER_BITS;
  * 拒否のサンプリングで取り直す回数の上限。1 回に捨てる確率は 1/2 未満なので、この回数を超える確率は 2^-64 未満（起きたら、決定的に
  * 同じ所で止まる誤りにする。終わらない繰り返しを作らない）。
  */
-export const MAX_REJECTION_DRAWS = 64;
+const MAX_REJECTION_DRAWS = 64;
 
 /** seed の形（小文字の 16 進 64 桁）の文字列か。 */
 export const isDataSeed = (value: unknown): value is DataSeed => typeof value === 'string' && DATA_SEED_PATTERN.test(value);

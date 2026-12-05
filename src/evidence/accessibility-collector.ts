@@ -168,7 +168,7 @@ function opaqueRgbOf(color: string): readonly [number, number, number] | null {
  * EV-1（設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.1）: 前景と背景の色から、WCAG 2 の相対輝度の式で計算した、丸める前のコントラスト比。
  * axe は比を小数 2 桁に丸めて渡すので、境目に近い値（4.4999 など）を基準に届いたと読まないよう、色から計算し直して残す。読めない色は `null`。
  */
-export function contrastRatioOfColors(foreground: string, background: string): number | null {
+function contrastRatioOfColors(foreground: string, background: string): number | null {
   const luminanceOf = (rgb: readonly [number, number, number]): number => {
     const [red, green, blue] = rgb.map((channel) => {
       const value = channel / 255;
@@ -355,7 +355,7 @@ export function readDisabledFactsReader(R: StandardReaders, { targets }: Disable
  * 対象の見つけ方は 1 つ（frame ごとの段の並び。shadow root をたどる）。iframe の中の要素の矩形は、ビューポートの座標に直せないので読まない（`IN_FRAME`）。
  * 部品（`R`）を `composeInPage` で組み込んで `page.evaluate` に渡すため、この関数の外にあるものを参照しない。
  */
-export function readAxeTargetsReader(
+function readAxeTargetsReader(
   R: StandardReaders,
   { targets }: { readonly targets: readonly AxeTargetRequest[] },
 ): RawAxeTargetFacts {

@@ -62,8 +62,8 @@ export const noteOnScreen = (page: Page, entry: ScreenNote): void => {
 };
 
 /** QUIET-4: 待っている 1 手の操作と役割（閉じた一覧。測りの記録の語）。 */
-export const PENDING_STEP_ACTIONS = Object.freeze(['fill', 'inputValue', 'isDisabled', 'click', 'selectOption'] as const);
-export const PENDING_STEP_ROLES = Object.freeze(['FIELD', 'SUBMITTER', 'OPTION'] as const);
+const PENDING_STEP_ACTIONS = Object.freeze(['fill', 'inputValue', 'isDisabled', 'click', 'selectOption'] as const);
+const PENDING_STEP_ROLES = Object.freeze(['FIELD', 'SUBMITTER', 'OPTION'] as const);
 
 /** QUIET-4: 待っている 1 手の印（`locatorCount` は、見張りが画面を終えた時点の locator の数を読む）。 */
 export interface PendingStep {

@@ -269,7 +269,7 @@ function readDocumentSettlingStateReader(R: StandardReaders, visibilityOptions: 
 const readDocumentSettlingStateInPage = composeInPage(readDocumentSettlingStateReader);
 
 /** 本物の口（Playwright の page）。 */
-export const pageSettlingPortOf = (page: Page): PageSettlingPort => Object.freeze({
+const pageSettlingPortOf = (page: Page): PageSettlingPort => Object.freeze({
   isClosed: () => page.isClosed(),
   failureReason: () => pageFailureReason(page),
   waitForDomContentLoaded: (deadlineAtMs: number) => awaitBeforeDeadline(

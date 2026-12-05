@@ -39,7 +39,7 @@ let state: { readonly manager: AuditJobManager; readonly recovered: number } | n
 let shutDown = false;
 
 /** 監査のワーカーの入口（絶対パス。本番は起動のときの今の版。RB-7: `local-ui-runtime` の 1 か所から読む）。 */
-export const localUiWorkerPath = (): string => localUiRuntimeOptions().workerPath;
+const localUiWorkerPath = (): string => localUiRuntimeOptions().workerPath;
 
 /** 起動のときの準備の結果。作れなければ（ほかの画面のサーバが動いている）、コンソールに出す行。 */
 export type LocalUiAuditJobsPreparation =

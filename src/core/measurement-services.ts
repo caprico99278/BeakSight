@@ -13,7 +13,7 @@ export const MEASUREMENT_SERVICE_GROUPS = Object.freeze(['TAG_MANAGEMENT', 'ANAL
 export type MeasurementServiceGroup = (typeof MEASUREMENT_SERVICE_GROUPS)[number];
 
 /** 計測サービスの種類の閉じた一覧。 */
-export const MEASUREMENT_SERVICE_KINDS = Object.freeze(['TAG_MANAGER', 'GOOGLE_TAG', 'ANALYTICS_COLLECT', 'ADS_CONVERSION', 'META_PIXEL', 'CLARITY'] as const);
+const MEASUREMENT_SERVICE_KINDS = Object.freeze(['TAG_MANAGER', 'GOOGLE_TAG', 'ANALYTICS_COLLECT', 'ADS_CONVERSION', 'META_PIXEL', 'CLARITY'] as const);
 export type MeasurementServiceKind = (typeof MEASUREMENT_SERVICE_KINDS)[number];
 
 /** 種類ごとの分け方（書き漏れは型のエラー）。 */
@@ -42,7 +42,7 @@ interface MeasurementServiceRow {
 }
 
 /** 計測サービスの閉じた一覧（2.1）。 */
-export const MEASUREMENT_SERVICE_ROWS: readonly MeasurementServiceRow[] = deepFreeze([
+const MEASUREMENT_SERVICE_ROWS: readonly MeasurementServiceRow[] = deepFreeze([
   { kind: 'TAG_MANAGER', hosts: ['googletagmanager.com'], paths: { exact: ['/gtm.js', '/ns.html'] }, id: { query: 'id' }, idPattern: /^GTM-[A-Z0-9]{4,12}$/u },
   {
     kind: 'GOOGLE_TAG',

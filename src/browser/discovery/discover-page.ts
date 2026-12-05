@@ -62,7 +62,7 @@ import { SYSTEM_CLOCK } from '../../core/clock.js';
  */
 export const DISCOVERY_READ_TIMEOUT_MS = 10_000;
 /** 凍結の条件の確かめで、Guard の準備を待つ上限（ms）。L6/L3-1: 操作さがしの入口では使わない（`settleAndFreezePage` の既定にだけ残る）。 */
-export const DISCOVERY_GUARD_READY_TIMEOUT_MS = 5_000;
+const DISCOVERY_GUARD_READY_TIMEOUT_MS = 5_000;
 /** 発見の入口の指定。 */
 export interface DiscoverPageOptions {
   /** 分類の決まり（許可 Origin）。 */
@@ -200,7 +200,7 @@ export const documentGoneOf = (page: Page): boolean => page.isClosed() || pageLo
  * でき、凍結の前の段階）。確かめるだけで、ページにも Guard にも何もしない（例外を投げない）。CC-099（T37c fix round 1）: 公開した（落ち着きと凍結の
  * 部品 `settleAndFreezePage` が使う）。
  */
-export const freezeConditionsHold = async (
+const freezeConditionsHold = async (
   page: Page,
   /** L6/L3-1: Guard の準備を待つ期限（省略は今から `DISCOVERY_GUARD_READY_TIMEOUT_MS`。操作さがしの入口は期限を置かない値を渡す）。 */
   guardReadyDeadlineAtMs: number = SYSTEM_CLOCK.now() + DISCOVERY_GUARD_READY_TIMEOUT_MS,

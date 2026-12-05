@@ -20,10 +20,10 @@ const observedFields = [
 ] as const;
 
 /** 対象が `details` の子の `summary` のときの、親の `details` の開閉の状態の変化を表す、`changedFields` の値。 */
-export const DETAILS_OPEN_CHANGED_FIELD = 'detailsOpen';
+const DETAILS_OPEN_CHANGED_FIELD = 'detailsOpen';
 
 /** 対象自身の属性の変化を表す、`changedFields` の値。 */
-export const TARGET_ATTRIBUTES_CHANGED_FIELD = 'attributes';
+const TARGET_ATTRIBUTES_CHANGED_FIELD = 'attributes';
 
 // L2（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4）: Evidence（`changedAttributes`）に残す、変わった属性の名前の件数の上限（前は 32。R5 の N-5）は
 // 撤廃した（全部を残す。`changedAttributesTruncated` は常に偽）。定数は LZ-1 で消した。

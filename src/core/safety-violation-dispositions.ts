@@ -173,7 +173,7 @@ export const INTERNAL_TROUBLE_CODES: readonly InternalTroubleCode[] = Object.fre
 );
 
 /** コードの分け方。表にないコードは `STOP_RUN`（迷うものは止める）。 */
-export function safetyRecordDispositionOf(code: string): SafetyRecordDisposition {
+function safetyRecordDispositionOf(code: string): SafetyRecordDisposition {
   return Object.hasOwn(SAFETY_RECORD_DISPOSITIONS, code)
     ? SAFETY_RECORD_DISPOSITIONS[code as SafetyRecordCode]
     : 'STOP_RUN';

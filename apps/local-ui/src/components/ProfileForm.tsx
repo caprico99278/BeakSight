@@ -207,16 +207,16 @@ export const formValuesOf = (profile: SiteProfile): ProfileFormValues => ({
  * `profile-combinations.ts` の `TEST_ORIGIN_MODES`。T43a fix round 1 で、認証の設定が要るモードでの代用をやめた）。公開のモードでは、この 2 つの欄を
  * 隠し、隠した欄の値は送らない（保存の検証は今のまま。Task 43 の設計書 4.1）。
  */
-export const usesTestEnvironmentFields = (mode: AuditMode): boolean => TEST_ORIGIN_MODES.includes(mode);
+const usesTestEnvironmentFields = (mode: AuditMode): boolean => TEST_ORIGIN_MODES.includes(mode);
 
 /** T34d: 承認したサービスの Origin の一覧を出すモードか（テスト環境の Origin の欄と同じ）。 */
-export const usesServiceOrigins = (mode: AuditMode): boolean => usesTestEnvironmentFields(mode);
+const usesServiceOrigins = (mode: AuditMode): boolean => usesTestEnvironmentFields(mode);
 
 /**
  * 確かめた記録の参照（MI-1 の作成では隔離の扱いの 2 択）を出すか（T43a fix round 1。設計者の判断 3）。モードではなく、環境で決める（公開のモードでも、
  * 環境がテスト環境なら出して送る）。判定は `profile-combinations.ts` の `environmentAcceptsEvidence`。
  */
-export const usesEvidenceField = (environment: EnvironmentKind): boolean => environmentAcceptsEvidence(environment);
+const usesEvidenceField = (environment: EnvironmentKind): boolean => environmentAcceptsEvidence(environment);
 
 /** 作成の画面か、編集の画面か。 */
 type FormKind = 'create' | 'edit';

@@ -79,7 +79,7 @@ export type FixedOverlapClass = (typeof FIXED_OVERLAP_CLASSES)[number];
 export const FIXED_OVERLAP_FINDING_CLASSES = Object.freeze(['RENDER_AND_POINTER', 'POINTER_ONLY', 'RENDER_ONLY'] as const satisfies readonly FixedOverlapClass[]);
 
 /** 描画の度合い（強い順）。`PARTIAL` は、描くが、覆いを決められない（半透明・背景の画像・文字だけ・枠線だけ・不透明度が 1 未満）。 */
-export const FIXED_OVERLAP_RENDER_LEVELS = Object.freeze(['OPAQUE', 'PARTIAL', 'NONE'] as const);
+const FIXED_OVERLAP_RENDER_LEVELS = Object.freeze(['OPAQUE', 'PARTIAL', 'NONE'] as const);
 export type FixedOverlapRenderLevel = (typeof FIXED_OVERLAP_RENDER_LEVELS)[number];
 
 const FINDING_CLASS_SET: ReadonlySet<FixedOverlapClass> = new Set(FIXED_OVERLAP_FINDING_CLASSES);
@@ -184,20 +184,20 @@ export const isPaintedContent = (visibility: VisibilityEvidence): boolean =>
   visibility.visible && visibility.opacity > 0 && !visibility.ariaHidden;
 
 /** 描画されて見えるか（可視、不透明度が0でない）。固定要素は、`aria-hidden` でも内容を覆うので、これで判定する。 */
-export const isPainted = (visibility: VisibilityEvidence): boolean => visibility.visible && visibility.opacity > 0;
+const isPainted = (visibility: VisibilityEvidence): boolean => visibility.visible && visibility.opacity > 0;
 
-export const isFixedPosition = (position: string): boolean => (FIXED_ELEMENT_POSITIONS as readonly string[]).includes(position);
+const isFixedPosition = (position: string): boolean => (FIXED_ELEMENT_POSITIONS as readonly string[]).includes(position);
 
 /** 整数の z-index。`auto` や不明な値は null。 */
-export const parseZIndex = (zIndex: string): number | null => (/^-?\d+$/u.test(zIndex) ? Number.parseInt(zIndex, 10) : null);
+const parseZIndex = (zIndex: string): number | null => (/^-?\d+$/u.test(zIndex) ? Number.parseInt(zIndex, 10) : null);
 
-export const areaOf = (rect: RectangleEvidence): number => Math.max(0, rect.width) * Math.max(0, rect.height);
+const areaOf = (rect: RectangleEvidence): number => Math.max(0, rect.width) * Math.max(0, rect.height);
 
-export const clipToViewport = (rect: RectangleEvidence, width: number, height: number): number =>
+const clipToViewport = (rect: RectangleEvidence, width: number, height: number): number =>
   Math.max(0, Math.min(rect.right, width) - Math.max(rect.left, 0))
   * Math.max(0, Math.min(rect.bottom, height) - Math.max(rect.top, 0));
 
-export const intersectionArea = (first: RectangleEvidence, second: RectangleEvidence, width: number, height: number): number => {
+const intersectionArea = (first: RectangleEvidence, second: RectangleEvidence, width: number, height: number): number => {
   const left = Math.max(first.left, second.left, 0);
   const top = Math.max(first.top, second.top, 0);
   const right = Math.min(first.right, second.right, width);

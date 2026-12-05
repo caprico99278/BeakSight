@@ -63,7 +63,7 @@ export type EgressProxyState = (typeof EGRESS_PROXY_STATES)[number];
  * （method と URL。DEF-085）で拒んだもの、`TUNNEL_NOT_ADMITTED` は `OPEN` の間に、Guard が通した宛先でない CONNECT を拒んだもの（DEF-125。
  * `tunnelAdmission`））。
  */
-export const EGRESS_REJECTION_PHASES = Object.freeze(['OPEN', 'FROZEN', 'REQUEST_POLICY', 'REQUEST_BUDGET', 'TUNNEL_NOT_ADMITTED'] as const);
+const EGRESS_REJECTION_PHASES = Object.freeze(['OPEN', 'FROZEN', 'REQUEST_POLICY', 'REQUEST_BUDGET', 'TUNNEL_NOT_ADMITTED'] as const);
 export type EgressRejectionPhase = (typeof EGRESS_REJECTION_PHASES)[number];
 
 /** 中継が拒んだ 1 件の要求。`url` は、絶対形の要求ならその URL、CONNECT なら `host:port`。 */
@@ -113,7 +113,7 @@ export interface EgressTunnelAdmission {
 export const ALLOW_ALL_EGRESS_UPSTREAMS: EgressUpstreamPolicy = () => true;
 
 /** 上流の失敗の伝え方の閉じた一覧（DEF-085 fix round 1。`EgressProxyOptions.upstreamFailureMode`）。 */
-export const EGRESS_UPSTREAM_FAILURE_MODES = Object.freeze(['PASS_THROUGH', 'BAD_GATEWAY'] as const);
+const EGRESS_UPSTREAM_FAILURE_MODES = Object.freeze(['PASS_THROUGH', 'BAD_GATEWAY'] as const);
 export type EgressUpstreamFailureMode = (typeof EGRESS_UPSTREAM_FAILURE_MODES)[number];
 
 export interface EgressProxyOptions {
@@ -362,7 +362,7 @@ function resetQuietly(socket: Duplex): void {
  * 持つ要求を読めない（T27R2）。値の根拠: Chromium の HTTP の頭の読み取りの上限（`net/http/http_stream_parser.cc` の `kMaxHeaderBufSize`、
  * 256 KiB）に合わせた。中継なしの Chromium が送れる大きさの要求を、中継が拒まない。
  */
-export const MAX_EGRESS_HTTP_HEADER_BYTES = 256 * 1024;
+const MAX_EGRESS_HTTP_HEADER_BYTES = 256 * 1024;
 
 /**
  * `PASS_THROUGH` の上流への要求に付ける `Connection` のヘッダ。中継なしの Chromium と同じ `keep-alive` にする（`close` にすると、上流の応答の

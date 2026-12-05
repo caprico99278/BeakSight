@@ -81,13 +81,13 @@ export const NOTIFICATION_OVERLAY_LIMITS = Object.freeze({
 });
 
 /** 枠の識別の digest の形の名前。 */
-export const NOTIFICATION_FRAME_DIGEST_FORMAT = 'beaksight-notification-frame-identity/1';
+const NOTIFICATION_FRAME_DIGEST_FORMAT = 'beaksight-notification-frame-identity/1';
 
 /**
  * DEF-260: 枠の識別の digest に入れる、閉じるボタンの名前の長さ（UTF-16 のコード単位）。前にページの中で名前を切っていた長さ（64）と同じにして、
  * digest を変えない。判定（閉じる語・削除の語）には、切らない全部の名前を使う。
  */
-export const NOTIFICATION_FRAME_DIGEST_NAME_LENGTH = 64;
+const NOTIFICATION_FRAME_DIGEST_NAME_LENGTH = 64;
 
 /** 3.1 の 1: 固定の位置の値。 */
 const FRAME_POSITIONS = Object.freeze(['fixed', 'sticky'] as const);
@@ -630,7 +630,7 @@ export const notificationFrameDigestOf = (facts: NotificationFrameIdentityFacts)
   ]));
 
 /** 見分けから外した理由（3.1 の 2 と、入れ子の外側。RVP-3: 自分の閉じるボタンの見つからない、モーダルでない前面の窓）。 */
-export const NOTIFICATION_FRAME_EXCLUSIONS = Object.freeze(['IN_LAYOUT_LANDMARK', 'CONTAINS_FRAME', 'FRONT_WINDOW'] as const);
+const NOTIFICATION_FRAME_EXCLUSIONS = Object.freeze(['IN_LAYOUT_LANDMARK', 'CONTAINS_FRAME', 'FRONT_WINDOW'] as const);
 export type NotificationFrameExclusion = (typeof NOTIFICATION_FRAME_EXCLUSIONS)[number];
 
 /** 見分けた枠。 */
@@ -1345,7 +1345,7 @@ export interface NotificationDismissalPort {
 }
 
 /** 本物の口（Playwright の page。押す期間と移動の数は、その Context の Guard に頼む）。 */
-export const notificationDismissalPortOf = (page: Page): NotificationDismissalPort => Object.freeze({
+const notificationDismissalPortOf = (page: Page): NotificationDismissalPort => Object.freeze({
   readFrames: async (deadlineAtMs: number) => {
     try {
       return await readNotificationFrames(page, deadlineAtMs);

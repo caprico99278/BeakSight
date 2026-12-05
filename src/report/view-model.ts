@@ -624,7 +624,7 @@ export interface FindingView {
 }
 
 /** AUD-6a: 検証の根拠を確かめられなかった理由の閉じた一覧（参照する Evidence がどのページにもない、参照先のファイルが発表の前の確かめでなかった）。 */
-export const FINDING_UNVERIFIED_REASONS = Object.freeze(['EVIDENCE_NOT_FOUND', 'EVIDENCE_FILE_MISSING'] as const);
+const FINDING_UNVERIFIED_REASONS = Object.freeze(['EVIDENCE_NOT_FOUND', 'EVIDENCE_FILE_MISSING'] as const);
 export type FindingUnverifiedReason = (typeof FINDING_UNVERIFIED_REASONS)[number];
 
 /**
@@ -1096,7 +1096,7 @@ const isInitialOnlyFinding = (view: FindingView): boolean => !isBlockExcludedFin
 const isMainFinding = (view: FindingView): boolean => !isBlockExcludedFinding(view) && !isInitialOnlyFinding(view);
 
 /** AUD-2d: 確かめ直しの印の閉じた一覧（数える順）。 */
-export const FINDING_RECHECK_MARKS = Object.freeze(['PERSISTENT', 'INITIAL_ONLY', 'LATE', 'NOT_RECHECKED'] as const satisfies readonly FindingRecheckMark[]);
+const FINDING_RECHECK_MARKS = Object.freeze(['PERSISTENT', 'INITIAL_ONLY', 'LATE', 'NOT_RECHECKED'] as const satisfies readonly FindingRecheckMark[]);
 
 /** AUD-2d: 確かめ直しの印の別の件数。 */
 const countByRecheckMark = (findings: readonly FindingView[]): Readonly<Record<FindingRecheckMark, number>> => {

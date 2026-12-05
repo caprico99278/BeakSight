@@ -1705,7 +1705,7 @@ export const readUsedCumulativeWrites = (database: ControlDatabase, scenarioId: 
  * T41e-2（Task 41 の設計書 3.2）: API の UPDATE のシナリオの、台帳の結び付きの誤り（画面の開始の確かめに出す。読むだけ）。発行の確かめ直しと同じ部品
  * （`apiUpdateLedgerRejectionIn`）で、許可を出さない理由を先に示す。API の UPDATE でない・結び付く・シナリオがないときは null。
  */
-export const readApiUpdateLedgerBindingRejection = (
+const readApiUpdateLedgerBindingRejection = (
   database: ControlDatabase,
   scenarioId: string,
 ): ReturnType<typeof apiUpdateLedgerBindingRejectionOf> =>

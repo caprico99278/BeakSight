@@ -419,7 +419,7 @@ export interface AuditJobTiming {
 }
 
 /** 名前つきの時間（本番の値）。 */
-export const AUDIT_JOB_TIMING: AuditJobTiming = Object.freeze({
+const AUDIT_JOB_TIMING: AuditJobTiming = Object.freeze({
   readyTimeoutMs: AUDIT_JOB_READY_TIMEOUT_MS,
   heartbeatTimeoutMs: AUDIT_JOB_HEARTBEAT_TIMEOUT_MS,
   finalizingHeartbeatTimeoutMs: AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS,

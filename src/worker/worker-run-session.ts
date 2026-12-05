@@ -144,7 +144,7 @@ export async function endWorkerRun(run: Extract<WorkerRunStart, { readonly kind:
 }
 
 /** Safety Ledger の、止めた要求の数（ページ自身が出した送信。method ごとの数の合計）。 */
-export const blockedRequestCountOf = (ledger: SafetyLedger): number =>
+const blockedRequestCountOf = (ledger: SafetyLedger): number =>
   Object.values(ledger.snapshot().blockedRequestsByMethod).reduce((total, count) => total + count, 0);
 
 /** Safety Ledger に不変条件の違反があるか。 */

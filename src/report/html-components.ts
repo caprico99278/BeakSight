@@ -485,9 +485,9 @@ const imageRegionHtml = (input: FindingImageRegionInput): string => {
 };
 
 /** Finding の表の列の見出し（`renderFindingRow` のセルの順）。 */
-export const FINDING_TABLE_COLUMNS: readonly string[] = REPORT_COMPONENT_TEXT.findingColumns;
+const FINDING_TABLE_COLUMNS: readonly string[] = REPORT_COMPONENT_TEXT.findingColumns;
 /** OP-3: やさしい語の Finding の表の列の見出し（`technical: false` の `renderFindingRow` のセルの順）。 */
-export const PLAIN_FINDING_TABLE_COLUMNS: readonly string[] = REPORT_COMPONENT_TEXT.plainFindingColumns;
+const PLAIN_FINDING_TABLE_COLUMNS: readonly string[] = REPORT_COMPONENT_TEXT.plainFindingColumns;
 
 const referenceList = (items: readonly string[]): string =>
   items.length === 0

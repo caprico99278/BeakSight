@@ -40,7 +40,7 @@ const MAX_RESPONSE_HEADER_BYTES = 64 * 1024;
 const MAX_CHUNK_SIZE_LINE_BYTES = 1024;
 
 /** 書く前の失敗の理由（閉じた一覧）。 */
-export const WRITE_SUBMISSION_NOT_WRITTEN_REASONS = Object.freeze([
+const WRITE_SUBMISSION_NOT_WRITTEN_REASONS = Object.freeze([
   'REQUEST_INVALID',
   'PROXY_UNAVAILABLE',
   'PROXY_REJECTED',
@@ -51,7 +51,7 @@ export const WRITE_SUBMISSION_NOT_WRITTEN_REASONS = Object.freeze([
 export type WriteSubmissionNotWrittenReason = (typeof WRITE_SUBMISSION_NOT_WRITTEN_REASONS)[number];
 
 /** 書いた後に応答がない理由（閉じた一覧）。 */
-export const WRITE_SUBMISSION_NO_RESPONSE_REASONS = Object.freeze([
+const WRITE_SUBMISSION_NO_RESPONSE_REASONS = Object.freeze([
   'CONNECTION_CLOSED',
   'TIMED_OUT',
   'RESPONSE_TOO_LARGE',
@@ -90,10 +90,10 @@ export type WriteSubmissionOutcome =
  * どれも `Sec-Fetch-Site` は、`Origin` が送信先の Origin と同じなら `same-origin`、違えば `cross-site`（同じサイトの別の Origin の `same-site` は
  * 見分けない限界）。
  */
-export const WRITE_SUBMISSION_REQUEST_KINDS = Object.freeze(['FORM_NAVIGATION', 'FETCH', 'PREFLIGHT'] as const);
+const WRITE_SUBMISSION_REQUEST_KINDS = Object.freeze(['FORM_NAVIGATION', 'FETCH', 'PREFLIGHT'] as const);
 
 /** AS-c fix round 1（I-1）: 事前確認で送る、一時停止の要求のヘッダ（小文字で比べる。資格情報のヘッダは含めない）。 */
-export const PREFLIGHT_REQUEST_HEADER_NAMES = Object.freeze([
+const PREFLIGHT_REQUEST_HEADER_NAMES = Object.freeze([
   'origin',
   'access-control-request-method',
   'access-control-request-headers',

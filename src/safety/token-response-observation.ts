@@ -11,14 +11,14 @@ import { isRecord } from '../core/guards.js';
 import { RETRY_AFTER_HEADER, headerValueOf } from './http-headers.js';
 
 /** 送信ごとの応答の状態（閉じた一覧）。 */
-export const TOKEN_RESPONSE_STATES = Object.freeze(['PENDING', 'RESPONDED', 'FAILED'] as const);
+const TOKEN_RESPONSE_STATES = Object.freeze(['PENDING', 'RESPONDED', 'FAILED'] as const);
 export type TokenResponseState = (typeof TOKEN_RESPONSE_STATES)[number];
 
 /** `Retry-After` の値の最大長（HTTP の日付は 29 文字）。 */
 export const MAX_RETRY_AFTER_VALUE_LENGTH = 64;
 
 /** 覚える token の送信の数の上限（それより後の送信は覚えない）。 */
-export const MAX_OBSERVED_TOKEN_REQUESTS = 16;
+const MAX_OBSERVED_TOKEN_REQUESTS = 16;
 
 /** token の送信 1 つの応答の観測（値は状態のコードと `Retry-After` だけ）。 */
 export interface TokenResponseObservation {

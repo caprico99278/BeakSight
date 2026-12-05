@@ -379,7 +379,7 @@ export async function withSignaledElements<T>(
 // ---------------------------------------------------------------------------------------------------------------
 
 /** 押す時点の確かめの受け手を付ける事象の型（閉じた一覧。`window` の capture の段）。 */
-export const PRESS_TIME_GUARD_EVENT_TYPES = Object.freeze(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'submit'] as const);
+const PRESS_TIME_GUARD_EVENT_TYPES = Object.freeze(['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'submit'] as const);
 
 /**
  * 押す時点の、要素の事実（押す要素を決めた確かめと比べるもの。ページの中で、受け手を付けた時点と、事象が届いた時点に作る）。
@@ -402,7 +402,7 @@ export interface PressTimeFacts {
 }
 
 /** 送信ボタンの上書きの属性（`PressTimeFacts.overrides` の順）。 */
-export const PRESS_TIME_OVERRIDE_ATTRIBUTES = Object.freeze(['formaction', 'formmethod', 'formenctype', 'formtarget'] as const);
+const PRESS_TIME_OVERRIDE_ATTRIBUTES = Object.freeze(['formaction', 'formmethod', 'formenctype', 'formtarget'] as const);
 
 /** 押す時点の要素の事実を作る（ページの中で動く。標準の getter とメソッドで読み、ページに何も書かない）。 */
 const pressTimeFactsInPage = composeInPage((R: StandardReaders, element: Element, overrideAttributes: readonly string[]): Omit<PressTimeFacts, 'formOwnerMatches'> => {
@@ -575,7 +575,7 @@ export interface PressTimeGuard {
  * 要素の事実（`PressTimeFacts`）を確かめ、付けた時点と違えば事象を止める（ページの要素の受け手に届かない）。付けられないとき・`use` が投げたときは `FAILED`。
  * 限界: ページが先に `window` の capture の段に付けた受け手は、この受け手より前に動く（止められない）。
  */
-export async function withPressTimeGuard<T>(
+async function withPressTimeGuard<T>(
   page: Page,
   backendNodeId: number,
   deadlineAtMs: number,

@@ -17,7 +17,7 @@ import { monitorEventLoopDelay, type ELDHistogram } from 'node:perf_hooks';
 export const DEBUG_TIMING_FILE_NAME = 'debug-timing.jsonl';
 
 /** 測りの点の閉じた一覧。 */
-export const DEBUG_TIMING_POINTS = Object.freeze([
+const DEBUG_TIMING_POINTS = Object.freeze([
   /** 監査の段の 1 画面の段（`part` は段の名前。読み込み・落ち着き・axe・撮影・開いた状態の確かめなど）。 */
   'AUDIT_STAGE',
   /** 監査の段の 1 つのビューポート（Desktop・Mobile。`stateId` でビューポートが分かる）。 */
@@ -103,14 +103,14 @@ export type DebugTimingPoint = (typeof DEBUG_TIMING_POINTS)[number];
  * - `BUNDLE_PREPARE`: バンドルの部の割り当てと manifest（参照のファイルの大きさと sha256）。`REPORT_HTML`: report.html を描いて書く。`BUNDLE_PARTS`: バンドルの部を作って書く。
  * - `CHECKPOINT_FINISH`: 最後の状態の保存。`CHECKPOINT_CLEANUP`: 使わない保存の片付け。
  */
-export const RUN_FINISH_STAGES = Object.freeze([
+const RUN_FINISH_STAGES = Object.freeze([
   'STOP_REQUESTED', 'PAGE_WORKS', 'TAB_STAGE_CLOSE', 'CRAWL_END_CONTENT', 'BROWSER_CLOSE', 'FINALIZE',
   'WRITE_RUN', 'VIEW_MODEL', 'BUNDLE_PREPARE', 'REPORT_HTML', 'BUNDLE_PARTS', 'CHECKPOINT_FINISH', 'CHECKPOINT_CLEANUP',
 ] as const);
 export type RunFinishStage = (typeof RUN_FINISH_STAGES)[number];
 
 /** DEF-393: 点検の段の 1 件の押下の段（`REPLAY_` は押し直しの並び（押下の分の和）、`OPENED_` は開いた状態の監査、`OTHER` はどの段でもない残り）。 */
-export const AUDIT_PRESS_PHASES = Object.freeze([
+const AUDIT_PRESS_PHASES = Object.freeze([
   'OTHER',
   /**
    * 隔離した Context の作成・読み込み（DEF-398 の追加: `LOAD` は main frame の文書の応答（転送の応答は除く）まで、`LOAD_EVENT` はそこから load の事象まで、`RENDER` は
@@ -133,7 +133,7 @@ export type AuditPressPhase = (typeof AUDIT_PRESS_PHASES)[number];
  * 落ち着きの待ち、`NOTIFICATION` は通知の枠の始末、`LAYOUT` は形の読み、`IMAGE` は幅の画像、`REVEAL` は指摘の対象まで動かして撮る、`FOCUS` はフォーカスの確かめ、
  * `OTHER` は残り）。
  */
-export const STRESS_WIDTH_PHASES = Object.freeze(['OTHER', 'PACING', 'LOAD', 'SETTLE', 'NOTIFICATION', 'LAYOUT', 'IMAGE', 'REVEAL', 'FOCUS'] as const);
+const STRESS_WIDTH_PHASES = Object.freeze(['OTHER', 'PACING', 'LOAD', 'SETTLE', 'NOTIFICATION', 'LAYOUT', 'IMAGE', 'REVEAL', 'FOCUS'] as const);
 export type StressWidthPhase = (typeof STRESS_WIDTH_PHASES)[number];
 
 /** DEF-393: 段に入ったことを知らせる口（測りの記録が入のときだけ渡す。前の段は、ここで終わる）。 */

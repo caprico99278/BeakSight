@@ -28,7 +28,7 @@ import type { SubmissionProbeInputField, SubmissionProbePressStep } from './subm
  * - `NO_RESPONSE`: 応答を受けなかった（BeakSight が止めたものは記録しない）。
  * - `NON_STANDARD`: 600 以上の決まっていない状態（判定しない）。
  */
-export const SEARCH_READ_VERDICTS = Object.freeze(['SERVER_ERROR', 'SITE_UNAVAILABLE', 'CLIENT_ERROR', 'OK', 'NO_RESPONSE', 'NON_STANDARD'] as const);
+const SEARCH_READ_VERDICTS = Object.freeze(['SERVER_ERROR', 'SITE_UNAVAILABLE', 'CLIENT_ERROR', 'OK', 'NO_RESPONSE', 'NON_STANDARD'] as const);
 export type SearchReadVerdict = (typeof SEARCH_READ_VERDICTS)[number];
 
 const SITE_UNAVAILABLE_STATUS_SET: ReadonlySet<number> = new Set(SITE_UNAVAILABLE_HTTP_STATUSES);

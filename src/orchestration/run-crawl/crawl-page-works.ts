@@ -69,7 +69,7 @@ export const RUN_INTERRUPTED_SKIP_REASON: IncompleteReason = Object.freeze({ cod
  * DEF-410（測りの記録の語）: 並べた点検の確定のときの照らしの条件（`DUP_DECISION` は DUP の決め、`INTERACTION_REUSE` は `interactionReuseHolds`、
  * `OPENED_REFUSALS` は `openedRefusalsHold`）。成り立たなかった物を `PAGE_WORK` の行に書く。
  */
-export const SAMENESS_CHECK_CONDITIONS = Object.freeze(['DUP_DECISION', 'INTERACTION_REUSE', 'OPENED_REFUSALS'] as const);
+const SAMENESS_CHECK_CONDITIONS = Object.freeze(['DUP_DECISION', 'INTERACTION_REUSE', 'OPENED_REFUSALS'] as const);
 type SamenessCheckCondition = (typeof SAMENESS_CHECK_CONDITIONS)[number];
 
 /** PERF-02 の S8: 点検の段の 1 つの作業の記録（取得で決め、実行と確定で読む）。 */

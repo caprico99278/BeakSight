@@ -654,7 +654,7 @@ export const RESUME_REQUEUE_SKIP_REASON_CODES = Object.freeze([
  * - `FINALIZE_ONLY`: 違反を検出した後なので、新しいページを始めず、最後の処理だけを行う。
  * - `NOT_RESUMABLE`: 再開の対象にしない（Run を終えている）。
  */
-export const RUN_RESUMPTION_DECISIONS = Object.freeze(['RESUME', 'FINALIZE_ONLY', 'NOT_RESUMABLE'] as const);
+const RUN_RESUMPTION_DECISIONS = Object.freeze(['RESUME', 'FINALIZE_ONLY', 'NOT_RESUMABLE'] as const);
 export type RunResumptionDecision = (typeof RUN_RESUMPTION_DECISIONS)[number];
 
 /**

@@ -94,7 +94,7 @@ export interface WriteResultRow {
 }
 
 /** 行の列（この順）。T40c: 版 14 の送り方と API の型の要約の列。 */
-export const WRITE_RESULT_COLUMNS = [
+const WRITE_RESULT_COLUMNS = [
   'job_id', 'grant_id', 'profile_id', 'scenario_id', 'scenario_revision', 'write_kind', 'target_record_id', 'seed_record', 'submitted_values',
   'unique_key', 'phone_numbers', 'submission', 'block_reason', 'http_status', 'response_judgement', 'record_id', 'read_verification',
   'update_evidence', 'result', 'reason', 'reservation_state', 'recorded_at', 'submitted_at', 'settled_at', 'transport', 'api_shape_digest',

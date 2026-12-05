@@ -53,7 +53,7 @@ export type GenericValueResult =
   | { readonly ok: false; readonly reason: GenericRuleInputReason };
 
 /** 汎用の規則で値を作れる型（閉じた一覧）。 */
-export const GENERIC_RULE_FIELD_TYPES = Object.freeze([
+const GENERIC_RULE_FIELD_TYPES = Object.freeze([
   'number',
   'range',
   'date',

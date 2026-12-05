@@ -10,7 +10,7 @@ import { RESERVED_FREE_MEMORY_RATIO, type MachineMemory } from '../../core/machi
  * 1 本の点検が使うメモリの見込み（bytes）。2026-11-17 の実環境の Run の測り（作業用の node 約 405MB、Chromium 約 980MB）からの仮の値（約 1.4GB）。
  * 最初に実環境で同時に流すときに、1 本の最大を測って直す。
  */
-export const AUDIT_JOB_MEMORY_BYTES = 1_400 * 1024 * 1024;
+const AUDIT_JOB_MEMORY_BYTES = 1_400 * 1024 * 1024;
 
 /** もう 1 本のジョブを始められる空きがあるか（空きが「全体の 30% ＋ 1 本分」以上）。 */
 export const hasMemoryForAnotherJob = (memory: MachineMemory): boolean =>

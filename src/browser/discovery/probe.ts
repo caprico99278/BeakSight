@@ -63,7 +63,7 @@ import {
 /** 要素の位置の、open な shadow root に入る所の印（要素の番号は 0 以上なので、負の数にする）。 */
 export const SHADOW_ROOT_STEP = -1;
 /** 別の文書を持ちうる要素の名前（あれば、その画面を `INCOMPLETE_FRAME_OR_CLOSED_SHADOW` にする）。 */
-export const FRAME_ELEMENT_NAMES = Object.freeze(['iframe', 'frame', 'frameset', 'object', 'embed', 'fencedframe', 'portal'] as const);
+const FRAME_ELEMENT_NAMES = Object.freeze(['iframe', 'frame', 'frameset', 'object', 'embed', 'fencedframe', 'portal'] as const);
 /** checkbox と radio の `value` の属性がないときの値（HTML の既定）。 */
 const DEFAULT_CHECKABLE_VALUE = 'on';
 /** `NodeFilter.SHOW_ELEMENT` の値（ページの中の `NodeFilter` を読まずに渡す）。 */
@@ -75,7 +75,7 @@ const ROOT_PATH = '/';
 /**
  * COV-6b-1（網羅の設計書 3.3、INV-LIMITS の N27）: 候補を分けて読む 1 回の読み取りの候補の数（自分の処理の大きさ。網羅の上限ではない。候補は全部読む）。
  */
-export const PAGE_CANDIDATE_PART_SIZE = 500;
+const PAGE_CANDIDATE_PART_SIZE = 500;
 
 // probe の上限（前はページの中に渡した）: COV-6b-1 で要素の数と候補の数、L13 で欄・選択肢の数と欄の名前の長さ、LZ-2 で選択肢の値と制約の属性の値の長さ、
 // LZ-3c で送信ボタンの文言の長さ（前は `MAX_SUBMITTER_TEXT_LENGTH` 256 と読む倍率 4）を外した。上限はもう渡さない。

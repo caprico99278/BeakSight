@@ -10,7 +10,7 @@
 import { ARRIVAL_SEARCH } from './PageFrame';
 
 /** どの作業から移ったかを示す search の鍵。 */
-export const ARRIVED_FROM_JOB_SEARCH_KEY = 'fromJob';
+const ARRIVED_FROM_JOB_SEARCH_KEY = 'fromJob';
 
 /** 移した先の search（移った印と、作業の ID）。 */
 export const arrivedFromJobSearch = (jobId: string): { readonly arrived: 'auto'; readonly fromJob: string } =>

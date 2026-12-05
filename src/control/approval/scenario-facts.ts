@@ -398,7 +398,7 @@ export const candidateShapeDigestsOf = (snapshot: DiscoverySnapshot, identityDig
   snapshot.candidates.find((candidate) => candidate.identityDigest === identityDigest)?.shapeDigests ?? null;
 
 /** 索引の、識別の digest の候補の鍵と欄の対応の digest の一覧（T38R-fix の I-1。候補がないか、一覧を持たない行は null）。 */
-export const candidateKeyFieldDigestsOf = (snapshot: DiscoverySnapshot, identityDigest: string): readonly string[] | null =>
+const candidateKeyFieldDigestsOf = (snapshot: DiscoverySnapshot, identityDigest: string): readonly string[] | null =>
   snapshot.candidates.find((candidate) => candidate.identityDigest === identityDigest)?.keyFieldDigests ?? null;
 
 /**
@@ -427,7 +427,7 @@ const apiShapeOriginIn = (connection: SqliteConnection, scenario: ScenarioRevisi
  * その後に発見していない）なら null（`CANDIDATE_TEMPLATES_UNAVAILABLE`。もう一度の発見が要る）。一覧のない候補（版 9 の後の発見で読み直していない候補）は、
  * 空の一覧（どの型にも当たらない。止める側）。
  */
-export const templatedCandidateFactsOf = (snapshot: DiscoverySnapshot): readonly ApprovalTemplatedCandidateFact[] | null =>
+const templatedCandidateFactsOf = (snapshot: DiscoverySnapshot): readonly ApprovalTemplatedCandidateFact[] | null =>
   (snapshot.candidates.length > 0 && snapshot.candidates.every(({ templatedIdentityDigests }) => templatedIdentityDigests === null)
     ? null
     : Object.freeze(snapshot.candidates.map((entry) => Object.freeze({

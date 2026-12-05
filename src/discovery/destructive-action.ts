@@ -38,17 +38,17 @@ import {
 import { fieldNameWordsOf, isAsciiWord, textsHaveBoundedWord } from './classify.js';
 
 /** 操作の前の判定の語（危険な語と、操作の前の判定だけが足す語の和）。 */
-export const DESTRUCTIVE_ACTION_WORDS: readonly string[] = Object.freeze([...DISCOVERY_DESTRUCTIVE_WORDS, ...DESTRUCTIVE_ACTION_EXTRA_WORDS]);
+const DESTRUCTIVE_ACTION_WORDS: readonly string[] = Object.freeze([...DISCOVERY_DESTRUCTIVE_WORDS, ...DESTRUCTIVE_ACTION_EXTRA_WORDS]);
 
 /**
  * 巡回の移る先の URL に当てる語（既定の除外の語と、区切りが `_` のログアウトの語・ログオフの語。REV-SD2 の M-7: URL にだけ、削除・取り消しの名詞も足す）。
  */
-export const CRAWL_DESTRUCTIVE_URL_WORDS: readonly string[] = Object.freeze([
+const CRAWL_DESTRUCTIVE_URL_WORDS: readonly string[] = Object.freeze([
   ...DEFAULT_EXCLUDED_URL_WORDS, ...DESTRUCTIVE_ACTION_URL_EXTRA_WORDS, ...DESTRUCTIVE_ACTION_LOGOFF_WORDS, ...CRAWL_URL_EXTRA_NOUN_WORDS,
 ]);
 
 /** REV-SD の M-2: リンクの文字に当てる語（巡回の URL の狭い一覧から URL だけの名詞を除いたものと、日本語の動きの語）。 */
-export const DESTRUCTIVE_LINK_TEXT_WORDS: readonly string[] = Object.freeze([
+const DESTRUCTIVE_LINK_TEXT_WORDS: readonly string[] = Object.freeze([
   ...DEFAULT_EXCLUDED_URL_WORDS, ...DESTRUCTIVE_ACTION_URL_EXTRA_WORDS, ...DESTRUCTIVE_ACTION_LOGOFF_WORDS, ...DESTRUCTIVE_LINK_TEXT_JA_WORDS,
 ]);
 
@@ -57,7 +57,7 @@ export const textsHaveDestructiveActionWord = (texts: readonly string[]): boolea
 const textsHaveDestructiveWord = textsHaveDestructiveActionWord;
 
 /** 削除の method（form の `method`・`formmethod`・`_method` の値・`data-method`。大文字小文字を問わない）。 */
-export const DESTRUCTIVE_HTTP_METHOD = 'delete';
+const DESTRUCTIVE_HTTP_METHOD = 'delete';
 
 /**
  * 操作の前に読む、要素の事実（ページの中の部品が読む。値は書かれたまま）。

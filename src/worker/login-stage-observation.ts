@@ -44,11 +44,11 @@ import { loginStageLocator, waitForLoginFields } from './login-stage-checks.js';
 import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 読む鍵の名前の数の上限（超えた名前は読まない。差分は読んだ名前の中で求める）。 */
-export const MAX_READ_STORAGE_KEY_NAMES = 200;
+const MAX_READ_STORAGE_KEY_NAMES = 200;
 /** ログインの画面で読む要素の数の上限（外す CSS を作るため）。 */
-export const MAX_LOGIN_PAGE_LANDMARKS = 200;
+const MAX_LOGIN_PAGE_LANDMARKS = 200;
 /** ログインの後の画面で読む候補の要素の数の上限。 */
-export const MAX_SUCCESS_SELECTOR_CANDIDATES = 20;
+const MAX_SUCCESS_SELECTOR_CANDIDATES = 20;
 
 /** 始めに読んだこと（Node の側のメモリにだけ置く）。 */
 export interface LoginPageBaseline {
@@ -65,7 +65,7 @@ export interface LoginPageBaseline {
 }
 
 /** 読まなかった始め（ページを開けなかったときなど）。 */
-export const EMPTY_LOGIN_PAGE_BASELINE: LoginPageBaseline = Object.freeze({
+const EMPTY_LOGIN_PAGE_BASELINE: LoginPageBaseline = Object.freeze({
   origin: null, storageKeyNames: null, selectors: new Set<string>(), loginFields: null,
 });
 

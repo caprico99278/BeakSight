@@ -298,7 +298,7 @@ export function spaRoutePageOf(
  * COV-2b（網羅の設計書 3.2 の 1）: 押下で文書が替わった GET の移り先が、読んでよい画面か（条件は `readableMovedPageOf` の 1 か所: 正規化できる、押した画面と同じ
  * Origin、許可 Origin の中で巡回の候補の除外に当たらない）。当たれば、移り先の URL（query の名前と値をそのまま持つ。場所の鍵の正規化は待ち行列が行う）を返す。
  */
-export function movedPageOf(pressedPageUrl: string, movedUrl: string, options: MovedPageOptions): string | null {
+function movedPageOf(pressedPageUrl: string, movedUrl: string, options: MovedPageOptions): string | null {
   return readableMovedPageOf(pressedPageUrl, movedUrl, options) === null ? null : movedUrl;
 }
 
@@ -446,7 +446,7 @@ export interface DiscoveryCheckpointDocument extends DiscoveryCrawlCheckpoint {
 }
 
 /** DEF-200: 状態の保存の版。COV-2: 待ち行列を `CoverageQueue` の書き出しにしたので 2.0（1.0 の保存は読まない。続きにできず止まる）。 */
-export const DISCOVERY_CHECKPOINT_SCHEMA_VERSION = 'discovery-checkpoint-schema/2.0';
+const DISCOVERY_CHECKPOINT_SCHEMA_VERSION = 'discovery-checkpoint-schema/2.0';
 
 /**
  * DEF-200: 状態の保存と続きの指定（ワーカーだけが渡す）。`identity` は、続きにしてよいかを確かめる値（`START` の認証の設定の SHA-256 と、ターゲット設定の
@@ -708,7 +708,7 @@ async function chainedAuditPagesOf(
  * OP-R（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.9 の R2）: 登録の画面ごとに、その 1 つ上の一覧の画面（`readListPagePathOf`）も、点検の段の
  * リンクにあるときだけ（同じ正規化した URL。同じ除外の判定）、登録の画面の直後に入れる。呼ぶ側は、この並びを全部読む（COV-2）。
  */
-export async function chainedCreatePageUrlsOf(
+async function chainedCreatePageUrlsOf(
   auditRunDirectory: string,
   options: ChainedUrlOptions,
 ): Promise<readonly NormalizedHttpUrlEvidence[]> {

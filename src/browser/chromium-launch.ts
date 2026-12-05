@@ -110,7 +110,7 @@ export const CHROMIUM_BROWSER_FETCH_DISABLED_FEATURES = Object.freeze(['FedCm', 
  * （`PLAYWRIGHT_DEFAULT_DISABLED_FEATURES`）を含めて引き継ぐ。Playwright の版が変わって既定が変わったら、
  * `tests/integration/preloading-disabled.test.ts` で気づく。
  */
-export const PLAYWRIGHT_DEFAULT_ENABLED_FEATURES = Object.freeze(['CDPScreenshotNewSurface'] as const);
+const PLAYWRIGHT_DEFAULT_ENABLED_FEATURES = Object.freeze(['CDPScreenshotNewSurface'] as const);
 
 /**
  * ページの先読みを止める、Chromium の起動の引数の閉じた一覧（DEF-023）。`--enable-features` の1つだけで、値は、Playwright の既定の値
@@ -235,7 +235,7 @@ export function chromiumLaunchOptions(settings: ChromiumLaunchSettings): LaunchO
  * 一時のプロファイルの Preferences の `policy.url_blocklist`（設計書 3.5）。すべての URL を止め、`EXTERNAL_LAUNCH_ALLOWED_URL_PATTERNS` だけを
  * 許す。止めた URL への移動は、Chromium が `net::ERR_BLOCKED_BY_ADMINISTRATOR` のエラーの頁にし、OS の外部のアプリ（メール、電話など）へ渡さない。
  */
-export const EXTERNAL_LAUNCH_BLOCKED_URL_PATTERNS = Object.freeze(['*'] as const);
+const EXTERNAL_LAUNCH_BLOCKED_URL_PATTERNS = Object.freeze(['*'] as const);
 
 /**
  * 一時のプロファイルの Preferences の `policy.url_allowlist` の閉じた一覧（設計書 3.5）。http・https と、Chromium と Playwright が内部で使う
@@ -271,8 +271,8 @@ export const CHROMIUM_PROFILE_PREFERENCES_PATH = Object.freeze(['Default', 'Pref
  * まだファイルを開いていることがあるので、Node の `rm` のやり直し（`EBUSY` など）で待つ。やり直しても消せなければ、残す（中身は既定の Context の
  * 空の頁と自己検査だけで、Run の Context は `newContext()` のメモリの中なので、Cookie などのログインの状態は書かれない）。
  */
-export const CHROMIUM_PROFILE_REMOVE_RETRIES = 10;
-export const CHROMIUM_PROFILE_REMOVE_RETRY_DELAY_MS = 200;
+const CHROMIUM_PROFILE_REMOVE_RETRIES = 10;
+const CHROMIUM_PROFILE_REMOVE_RETRY_DELAY_MS = 200;
 /** 予期しない切断の後、Chromium のプロセスが終わるのを待ってから、もう一度消すまでの時間（ms。終わる途中の `Local State` の書き直しの後）。 */
 export const CHROMIUM_PROFILE_REMOVE_AFTER_DISCONNECT_MS = 2_000;
 
@@ -295,7 +295,7 @@ export const EXTERNAL_LAUNCH_SELF_CHECK_URL = 'beaksight-launch-check:probe';
 export const EXTERNAL_LAUNCH_BLOCKED_ERROR_TEXT = 'net::ERR_BLOCKED_BY_ADMINISTRATOR';
 
 /** 自己検査の移動と、`about:blank` へ戻す移動の時間の上限（ms）。 */
-export const EXTERNAL_LAUNCH_SELF_CHECK_TIMEOUT_MS = 10_000;
+const EXTERNAL_LAUNCH_SELF_CHECK_TIMEOUT_MS = 10_000;
 
 /**
  * 使われないローカルの宛先。127.0.0.1（この PC の中）の 9 番のポート（discard。ふつうは何も待ち受けていない）。Chromium は 9 番のポートを危ないポートとして
@@ -325,7 +325,7 @@ export const BEAKSIGHT_INTERNAL_WINDOW_URL = `data:text/html;charset=utf-8,${enc
  * 自己検査の後、Chromium がエラーの頁（`chrome-error:`）を確かにするのを待つ上限（ms）。確かになる前に `about:blank` へ移すと、その移動が
  * エラーの頁への移動で取り消される（EL-12 の実験。CLI の Chromium）。来なければ、待たずに戻す。
  */
-export const EXTERNAL_LAUNCH_ERROR_PAGE_WAIT_MS = 3_000;
+const EXTERNAL_LAUNCH_ERROR_PAGE_WAIT_MS = 3_000;
 
 /** Chromium のエラーの頁のスキーム（`URL.protocol` の形）。 */
 const CHROMIUM_ERROR_PAGE_PROTOCOL = 'chrome-error:';

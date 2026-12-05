@@ -169,7 +169,7 @@ export const apiOtherFilterValuesOf = (
  * DEF-203（設計書 5.10 の 1）: API の更新の、台帳の登録の値と照らす鍵（`ledgerPageKeys`）ごとの値（純粋。ほかの filter と同じ出所と読み方）。値は JSON の型のまま
  * （string・number・boolean・null）。照らす鍵のない指定は空の一覧。値がない・伏せの印（null）・読めない・scalar でなければ null（作らない。送らずに止める）。
  */
-export const apiLedgerKeyValuesOf = (
+const apiLedgerKeyValuesOf = (
   api: Pick<NonNullable<ScenarioRevision['api']>, 'ledgerPageKeys'>,
   createPageKeyValues: Readonly<Record<string, string | null>> | null | undefined,
 ): readonly WorkerStartApiWriteLedgerKeyValue[] | null => createPageKeyValuesOf(api.ledgerPageKeys ?? [], createPageKeyValues, isLedgerKeyValue);

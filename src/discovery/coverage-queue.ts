@@ -37,11 +37,11 @@ import { compareCodeUnits } from '../core/text.js';
 import { stateLocationKeyOf } from './state-keys.js';
 
 /** 移動の辺の種類（リンク、SPA の経路、query の変化、frame）。 */
-export const COVERAGE_NAVIGATION_EDGE_KINDS = Object.freeze(['LINK', 'SPA_ROUTE', 'QUERY_CHANGE', 'FRAME'] as const);
+const COVERAGE_NAVIGATION_EDGE_KINDS = Object.freeze(['LINK', 'SPA_ROUTE', 'QUERY_CHANGE', 'FRAME'] as const);
 export type CoverageNavigationEdgeKind = (typeof COVERAGE_NAVIGATION_EDGE_KINDS)[number];
 
 /** ページの中の辺の種類（押した後の画面、開いた欄や窓、select・radio の選択肢）。 */
-export const COVERAGE_IN_PAGE_EDGE_KINDS = Object.freeze(['PRESS_RESULT', 'OPENED_REGION', 'OPTION_SELECT'] as const);
+const COVERAGE_IN_PAGE_EDGE_KINDS = Object.freeze(['PRESS_RESULT', 'OPENED_REGION', 'OPTION_SELECT'] as const);
 export type CoverageInPageEdgeKind = (typeof COVERAGE_IN_PAGE_EDGE_KINDS)[number];
 
 /** 辺の種類の閉じた一覧。 */
@@ -65,10 +65,10 @@ export const COVERAGE_STATE_STATUSES = Object.freeze(['QUEUED', 'READING', 'READ
 export type CoverageStateStatus = (typeof COVERAGE_STATE_STATUSES)[number];
 
 /** 書き出しの形の印（版つき）。 */
-export const COVERAGE_QUEUE_SNAPSHOT_FORMAT = 'beaksight-coverage-queue/2';
+const COVERAGE_QUEUE_SNAPSHOT_FORMAT = 'beaksight-coverage-queue/2';
 
 /** ページの中の状態の ID の入力の形の印（版つき）。 */
-export const COVERAGE_IN_PAGE_STATE_ID_FORMAT = 'beaksight-coverage-in-page-state/1';
+const COVERAGE_IN_PAGE_STATE_ID_FORMAT = 'beaksight-coverage-in-page-state/1';
 
 /** 押した（操作した）候補 1 つ（状態の中の順番は 0 から）。 */
 export interface CoveragePressStep {

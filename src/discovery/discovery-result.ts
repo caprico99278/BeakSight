@@ -69,10 +69,10 @@ export const SERVICE_READ_REFUSED_REASON = 'SERVICE_READ_REFUSED' satisfies Inco
 export const NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED_REASON = 'NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED' satisfies IncompleteReason;
 
 /** DEF-129: ページが始めた main frame の読み込みを上限で止めた画面の理由（`INCOMPLETE_REASONS` の 1 つ）。 */
-export const PAGE_NAVIGATION_LIMIT_REASON = 'INCOMPLETE_PAGE_NAVIGATION_LIMIT' satisfies IncompleteReason;
+const PAGE_NAVIGATION_LIMIT_REASON = 'INCOMPLETE_PAGE_NAVIGATION_LIMIT' satisfies IncompleteReason;
 
 /** DEF-130-fix: ページが出す文書でない要求を上限で止めた画面の理由（`INCOMPLETE_REASONS` の 1 つ）。 */
-export const PAGE_SUBRESOURCE_LIMIT_REASON = 'INCOMPLETE_PAGE_SUBRESOURCE_LIMIT' satisfies IncompleteReason;
+const PAGE_SUBRESOURCE_LIMIT_REASON = 'INCOMPLETE_PAGE_SUBRESOURCE_LIMIT' satisfies IncompleteReason;
 
 /**
  * DEF-129: Guard が上限で止めた読み込みの事実（`src/safety/passive-request-guard.ts` の `PageLoadFacts` の一部）から、画面の不完全の
@@ -140,7 +140,7 @@ export const DISCOVERY_UNREAD_REASONS = Object.freeze([
 export type DiscoveryUnreadReason = (typeof DISCOVERY_UNREAD_REASONS)[number];
 
 /** 画面の状態（読んだ・読まなかった）。 */
-export const DISCOVERY_PAGE_STATES = Object.freeze(['READ', 'NOT_READ'] as const);
+const DISCOVERY_PAGE_STATES = Object.freeze(['READ', 'NOT_READ'] as const);
 export type DiscoveryPageState = (typeof DISCOVERY_PAGE_STATES)[number];
 
 // LZ-3a: 索引の更新に渡す、読んだ画面の path の数の上限（前は `MAX_DISCOVERY_READ_PAGE_PATHS` 10,000）は撤廃した（管理データの版 21 で CHECK も外した）。

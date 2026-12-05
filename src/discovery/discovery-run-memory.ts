@@ -16,7 +16,7 @@ import { coveragePressKeyText, type CoveragePressKey } from './coverage-queue.js
 import { dataFreePathKeyOf } from './submission-probe-contracts.js';
 
 /** D3: 取り出しの条件の、data を除いた path の鍵の入力の形の印（版つき）。 */
-export const DISCOVERY_TAKE_PATH_FORMAT = 'beaksight-discovery-take-path/1';
+const DISCOVERY_TAKE_PATH_FORMAT = 'beaksight-discovery-take-path/1';
 
 /** D3: 取り出しの条件で見る状態（伏せる前の URL）。 */
 export interface DiscoveryTakeItem {

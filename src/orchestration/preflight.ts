@@ -66,7 +66,7 @@ export const BROWSER_CLOSE_DEADLINE_MESSAGE = 'Browser close did not finish befo
  * 例外を投げる（reject する）のは、`options.timeoutMs` が正の安全な整数でない場合（`RangeError`）だけで、そのときは閉じない。
  * 例外にするか、理由として記録するかは、呼び出し側（PREFLIGHT と Run Coordinator）が決める。
  */
-export async function closeBrowserBeforeDeadline(
+async function closeBrowserBeforeDeadline(
   browser: Pick<Browser, 'close'>,
   options: { readonly timeoutMs?: number | undefined; readonly clock?: Pick<Clock, 'now'> | undefined } = {},
 ): Promise<{ readonly error: unknown } | null> {

@@ -178,7 +178,7 @@ const keepFieldNamesOf = (scenario: EvaluationScenario): readonly string[] =>
  * （承認の前の画面の表示だけ）。
  */
 export const EXTERNAL_NOTIFICATION_AT_APPROVAL = 'AT_APPROVAL';
-export const EXTERNAL_NOTIFICATION_BY_SCENARIO = 'SCENARIO';
+const EXTERNAL_NOTIFICATION_BY_SCENARIO = 'SCENARIO';
 export type ExternalNotificationPremise = typeof EXTERNAL_NOTIFICATION_AT_APPROVAL | typeof EXTERNAL_NOTIFICATION_BY_SCENARIO;
 
 /** MI-6: 判定の前提（省けば、版の確認の値だけを見る）。 */
@@ -199,7 +199,7 @@ export type EvaluationRuleSet = Pick<RuleSetRevision, 'scenarioId' | 'fieldRules
  * 判定だけの呼び出し（基準日を渡さない）で、基準日からの幅を値の範囲にするときの参照の日（FM2c）。幅は欄の min・max・step がないときだけ当てるので、
  * 値の数と、欄どうしの関係が成り立つかは、どの基準日でも同じ（生成は実行の許可の発行日を渡す）。
  */
-export const EVALUATION_REFERENCE_BASE_DATE = '2000-01-01';
+const EVALUATION_REFERENCE_BASE_DATE = '2000-01-01';
 
 /** 欄 1 つの判定（補完の画面の 1 行）。 */
 export interface FieldEvaluation {

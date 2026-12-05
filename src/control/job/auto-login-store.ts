@@ -145,7 +145,7 @@ export interface AutoLoginLimitInputs {
 }
 
 /** 最近の変更の記録を読む件数の既定。 */
-export const DEFAULT_RECENT_CREDENTIAL_EVENTS = 20;
+const DEFAULT_RECENT_CREDENTIAL_EVENTS = 20;
 
 // ---------------------------------------------------------------------------------------------------------------
 // SQL と行
