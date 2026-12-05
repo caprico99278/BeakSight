@@ -12,7 +12,9 @@ import type { PageAuditor } from '../page-auditor.js';
 import type { RunSafetyTotals } from '../run-aggregation.js';
 import type { HeldSavedInteraction } from '../run-audit-memory.js';
 import type { SiteMetadataResult } from '../site-metadata.js';
-import type { RevisitCandidate } from './restored-run-pages.js';
+import { restoredRunCheckpointProgress, type RunCheckpoint } from '../run-checkpoint.js';
+import type { RestoredRunPages, RevisitCandidate } from './restored-run-pages.js';
+import type { RunPacing } from './run-pacing.js';
 
 // A-02: Run Coordinator の 1 回の `run()` の途中の状態と、巡回が使う値の形（Run Coordinator と、巡回の部品（`run-crawl/`）が共有する）。
 
@@ -138,4 +140,43 @@ export interface RunProgress {
   allocator: IdAllocator | null;
   startUrl: NormalizedHttpUrlEvidence | null;
   metadata: RunSiteMetadata | null;
+}
+
+/**
+ * A-02: この実行の初めの `RunProgress`（Run Coordinator の `#execute`）。再開のときは、理由、再試行の記録、違反のフラグ、未処理の失敗の件数、保存した
+ * Safety Ledger の snapshot、終わったページの結果と再試行の前の Evidence を、保存から作り直す（`restoredRunCheckpointProgress`・`restoredRunPagesOf`）。
+ * PREFLIGHT の失敗と Guard の有無は、この実行の PREFLIGHT で決める。巡回の値（`crawl`）は、Run Coordinator の `restoredCrawlProgress` が作る
+ * （PREFLIGHT の前に、PREFLIGHT の結果によらず。設計書 4.10 の DEF-022。新しい Run では `null` の値で、`#crawl` が作る）。呼ぶ順は前の形のまま
+ * （保存の進みの作り直しの後に、巡回の値）。
+ */
+export function initialRunProgress(input: {
+  readonly checkpoint: RunCheckpoint | undefined;
+  readonly restoredPages: RestoredRunPages;
+  readonly pacing: RunPacing;
+  readonly crawl: () => Pick<RunProgress, 'frontier' | 'allocator' | 'startUrl' | 'metadata'>;
+}): RunProgress {
+  const { restoredPages, pacing } = input;
+  return {
+    ...restoredRunCheckpointProgress(input.checkpoint, restoredPages.safety),
+    results: restoredPages.results,
+    pages: restoredPages.pages,
+    retryEvidence: new Map(),
+    revisits: restoredPages.revisits,
+    interactionReuses: restoredPages.interactionReuses,
+    openedStructureOwners: restoredPages.openedStructureOwners,
+    safetyLedgers: [],
+    navigationPacer: pacing.navigationPacer,
+    navigationSlowed: pacing.intervalTracking.slowed,
+    unreclaimedWorkReasons: new Map(),
+    loadMeter: pacing.loadMeter,
+    auditStage: pacing.auditStage,
+    maxRuntimeExceeded: false,
+    siteUnavailableDetail: null,
+    authSessionLostDetail: null,
+    authSessionLoss: null,
+    executionComplete: false,
+    preflightFailed: false,
+    guardEnabled: false,
+    ...input.crawl(),
+  };
 }

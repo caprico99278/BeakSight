@@ -812,24 +812,8 @@ export class CrawlPageWorks {
   /** 確定: 論理の順に 1 件ずつ、今の確定と保存の順（設計書 5 章）で、共有の状態に書く。 */
   async #commitPageWork({ id, item }: ScheduledPageWork<PageWorkItem>, run: PageWorkRun): Promise<PageWorkCommitOutcome> {
     const progress = this.#progress;
-    const frontier = this.#frontier;
     const port = this.#port;
-    // PERF-03 の S10（設計書 7 章）: 作業の試行と、確定を待った ms（作り直しは `pass` が 2 の行で数える）。
-    // DEF-410: 確定のときの照らしで成り立たなかった条件（`redoBy`）と、外れた使い回しの数（記録が入のときだけ求める。動きは変えない）。
-    port.debugTimingLog.record(() => {
-      const failed = this.#failedSamenessConditionsOf(id, item);
-      return {
-        point: 'PAGE_WORK',
-        pageId: id.pageId,
-        lane: run.lane,
-        counts: {
-          pass: id.pass, commitWaitMs: Math.max(0, port.clock.now() - run.finishedAtMs),
-          ...(failed.includes('INTERACTION_REUSE') ? { reuseBroken: this.#auditMemory.brokenInteractionReuses(id) } : {}),
-          ...run.eventLoopDelay,
-        },
-        ...(failed.length === 0 ? {} : { labels: { redoBy: failed.join(':') } }),
-      };
-    });
+    this.#recordCommitTiming(id, item, run);
     // PERF-03 の S11（設計書 6 章）: 止めた pacer に許可を断られた作業と、同じ止めの中できっかけの作業の後に不調を見つけた作業（確かめ直しはきっかけだけ。AT-06）は、
     // 確定せずに捨てる。この作業の Ledger に違反があれば、今どおり確定して違反の証拠を残す（結果のない作業は残せないので捨てる）。
     const { audit } = run;
@@ -861,9 +845,9 @@ export class CrawlPageWorks {
     // fix round 1（M-1）: この作業の決めは、表への受け付け（`acceptPageReference`）の後まで見込みに残す（確定の途中の await のすき間で、後の作業の見込みから
     // 先行の決めが消え、不要な作り直しを起こさないため）。表に入れない道（下の早い戻り）は、その道の初めに外す。
     this.#halt.settled();
-    const { entry, revisiting, recheckCount, rechecking, earlierRetries } = item;
+    const { revisiting, rechecking } = item;
     // PERF-03 の S6: この作業の Ledger と 401 の数は、作業の帰属から読む（P=1 では、今までの登録の位置と数の差と同じ値）。
-    const { result: auditedResult, siteUnavailableDetail, authSessionLostDetail: pathSessionLostDetail, authSessionLoss } = audit;
+    const { result: auditedResult, siteUnavailableDetail, authSessionLostDetail: pathSessionLostDetail } = audit;
     const { ledgers: workLedgers, unauthorizedResponses } = run;
     // PERF-03 の S10（設計者の判断の案 B）: 違反があり照らしが違う試行は、証拠と指摘を残すため確定し、違反で止めた未完了（PARTIAL）にする（1 回目とも認めない）。
     // SWAP-3: 残す結果に、作った実行の番号（この実行の、`executions` の添字）を付ける（付けるのはここだけ。捨てた試行・読み直しは残らない）。
@@ -889,75 +873,19 @@ export class CrawlPageWorks {
       && authSessionLostDetail !== null
       && !port.detectSafetyViolationIn(workLedgers)
     ) {
-      this.#sameness.leave(item.sameness);
-      this.#settleWork(id, item, audit, 'DISCARD');
-      progress.authSessionLostDetail ??= authSessionLostDetail;
-      // DEF-138: path の切れの証拠（Page Auditor が組み立てたもの）を、この実行の記録に残す（最初の 1 件。鍵の消失は証拠を持たない）。
-      const sessionLoss = pathSessionLostDetail === undefined || pathSessionLostDetail === null ? null : authSessionLoss ?? null;
-      progress.authSessionLoss ??= sessionLoss;
-      // EV-5: 読み直しなら、読み直しを捨て、前の結果のまま終えた記録に戻す。
-      if (revisiting === null) {
-        this.#record.withdrawStartedPage(entry.url);
-        frontier.markSkipped(entry.url, authSessionLostReason(authSessionLostDetail));
-      } else {
-        frontier.markFinished(entry.url, revisiting.status);
-      }
-      // T25d: 止まったページを、観測の口に知らせる（URL の伏せ字は `#notify` が 1 か所で通す。T25f）。DEF-138: 証拠も渡す。
-      port.notify(Object.freeze({ kind: 'AUTH_SESSION_LOST', url: entry.url, ...(sessionLoss === null ? {} : { sessionLoss }) }));
-      removeRetryRecordsOf(progress.retries, entry.url);
-      progress.retries.push(...earlierRetries);
-      progress.retryEvidence.delete(entry.url);
-      if (this.#writing()) {
-      await this.#port.saveState();
-    }
+      await this.#dropForSessionLoss(id, item, audit, authSessionLostDetail);
       return 'COMMITTED';
     }
     // サイトの不調の印（サイトが応答しないときに Run を止める設計書 3.2、3.2.1）。まず、そのページの Ledger の違反を確かめる。違反が
     // あれば、ページを捨てずに、今のとおり普通の結果として保存し、違反で止める（違反の Evidence をページに残すため。違反の優先）。
     // 違反がなければ、この実行の不調の詳細を残し（次のページを始めない）、前の実行のきっかけのページでなければ、ページを捨てる。前の実行の
     // きっかけのページなら、捨てずに、普通の結果として保存する（同じページで止まり続けないため。設計書 3.2.1）。
-    if (siteUnavailableDetail !== null && !port.detectSafetyViolationIn(workLedgers)) {
-      progress.siteUnavailableDetail ??= siteUnavailableDetail;
-      // EV-5: 読み直しなら、読み直しを捨て、前の結果のまま終えた記録に戻す（確かめ直しはしない。次のページは始めない）。
-      if (revisiting !== null) {
-        this.#sameness.leave(item.sameness);
-        await this.#dropRevisit(id, item, audit, revisiting);
-        return 'COMMITTED';
-      }
-      if (!this.#previousTriggerUrls.has(entry.url)) {
-        this.#sameness.leave(item.sameness);
-        this.#settleWork(id, item, audit, 'DISCARD');
-        // サイトの不調のページを捨てる。巡回の記録で、理由 `SITE_UNAVAILABLE`（`detail` は不調の詳細。止まるきっかけのページの印）の SKIPPED にする
-        // （再開のときに、待ち行列に戻す）。結果、ページの保存、終わったページの ID、Link、進み具合には入れない。監査を始めたページの数
-        // からも外す（再開で監査し直すときに、二重に数えないため）。そのページの Ledger はページの Ledger に入れないので、ページの外の
-        // Ledger の snapshot として、状態の保存と Run の Safety の集計に入る。そのページの再試行の記録と、再試行の前の試行の Evidence は
-        // 消す（ページの結果がないので、記録の `evidenceIds` の行き先がなくなるため）。
-        this.#record.withdrawStartedPage(entry.url);
-        this.#frontier.markSkipped(entry.url, siteUnavailableReason(siteUnavailableDetail));
-        removeRetryRecordsOf(progress.retries, entry.url);
-        progress.retryEvidence.delete(entry.url);
-        // 捨てた後に、状態を保存する（理由と `detail` のある SKIPPED を、この後に途中で止まった場合（確かめ直しのために待っている間を
-        // 含む）にも残すため）。
-        if (this.#writing()) {
-          await this.#port.saveState();
-        }
-        // 段階的に確かめ直す（設計書 3.5.2、3.6.2）。この実行でこのページを確かめ直した回数が上限（待ちの段階の数）に達しておらず、状態を
-        // 保存できていれば（保存に失敗した後は、新しいページを始めないので、待たず、確かめ直さない）、知らせてから次の段階の待ちで待ち、
-        // 待った後に止める印がなく、実行時間の上限にも達していなければ、この実行の不調の詳細を消し（このページを始める前は `null`
-        // だった。確定の口の `??=` で入れた値）、巡回の記録をこのページの `AUDITING` に戻して、同じ記録（同じ `pageId`）を次に監査する。
-        // 待っている間は、サイトへ何も送らない。上限に達していれば、今までどおり止める（無限には繰り返さない）。
-        const nextDelayMs = SITE_UNAVAILABLE_RECHECK_DELAYS_MS[recheckCount];
-        if (
-          nextDelayMs !== undefined
-          && !this.#record.failed
-          && await this.#port.waitBeforeRecheck(entry.url, nextDelayMs, recheckCount + 1, () => this.runtimeLimitReached())
-        ) {
-          this.#queue.recheck(entry, recheckCount + 1);
-          progress.siteUnavailableDetail = null;
-          this.#frontier.requeueForRecheck(entry.url);
-        }
-        return 'COMMITTED';
-      }
+    if (
+      siteUnavailableDetail !== null
+      && !port.detectSafetyViolationIn(workLedgers)
+      && await this.#dropForSiteUnavailable(id, item, audit, siteUnavailableDetail)
+    ) {
+      return 'COMMITTED';
     }
     // REV-EV5 の I-1: 読み直しが時間切れで途中になり、前の結果より見たビューポートが少ないなら、読み直しを捨てて前の結果を残す（`keepsRevisit`）。違反があれば、
     // 今のとおり普通の結果として残す（違反の Evidence をページに残すため。違反の優先）。読み直しを終えたページには入れない（次の時間切れの再開で読み直す）。
@@ -978,6 +906,110 @@ export class CrawlPageWorks {
     this.#settleWork(id, item, audit, 'KEEP');
     await this.#keepResult(item, result, workLedgers, run.lane);
     return 'COMMITTED';
+  }
+
+  /** PERF-03 の S10・DEF-410: 確定の口の測りの記録（`#commitPageWork` の初め。記録が入のときだけ求める）。 */
+  #recordCommitTiming(id: PageWorkId, item: PageWorkItem, run: PageWorkRun): void {
+    // PERF-03 の S10（設計書 7 章）: 作業の試行と、確定を待った ms（作り直しは `pass` が 2 の行で数える）。
+    // DEF-410: 確定のときの照らしで成り立たなかった条件（`redoBy`）と、外れた使い回しの数（記録が入のときだけ求める。動きは変えない）。
+    this.#port.debugTimingLog.record(() => {
+      const failed = this.#failedSamenessConditionsOf(id, item);
+      return {
+        point: 'PAGE_WORK',
+        pageId: id.pageId,
+        lane: run.lane,
+        counts: {
+          pass: id.pass, commitWaitMs: Math.max(0, this.#port.clock.now() - run.finishedAtMs),
+          ...(failed.includes('INTERACTION_REUSE') ? { reuseBroken: this.#auditMemory.brokenInteractionReuses(id) } : {}),
+          ...run.eventLoopDelay,
+        },
+        ...(failed.length === 0 ? {} : { labels: { redoBy: failed.join(':') } }),
+      };
+    });
+  }
+
+  /**
+   * T25c: 認証つきの Run で、セッションの切れを検知したページを捨てる（`#commitPageWork`。そのページの Ledger に違反がないときだけ呼ぶ）。巡回の記録で、
+   * 理由 `AUTH_SESSION_LOST` の SKIPPED にし（読み直しなら前の結果のまま終えた記録に戻す）、この実行の印を残して、状態を保存する。
+   */
+  async #dropForSessionLoss(id: PageWorkId, item: PageWorkItem, audit: RunPageAudit, authSessionLostDetail: string): Promise<void> {
+    const progress = this.#progress;
+    const frontier = this.#frontier;
+    const { entry, revisiting, earlierRetries } = item;
+    const { authSessionLostDetail: pathSessionLostDetail, authSessionLoss } = audit;
+    this.#sameness.leave(item.sameness);
+    this.#settleWork(id, item, audit, 'DISCARD');
+    progress.authSessionLostDetail ??= authSessionLostDetail;
+    // DEF-138: path の切れの証拠（Page Auditor が組み立てたもの）を、この実行の記録に残す（最初の 1 件。鍵の消失は証拠を持たない）。
+    const sessionLoss = pathSessionLostDetail === undefined || pathSessionLostDetail === null ? null : authSessionLoss ?? null;
+    progress.authSessionLoss ??= sessionLoss;
+    // EV-5: 読み直しなら、読み直しを捨て、前の結果のまま終えた記録に戻す。
+    if (revisiting === null) {
+      this.#record.withdrawStartedPage(entry.url);
+      frontier.markSkipped(entry.url, authSessionLostReason(authSessionLostDetail));
+    } else {
+      frontier.markFinished(entry.url, revisiting.status);
+    }
+    // T25d: 止まったページを、観測の口に知らせる（URL の伏せ字は `#notify` が 1 か所で通す。T25f）。DEF-138: 証拠も渡す。
+    this.#port.notify(Object.freeze({ kind: 'AUTH_SESSION_LOST', url: entry.url, ...(sessionLoss === null ? {} : { sessionLoss }) }));
+    removeRetryRecordsOf(progress.retries, entry.url);
+    progress.retries.push(...earlierRetries);
+    progress.retryEvidence.delete(entry.url);
+    if (this.#writing()) {
+      await this.#port.saveState();
+    }
+  }
+
+  /**
+   * サイトの不調の印のあるページ（`#commitPageWork`。そのページの Ledger に違反がないときだけ呼ぶ）。この実行の不調の詳細を残し、読み直しなら読み直しを捨て、
+   * 前の実行のきっかけのページでなければページを捨てて、段階的に確かめ直す（設計書 3.2、3.2.1、3.5.2、3.6.2）。捨てたら真。前の実行のきっかけのページは
+   * 捨てず、偽を返す（普通の結果として保存する。同じページで止まり続けないため）。
+   */
+  async #dropForSiteUnavailable(id: PageWorkId, item: PageWorkItem, audit: RunPageAudit, siteUnavailableDetail: string): Promise<boolean> {
+    const progress = this.#progress;
+    const { entry, revisiting, recheckCount } = item;
+    progress.siteUnavailableDetail ??= siteUnavailableDetail;
+    // EV-5: 読み直しなら、読み直しを捨て、前の結果のまま終えた記録に戻す（確かめ直しはしない。次のページは始めない）。
+    if (revisiting !== null) {
+      this.#sameness.leave(item.sameness);
+      await this.#dropRevisit(id, item, audit, revisiting);
+      return true;
+    }
+    if (!this.#previousTriggerUrls.has(entry.url)) {
+      this.#sameness.leave(item.sameness);
+      this.#settleWork(id, item, audit, 'DISCARD');
+      // サイトの不調のページを捨てる。巡回の記録で、理由 `SITE_UNAVAILABLE`（`detail` は不調の詳細。止まるきっかけのページの印）の SKIPPED にする
+      // （再開のときに、待ち行列に戻す）。結果、ページの保存、終わったページの ID、Link、進み具合には入れない。監査を始めたページの数
+      // からも外す（再開で監査し直すときに、二重に数えないため）。そのページの Ledger はページの Ledger に入れないので、ページの外の
+      // Ledger の snapshot として、状態の保存と Run の Safety の集計に入る。そのページの再試行の記録と、再試行の前の試行の Evidence は
+      // 消す（ページの結果がないので、記録の `evidenceIds` の行き先がなくなるため）。
+      this.#record.withdrawStartedPage(entry.url);
+      this.#frontier.markSkipped(entry.url, siteUnavailableReason(siteUnavailableDetail));
+      removeRetryRecordsOf(progress.retries, entry.url);
+      progress.retryEvidence.delete(entry.url);
+      // 捨てた後に、状態を保存する（理由と `detail` のある SKIPPED を、この後に途中で止まった場合（確かめ直しのために待っている間を
+      // 含む）にも残すため）。
+      if (this.#writing()) {
+        await this.#port.saveState();
+      }
+      // 段階的に確かめ直す（設計書 3.5.2、3.6.2）。この実行でこのページを確かめ直した回数が上限（待ちの段階の数）に達しておらず、状態を
+      // 保存できていれば（保存に失敗した後は、新しいページを始めないので、待たず、確かめ直さない）、知らせてから次の段階の待ちで待ち、
+      // 待った後に止める印がなく、実行時間の上限にも達していなければ、この実行の不調の詳細を消し（このページを始める前は `null`
+      // だった。確定の口の `??=` で入れた値）、巡回の記録をこのページの `AUDITING` に戻して、同じ記録（同じ `pageId`）を次に監査する。
+      // 待っている間は、サイトへ何も送らない。上限に達していれば、今までどおり止める（無限には繰り返さない）。
+      const nextDelayMs = SITE_UNAVAILABLE_RECHECK_DELAYS_MS[recheckCount];
+      if (
+        nextDelayMs !== undefined
+        && !this.#record.failed
+        && await this.#port.waitBeforeRecheck(entry.url, nextDelayMs, recheckCount + 1, () => this.runtimeLimitReached())
+      ) {
+        this.#queue.recheck(entry, recheckCount + 1);
+        progress.siteUnavailableDetail = null;
+        this.#frontier.requeueForRecheck(entry.url);
+      }
+      return true;
+    }
+    return false;
   }
 
   /** 確かめ直しで通った後の減速（DEF-136: 倍率と上限の規則は、ジョブと共有する部品 `slowedNavigationIntervalMs`）。 */

@@ -2,7 +2,6 @@ import type { Browser, BrowserContext, Page } from 'playwright';
 import { evaluateCrossPageRules } from '../audit/cross-page-rules.js';
 import {
   crossPageFactsOfSummary,
-  runPageSummaryWithLeadingEvidence,
   type RunPageSummary,
 } from '../audit/run-page-summary.js';
 import type { BrowserContextFactory, SafetyLedgerFactory } from '../browser/context-factory.js';
@@ -13,24 +12,18 @@ import { auditSendPolicyOf } from '../core/audit-send-policy.js';
 import { buildLocationOf } from '../core/build-versions.js';
 import type {
   AuditRunResult,
-  CrawlLimitState,
   EvidenceRecord,
   Finding,
   IncompleteReason,
   IncompleteReasonCode,
   PageAuditOutcome,
   PageId,
-  PageIncompleteReasonCount,
-  RunPageSamenessCounts,
   RunCheckpointState,
   RunEnvironment,
   RunExecution,
   RunExecutionAutomaticRelogin,
-  RunExecutionEndReason,
   RunId,
-  RunLoad,
   RunProgressReport,
-  RunAuthenticationRecord,
   RunRetryRecord,
   RunSummary,
   ViewportAuditResult,
@@ -38,7 +31,7 @@ import type {
 import { CHECKED_WRITE_SCREENS_SCOPE, type RunPageScopeRecord } from '../core/audit-page-scope.js';
 import { resolveTimeoutMs, wait } from '../core/deadline.js';
 import type { Clock } from '../core/clock.js';
-import type { NormalizedHttpUrlEvidence, SessionLossEvidence, SitemapEvidence } from '../core/evidence-types.js';
+import type { NormalizedHttpUrlEvidence, SitemapEvidence } from '../core/evidence-types.js';
 import { safeErrorMessage } from '../core/errors.js';
 import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { deepFreeze } from '../core/immutable.js';
@@ -52,7 +45,6 @@ import {
 } from '../core/debug-timing.js';
 import type { RunPages, RunPageStore } from '../core/run-page-store.js';
 import { BROWSER_CLOSE_TIMEOUT_MS } from '../core/limits.js';
-import { lastRunExecutionOf } from '../core/run-executions.js';
 import { validateArtifact } from '../core/schema-validator.js';
 import {
   deriveRunStatus,
@@ -63,23 +55,18 @@ import {
 } from '../core/status.js';
 import { crawlableLinkUrlsOf } from '../crawl/internal-navigable-links.js';
 import { crawlUrlHasDestructiveWord } from '../discovery/destructive-action.js';
-import { createLoadMeter } from '../crawl/load-meter.js';
 import {
-  createNavigationPacer,
   isLaneNavigationPacer,
-  wrapNavigationPacer,
   type NavigationPacer,
-  type NavigationPacerSnapshot,
 } from '../crawl/navigation-pacer.js';
 import { normalizeUrl } from '../core/normalize-url.js';
 import { collectSiteMetadata as collectSiteMetadataDefault } from './site-metadata.js';
 import { sitemapEvidenceFromMetadata } from '../crawl/sitemap-evidence.js';
 import { redactUrlSecrets } from '../safety/redact.js';
-import type { SafetyLedger, SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
+import type { SafetyLedger } from '../safety/safety-ledger.js';
 import {
   assertNoSecretAllowedQueryParameters,
   assertRunAuthentication,
-  AUTH_SESSION_LOST_SKIP_REASON,
   authenticatedContextOptions,
   effectiveRunConfigOf,
   isExcludedCrawlCandidate,
@@ -89,17 +76,9 @@ import {
   type RunAuthentication,
 } from './authenticated-run.js';
 import {
-  SERVICE_REQUEST_LIMIT_SKIP_REASON,
-  auditStageCountsOf,
-  hasServiceRequestLimitRefusal,
   resumedAuditStageCounts,
   auditStageFactoryOptions,
-  createAuditStageRunState,
-  runAuthenticationSummaryOf,
-  intervalTrackingNavigationPacer,
   recordRunStageCarry,
-  serviceRequestPacedNavigationPacer,
-  type AuditStageRunState,
   type RunStageCarry,
   type ServiceRequestPacingNotice,
 } from './audit-stage-run.js';
@@ -139,31 +118,23 @@ import {
   decideRunResumption,
   inProgressRunCheckpoint,
   restoreRunCheckpointCrawl,
-  restoredRunCheckpointProgress,
-  runCheckpointContent,
   runCheckpointContentOf,
   type RunCheckpoint,
   type RunCheckpointContent,
-  type RunCheckpointCrawlRecord,
   type RunCheckpointIdentity,
   type RunCheckpointAuthentication,
   type RunCheckpointConclusion,
   type RunCheckpointConclusionAction,
   type RunCheckpointExecution,
-  type RunCheckpointLoad,
   type RunCheckpointPage,
   type RunCheckpointSiteMetadata,
 } from './run-checkpoint.js';
 import type { RunCheckpointSession } from './run-checkpoint-session.js';
-import { CrawlCheckpointRecord } from './run-crawl/crawl-checkpoint-record.js';
+import { CrawlCheckpointRecord, crawlCheckpointContent, preflightFailedCrawlRecord } from './run-crawl/crawl-checkpoint-record.js';
 import {
-  CRAWL_LIMIT_REASON_CODES,
   CHECKPOINT_WRITE_FAILED_SKIP_REASON,
   CrawlPageWorks,
-  RUN_INTERRUPTED_SKIP_REASON,
   runtimeLimitReached,
-  siteUnavailableReason,
-  type CrawlLimitReasonCode,
   type CrawlPageWorksPort,
   type PageWorkLaneAuditorParts,
   type PageWorkNotice,
@@ -172,19 +143,23 @@ import {
 import {
   isRestoredRunPages,
   restoredRunPagesOf,
-  storeRunPage,
-  withLeadingEvidence,
   type RestoredRunPages,
 } from './run-crawl/restored-run-pages.js';
-import type { RunPageAudit, RunPageAuditor, RunProgress, RunSiteMetadata } from './run-crawl/run-progress.js';
+import { initialRunProgress, type RunPageAudit, type RunPageAuditor, type RunProgress, type RunSiteMetadata } from './run-crawl/run-progress.js';
+import { createRunPacing, startingMinIntervalMsOf, stoppedAtSiteMetadataBefore, type RunPacing } from './run-crawl/run-pacing.js';
+import {
+  EXECUTION_INCOMPLETE_REASON,
+  executionsEndingWith,
+  orderedRunPages,
+  runEndReasonsOf,
+  runExecutionRecord,
+  runSummaryOf,
+} from './run-crawl/run-summary.js';
 import { siteMetadataNavigationHooks } from './run-crawl/site-metadata-hooks.js';
 import {
   countInteractionOutcomes,
   countPagesByStatus,
   countPartialViewports,
-  countPagesByIncompleteReason,
-  countPagesBySameness,
-  countViewportPages,
   RunSafetyTotals,
   viewportEvidenceOfType,
 } from './run-aggregation.js';
@@ -197,9 +172,7 @@ import {
   SITE_UNAVAILABLE_SKIP_REASON,
   siteUnavailableDetail,
   sleepUnlessStopped,
-  slowedNavigationIntervalMs,
 } from './site-availability.js';
-import { skippedPageResult } from './skipped-page.js';
 
 /**
  * Run Coordinator が使う、再開のための保存のセッションの操作（中断した Run の再開の設計書 4.3、4.3.1）。始める、ページの保存、
@@ -651,15 +624,6 @@ const SITE_METADATA_SAFETY_ABORT_REASON: IncompleteReason = Object.freeze({
   detail: 'site-metadata',
 });
 
-/** 予期しない例外で監査を終えられなかった URL の理由。 */
-const EXECUTION_INCOMPLETE_REASON: IncompleteReason = Object.freeze({ code: 'EXECUTION_INCOMPLETE', detail: null });
-
-/**
- * 再開した実行で PREFLIGHT に失敗したため、監査しなかった URL の理由（中断した Run の再開の設計書 4.10 の DEF-022。R7b）。Run の理由の
- * `PREFLIGHT_FAILED`（この実行の PREFLIGHT の失敗。`detail` は失敗した項目。PREFLIGHT が作る）は、今のとおり1件で、この理由からは加えない。
- */
-const PREFLIGHT_FAILED_SKIP_REASON: IncompleteReason = Object.freeze({ code: 'PREFLIGHT_FAILED', detail: null });
-
 /** 保存の終わり方の `NONE`（セッションがない、始めなかった、`run()` が始める前に reject した。設計書 4.3.2）。 */
 const NONE_CHECKPOINT_CONCLUSION: RunCoordinatorCheckpointConclusion = Object.freeze({ action: 'NONE' });
 /** 保存の終わり方の `ABANDON`（保存の状態を変えない。設計書 4.3.2）。 */
@@ -982,7 +946,7 @@ export class RunCoordinator {
    * - Run のディレクトリは作らず、前の回のものを使う。保存のセッションを `RESUME` で始め、始められなければ、PREFLIGHT も Browser の起動も
    *   せず、Run を確定せずに、`RunResumeUnavailableError` で reject する。PREFLIGHT と環境の事実は、新しい Run と同じく行う。
    * - pacer と meter は、保存の負荷の記録から続ける。pacer の最後の読み込みの開始の時刻は、保存の値と、この実行の開始の時刻の遅い方にする
-   *   （設計書 4.9。監査の途中のページの読み込みは保存に入らないため。`resumedNavigationPacerRecord`）。採番器、巡回の記録、理由、再試行の
+   *   （設計書 4.9。監査の途中のページの読み込みは保存に入らないため。`createRunPacing`）。採番器、巡回の記録、理由、再試行の
    *   記録、違反のフラグ、未処理の失敗の件数、監査を始めたページの数、終わったページの結果と再試行の前の Evidence、robots.txt と sitemap.xml の
    *   Evidence（取得し直さない）、保存した Safety Ledger の snapshot を、保存から作り直す。採番器、巡回の記録、robots.txt と sitemap.xml の
    *   Evidence は、PREFLIGHT の前に、PREFLIGHT の結果によらず作り直す（設計書 4.10 の DEF-022。`restoredCrawlProgress`）。
@@ -1078,56 +1042,20 @@ export class RunCoordinator {
       : closeInterruptedRunExecutions(saved.executions, saved.savedAt);
     const previousRunExecutions = previousExecutions.map(runExecutionRecord);
     // この実行の開始の時刻（時計の `now()` で1回だけ読む）。実行時間の上限は、新しい Run でも再開のときでも、ここから数える（設計書 4.6）。再開のときは、
-    // pacer の最後の読み込みの開始の時刻にも使う（下の `resumedNavigationPacerRecord`。設計書 4.9）。
+    // pacer の最後の読み込みの開始の時刻にも使う（下の `createRunPacing`。設計書 4.9）。
     const startedAtMs = this.#clock.now();
-    // 設定の間隔が不正なら、ここで `RangeError` を投げる（Run のディレクトリを作る前、Browser を起動する前）。再開のときは、pacer と meter を
-    // 保存の負荷の記録から続ける（中断した Run の再開の設計書 4.9）。pacer の最後の読み込みの開始の時刻は、保存の値と、この実行の開始の時刻の
-    // 遅い方にする（再開の直後の最初の読み込みも、前の回の実際の最後の読み込みから、最小の間隔以上空ける。RR の Minor-1。R7b）。
-    // CCX-22: 外から pacer を渡された新しい Run は、その pacer を使う（記録は、ここからの差だけを数える）。自分の pacer も作るのは、設定の間隔の
-    // 確かめ（`RangeError`）を、外から渡したときも同じ時点で行うため。再開のときは、外の pacer を使わない（`navigationPacer` の依存の説明）。
-    const ownNavigationPacer = createNavigationPacer({
-      minIntervalMs: config.crawl.minNavigationIntervalMs,
-      now: () => this.#clock.now(),
+    // 読み込みの間隔と負荷の部品（`createRunPacing`。設定の間隔が不正なら、ここで `RangeError`。Run のディレクトリを作る前、Browser を起動する前）。
+    const pacing = createRunPacing({
+      config,
+      clock: this.#clock,
       sleep: this.#sleep,
-      ...(saved === undefined ? {} : { initial: resumedNavigationPacerRecord(saved.load.pacer, startedAtMs) }),
-      // DEF-338 の M-6: 前の実行がサイトの不調で止まった再開は、始めから Run 全体の間隔。
-      runWideInterval: stoppedBySiteUnavailabilityBefore(saved ?? null),
-    });
-    // FM2R の C-1: 上げた最小の間隔を覚える（まとめて実行の次の段へ持ち越す。再開のときも同じ）。
-    // PERF-09 G5: 外の pacer（前の段の持ち越しから作ったもの）を使う新しい Run は、前の段で上げた間隔を始めの値にする（再開は自分の pacer なので渡さない）。
-    const usesExternalPacer = this.#externalNavigationPacer !== null && saved === undefined;
-    const intervalTracking = intervalTrackingNavigationPacer(
-      usesExternalPacer && this.#externalNavigationPacer !== null
-        ? runScopedNavigationPacer(this.#externalNavigationPacer)
-        : ownNavigationPacer,
-      config.crawl.minNavigationIntervalMs,
-      usesExternalPacer ? this.#stageCarry?.carriedMinIntervalMs : undefined,
-    );
-    const intervalPacer = intervalTracking.pacer;
-    // DEF-338 の M-6: 減速も始めから（governor が見る減速と、次の段への持ち越しにも入る）。設定の値なら何も変わらない。
-    if (saved !== undefined) {
-      intervalPacer.raiseMinimumInterval(startingMinIntervalMsOf(config, saved));
-    }
-    // T35c（Task 35 の設計書 3.4）: スクリプトで送るログインの監査の Run だけ、この実行の監査の段の部品を作り、負荷の部品に承認したサービスの Origin の
-    // 区分を持たせる（再開のときは、保存の区分と数から続ける。上限の数は、保存と負荷の記録の大きい方から。T35R2-fix）。
-    const auditStage = auditStageRequests === undefined
-      ? null
-      // FM2d: まとめて実行の段なら、前の段の 1 分の窓から始める（持ち越しがなければ空。今のまま）。
-      : createAuditStageRunState(() => this.#clock.now(), resumedCounts ?? undefined, this.#stageCarry?.serviceRequestWindowMs ?? []);
-    // DEF-141（設計書 `2026-10-20-beaksight-service-request-pacing-design.md` 2.2、2.4）: 監査の段の口がある Run だけ、承認したサービスの Origin への要求の
-    // 1 分あたりの上限で、次の読み込み（ページ・ビューポート・幅）の前に待つ（発見・READ の確かめと共用する部品。待ちは注入した `sleep`。待つたびに
-    // 知らせる）。口がなければ、今の pacer のまま。
-    const navigationPacer = serviceRequestPacedNavigationPacer(intervalPacer, auditStage, this.#sleep, (notice) => this.#notify(notice));
-    const loadMeter = createLoadMeter({
-      allowedOrigins: config.site.allowedOrigins,
-      now: () => this.#clock.now(),
-      ...(saved === undefined ? {} : { initial: saved.load.meter }),
-      ...(auditStageRequests === undefined
-        ? {}
-        : {
-          approvedServiceOrigins: auditStageRequests.approvedServiceOrigins,
-          ...(saved?.load.approvedServiceOrigins === undefined ? {} : { initialServiceOriginRequests: saved.load.approvedServiceOrigins }),
-        }),
+      saved,
+      startedAtMs,
+      externalNavigationPacer: this.#externalNavigationPacer,
+      stageCarry: this.#stageCarry,
+      auditStageRequests,
+      resumedCounts: resumedCounts ?? undefined,
+      notify: (notice) => this.#notify(notice),
     });
     // Run 全体のリソースのキャッシュ（設計書 4.6）。Run（再開のときは、この実行）ごとに空から始め、終わりに捨てる（ファイルには書かない）。
     const resourceCache = new ResourceCache();
@@ -1139,35 +1067,14 @@ export class RunCoordinator {
     const runStartedAt = saved === undefined ? executionStartedAtIso : saved.startedAt;
     const toolVersion = saved === undefined ? await this.#readToolVersion() : saved.toolVersion;
 
-    // 再開のときは、理由、再試行の記録、違反のフラグ、未処理の失敗の件数、保存した Safety Ledger の snapshot、終わったページの結果と
-    // 再試行の前の Evidence を、保存から作り直す（`restoredRunCheckpointProgress`・`restoredRunPagesOf`）。PREFLIGHT の失敗と Guard の有無は、この実行の
-    // PREFLIGHT で決める。
-    const restoredPages = await restoredRunPagesOf(resume?.pages);
-    const progress: RunProgress = {
-      ...restoredRunCheckpointProgress(resume?.checkpoint, restoredPages.safety),
-      results: restoredPages.results,
-      pages: restoredPages.pages,
-      retryEvidence: new Map(),
-      revisits: restoredPages.revisits,
-      interactionReuses: restoredPages.interactionReuses,
-      openedStructureOwners: restoredPages.openedStructureOwners,
-      safetyLedgers: [],
-      navigationPacer,
-      navigationSlowed: intervalTracking.slowed,
-      unreclaimedWorkReasons: new Map(),
-      loadMeter,
-      auditStage,
-      maxRuntimeExceeded: false,
-      siteUnavailableDetail: null,
-      authSessionLostDetail: null,
-      authSessionLoss: null,
-      executionComplete: false,
-      preflightFailed: false,
-      guardEnabled: false,
-      // 再開のときは、採番器、巡回の記録、開始の URL、robots.txt と sitemap.xml の Evidence も、ここで（PREFLIGHT の前に、PREFLIGHT の結果に
-      // よらず）保存から作り直す（`restoredCrawlProgress`。設計書 4.10 の DEF-022）。新しい Run では、`#crawl` が作る。
-      ...restoredCrawlProgress(config, saved, this.#pageScope !== null),
-    };
+    // この実行の初めの途中の状態（`initialRunProgress`。再開のときは保存から作り直す）。採番器、巡回の記録、開始の URL、robots.txt と sitemap.xml の
+    // Evidence も、ここで（PREFLIGHT の前に、PREFLIGHT の結果によらず）保存から作り直す（`restoredCrawlProgress`。設計書 4.10 の DEF-022）。
+    const progress = initialRunProgress({
+      checkpoint: resume?.checkpoint,
+      restoredPages: await restoredRunPagesOf(resume?.pages),
+      pacing,
+      crawl: () => restoredCrawlProgress(config, saved, this.#pageScope !== null),
+    });
 
     // この Run の Ledger は、すべて、この factory で作る（PREFLIGHT が作る Context の factory も、これを使う）。作った Ledger は、
     // 登録に加える（設計書 5.6.5）。
@@ -1177,27 +1084,10 @@ export class RunCoordinator {
       return ledger;
     };
 
-    // 1. Run のディレクトリ。新しい Run では、排他的に作る（DEF-009）。PREFLIGHT と、対象のサイトへのアクセスの前である。再開のときは、
-    // 前の回の Run のディレクトリを使う（作らない）。
-    let created: RunArtifactDirectoryCreation | null = null;
-    let runDirectory: string;
-    let checkpointStartFailure: IncompleteReason | null = null;
-    if (resume === undefined) {
-      const start = await createRunArtifactDirectoryForStart(this.#outputDirectory, runId);
-      ({ runId } = start);
-      created = start;
-      runDirectory = created.runDirectory;
-      // 1a. 保存のセッションを、作った Run のディレクトリで始める（中断した Run の再開の設計書 4.3.1）。
-      checkpointStartFailure = created.ok ? await this.#startCheckpointSession(runDirectory) : null;
-      session.started = created.ok && checkpointStartFailure === null && this.#checkpointSession !== undefined;
-    } else {
-      runDirectory = resume.runDirectory;
-      // 1a. 保存のセッションを、再開の始め方で始める（設計書 4.4、4.5）。始められなければ、PREFLIGHT も Browser の起動もせず、Run を確定
-      // せずに、`RunResumeUnavailableError` で reject する。
-      await this.#resumeCheckpointSession(resume, runId);
-      session.started = true;
-    }
-    const directoryFailure = created !== null && !created.ok ? created : null;
+    // 1. Run のディレクトリと保存のセッション（`#openRunDirectory`）。PREFLIGHT と、対象のサイトへのアクセスの前である。
+    const opened = await this.#openRunDirectory(runId, session);
+    ({ runId } = opened);
+    const { runDirectory, directoryFailure, checkpointStartFailure } = opened;
     // DBG-1: 測りの記録（入切は Run の始めに 1 回読む。入のときだけ。Run のディレクトリを作れたときだけ書く。Run の終わりにまとめて書く）。
     const debugTimingOn = directoryFailure === null && this.#debugTimingSwitch !== undefined && await this.#debugTimingSwitch().catch(() => false);
     this.#debugTimingLog = createDebugTimingLog({ enabled: debugTimingOn, directory: runDirectory, now: () => this.#clock.now() });
@@ -1211,34 +1101,7 @@ export class RunCoordinator {
     // Run のディレクトリを作れなかった場合と、保存のセッションを始められなかった場合は、PREFLIGHT を行わない（Browser を起動しない）。
     // 扱いは、PREFLIGHT の失敗と同じである。
     const preflight = directoryFailure === null && checkpointStartFailure === null
-      ? await this.#runPreflight({
-        config,
-        launchBrowser: this.#launchBrowser,
-        ...(this.#browserLease === undefined ? {} : { browserLease: this.#browserLease }),
-        createSafetyLedger,
-        outputDirectory: runDirectory,
-        deadlines: { ...this.#deadlines, browserCloseTimeoutMs: this.#browserCloseTimeoutMs },
-        // Run のすべての Context の要求の終わりの事象を、この Run の meter に渡させる（設計書 4.5。PREFLIGHT は中身を見ない）。
-        // 応答は、この Run のキャッシュに渡させ、読み込み直しの Context では、キャッシュから返させる（設計書 4.6、4.7）。
-        contextFactoryOptions: {
-          // RB-4 fix（REV-RB4 の C-1）: 監査の PRIMARY は凍結しないので、観察の口を付けない（Worker の中のリアルタイムの通信を止めない）。
-          pageAuditRun: true,
-          loadMeter,
-          resourceCache,
-          // DEF-100 fix: Run の pacer に、Guard が main frame の文書の要求を送った時刻を記録させる（サイトに届く間隔を設定以上にする）。
-          navigationPacer,
-          // DEF-245: Guard が閉じるときの作業の待ちにも、同じ見張りの長さを渡す（省略は本番の長さ）。
-          ...(this.#progressWatchQuietLimitMs === undefined ? {} : { progressWatchQuietLimitMs: this.#progressWatchQuietLimitMs }),
-          // RB-2: 観察の窓の一式の注入（テストだけ。省略は本番の値）。
-          ...(this.#observationWindows === undefined ? {} : { observationWindows: this.#observationWindows }),
-          // T25c: 認証つきの Run だけ、状態の注入と Guard の監査の段の除外を、factory に渡す（Task 25 の設計書 4.3）。
-          ...(this.#authentication === null ? {} : { authentication: authenticatedContextOptions(this.#authentication) }),
-          // T35c: スクリプトで送るログインの監査の Run だけ、上限の部品、監査の段の記録、401 と鍵の消失の知らせを、factory に渡す。
-          ...(auditStage === null ? {} : auditStageFactoryOptions(auditStage)),
-          // AS-b: 監査の段の送信の扱いが `PASS_EXCEPT_DELETE` のときだけ、口を渡す（承認したサービスの Origin は、認証つきならプロファイルのもの、公開の監査なら空）。
-          ...auditSendOptionsOf(config, this.#authentication?.approvedTestOrigins ?? []),
-        },
-      })
+      ? await this.#preflight({ runDirectory, createSafetyLedger, resourceCache, pacing })
       : null;
     const browser: Browser | null = preflight?.ok === true ? preflight.browser : null;
     const factory: BrowserContextFactory | null = preflight?.ok === true ? preflight.factory : null;
@@ -1257,6 +1120,10 @@ export class RunCoordinator {
       progress.guardEnabled = true;
     }
 
+    // 保存に書く、Run を見分ける値（再開のときは、Run の ID、BeakSight の版、Run の開始の時刻は保存のもの）。
+    const identity: RunCheckpointIdentity = {
+      runId, toolVersion, startedAt: runStartedAt, authentication: this.#checkpointAuthentication, pageScope: this.#pageScopePart().pageScope ?? null,
+    };
     let environment: RunEnvironment;
     // 巡回の結果（巡回を始めなかった場合は `null`）と、巡回の終わりの状態の保存の中身（保存のセッションを始めた場合だけ。設計書 4.3.2）。
     let crawl: RunCrawlOutcome | null = null;
@@ -1287,15 +1154,7 @@ export class RunCoordinator {
         };
         const checkpoint: RunCheckpointContext | null = checkpointSession === undefined
           ? null
-          : {
-            session: checkpointSession,
-            runId,
-            toolVersion,
-            startedAt: runStartedAt,
-            executions: executionsEndingWith(previousExecutions, execution),
-            authentication: this.#checkpointAuthentication,
-            pageScope: this.#pageScopePart().pageScope ?? null,
-          };
+          : { ...identity, session: checkpointSession, executions: executionsEndingWith(previousExecutions, execution) };
         crawl = await this.#crawl(factory, runDirectory, startedAtMs, progress, checkpoint, saved ?? null, runId);
         crawlEndContent = crawl.crawlEndContent;
       } else {
@@ -1303,55 +1162,17 @@ export class RunCoordinator {
         // 再開した実行（PREFLIGHT に失敗した。保存のセッションを始められなかった場合は、PREFLIGHT の前に reject している）では、PREFLIGHT の前に
         // 保存から作り直した巡回の記録の、残りの URL（待ち行列のもの。保存の時点で待ち行列に戻したものを含む）を、理由 `PREFLIGHT_FAILED` の
         // SKIPPED にする（設計書 4.10 の DEF-022）。前の回までに終わったページの結果（`restoredRunPagesOf`）は、そのまま、この実行の出力に入る。
-        const restoredCrawl: RunCheckpointCrawlRecord | null = saved === undefined || progress.frontier === null || progress.allocator === null
-          ? null
-          : {
-            frontier: progress.frontier,
-            allocator: progress.allocator,
-            pagesStarted: saved.progress.pagesStarted,
-            outsidePageSnapshots: outsidePageLedgerSnapshots(saved.safetyLedgerSnapshots, progress.safetyLedgers, new Set()),
-            completedPageIds: saved.completedPageIds,
-            revisitedPageIds: saved.revisitedPageIds ?? [],
-          };
-        if (restoredCrawl !== null) {
-          for (const entry of restoredCrawl.frontier.drain()) {
-            restoredCrawl.frontier.markSkipped(entry.url, PREFLIGHT_FAILED_SKIP_REASON);
-          }
-        }
+        const restoredCrawl = preflightFailedCrawlRecord(saved, progress);
         if (session.started) {
           // この時点（Browser を閉じる前）の中身を写す（設計書 4.3.2）。再開した実行では、作り直した巡回の記録（残りを SKIPPED にした後）、
           // 採番器、保存の監査を始めたページの数と終わったページの ID、ページの外の Ledger の snapshot（保存のものと、この実行のもの）、保存の
           // robots.txt と sitemap.xml の Evidence。新しい Run では、巡回の記録は空、採番器は新しい採番器の値、終わったページはなし、
           // robots.txt と sitemap.xml はなし、ページの外の Ledger は、この実行のすべての Ledger にした中身。
-          crawlEndContent = runCheckpointContent({
-            config,
-            identity: {
-              runId, toolVersion, startedAt: runStartedAt, authentication: this.#checkpointAuthentication, pageScope: this.#pageScopePart().pageScope ?? null,
-            },
-            progress,
-            load: () => runCheckpointLoadOf(progress),
-            crawl: restoredCrawl,
-          });
+          crawlEndContent = crawlCheckpointContent(config, identity, progress, restoredCrawl);
         }
       }
     } finally {
-      // DEF-143: ここから「Run の終わり」の段（Browser を閉じる処理、集計、CLI が行う成果物の書き出し、止めたときの片付け）。入る前に 1 回だけ知らせる。
-      this.#notifyFinalizing();
-      // 7. Browser を閉じる（RB-5: lease から借りた Browser は返す）。閉じる処理の失敗と、期限（`BROWSER_CLOSE_TIMEOUT_MS`）を過ぎたことは、Run の理由にする（R15 の Minor-2）。
-      if (preflight?.ok === true) {
-        const closeFailure = await measureRunFinish(this.#debugTimingLog, 'BROWSER_CLOSE',
-          () => endPreflightBrowser(preflight, { timeoutMs: this.#browserCloseTimeoutMs }));
-        if (closeFailure !== null) {
-          progress.reasons.push(unhandledFailureReason(RUN_FAILURE_LABELS.browserClose, closeFailure.error));
-        }
-      }
-      // FM2d: まとめて実行の段の持ち越し（Browser を閉じた後、成果物を書く前に 1 回。メモリの中だけ。受け手の例外で Run を止めない）。
-      // FM2R の C-1: 読み込みの間隔も持ち越す（再開の Run は外の pacer を使わないので、次の段は、この値から待つ）。
-      recordRunStageCarry(this.#stageCarry, factory, auditStage, {
-        pacer: navigationPacer, minIntervalMs: intervalTracking.minIntervalMs(), now: () => this.#clock.now(),
-      });
-      // DBG-1: 測りの記録を、段（Run）の終わりにまとめて書く（切なら何もしない）。
-      await this.#debugTimingLog.flush();
+      await this.#endBrowserStage(preflight, progress, pacing);
     }
 
     // `run.json` の環境は、最初の実行のもの（中断した Run の再開の設計書 4.8。版が同じでなければ再開しないので、主な値は変わらない）。
@@ -1543,13 +1364,9 @@ export class RunCoordinator {
     // Q45（DEF-427）: 巡回の終わりの保存の中身を作る時間も測る。
     const crawlEndContent = checkpoint === null
       ? null
-      : await measureRunFinish(this.#debugTimingLog, 'CRAWL_END_CONTENT', async () => runCheckpointContent({
-        config,
-        identity: checkpoint,
-        progress,
-        load: () => runCheckpointLoadOf(progress),
-        crawl: frontier === null || allocator === null ? null : record.crawlRecord(frontier, allocator, progress.safetyLedgers),
-      }));
+      : await measureRunFinish(this.#debugTimingLog, 'CRAWL_END_CONTENT', async () => crawlCheckpointContent(
+        config, checkpoint, progress, frontier === null || allocator === null ? null : record.crawlRecord(frontier, allocator, progress.safetyLedgers),
+      ));
     return {
       checkpointWriteFailed: record.failed,
       lastWrittenCheckpoint: record.lastWritten,
@@ -1651,13 +1468,9 @@ export class RunCoordinator {
     const { progress, record } = state;
     record.recordWrite(await this.#requestCheckpoint(progress, () => this.#debugTimingLog.measure('CHECKPOINT_SAVE', () => ({ part: 'STATE' }), async () => {
       const savedAt = this.#clock.date().toISOString();
-      const checkpoint = inProgressRunCheckpoint(runCheckpointContent({
-        config: this.#config,
-        identity: context,
-        progress,
-        load: () => runCheckpointLoadOf(progress),
-        crawl: record.crawlRecord(state.frontier, state.allocator, progress.safetyLedgers),
-      }), savedAt, context.executions);
+      const checkpoint = inProgressRunCheckpoint(crawlCheckpointContent(
+        this.#config, context, progress, record.crawlRecord(state.frontier, state.allocator, progress.safetyLedgers),
+      ), savedAt, context.executions);
       await context.session.saveState(checkpoint);
       record.wroteState(checkpoint);
     })));
@@ -1768,6 +1581,98 @@ export class RunCoordinator {
       isOutsideAuditScope: (url: string): boolean => isOutsideRunAuditScope(url, crawlAllowedOrigins, runAuthentication),
       // DEF-138: セッションの切れの証拠の Origin の区別に、承認したサービスの Origin を渡す（スクリプトで送るログインの Run だけ）。
       ...(runAuthentication?.auditStage === undefined ? {} : { approvedServiceOrigins: runAuthentication.auditStage.approvedServiceOrigins }),
+    });
+  }
+
+  /**
+   * DEF-143: 「Run の終わり」の段の始め（`#execute`。巡回が例外で終わっても行う）。入る前に 1 回だけ知らせ、Browser を閉じ、まとめて実行の段の持ち越しを
+   * 記録し、測りの記録を書く。
+   */
+  async #endBrowserStage(
+    preflight: Awaited<ReturnType<typeof runPreflightDefault>> | null,
+    progress: RunProgress,
+    pacing: RunPacing,
+  ): Promise<void> {
+    // DEF-143: ここから「Run の終わり」の段（Browser を閉じる処理、集計、CLI が行う成果物の書き出し、止めたときの片付け）。入る前に 1 回だけ知らせる。
+    this.#notifyFinalizing();
+    // 7. Browser を閉じる（RB-5: lease から借りた Browser は返す）。閉じる処理の失敗と、期限（`BROWSER_CLOSE_TIMEOUT_MS`）を過ぎたことは、Run の理由にする（R15 の Minor-2）。
+    if (preflight?.ok === true) {
+      const closeFailure = await measureRunFinish(this.#debugTimingLog, 'BROWSER_CLOSE',
+        () => endPreflightBrowser(preflight, { timeoutMs: this.#browserCloseTimeoutMs }));
+      if (closeFailure !== null) {
+        progress.reasons.push(unhandledFailureReason(RUN_FAILURE_LABELS.browserClose, closeFailure.error));
+      }
+    }
+    // FM2d: まとめて実行の段の持ち越し（Browser を閉じた後、成果物を書く前に 1 回。メモリの中だけ。受け手の例外で Run を止めない）。
+    // FM2R の C-1: 読み込みの間隔も持ち越す（再開の Run は外の pacer を使わないので、次の段は、この値から待つ）。
+    recordRunStageCarry(this.#stageCarry, preflight?.ok === true ? preflight.factory : null, pacing.auditStage, {
+      pacer: pacing.navigationPacer, minIntervalMs: pacing.intervalTracking.minIntervalMs(), now: () => this.#clock.now(),
+    });
+    // DBG-1: 測りの記録を、段（Run）の終わりにまとめて書く（切なら何もしない）。
+    await this.#debugTimingLog.flush();
+  }
+
+  /**
+   * 1. Run のディレクトリ（`#execute`）。新しい Run では、排他的に作る（DEF-009。作った名前で Run の ID を決め直す）。再開のときは、前の回の Run の
+   * ディレクトリを使う（作らない）。1a. 保存のセッションを始め、始めたら `session.started` を真にする（中断した Run の再開の設計書 4.3.1）。再開のときに
+   * 始められなければ、PREFLIGHT も Browser の起動もせず、Run を確定せずに、`RunResumeUnavailableError` で reject する（設計書 4.4、4.5）。
+   */
+  async #openRunDirectory(runId: RunId, session: RunSessionStatus): Promise<{
+    readonly runId: RunId;
+    readonly runDirectory: string;
+    /** 新しい Run の Run のディレクトリを作れなかった（PREFLIGHT の失敗と同じ扱い）。作れたか、再開なら `null`。 */
+    readonly directoryFailure: Extract<RunArtifactDirectoryCreation, { readonly ok: false }> | null;
+    /** 新しい Run の保存のセッションを始められなかった理由（PREFLIGHT の失敗と同じ扱い）。なければ `null`。 */
+    readonly checkpointStartFailure: IncompleteReason | null;
+  }> {
+    const resume = this.#resumeFrom;
+    if (resume !== undefined) {
+      await this.#resumeCheckpointSession(resume, runId);
+      session.started = true;
+      return { runId, runDirectory: resume.runDirectory, directoryFailure: null, checkpointStartFailure: null };
+    }
+    const created = await createRunArtifactDirectoryForStart(this.#outputDirectory, runId);
+    const checkpointStartFailure = created.ok ? await this.#startCheckpointSession(created.runDirectory) : null;
+    session.started = created.ok && checkpointStartFailure === null && this.#checkpointSession !== undefined;
+    return { runId: created.runId, runDirectory: created.runDirectory, directoryFailure: created.ok ? null : created, checkpointStartFailure };
+  }
+
+  /** 2. PREFLIGHT（`#execute`）。Run のすべての Context を作る factory に、この Run の meter・キャッシュ・pacer と、Run の種類ごとの口を渡させる。 */
+  #preflight(input: {
+    readonly runDirectory: string;
+    readonly createSafetyLedger: SafetyLedgerFactory;
+    readonly resourceCache: ResourceCache;
+    readonly pacing: RunPacing;
+  }): ReturnType<typeof runPreflightDefault> {
+    const config = this.#config;
+    const { loadMeter, navigationPacer, auditStage } = input.pacing;
+    return this.#runPreflight({
+      config,
+      launchBrowser: this.#launchBrowser,
+      ...(this.#browserLease === undefined ? {} : { browserLease: this.#browserLease }),
+      createSafetyLedger: input.createSafetyLedger,
+      outputDirectory: input.runDirectory,
+      deadlines: { ...this.#deadlines, browserCloseTimeoutMs: this.#browserCloseTimeoutMs },
+      // Run のすべての Context の要求の終わりの事象を、この Run の meter に渡させる（設計書 4.5。PREFLIGHT は中身を見ない）。
+      // 応答は、この Run のキャッシュに渡させ、読み込み直しの Context では、キャッシュから返させる（設計書 4.6、4.7）。
+      contextFactoryOptions: {
+        // RB-4 fix（REV-RB4 の C-1）: 監査の PRIMARY は凍結しないので、観察の口を付けない（Worker の中のリアルタイムの通信を止めない）。
+        pageAuditRun: true,
+        loadMeter,
+        resourceCache: input.resourceCache,
+        // DEF-100 fix: Run の pacer に、Guard が main frame の文書の要求を送った時刻を記録させる（サイトに届く間隔を設定以上にする）。
+        navigationPacer,
+        // DEF-245: Guard が閉じるときの作業の待ちにも、同じ見張りの長さを渡す（省略は本番の長さ）。
+        ...(this.#progressWatchQuietLimitMs === undefined ? {} : { progressWatchQuietLimitMs: this.#progressWatchQuietLimitMs }),
+        // RB-2: 観察の窓の一式の注入（テストだけ。省略は本番の値）。
+        ...(this.#observationWindows === undefined ? {} : { observationWindows: this.#observationWindows }),
+        // T25c: 認証つきの Run だけ、状態の注入と Guard の監査の段の除外を、factory に渡す（Task 25 の設計書 4.3）。
+        ...(this.#authentication === null ? {} : { authentication: authenticatedContextOptions(this.#authentication) }),
+        // T35c: スクリプトで送るログインの監査の Run だけ、上限の部品、監査の段の記録、401 と鍵の消失の知らせを、factory に渡す。
+        ...(auditStage === null ? {} : auditStageFactoryOptions(auditStage)),
+        // AS-b: 監査の段の送信の扱いが `PASS_EXCEPT_DELETE` のときだけ、口を渡す（承認したサービスの Origin は、認証つきならプロファイルのもの、公開の監査なら空）。
+        ...auditSendOptionsOf(config, this.#authentication?.approvedTestOrigins ?? []),
+      },
     });
   }
 
@@ -2085,38 +1990,8 @@ export class RunCoordinator {
     const config = this.#config;
     const { progress } = input;
 
-    // 監査しなかった URL にも結果を作り、発見の順に並べる。metadata の Evidence は、開始の URL のページに置く。
-    // Cross-page rule と件数の入力は、最終の試行の Evidence だけ（設計書 5.6.4。要約が持つ）。`pages`（出力）は、それに再試行の前の試行の Evidence を
-    // 加えたものである。Evidence は、metadata、再試行の前の試行、最終の試行の順に並べる。
-    // MEM-3b（DEF-266）: ページの本体は置き場所（`progress.pages`）に圧縮したまま、発見の順に並べ直す（`ordered`。圧縮し直さない）。監査しなかった URL の結果は、
-    // ここで作って入れる（再試行が例外で終わった URL は、再試行の前の試行の Evidence も加える）。開始の URL のページだけを戻し、metadata の Evidence を加えて
-    // 入れ替える。Run の Finding、Cross-page rule、件数は、評価の形から作った要約（`RunPageSummary`）だけから作る。
-    const order: number[] = [];
-    let startPosition = -1;
-    for (const entry of progress.frontier?.entries() ?? []) {
-      if (!progress.results.has(entry.url)) {
-        // PERF-03 fix round 1（I-1）: 取り直さずに終えた捨てた作業（記録は `AUDITING`）は、直列と同じ理由にする。
-        const reason = entry.skipReason ?? progress.unreclaimedWorkReasons.get(entry.url) ?? EXECUTION_INCOMPLETE_REASON;
-        const skipped = skippedPageResult(entry.url, entry.pageId, reason);
-        await storeRunPage(progress, entry.url, skipped, progress.retryEvidence.get(entry.url) ?? []);
-      }
-      if (entry.url === progress.startUrl) {
-        startPosition = order.length;
-      }
-      order.push(progress.results.get(entry.url) ?? -1);
-    }
-    const pages = progress.pages.ordered(order);
-    if (startPosition >= 0 && progress.metadata !== null && progress.metadata.records.length > 0) {
-      const metadataRecords = progress.metadata.records;
-      const startSummary = pages.summaries()[startPosition];
-      if (startSummary !== undefined) {
-        await pages.replace(
-          startPosition,
-          withLeadingEvidence(await pages.decode(startPosition), metadataRecords),
-          runPageSummaryWithLeadingEvidence(startSummary, metadataRecords),
-        );
-      }
-    }
+    // 監査しなかった URL にも結果を作り、発見の順に並べる（`orderedRunPages`）。
+    const pages = await orderedRunPages(progress);
     const summaries = pages.summaries();
 
     // 8. Cross-page rule。
@@ -2160,47 +2035,9 @@ export class RunCoordinator {
       progress.reasons.push(unhandledFailureReason(RUN_FAILURE_LABELS.validation, error));
     }
 
-    // 上限への到達（設計書 5.6.3）。
-    const skipCodes = new Set(summaries.flatMap((page) => (page.status === 'SKIPPED' ? page.incompleteReasons.map(({ code }) => code) : [])));
-    const reached = (code: CrawlLimitReasonCode): boolean => skipCodes.has(code);
-    const crawlLimits: CrawlLimitState = {
-      maxPagesReached: reached('MAX_PAGES_REACHED'),
-      maxDepthReached: reached('MAX_DEPTH_REACHED'),
-      maxRuntimeReached: reached('MAX_RUNTIME_REACHED') || progress.maxRuntimeExceeded,
-    };
-    const limitReasons = CRAWL_LIMIT_REASON_CODES
-      .filter(reached)
-      .map((code): IncompleteReason => Object.freeze({ code, detail: null }));
-    // 止める印を受けたため、監査しなかった URL があれば、Run の理由に1件だけ残す（中断した Run の再開の設計書 4.6.1。上限の理由と同じく、
-    // SKIPPED のページから導く。再開で URL を待ち行列に戻すと、理由も消える）。クロールの上限ではないので、`crawlLimitReached` には含めない。
-    // Run Status は、SKIPPED のページから `deriveRunStatus` が `PARTIAL` と導く（この理由では決めない）。
-    const interruptedReasons = skipCodes.has(RUN_INTERRUPTED_SKIP_REASON.code) ? [RUN_INTERRUPTED_SKIP_REASON] : [];
-    // この実行でサイトの不調を検知したら、Run の理由に1件だけ残す（サイトが応答しないときに Run を止める設計書 3.2。`detail` は、最初に
-    // 検知した不調の詳細）。この実行の事実（`progress.siteUnavailableDetail`）から最後の処理で作り、保存の理由（`progress.reasons`）には
-    // 入れない（再開した実行で不調を検知しなければ、残らない）。Run Status は、SKIPPED のページなどから `deriveRunStatus` が導く（この理由
-    // では決めない）。
-    const siteUnavailableReasons = progress.siteUnavailableDetail === null ? [] : [siteUnavailableReason(progress.siteUnavailableDetail)];
-    // 認証つきの Run で、セッションの切れのため監査しなかった URL があれば、Run の理由に1件だけ残す（T25c。`detail` は `null`。止める印と同じく、
-    // SKIPPED のページから導く。再開で URL を待ち行列に戻すと、理由も消える）。Run Status は、SKIPPED のページから `deriveRunStatus` が導く。
-    const authSessionLostReasons = skipCodes.has(AUTH_SESSION_LOST_SKIP_REASON.code) ? [AUTH_SESSION_LOST_SKIP_REASON] : [];
-    // T35c（Task 35 の設計書 3.4）: 承認したサービスの Origin への要求の上限のため監査しなかった URL があれば、Run の理由に 1 件だけ残す（`detail` は
-    // `null`。止める印と同じく、SKIPPED のページから導く）。T35R-fix（T35R の I-2）: 上限で止めた要求が Run の全体で 1 つでもあれば（残りのページが
-    // なくても、前の実行の分でも）、同じ理由を 1 件だけ残す（Run Status は、理由から `deriveRunStatus` が PARTIAL と導く）。
-    const serviceRequestLimitReached = skipCodes.has(SERVICE_REQUEST_LIMIT_SKIP_REASON.code)
-      || (progress.auditStage !== null && hasServiceRequestLimitRefusal(progress.auditStage));
-    const serviceRequestLimitReasons = serviceRequestLimitReached ? [SERVICE_REQUEST_LIMIT_SKIP_REASON] : [];
-    // 違反を検出したため、監査を始めなかったものがあれば、止めたことを Run の理由に1件だけ残す（Task 19 の前の整理の設計書 4.5）。
-    // Run Status は、違反の件数から `deriveRunStatus` が `ABORTED_BY_SAFETY` と導く（この理由では決めない）。
-    const safetyAbortReasons = progress.stoppedBySafetyViolation ? [SAFETY_VIOLATION_ABORT_REASON] : [];
-    const reasons = [
-      ...limitReasons,
-      ...interruptedReasons,
-      ...siteUnavailableReasons,
-      ...authSessionLostReasons,
-      ...serviceRequestLimitReasons,
-      ...safetyAbortReasons,
-      ...progress.reasons,
-    ];
+    // Run の理由と上限への到達（設計書 5.6.3。`runEndReasonsOf`）。
+    const endReasons = runEndReasonsOf(summaries, progress);
+    const { reasons } = endReasons;
 
     // Safety の集計（設計書 5.6.5）。この Run で作ったすべての Ledger の、Browser を閉じた後の snapshot からだけ集計する。再開した Run では、
     // 保存した snapshot（前の回までの Ledger）と、この実行の Ledger の snapshot を、この順に渡す（Ledger を作った順と同じ。
@@ -2221,7 +2058,7 @@ export class RunCoordinator {
       safetyLedgerTruncated: runSafety.recordTruncated,
       incompleteReasons: reasons,
       unhandledFailures: progress.unhandledFailures,
-      crawlLimitReached: limitReasons.length > 0,
+      crawlLimitReached: endReasons.crawlLimitReached,
       requiredArtifactsValid,
       executionComplete: progress.executionComplete,
       skippedRequiredWork: pageCounts.skipped,
@@ -2240,78 +2077,25 @@ export class RunCoordinator {
     const execution: RunExecution = Object.freeze({
       startedAt: input.executionStartedAt,
       finishedAt,
-      endReason: decideRunExecutionEndReason({ runStatus, skipReasonCodes: skipCodes }),
+      endReason: decideRunExecutionEndReason({ runStatus, skipReasonCodes: endReasons.skipReasonCodes }),
       ...this.#executionOptionalPart(),
     });
-    const run: RunSummary = {
-      schemaVersion: 'run-schema/1.0',
-      runId: input.runId,
-      toolVersion: input.toolVersion,
-      target: { id: config.target.id },
-      startUrl: config.site.startUrl,
-      allowedOrigins: [...config.site.allowedOrigins],
+    const run = runSummaryOf({
+      ...input,
+      config,
       runStatus,
-      startedAt: input.startedAt,
-      finishedAt,
-      executions: executionsEndingWith(input.previousExecutions, execution),
-      discoveredPageCount: progress.frontier?.discoveredCount ?? 0,
-      auditedPageCount: pageCounts.audited,
-      partialPageCount: pageCounts.partial,
-      failedPageCount: pageCounts.failed,
-      skippedPageCount: pageCounts.skipped,
-      viewportPageCounts: countViewportPages(summaries),
-      environment: input.environment,
-      // 注入した設定そのものを凍結しないよう、写しを記録する。
-      effectiveConfig: structuredClone(config),
-      // WSO: 「チェックした画面だけ」の Run だけ、範囲を記録する（サイトの全部の画面の `run.json` の形は変えない）。
-      ...this.#pageScopePart(),
-      safety: runSafety,
-      unverifiedInteractionCount: interactions.unverified,
+      execution,
+      summaries,
+      pageCounts,
+      interactions,
+      runSafety,
       unverifiedInternalLinkCount,
-      retries: [...progress.retries],
-      crawlLimits,
-      incompleteReasons: reasons,
-      // T44c（Task 44 の設計書 P1-4）: ページの未完了の理由ごとのページ数（理由を持つページがあるときだけ。ほかの Run の `run.json` は変えない）。
-      ...pageIncompleteReasonCountsPartOf(summaries),
-      // DUP: 軽い点検にしたページと、点検を省いたページの数（どちらかがあるときだけ。ほかの Run の `run.json` は変えない）。
-      ...pageSamenessCountsPartOf(summaries),
-      load: runLoad(config, progress),
-      // T35c（Task 35 の設計書 3.7）: スクリプトで送るログインの監査の Run だけ、監査の段の数を記録する（ほかの Run の `run.json` は変えない）。
-      // DEF-138: この実行がセッションの切れで止まったら、その証拠も記録する（監査の段の数のない Run は、証拠だけ）。
-      ...runAuthenticationRecordOf(progress.auditStage, progress.authSessionLoss),
-    };
+      endReasons,
+      pageScopePart: this.#pageScopePart(),
+    });
     // `statusInput` は、`deriveRunStatus` に渡したものと同じ値である（設計書 6.1.1。artifact の書き出しが、Run Status を導き直すのに使う）。
-    return { result: deepFreeze({ run, pages, findings, statusInput }), skipReasonCodes: skipCodes, execution };
+    return { result: deepFreeze({ run, pages, findings, statusInput }), skipReasonCodes: endReasons.skipReasonCodes, execution };
   }
-}
-
-/** T44c: `run.json` の `pageIncompleteReasonCounts`（理由を持つページがなければ項目を持たない）。 */
-function pageIncompleteReasonCountsPartOf(
-  pages: readonly RunPageSummary[],
-): { readonly pageIncompleteReasonCounts?: readonly PageIncompleteReasonCount[] } {
-  const counts = countPagesByIncompleteReason(pages);
-  return counts.length === 0 ? {} : { pageIncompleteReasonCounts: counts };
-}
-
-/** DUP: `run.json` の `pageSamenessCounts`（軽い点検のページも、省いたページもなければ項目を持たない）。 */
-function pageSamenessCountsPartOf(pages: readonly RunPageSummary[]): { readonly pageSamenessCounts?: RunPageSamenessCounts } {
-  const counts = countPagesBySameness(pages);
-  return counts === null ? {} : { pageSamenessCounts: counts };
-}
-
-/**
- * `run.json` の `authentication`（T35c と DEF-138）: 監査の段の数（スクリプトで送るログインの Run）と、セッションの切れの証拠（この実行で止まったとき）。
- * どちらもなければ項目を持たない（公開監査と、止まらなかったフォームの送信のログインの Run の `run.json` は変えない）。
- */
-function runAuthenticationRecordOf(
-  auditStage: AuditStageRunState | null,
-  sessionLoss: SessionLossEvidence | null,
-): { readonly authentication?: RunAuthenticationRecord } {
-  const loss = sessionLoss === null ? {} : { sessionLoss };
-  if (auditStage === null) {
-    return sessionLoss === null ? {} : { authentication: { sessionLoss } };
-  }
-  return { authentication: { ...runAuthenticationSummaryOf(auditStage), ...loss } };
 }
 
 /**
@@ -2338,32 +2122,6 @@ function siteUnavailableTriggerUrlsOf(saved: RunCheckpoint | null): ReadonlySet<
       && skipReason?.code === SITE_UNAVAILABLE_SKIP_REASON.code
       && skipReason.detail !== null)
     .map(({ url }) => url));
-}
-
-/** サイトの不調で止めた実行の終わり方（`decideRunExecutionEndReason` が決める値の1つ。ここでは、前の実行の記録を読むだけに使う）。 */
-const SITE_UNAVAILABLE_END_REASON: Extract<RunExecutionEndReason, 'STOPPED_BY_SITE_UNAVAILABLE'> = 'STOPPED_BY_SITE_UNAVAILABLE';
-
-/**
- * 前の実行が、robots.txt と sitemap.xml の段階で、サイトの不調で止まったか（サイトが応答しないときに Run を止める設計書 3.2.1 の最後の項目）。
- * 再開の入力の保存で、取得の結果がなく（`siteMetadata` が `null`）、実行の記録の最後の終わり方が `STOPPED_BY_SITE_UNAVAILABLE` のとき真。
- * 新しい Run（保存なし）では偽。最後の実行は core の `lastRunExecutionOf` で選ぶ（PRE42-CC 組 UI-K。CC-048）。
- */
-function stoppedAtSiteMetadataBefore(saved: RunCheckpoint | null): boolean {
-  return saved !== null && saved.siteMetadata === null && stoppedBySiteUnavailabilityBefore(saved);
-}
-
-/** 再開の入力の保存の、最後の実行がサイトの不調で止まったか（新しい Run では偽）。 */
-function stoppedBySiteUnavailabilityBefore(saved: RunCheckpoint | null): boolean {
-  return saved !== null && lastRunExecutionOf(saved.executions)?.endReason === SITE_UNAVAILABLE_END_REASON;
-}
-
-/**
- * DEF-338 の M-6: この実行の始めの最小の間隔。前の実行がサイトの不調で止まった Run の再開は、確かめ直しで通った後と同じ 1 段の減速
- * （`slowedNavigationIntervalMs`）から始める（画面の中も Run 全体で空ける）。ほかは設定の値（保存の形は変えない。実行の記録から判定する）。
- */
-function startingMinIntervalMsOf(config: AuditConfig, saved: RunCheckpoint | null): number {
-  const configuredMs = config.crawl.minNavigationIntervalMs;
-  return stoppedBySiteUnavailabilityBefore(saved) ? slowedNavigationIntervalMs(configuredMs, configuredMs) : configuredMs;
 }
 
 /**
@@ -2463,59 +2221,6 @@ function restoredCrawlProgress(
   };
 }
 
-/**
- * 再開した実行の pacer の `initial`（中断した Run の再開の設計書 4.9 の最後の項目。RR の Minor-1。R7b）。読み込みの回数と待ちの合計は、保存の
- * 値のまま。最後の読み込みの開始の時刻は、保存の値と、この実行の開始の時刻（`run()` の初めに 時計の `now()` で1回読んだ値）の遅い方にする（保存の
- * 値が `null` なら、この実行の開始の時刻）。
- * 理由: 監査の途中のページの読み込みは、保存に入らない（ページの保存は、そのページの監査を終えた後に書く）。そのため、保存の値は、前の回の
- * 実際の最後の読み込みより前の時刻になりうる（2回目の Ctrl+C や停電で、そのページの保存の前に終わった場合）。前の回の実際の最後の読み込みは、
- * この実行の開始より前なので、この実行の開始から最小の間隔を空ければ、実際の最後の読み込みからも、最小の間隔以上空く（再開のたびに、最大で
- * 最小の間隔の分だけ待つ）。
- */
-function resumedNavigationPacerRecord(saved: NavigationPacerSnapshot, executionStartedAtMs: number): NavigationPacerSnapshot {
-  const { lastNavigationStartedAtMs } = saved;
-  return {
-    navigationCount: saved.navigationCount,
-    totalWaitMs: saved.totalWaitMs,
-    lastNavigationStartedAtMs: lastNavigationStartedAtMs === null
-      ? executionStartedAtMs
-      : Math.max(lastNavigationStartedAtMs, executionStartedAtMs),
-  };
-}
-
-/**
- * 外から渡した pacer を、この Run の記録だけを返す形に包む（CCX-22）。待ち・間隔の引き上げ・送った時刻の記録は、そのまま渡す（待ちの owner は
- * pacer のまま）。記録（`snapshot`）の回数と待ちの合計は、包んだ時点の記録からの差にする（呼ぶ側が先に行った読み込み（ログインの段）を、Run の
- * 負荷の記録と保存に入れない）。最後の読み込みの開始の時刻は、そのまま返す（再開の起点は、遅い方が安全な側）。
- */
-function runScopedNavigationPacer(pacer: NavigationPacer): NavigationPacer {
-  const baseline = pacer.snapshot();
-  // PERF-03 S6: レーンとレーンの口は、包みの共通の形でそのまま渡す。
-  return wrapNavigationPacer(pacer, {
-    snapshot: (): NavigationPacerSnapshot => {
-      const current = pacer.snapshot();
-      return Object.freeze({
-        navigationCount: current.navigationCount - baseline.navigationCount,
-        totalWaitMs: current.totalWaitMs - baseline.totalWaitMs,
-        lastNavigationStartedAtMs: current.lastNavigationStartedAtMs,
-      });
-    },
-  });
-}
-
-/**
- * 状態の保存に入れる、ページの外の Safety Ledger の snapshot（中断した Run の再開の設計書 4.1）。保存した分（再開した Run の、前の回までの
- * ページの外の Ledger の snapshot）に続けて、この実行の Ledger のうち、ページの中で作ったもの（`pageLedgers`）を除いたものの snapshot を、
- * 作った順に並べる。
- */
-function outsidePageLedgerSnapshots(
-  saved: readonly SafetyLedgerSnapshot[],
-  ledgers: readonly SafetyLedger[],
-  pageLedgers: ReadonlySet<SafetyLedger>,
-): SafetyLedgerSnapshot[] {
-  return [...saved, ...ledgers.filter((ledger) => !pageLedgers.has(ledger)).map((ledger) => ledger.snapshot())];
-}
-
 /** 違反を検出したため、robots.txt と sitemap.xml の取得を始めなかったことを表す Run の理由か（`SITE_METADATA_SAFETY_ABORT_REASON`）。 */
 function isSiteMetadataSafetyAbortReason(reason: IncompleteReason): boolean {
   return reason.code === SITE_METADATA_SAFETY_ABORT_REASON.code && reason.detail === SITE_METADATA_SAFETY_ABORT_REASON.detail;
@@ -2581,32 +2286,6 @@ function checkpointConclusionOf(input: {
     : finish(finalCheckpoint(runCheckpointContentOf(input.lastWrittenCheckpoint)));
 }
 
-/** 前の回までの実行の記録 `earlier` の後に、この実行の記録 `last` を加えた、1件以上の一覧（中断した Run の再開の設計書 4.8）。 */
-function executionsEndingWith<TExecution>(earlier: readonly TExecution[], last: TExecution): readonly [TExecution, ...TExecution[]] {
-  const [first, ...rest] = earlier;
-  return first === undefined ? [last] : [first, ...rest, last];
-}
-
-/**
- * 前の回までの実行の記録（保存の、閉じた記録）を、`run.json` の実行の記録の形にする（環境を除く。中断した Run の再開の設計書 4.8）。
- * 終わり方か終わりの時刻が `null` の記録（閉じていない記録）は、`TypeError` を投げる（保存の整合の確かめ `checkRunCheckpointConsistency`
- * で防いでいるので、起きない）。
- */
-function runExecutionRecord(execution: RunCheckpointExecution): RunExecution {
-  const { startedAt, finishedAt, endReason, automaticRelogin, buildId } = execution;
-  if (finishedAt === null || endReason === null) {
-    throw new TypeError('an earlier execution of the checkpoint is not closed: its finishedAt or endReason is null');
-  }
-  // DEF-200: ログインし直して自動で始めた実行の印は、前の回の記録にも残す（あるときだけ）。
-  return Object.freeze({
-    startedAt,
-    finishedAt,
-    endReason,
-    ...(automaticRelogin === undefined ? {} : { automaticRelogin }),
-    ...(buildId === undefined ? {} : { buildId }),
-  });
-}
-
 /**
  * Run を始められなかったことを表す例外か（`RunDirectoryUnavailableError`、`RunResumeUnavailableError`、`RunNotResumableError`）。
  * `run()` がこれで reject した場合の保存の終わり方は `NONE`（設計書 4.3.2）。
@@ -2615,39 +2294,6 @@ function isRunUnavailableError(error: unknown): boolean {
   return error instanceof RunDirectoryUnavailableError
     || error instanceof RunResumeUnavailableError
     || error instanceof RunNotResumableError;
-}
-
-/**
- * Run の結果の `load`（サイトへの負荷の制御の設計書 4.5）。`#finalize` が、Browser を閉じた後に呼ぶ（閉じる間に届いた要求の終わりの
- * 事象も含めるため）。設定の値は実効の設定から、読み込みの回数と待った時間の合計は pacer から、要求の実績は meter から取る。
- */
-function runLoad(config: AuditConfig, progress: RunProgress): RunLoad {
-  const pacer = progress.navigationPacer.snapshot();
-  const serviceOriginRequests = progress.loadMeter.serviceOriginRequests();
-  return {
-    minNavigationIntervalMs: config.crawl.minNavigationIntervalMs,
-    // L14: 利用者が指定したときだけ書く（ないときは上限なし）。
-    ...(config.crawl.maxInteractionsPerPage === undefined ? {} : { maxInteractionsPerPage: config.crawl.maxInteractionsPerPage }),
-    navigationCount: pacer.navigationCount,
-    pacingWaitMs: pacer.totalWaitMs,
-    requests: progress.loadMeter.snapshot(),
-    // T35c（Task 35 の設計書 3.4）: 承認したサービスの Origin の区分（スクリプトで送るログインの監査の Run だけ）。
-    ...(serviceOriginRequests === null ? {} : { approvedServiceOrigins: serviceOriginRequests }),
-  };
-}
-
-/**
- * 保存の負荷の記録（設計書 4.9）。pacer と meter の記録と、スクリプトで送るログインの監査の Run だけの項目（T35c。承認したサービスの Origin の区分と
- * 監査の段の数。ほかの Run は持たない）。
- */
-function runCheckpointLoadOf(progress: RunProgress): RunCheckpointLoad {
-  const serviceOriginRequests = progress.loadMeter.serviceOriginRequests();
-  return {
-    pacer: progress.navigationPacer.snapshot(),
-    meter: progress.loadMeter.snapshot(),
-    ...(serviceOriginRequests === null ? {} : { approvedServiceOrigins: serviceOriginRequests }),
-    ...(progress.auditStage === null ? {} : { auditStageCounts: auditStageCountsOf(progress.auditStage) }),
-  };
 }
 
 /** Desktop のビューポートの `NAVIGATION_FAILED` の detail が再試行の対象なら、再試行の記録の項目を返す。対象でなければ `null`。 */

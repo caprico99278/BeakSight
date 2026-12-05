@@ -1,8 +1,18 @@
-import type { PageId } from '../../core/contracts.js';
+import type { AuditConfig } from '../../config/types.js';
+import type { IncompleteReason, PageId } from '../../core/contracts.js';
 import type { SafetyLedger, SafetyLedgerSnapshot } from '../../safety/safety-ledger.js';
+import { auditStageCountsOf } from '../audit-stage-run.js';
 import type { CrawlFrontier } from '../crawl-frontier.js';
 import { IdAllocator } from '../id-allocator.js';
-import type { RunCheckpoint, RunCheckpointCrawlRecord } from '../run-checkpoint.js';
+import {
+  runCheckpointContent,
+  type RunCheckpoint,
+  type RunCheckpointContent,
+  type RunCheckpointCrawlRecord,
+  type RunCheckpointIdentity,
+  type RunCheckpointLoad,
+} from '../run-checkpoint.js';
+import type { RunProgress } from './run-progress.js';
 
 /**
  * A-02: 巡回の、状態の保存に書く値の持ち主（中断した Run の再開の設計書 4.1、4.3）。監査を始めたページの数、終わったページの ID、読み直しを終えたページの ID、
@@ -136,10 +146,66 @@ export class CrawlCheckpointRecord {
  * ページの外の Ledger の snapshot）に続けて、この実行の Ledger のうち、ページの中で作ったもの（`pageLedgers`）を除いたものの snapshot を、
  * 作った順に並べる。
  */
-export function outsidePageLedgerSnapshots(
+function outsidePageLedgerSnapshots(
   saved: readonly SafetyLedgerSnapshot[],
   ledgers: readonly SafetyLedger[],
   pageLedgers: ReadonlySet<SafetyLedger>,
 ): SafetyLedgerSnapshot[] {
   return [...saved, ...ledgers.filter((ledger) => !pageLedgers.has(ledger)).map((ledger) => ledger.snapshot())];
+}
+
+/**
+ * A-02: この時点の Run の値から、状態の保存の中身を写す（`runCheckpointContent`。負荷の記録は、写す時点で `runCheckpointLoadOf` で読む）。
+ * 途中の状態の保存、巡回の終わりの中身、巡回を始めなかった実行の中身の 3 か所が使う。
+ */
+export function crawlCheckpointContent(
+  config: AuditConfig,
+  identity: RunCheckpointIdentity,
+  progress: RunProgress,
+  crawl: RunCheckpointCrawlRecord | null,
+): RunCheckpointContent {
+  return runCheckpointContent({ config, identity, progress, load: () => runCheckpointLoadOf(progress), crawl });
+}
+
+/**
+ * 保存の負荷の記録（設計書 4.9）。pacer と meter の記録と、スクリプトで送るログインの監査の Run だけの項目（T35c。承認したサービスの Origin の区分と
+ * 監査の段の数。ほかの Run は持たない）。
+ */
+function runCheckpointLoadOf(progress: RunProgress): RunCheckpointLoad {
+  const serviceOriginRequests = progress.loadMeter.serviceOriginRequests();
+  return {
+    pacer: progress.navigationPacer.snapshot(),
+    meter: progress.loadMeter.snapshot(),
+    ...(serviceOriginRequests === null ? {} : { approvedServiceOrigins: serviceOriginRequests }),
+    ...(progress.auditStage === null ? {} : { auditStageCounts: auditStageCountsOf(progress.auditStage) }),
+  };
+}
+
+/**
+ * 再開した実行で PREFLIGHT に失敗したため、監査しなかった URL の理由（中断した Run の再開の設計書 4.10 の DEF-022。R7b）。Run の理由の
+ * `PREFLIGHT_FAILED`（この実行の PREFLIGHT の失敗。`detail` は失敗した項目。PREFLIGHT が作る）は、今のとおり1件で、この理由からは加えない。
+ */
+const PREFLIGHT_FAILED_SKIP_REASON: IncompleteReason = Object.freeze({ code: 'PREFLIGHT_FAILED', detail: null });
+
+/**
+ * A-02: 巡回を始めなかった実行（PREFLIGHT の失敗など）の、巡回の記録。新しい Run（保存なし）では `null`。
+ * 再開した実行（PREFLIGHT に失敗した）では、PREFLIGHT の前に保存から作り直した巡回の記録の、残りの URL（待ち行列のもの。保存の時点で待ち行列に戻した
+ * ものを含む）を、理由 `PREFLIGHT_FAILED` の SKIPPED にしたもの（設計書 4.10 の DEF-022）。前の回までに終わったページの結果は、そのまま出力に入る。
+ */
+export function preflightFailedCrawlRecord(saved: RunCheckpoint | undefined, progress: RunProgress): RunCheckpointCrawlRecord | null {
+  if (saved === undefined || progress.frontier === null || progress.allocator === null) {
+    return null;
+  }
+  const restoredCrawl: RunCheckpointCrawlRecord = {
+    frontier: progress.frontier,
+    allocator: progress.allocator,
+    pagesStarted: saved.progress.pagesStarted,
+    outsidePageSnapshots: outsidePageLedgerSnapshots(saved.safetyLedgerSnapshots, progress.safetyLedgers, new Set()),
+    completedPageIds: saved.completedPageIds,
+    revisitedPageIds: saved.revisitedPageIds ?? [],
+  };
+  for (const entry of restoredCrawl.frontier.drain()) {
+    restoredCrawl.frontier.markSkipped(entry.url, PREFLIGHT_FAILED_SKIP_REASON);
+  }
+  return restoredCrawl;
 }
