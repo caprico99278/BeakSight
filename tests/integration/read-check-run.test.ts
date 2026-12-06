@@ -74,11 +74,13 @@ const expectPaced = (
 ): void => {
   expect(starts).toHaveLength(documents.length);
   // DEF-340: 間隔は次の画面の前だけ（同じ画面の READ の URL は待たない）。種類のない読み込みはない。
+  // P13: 間隔は、前の画面の最初の読み込み（`NEXT_SCREEN`）から数える。
   expect(loads).toHaveLength(starts.length);
   expect([...new Set(loads)].sort()).toEqual(['NEXT_SCREEN', 'WITHIN_SCREEN']);
-  starts.forEach((start, index) => {
-    if (index === 0 || loads[index] !== 'NEXT_SCREEN') return;
-    expect(start - (starts[index - 1] ?? Number.NaN), `interval before navigation ${index}`).toBeGreaterThanOrEqual(intervalMs);
+  const nextScreenStarts = starts.filter((_start, index) => loads[index] === 'NEXT_SCREEN');
+  nextScreenStarts.forEach((start, index) => {
+    if (index === 0) return;
+    expect(start - (nextScreenStarts[index - 1] ?? Number.NaN), `interval before screen ${index}`).toBeGreaterThanOrEqual(intervalMs);
   });
   documents.forEach((request, index) => {
     expect(request.at, `request ${index} reaches the server after its start`).toBeGreaterThanOrEqual(starts[index] ?? Number.NaN);
