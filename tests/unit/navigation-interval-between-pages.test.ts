@@ -1,6 +1,7 @@
 // DEF-338（設計書 `2026-11-30-beaksight-def-338-interval-between-pages-design.md`。ユーザーの 2 回目の判断）: 点検の段の読み込みの間隔は、レーンが次の画面へ移る
 // ときだけ、そのレーンの前の読み込みから空ける。同じ画面の中の読み込みと、ほかのレーンの読み込みでは待たない。減速の後は、全レーン合わせて画面の中も空ける。
 // 種類を渡さない呼び出し（ログイン）は、今の決まり（Run 全体）のまま。時刻と待ちは偽の時計で進める。
+// P13（ユーザーの判断 2026-12-06）: 次の画面の間隔は、そのレーンの画面の最初の読み込み（`NEXT_SCREEN`）から数える。画面の中の読み込みは起点を残さない。
 // DEF-340（同 5 章）: 操作さがし・見るだけの確かめ・書き込みの段は、レーンと画面で種類を決める（`createScreenNavigationPacers`）。
 import { describe, expect, it } from 'vitest';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
@@ -95,20 +96,35 @@ class FakeTime {
 }
 
 describe('DEF-338: the interval is only before the next screen of the same lane', () => {
-  it('does not wait within the screen, and waits before the next screen from the last load of the lane', async () => {
+  it('does not wait within the screen, and waits before the next screen from the first load of the screen in the lane', async () => {
     const time = new FakeTime();
     const pacer = time.pacer();
     expect(await time.load(pacer, nextScreen, 1)).toBe(0);
+    // 画面の最初の読み込みの応答が、許可より 500 ms 遅い。そこから空ける。
+    await time.passed(500);
+    pacer.recordDocumentRequestSent(1);
     await time.passed(1_000);
     expect(await time.load(pacer, withinScreen, 1)).toBe(0);
     await time.passed(1_000);
     expect(await time.load(pacer, withinScreen, 1)).toBe(0);
-    // 画面の中の最後の読み込みの応答が、許可より 500 ms 遅い。そこから空ける。
+    // 画面の中の読み込みの開始と応答は、起点に入れない。
     await time.passed(500);
     pacer.recordDocumentRequestSent(1);
     await time.passed(2_500);
-    expect(await time.load(pacer, nextScreen, 1)).toBe(INTERVAL_MS - 2_500);
-    expect(pacer.snapshot()).toMatchObject({ navigationCount: 4, totalWaitMs: INTERVAL_MS - 2_500 });
+    expect(await time.load(pacer, nextScreen, 1)).toBe(500 + INTERVAL_MS - 5_500);
+    expect(pacer.snapshot()).toMatchObject({ navigationCount: 4, totalWaitMs: 500 + INTERVAL_MS - 5_500 });
+  });
+
+  it('keeps the request of the next screen of another lane that arrives while a lane loads within its screen', async () => {
+    const time = new FakeTime();
+    const pacer = time.pacer();
+    await time.load(pacer, nextScreen, 1);
+    await time.load(pacer, nextScreen, 2);
+    await time.load(pacer, withinScreen, 1);
+    await time.passed(2_000);
+    pacer.recordDocumentRequestSent(2);
+    await time.passed(1_000);
+    expect(await time.load(pacer, nextScreen, 2)).toBe(2_000 + INTERVAL_MS - 3_000);
   });
 
   it('waits for no other lane: neither for its load in progress, nor for its wait, nor for the time of its requests', async () => {
@@ -198,7 +214,7 @@ describe('DEF-338: the interval is only before the next screen of the same lane'
     expect(await time.load(pacer, nextScreen, 3)).toBe(INTERVAL_MS * 2);
   });
 
-  it('counts the next screen of a lane whose work was dropped from the load it had made, and lets a stopped or failed lane hold no one back', async () => {
+  it('counts the next screen of a lane whose work was dropped from the first load of its screen, and lets a stopped or failed lane hold no one back', async () => {
     const time = new FakeTime();
     const pacer = time.pacer();
     // 違反・不調で捨てた作業（画面の中の読み込みまで送った）のレーンと、読み込みの途中で終わった（許可を返さない）レーン。
@@ -212,7 +228,8 @@ describe('DEF-338: the interval is only before the next screen of the same lane'
     const again = time.watch(nextScreen(pacer, 1));
     expect(await time.load(pacer, nextScreen, 3)).toBe(0);
     await time.passed(INTERVAL_MS);
-    expect(again).toMatchObject({ atMs: 3_000 + INTERVAL_MS });
+    // 捨てた作業の画面の中の読み込み（3 秒）は起点を残さない。
+    expect(again).toMatchObject({ atMs: INTERVAL_MS });
     // 読み込みの途中で終わったレーンは、種類のない呼び出し（次の段の読み込み）も止めない。
     const runWidePermit = time.watch(runWide(pacer, 0));
     await time.passed(INTERVAL_MS * 2);

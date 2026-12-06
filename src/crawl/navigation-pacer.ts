@@ -26,10 +26,10 @@ export interface NavigationPacerSnapshot {
 /**
  * DEF-338（設計書 `2026-11-30-beaksight-def-338-interval-between-pages-design.md` 2 章）: 読み込みの種類（点検の段の Page Auditor と、DEF-340 から、操作さがし・
  * 見るだけの確かめ・書き込みの段の `createScreenNavigationPacers` が渡す）。間隔はレーンごとに数え、ほかのレーンの読み込みと待ちを待たない。
- * - `NEXT_SCREEN`: レーンが次の画面へ移る読み込み。そのレーンの最後の読み込みの開始・要求・応答の遅い時刻から `minIntervalMs` 以上空ける（そのレーンの最初の
- *   読み込みは、引き継いだ記録（再開・前の段）から空ける。なければ待たない）。
+ * - `NEXT_SCREEN`: レーンが次の画面へ移る読み込み。そのレーンの最後の `NEXT_SCREEN` の読み込みの開始・要求・応答の遅い時刻から `minIntervalMs` 以上空ける
+ *   （P13。ユーザーの判断 2026-12-06: 間隔は画面の最初の読み込みから数える。そのレーンの最初の読み込みは、引き継いだ記録（再開・前の段）から空ける。なければ待たない）。
  * - `WITHIN_SCREEN`: 同じ画面の中の読み込み（Mobile・幅の走査・ボタンの確かめ。DEF-340: 同じ画面の読み直し・たどり・候補と READ の URL・1 件の書き込みの中）。
- *   間隔を待たない。
+ *   間隔を待たない。P13: レーンの起点を残さない（開始・送った時刻をレーンの起点に入れない。Run 全体の起点と記録 `snapshot` には今どおり入れる）。
  * - `SITE_FILE`（P03。ユーザーの判断 2026-12-06）: 起動の robots.txt・sitemap.xml。自分は Run 全体の決まりで待つが、間隔の起点を残さない（この後の読み込みは、
  *   この読み込みを待たない。開始・送った時刻を起点に入れない。記録 `snapshot` には数える）。不調・減速の後（Run 全体の決まりのとき）は、渡さない呼び出しと同じ。
  * 渡さない呼び出し（ログイン・入口の確かめ）と、不調・減速の後（`useRunWideInterval`・`raiseMinimumInterval`）の、種類のある呼び出しは、Run 全体の決まり
@@ -39,6 +39,9 @@ export type NavigationLoadKind = 'NEXT_SCREEN' | 'WITHIN_SCREEN' | 'SITE_FILE';
 
 /** レーンの決まりで待つ種類（`SITE_FILE` は Run 全体の決まりで待つ）。 */
 type LaneLoadKind = Exclude<NavigationLoadKind, 'SITE_FILE'>;
+
+/** 起点を残さない読み込みの種類（P03・P13。`NEXT_SCREEN` と種類のない読み込みと、不調・減速の後の読み込みは、どの起点も残す）。 */
+type OriginFreeLoadKind = Exclude<NavigationLoadKind, 'NEXT_SCREEN'>;
 
 /**
  * ページの読み込みの間隔を守る部品（サイトへの負荷の制御の設計書 3.1、4.1。この意味の owner）。
@@ -215,8 +218,9 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
   // P03: Run 全体の起点の開始の時刻（起点を残さない読み込み `SITE_FILE` は進めない。記録の `lastNavigationStartedAtMs` とは別）。
   let runStartedAtMs = state.lastNavigationStartedAtMs;
   const runOrigins = (): NavigationOrigins => ({ startedAtMs: runStartedAtMs, sentAtMs: lastRequestSentAtMs });
-  // P03: 起点を残さない読み込みの許可を受けてから、次の呼び出しまでの間か（その間の送った時刻を起点に入れない）。
-  let originFreeLoading = false;
+  // P03・P13: 起点を残さない読み込み（`SITE_FILE` は Run 全体とレーンの起点、`WITHIN_SCREEN` はレーンの起点だけを残さない）の許可を受けてから、そのレーンの
+  // 次の呼び出しまでの間のレーンと、その種類（その間にそのレーンが送った時刻を、その起点に入れない）。
+  const originFreeLoadByLane = new Map<number, OriginFreeLoadKind>();
   let runWideInterval = options.runWideInterval === true;
   // PERF-03 S4: 持たれている許可か予約（同時に 1 つ）。決着するまで、ほかのレーンの呼び出しは始めない。
   // fix round 2（N-1）: `source` は、許可の後にそのレーンで最初に送った Context の印（まだなければ `undefined`）。
@@ -287,18 +291,20 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
     }
   };
 
-  /** 読み込みの開始を記録する（Run 全体とレーン）。P03: 起点を残さない読み込みは、記録だけに数え、起点を進めない。 */
-  const recordStart = (lane: number, startedAtMs: number, waitedMs: number, leavesOrigin = true): void => {
+  /**
+   * 読み込みの開始を記録する（Run 全体とレーン）。P03・P13: 起点を残さない読み込み（`originFree`）は、記録に数え、残さない起点を進めない
+   * （`SITE_FILE` は Run 全体とレーン、`WITHIN_SCREEN` はレーンだけ）。
+   */
+  const recordStart = (lane: number, startedAtMs: number, waitedMs: number, originFree?: OriginFreeLoadKind): void => {
     state = Object.freeze({
       navigationCount: state.navigationCount + 1,
       totalWaitMs: state.totalWaitMs + waitedMs,
       lastNavigationStartedAtMs: startedAtMs,
     });
-    originFreeLoading = !leavesOrigin;
-    if (leavesOrigin) {
-      runStartedAtMs = startedAtMs;
-      originsByLane.set(lane, { ...laneOriginsOf(lane), startedAtMs });
-    }
+    if (originFree === undefined) originFreeLoadByLane.delete(lane);
+    else originFreeLoadByLane.set(lane, originFree);
+    if (originFree !== 'SITE_FILE') runStartedAtMs = startedAtMs;
+    if (originFree === undefined) originsByLane.set(lane, { ...laneOriginsOf(lane), startedAtMs });
   };
 
   const pace = async (lane: number, load?: 'SITE_FILE'): Promise<number> => {
@@ -307,7 +313,7 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
     throwIfHaltedSince(haltCountAtStart);
     const waitedMs = Math.max(0, startedAtMs - calledAtMs);
     // 不調・減速の後（Run 全体の決まり）は、起点を残す（今の決まりのまま）。
-    recordStart(lane, startedAtMs, waitedMs, load !== 'SITE_FILE' || runWideInterval);
+    recordStart(lane, startedAtMs, waitedMs, load === 'SITE_FILE' && !runWideInterval ? 'SITE_FILE' : undefined);
     return waitedMs;
   };
 
@@ -344,7 +350,8 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
       addWait(waitedMs);
       return waitedMs + await enqueue(lane, 'PERMIT', () => pace(lane), explicit);
     }
-    recordStart(lane, endedAtMs, waitedMs);
+    // P13: 画面の中の読み込みは、レーンの起点を残さない（次の画面の読み込みは、そのレーンの最後の次の画面の読み込みから数える）。
+    recordStart(lane, endedAtMs, waitedMs, load === 'WITHIN_SCREEN' ? 'WITHIN_SCREEN' : undefined);
     return waitedMs;
   };
 
@@ -409,11 +416,11 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
   return Object.freeze<LaneNavigationPacer>({
     beforeNavigation(lane: number = DEFAULT_LANE, load?: NavigationLoadKind): Promise<number> {
       if (load === 'SITE_FILE') return enqueue(lane, 'PERMIT', () => pace(lane, load));
-      originFreeLoading = false;
+      originFreeLoadByLane.delete(lane);
       return load === undefined || runWideInterval ? enqueue(lane, 'PERMIT', () => pace(lane)) : paceInLane(lane, load);
     },
     waitUntilNextNavigationDue(lane: number = DEFAULT_LANE, load?: NavigationLoadKind): Promise<number> {
-      if (load !== 'SITE_FILE') originFreeLoading = false;
+      if (load !== 'SITE_FILE') originFreeLoadByLane.delete(lane);
       return load === undefined || load === 'SITE_FILE' || runWideInterval ? enqueue(lane, 'RESERVATION', waitUntilDue) : waitUntilDueInLane(lane, load);
     },
     releaseNavigationPermit(lane: number): void {
@@ -452,9 +459,11 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
     // PERF-03 fix round 1（C-1a）: 送信（リダイレクトの各歩を含む）では許可を決着させない（間隔の起点だけを進める。DEF-338: Run 全体とレーンの起点）。
     recordDocumentRequestSent(lane: number = DEFAULT_LANE): void {
       const sentAtMs = currentTimeMs();
-      // P03: 起点を残さない読み込み（`SITE_FILE`）の送信は、起点に入れない。
-      if (originFreeLoading) return;
+      // P03・P13: 起点を残さない読み込みの送信は、残さない起点に入れない（`SITE_FILE` は Run 全体とレーン、`WITHIN_SCREEN` はレーンだけ）。
+      const originFree = originFreeLoadByLane.get(lane);
+      if (originFree === 'SITE_FILE') return;
       lastRequestSentAtMs = lastRequestSentAtMs === null ? sentAtMs : Math.max(lastRequestSentAtMs, sentAtMs);
+      if (originFree === 'WITHIN_SCREEN') return;
       const origins = laneOriginsOf(lane);
       originsByLane.set(lane, { ...origins, sentAtMs: Math.max(origins.sentAtMs ?? sentAtMs, sentAtMs) });
     },
