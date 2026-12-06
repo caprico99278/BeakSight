@@ -11,8 +11,6 @@ import { SYSTEM_CLOCK } from './clock.js';
 
 /** 製品の天井（設計書 7 章のユーザーの判断。認証付きは系列の数で 2 のまま）。 */
 export const RUN_LANE_CEILING = 4;
-/** 始めの枠（落ち着いているとき）。 */
-const RUN_LANE_START = 2;
 /**
  * 落ち着いているとみなす CPU の使用率の上限（未満）。DEF-394: メモリは端末全体の使用率（ほかのアプリを含む）では見ず、
  * 上げる・始めの枠とも空きの余裕（`hasRoomForAnotherLane`）で見る。
@@ -110,9 +108,8 @@ export const createRunLaneGovernor = ({ maxParallelism, readings, onChange }: Ru
   let lastReadAt = readings.now();
   /** 減速を見た後は、その Run の残りを 1 にする。 */
   let slowed = readings.decelerated();
-  let lanes = !slowed && hasRoomForAnotherLane(readings.memory())
-    ? Math.min(RUN_LANE_START, limit)
-    : 1;
+  // P03（ユーザーの判断 2026-12-06）: 落ち着いているときの始めの枠は上限（段の上限 `Pmax` と製品の天井の小さい方）。上げる段は、下げた後の上げ直しに使う。
+  let lanes = !slowed && hasRoomForAnotherLane(readings.memory()) ? limit : 1;
   tell('START', lanes);
   let pressureReads = 0;
   let calmSince: number | null = null;

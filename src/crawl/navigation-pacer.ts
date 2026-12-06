@@ -30,10 +30,15 @@ export interface NavigationPacerSnapshot {
  *   読み込みは、引き継いだ記録（再開・前の段）から空ける。なければ待たない）。
  * - `WITHIN_SCREEN`: 同じ画面の中の読み込み（Mobile・幅の走査・ボタンの確かめ。DEF-340: 同じ画面の読み直し・たどり・候補と READ の URL・1 件の書き込みの中）。
  *   間隔を待たない。
- * 渡さない呼び出し（robots.txt・sitemap.xml・ログイン・入口の確かめ）と、不調・減速の後（`useRunWideInterval`・
- * `raiseMinimumInterval`）のすべての呼び出しは、Run 全体の決まり（前の読み込みから空け、許可は同時に 1 つ）のまま。
+ * - `SITE_FILE`（P03。ユーザーの判断 2026-12-06）: 起動の robots.txt・sitemap.xml。自分は Run 全体の決まりで待つが、間隔の起点を残さない（この後の読み込みは、
+ *   この読み込みを待たない。開始・送った時刻を起点に入れない。記録 `snapshot` には数える）。不調・減速の後（Run 全体の決まりのとき）は、渡さない呼び出しと同じ。
+ * 渡さない呼び出し（ログイン・入口の確かめ）と、不調・減速の後（`useRunWideInterval`・`raiseMinimumInterval`）の、種類のある呼び出しは、Run 全体の決まり
+ * （前の読み込みから空け、許可は同時に 1 つ）のまま。
  */
-export type NavigationLoadKind = 'NEXT_SCREEN' | 'WITHIN_SCREEN';
+export type NavigationLoadKind = 'NEXT_SCREEN' | 'WITHIN_SCREEN' | 'SITE_FILE';
+
+/** レーンの決まりで待つ種類（`SITE_FILE` は Run 全体の決まりで待つ）。 */
+type LaneLoadKind = Exclude<NavigationLoadKind, 'SITE_FILE'>;
 
 /**
  * ページの読み込みの間隔を守る部品（サイトへの負荷の制御の設計書 3.1、4.1。この意味の owner）。
@@ -207,7 +212,11 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
   const initialOrigins: NavigationOrigins = { startedAtMs: state.lastNavigationStartedAtMs, sentAtMs: null };
   const originsByLane = new Map<number, NavigationOrigins>();
   const laneOriginsOf = (lane: number): NavigationOrigins => originsByLane.get(lane) ?? initialOrigins;
-  const runOrigins = (): NavigationOrigins => ({ startedAtMs: state.lastNavigationStartedAtMs, sentAtMs: lastRequestSentAtMs });
+  // P03: Run 全体の起点の開始の時刻（起点を残さない読み込み `SITE_FILE` は進めない。記録の `lastNavigationStartedAtMs` とは別）。
+  let runStartedAtMs = state.lastNavigationStartedAtMs;
+  const runOrigins = (): NavigationOrigins => ({ startedAtMs: runStartedAtMs, sentAtMs: lastRequestSentAtMs });
+  // P03: 起点を残さない読み込みの許可を受けてから、次の呼び出しまでの間か（その間の送った時刻を起点に入れない）。
+  let originFreeLoading = false;
   let runWideInterval = options.runWideInterval === true;
   // PERF-03 S4: 持たれている許可か予約（同時に 1 つ）。決着するまで、ほかのレーンの呼び出しは始めない。
   // fix round 2（N-1）: `source` は、許可の後にそのレーンで最初に送った Context の印（まだなければ `undefined`）。
@@ -278,22 +287,27 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
     }
   };
 
-  /** 読み込みの開始を記録する（Run 全体とレーン）。 */
-  const recordStart = (lane: number, startedAtMs: number, waitedMs: number): void => {
+  /** 読み込みの開始を記録する（Run 全体とレーン）。P03: 起点を残さない読み込みは、記録だけに数え、起点を進めない。 */
+  const recordStart = (lane: number, startedAtMs: number, waitedMs: number, leavesOrigin = true): void => {
     state = Object.freeze({
       navigationCount: state.navigationCount + 1,
       totalWaitMs: state.totalWaitMs + waitedMs,
       lastNavigationStartedAtMs: startedAtMs,
     });
-    originsByLane.set(lane, { ...laneOriginsOf(lane), startedAtMs });
+    originFreeLoading = !leavesOrigin;
+    if (leavesOrigin) {
+      runStartedAtMs = startedAtMs;
+      originsByLane.set(lane, { ...laneOriginsOf(lane), startedAtMs });
+    }
   };
 
-  const pace = async (lane: number): Promise<number> => {
+  const pace = async (lane: number, load?: 'SITE_FILE'): Promise<number> => {
     const haltCountAtStart = haltCount;
     const { calledAtMs, endedAtMs: startedAtMs } = await sleepUntilDue(runOrigins);
     throwIfHaltedSince(haltCountAtStart);
     const waitedMs = Math.max(0, startedAtMs - calledAtMs);
-    recordStart(lane, startedAtMs, waitedMs);
+    // 不調・減速の後（Run 全体の決まり）は、起点を残す（今の決まりのまま）。
+    recordStart(lane, startedAtMs, waitedMs, load !== 'SITE_FILE' || runWideInterval);
     return waitedMs;
   };
 
@@ -313,7 +327,7 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
   };
 
   /** DEF-338: 種類のある読み込みの、そのレーンの待ち（`WITHIN_SCREEN` は待たない）。許可の列に並ばず、許可・予約を持たない。 */
-  const waitInLane = async (lane: number, load: NavigationLoadKind): Promise<{ readonly endedAtMs: number; readonly waitedMs: number }> => {
+  const waitInLane = async (lane: number, load: LaneLoadKind): Promise<{ readonly endedAtMs: number; readonly waitedMs: number }> => {
     const haltCountAtStart = haltCount;
     // 同じレーンの前の許可・予約（種類を渡さない呼び出しのもの）は、そのレーンの次の呼び出しで決着する（(c)）。
     releasePermitOf(lane);
@@ -322,7 +336,7 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
     return { endedAtMs, waitedMs: Math.max(0, endedAtMs - calledAtMs) };
   };
 
-  const paceInLane = async (lane: number, load: NavigationLoadKind): Promise<number> => {
+  const paceInLane = async (lane: number, load: LaneLoadKind): Promise<number> => {
     const explicit = explicitBindingLanes.delete(lane);
     const { endedAtMs, waitedMs } = await waitInLane(lane, load);
     if (runWideInterval) {
@@ -334,7 +348,7 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
     return waitedMs;
   };
 
-  const waitUntilDueInLane = async (lane: number, load: NavigationLoadKind): Promise<number> => {
+  const waitUntilDueInLane = async (lane: number, load: LaneLoadKind): Promise<number> => {
     const { waitedMs } = await waitInLane(lane, load);
     addWait(waitedMs);
     return waitedMs;
@@ -394,10 +408,13 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
 
   return Object.freeze<LaneNavigationPacer>({
     beforeNavigation(lane: number = DEFAULT_LANE, load?: NavigationLoadKind): Promise<number> {
+      if (load === 'SITE_FILE') return enqueue(lane, 'PERMIT', () => pace(lane, load));
+      originFreeLoading = false;
       return load === undefined || runWideInterval ? enqueue(lane, 'PERMIT', () => pace(lane)) : paceInLane(lane, load);
     },
     waitUntilNextNavigationDue(lane: number = DEFAULT_LANE, load?: NavigationLoadKind): Promise<number> {
-      return load === undefined || runWideInterval ? enqueue(lane, 'RESERVATION', waitUntilDue) : waitUntilDueInLane(lane, load);
+      if (load !== 'SITE_FILE') originFreeLoading = false;
+      return load === undefined || load === 'SITE_FILE' || runWideInterval ? enqueue(lane, 'RESERVATION', waitUntilDue) : waitUntilDueInLane(lane, load);
     },
     releaseNavigationPermit(lane: number): void {
       releasePermitOf(lane);
@@ -435,6 +452,8 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
     // PERF-03 fix round 1（C-1a）: 送信（リダイレクトの各歩を含む）では許可を決着させない（間隔の起点だけを進める。DEF-338: Run 全体とレーンの起点）。
     recordDocumentRequestSent(lane: number = DEFAULT_LANE): void {
       const sentAtMs = currentTimeMs();
+      // P03: 起点を残さない読み込み（`SITE_FILE`）の送信は、起点に入れない。
+      if (originFreeLoading) return;
       lastRequestSentAtMs = lastRequestSentAtMs === null ? sentAtMs : Math.max(lastRequestSentAtMs, sentAtMs);
       const origins = laneOriginsOf(lane);
       originsByLane.set(lane, { ...origins, sentAtMs: Math.max(origins.sentAtMs ?? sentAtMs, sentAtMs) });

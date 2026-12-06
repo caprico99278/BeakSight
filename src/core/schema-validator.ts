@@ -171,7 +171,8 @@ const toDocumentValidator = (validate: ValidateFunction): SchemaDocumentValidato
  * スキーマ（JSON の値）の一覧を、成果物の検証と同じ設定（`strict: true`、`allErrors: true`）の Ajv に登録し、
  * `$id` で検証関数を引ける部品を返す。同期で作る。Ajv を扱うのはこのファイルだけ（GATE-ARCH08）。
  * - 一覧の中の `$ref` は、同じ一覧の `$id` で解決する。各スキーマは文字列の `$id` を持つ（ないと `TypeError`）。
- * - すべてのスキーマを作成の時点でコンパイルする（strict の違反は、作成の時点で投げる）。
+ * - P03: コンパイルは、その `$id` の検証関数を初めて呼んだ時に 1 回だけする（起動の時に全部をコンパイルしない。結果は同じ）。strict の違反は、
+ *   その時に投げる。
  * - `$id` は、登録した `$id` の表（`Map`）だけで引く。Ajv の内部の表を直接引くと、`constructor` などの継承した
  *   プロパティ名で無関係な値を引く（DEF-002 と同じ種類の誤り）。
  */
@@ -187,14 +188,22 @@ export const createSchemaValidatorRegistry = (schemas: readonly object[]): Schem
     schemaIds.push(schemaId);
   }
 
-  const validatorsById = new Map<string, SchemaDocumentValidator>();
-  for (const schemaId of schemaIds) {
-    const validate = ajv.getSchema(schemaId);
-    if (validate === undefined) {
-      throw new Error(`schema validator was not registered: ${schemaId}`);
+  const compiledById = new Map<string, SchemaDocumentValidator>();
+  const compiled = (schemaId: string): SchemaDocumentValidator => {
+    let validator = compiledById.get(schemaId);
+    if (validator === undefined) {
+      const validate = ajv.getSchema(schemaId);
+      if (validate === undefined) {
+        throw new Error(`schema validator was not registered: ${schemaId}`);
+      }
+      validator = toDocumentValidator(validate);
+      compiledById.set(schemaId, validator);
     }
-    validatorsById.set(schemaId, toDocumentValidator(validate));
-  }
+    return validator;
+  };
+  const validatorsById = new Map<string, SchemaDocumentValidator>(
+    schemaIds.map((schemaId) => [schemaId, (value: unknown) => compiled(schemaId)(value)]),
+  );
 
   return Object.freeze({
     validatorFor: (schemaId: string): SchemaDocumentValidator => {

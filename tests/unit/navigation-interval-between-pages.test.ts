@@ -140,7 +140,7 @@ describe('DEF-338: the interval is only before the next screen of the same lane'
     expect(await time.load(pacer, runWide, 1)).toBe(INTERVAL_MS);
   });
 
-  it('waits before the first screen of every lane of a resumed Run, and from robots.txt and sitemap.xml in the first lane', async () => {
+  it('waits before the first screen of every lane of a resumed Run, and from a request sent before it in the first lane', async () => {
     const time = new FakeTime();
     const resumed = time.pacer({ navigationCount: 7, totalWaitMs: 0, lastNavigationStartedAtMs: START_MS });
     const lanes = [0, 1].map((lane) => time.watch(nextScreen(resumed, lane)));
@@ -290,6 +290,53 @@ describe('DEF-338: the interval is only before the next screen of the same lane'
     expect(next.atMs).toBeNull();
     await time.passed(1);
     expect(next.atMs).toBe(INTERVAL_MS);
+  });
+});
+
+// P03（ユーザーの判断 2026-12-06）: 起動の robots.txt・sitemap.xml（`SITE_FILE`）の後は待たない。入口の後・画面から画面へ・不調と減速の後は今どおり。
+describe('P03: robots.txt and sitemap.xml leave no interval behind them', () => {
+  const siteFile: Permit = (pacer, lane) => pacer.beforeNavigation(lane, 'SITE_FILE');
+
+  it('does not wait after robots.txt nor sitemap.xml, and still waits after the first screen and between screens', async () => {
+    const time = new FakeTime();
+    const pacer = time.pacer();
+    expect(await time.load(pacer, siteFile, 0)).toBe(0);
+    const due = time.watch(pacer.waitUntilNextNavigationDue(0, 'SITE_FILE'));
+    await time.passed(0);
+    expect(due.waitedMs).toBe(0);
+    expect(await time.load(pacer, siteFile, 0)).toBe(0);
+    expect(await time.load(pacer, nextScreen, 0)).toBe(0);
+    expect(await time.load(pacer, nextScreen, 0)).toBe(INTERVAL_MS);
+    expect(await time.load(pacer, runWide, 0)).toBe(INTERVAL_MS);
+    expect(pacer.snapshot()).toMatchObject({ navigationCount: 5, totalWaitMs: INTERVAL_MS * 2 });
+
+    const named = time.pacer();
+    expect(await time.load(named, siteFile, 0)).toBe(0);
+    expect(await time.load(named, runWide, 0)).toBe(0);
+    expect(await time.load(named, runWide, 0)).toBe(INTERVAL_MS);
+  });
+
+  it('still waits before robots.txt from the last load of a resumed Run, and keeps the interval after the slowdown and the stop', async () => {
+    const time = new FakeTime();
+    const resumed = time.pacer({ navigationCount: 7, totalWaitMs: 0, lastNavigationStartedAtMs: START_MS });
+    expect(await time.load(resumed, siteFile, 0)).toBe(INTERVAL_MS);
+    expect(await time.load(resumed, siteFile, 0)).toBe(0);
+    expect(await time.load(resumed, nextScreen, 0)).toBe(0);
+
+    const faulted = time.pacer();
+    faulted.useRunWideInterval();
+    expect(await time.load(faulted, siteFile, 0)).toBe(0);
+    expect(await time.load(faulted, siteFile, 0)).toBe(INTERVAL_MS);
+    expect(await time.load(faulted, nextScreen, 0)).toBe(INTERVAL_MS);
+    const slowed = time.pacer();
+    slowed.raiseMinimumInterval(INTERVAL_MS * 2);
+    expect(await time.load(slowed, siteFile, 0)).toBe(0);
+    expect(await time.load(slowed, siteFile, 0)).toBe(INTERVAL_MS * 2);
+    expect(await time.load(slowed, nextScreen, 0)).toBe(INTERVAL_MS * 2);
+
+    const halted = time.pacer();
+    halted.halt();
+    await expect(siteFile(halted, 0)).rejects.toBeInstanceOf(NavigationPacerHaltedError);
   });
 });
 

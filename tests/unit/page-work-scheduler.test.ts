@@ -216,16 +216,18 @@ describe('page work scheduler (PERF-02 S2)', () => {
 });
 
 /**
- * DEF-414: 偽の時計と端末の読み取りで動く本物の governor（上限 3・始めの枠 2）と、待ちの口。待ちは `advance` なら時計を待った長さだけ進めて返り、
+ * DEF-414: 偽の時計と端末の読み取りで動く本物の governor（上限 3。P03: `crowdedAtStart` なら作った時だけ空きが足りず始めの枠 1、でなければ上限）と、待ちの口。待ちは `advance` なら時計を待った長さだけ進めて返り、
  * そうでなければ打ち切り（cancel）まで返らない。待ちの打ち切りの印を覚える。
  */
-const lanesWithFakeClock = (cpuUsage: number, advance: boolean) => {
+const lanesWithFakeClock = (cpuUsage: number, advance: boolean, crowdedAtStart = true) => {
   let now = 0;
   const cancels: AbortSignal[] = [];
+  let memoryReads = 0;
+  const memory = () => ({ totalBytes: 16 * 1024 ** 3, freeBytes: (crowdedAtStart && memoryReads++ === 0 ? 2 : 12) * 1024 ** 3 });
   const governor: RunLaneGovernorFactory = ({ maxParallelism, decelerated, onChange }) => createRunLaneGovernor({
     maxParallelism,
     onChange,
-    readings: { memory: () => ({ totalBytes: 16 * 1024 ** 3, freeBytes: 12 * 1024 ** 3 }), cpuUsage: () => cpuUsage, decelerated, now: () => now },
+    readings: { memory, cpuUsage: () => cpuUsage, decelerated, now: () => now },
   });
   const recheckWait = async (ms: number, cancel: AbortSignal): Promise<void> => {
     cancels.push(cancel);
@@ -273,7 +275,7 @@ describe('lane capacity rechecked at the read interval while lanes are free (DEF
     const { finished } = start(fake, options);
     await settleMany();
     expect(lanes.now()).toBeGreaterThan(RUN_LANE_RAISE_CALM_MS * 2);
-    expect(fake.log).toEqual(['claim 1', 'run 1#1', 'claim 2', 'run 2#1']);
+    expect(fake.log).toEqual(['claim 1', 'run 1#1']);
     await fake.finish(1);
     await fake.finish(2);
     await fake.finish(3);
@@ -304,7 +306,7 @@ describe('lane capacity rechecked at the read interval while lanes are free (DEF
   });
 
   it('does not wait when the claim has nothing left', async () => {
-    const lanes = lanesWithFakeClock(0.1, false);
+    const lanes = lanesWithFakeClock(0.1, false, false);
     const fake = fakePorts({ queued: [1], manual: [1] });
     const options = laneSchedulerOptionsOf(3, lanes.governor, { decelerated: () => false, debugTiming: DEBUG_TIMING_OFF, recheckWait: lanes.recheckWait });
     const { finished } = start(fake, options);

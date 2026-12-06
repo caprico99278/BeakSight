@@ -2820,8 +2820,10 @@ describe('createSchemaValidatorRegistry and describeSchemaError', () => {
     expect(escapeJsonPointerSegment('~/~1')).toBe('~0~1~01');
   });
 
-  it('uses the strict mode (an unknown keyword is a schema error)', () => {
-    expect(() => createSchemaValidatorRegistry([{ ...twoRequiredSchema, unknownKeyword: true }])).toThrow(/unknown keyword/u);
+  // P03: コンパイルは、その検証関数を初めて呼んだ時（起動の時に全部をコンパイルしない）。
+  it('uses the strict mode (an unknown keyword is a schema error when the validator is first used)', () => {
+    const validate = createSchemaValidatorRegistry([{ ...twoRequiredSchema, unknownKeyword: true }]).validatorFor(twoRequiredSchema.$id);
+    expect(() => validate({})).toThrow(/unknown keyword/u);
   });
 
   it('throws a RangeError for a schema id that was not registered', () => {

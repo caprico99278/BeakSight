@@ -679,6 +679,8 @@ interface HarnessOptions {
    * （`observedSiteMetadataRecords`）。省略すると、今の偽の取得（受け口を呼ばない）。
    */
   readonly metadataObservations?: readonly [MainFrameLoadObservation, MainFrameLoadObservation];
+  /** P03: 偽の取得（`metadataObservations`）が、読み込んだファイルの観測を受け口に渡した後に呼ぶ（取得の途中に止める印を付ける）。 */
+  readonly afterMetadataNavigation?: (kind: SiteMetadataKind) => void;
   /** Run Coordinator に注入する、外から渡す pacer（CCX-22）。省略すると、渡さない（Run Coordinator が自分で作る）。 */
   readonly navigationPacer?: RunCoordinatorDependencies['navigationPacer'];
   /** RB-6（DEF-200）: ログインし直して始めた実行の印と回数。省略すると、渡さない。 */
@@ -801,7 +803,7 @@ function createHarness(options: HarnessOptions): Harness {
   const metadata = vi.fn(async (metadataOptions: Parameters<typeof collectSiteMetadata>[0]): Promise<SiteMetadataResult> => {
     if (options.metadataObservations !== undefined) {
       // 観測を渡す偽の取得（SU3b）。各ファイルの前に間隔の待ちを呼び、読み込みを始めたファイルの観測を、受け口に渡す。
-      const records = await observedSiteMetadataRecords(metadataOptions, options.metadataObservations, world);
+      const records = await observedSiteMetadataRecords(metadataOptions, options.metadataObservations, world, options.afterMetadataNavigation);
       const ledger = ledgerFrom(world);
       recordViolations(ledger, options.metadataViolations ?? 0, 'METADATA_VIOLATION');
       return {
@@ -928,6 +930,7 @@ async function observedSiteMetadataRecords(
   metadataOptions: Parameters<typeof collectSiteMetadata>[0],
   observations: readonly [MainFrameLoadObservation, MainFrameLoadObservation],
   world: FakeWorld,
+  afterNavigation?: (kind: SiteMetadataKind) => void,
 ): Promise<SiteMetadataResult['records']> {
   const context = { allocator: metadataOptions.allocator, clock: metadataOptions.clock };
   const records: EvidenceRecordFor<'metadata'>[] = [];
@@ -943,6 +946,7 @@ async function observedSiteMetadataRecords(
     if (started && observation !== undefined) {
       world.metadataNavigations.push(kind);
       metadataOptions.afterNavigation?.(observation);
+      afterNavigation?.(kind);
     }
     const httpStatus = started && observation?.navigationOutcome === 'OK' ? observation.httpStatus : null;
     const outcome = httpStatus === 200 ? 'OK' : httpStatus === 404 ? 'NOT_FOUND' : 'FAILED';
@@ -2054,14 +2058,14 @@ describe('RunCoordinator: one navigation pacer for the whole Run (load control d
     const startedAtMs = harness.world.nowMs;
     const result = await harness.coordinator.run();
 
-    // robots.txt（待たない）、sitemap.xml（間隔の全体）、Desktop（監査の 10ms を除いた残り）、Mobile（DEF-338: 同じ画面の中なので待たない）。
-    // Desktop の待ちが sitemap.xml の開始から数えた残りなので、metadata と Page Auditor は、同じ pacer を使っている。
-    expect(sleeps).toEqual([INTERVAL_MS, INTERVAL_MS - DEFAULT_AUDIT_DURATION_MS]);
+    // robots.txt（待たない）、sitemap.xml と Desktop（P03: robots.txt・sitemap.xml の後は待たない）、Mobile（DEF-338: 同じ画面の中なので待たない）。
+    // Page Auditor の pacer の記録が metadata の 2 回を数えるので、metadata と Page Auditor は、同じ pacer を使っている。
+    expect(sleeps).toEqual([]);
     expect(harness.world.createdAuditors).toHaveLength(1);
     expect(harness.world.createdAuditors[0]?.navigationPacer.snapshot()).toEqual({
       navigationCount: 4,
-      totalWaitMs: 2 * INTERVAL_MS - DEFAULT_AUDIT_DURATION_MS,
-      lastNavigationStartedAtMs: startedAtMs + 2 * INTERVAL_MS,
+      totalWaitMs: 0,
+      lastNavigationStartedAtMs: startedAtMs + DEFAULT_AUDIT_DURATION_MS,
     });
     expect(result.run.runStatus).toBe('COMPLETE');
     await expectValidRun(result);
@@ -2178,7 +2182,8 @@ describe('RunCoordinator: the load record of the Run (load control design 4.5)',
       },
     });
     expect(result.run.load.navigationCount).toBe(4);
-    expect(result.run.load.pacingWaitMs).toBeGreaterThan(0);
+    // P03: robots.txt・sitemap.xml の後は待たず、開始のページの Mobile は同じ画面の中なので、1 画面の Run は待たない。
+    expect(result.run.load.pacingWaitMs).toBe(0);
     expect(Object.isFrozen(result.run.load.requests.allowedOrigins)).toBe(true);
     await expectValidRun(result);
   });
@@ -2460,7 +2465,8 @@ describe('RunCoordinator: the progress report after every audited page (load con
     // robots.txt と sitemap.xml の2回と、ページごとに Desktop と Mobile の2回。
     expect(reports.map(({ navigationCount }) => navigationCount)).toEqual([4, 6, 8]);
     expect(reports.map(({ navigationCount, pacingWaitMs }) => ({ navigationCount, pacingWaitMs }))).toEqual(pacerAtReport);
-    expect(reports.every(({ pacingWaitMs }) => pacingWaitMs > 0)).toBe(true);
+    // P03: robots.txt・sitemap.xml の後は待たないので、開始のページまでは待たない。/a.html は監査の時間（1 分）が間隔より長く、/b.html の前で待つ。
+    expect(reports.map(({ pacingWaitMs }) => pacingWaitMs > 0)).toEqual([false, false, true]);
     expect(reports.map(({ elapsedMs }) => elapsedMs)).toEqual(nowAtReport.map((nowMs) => nowMs - startedAtMs));
   });
 
@@ -4612,7 +4618,7 @@ describe('RunCoordinator: resuming from the final checkpoint of a stopped execut
     await expectFinishCheckpoint(concluded, 'FINISHED');
   });
 
-  // Q11 の候補 11: robots.txt を読み込んだ後、sitemap.xml の前の間隔の待ちの間に止める印が付く（取得の途中の止め）。読み込まなかったファイルのある取得の結果は
+  // Q11 の候補 11: robots.txt を読み込んだ後、sitemap.xml の前に止める印が付く（取得の途中の止め。P03: sitemap.xml の前は待たない）。読み込まなかったファイルのある取得の結果は
   // 残さず、再開した実行が取得し直す。偽の取得（`metadataObservations`）は、本番と同じく、待ちが投げたファイルを読み込まずに FAILED にする。
   const SITE_METADATA_STOP_OPTIONS = {
     site: CHECKPOINT_SITE,
@@ -4624,9 +4630,9 @@ describe('RunCoordinator: resuming from the final checkpoint of a stopped execut
     const stopped = await recordedRun({
       ...SITE_METADATA_STOP_OPTIONS,
       stopSignal: controller.signal,
-      // robots.txt は待たずに読み込み、sitemap.xml の前で待つ（その待ちの間に印を付ける）。
-      sleep: async () => {
-        controller.abort();
+      // robots.txt を読み込んだ後に印を付ける。
+      afterMetadataNavigation: (kind) => {
+        if (kind === 'ROBOTS_TXT') controller.abort();
       },
     });
     const checkpoint = await expectFinishCheckpoint(
@@ -4655,7 +4661,7 @@ describe('RunCoordinator: resuming from the final checkpoint of a stopped execut
   it('counts only robots.txt as a load of the Run stopped during that fetch', async () => {
     const { stopped, checkpoint } = await stoppedDuringSiteMetadata();
 
-    // sitemap.xml の前の待ちの間に止めたので、読み込みは robots.txt の 1 回だけ（読み込まなかったファイルを数えない）。
+    // sitemap.xml の前に止めたので、読み込みは robots.txt の 1 回だけ（読み込まなかったファイルを数えない）。
     expect(stopped.result.run.load.navigationCount).toBe(1);
     expect(checkpoint.load.pacer.navigationCount).toBe(1);
   });
@@ -5494,15 +5500,13 @@ describe('RunCoordinator: checking an unavailable page again in stages, and slow
       slowdownNotice(SLOWDOWN_BASE_INTERVAL_MS * SITE_UNAVAILABLE_SLOWDOWN_FACTOR),
     ]);
     expect(notices.every((notice) => Object.isFrozen(notice))).toBe(true);
-    // pacer の待ち（`now` と `sleep` の記録）: sitemap.xml、開始のページ、/a.html、/b.html の 1 回目は設定の間隔（5 秒）。待った後の確かめ直しは
+    // pacer の待ち（`now` と `sleep` の記録）: /a.html、/b.html の 1 回目は設定の間隔（5 秒。P03: sitemap.xml と開始のページの前は待たない）。待った後の確かめ直しは
     // Desktop を待たず、Mobile は 5 秒。減速の後の /c.html、/d.html、/from-b.html は、10 秒の間隔。
     const [firstDelayMs, secondDelayMs] = SITE_UNAVAILABLE_RECHECK_DELAYS_MS;
     const base = SLOWDOWN_BASE_INTERVAL_MS;
     const slowed = SLOWDOWN_BASE_INTERVAL_MS * SITE_UNAVAILABLE_SLOWDOWN_FACTOR;
     // DEF-338: 不調を見つけるまでは、次の画面へ移る Desktop だけ待つ。見つけた後は、Mobile も待つ。
     expect(sleeps).toEqual([
-      base,
-      nextScreenWait(base),
       nextScreenWait(base),
       nextScreenWait(base),
       firstDelayMs,
@@ -5637,10 +5641,9 @@ describe('RunCoordinator: checking an unavailable page again in stages, and slow
       recheckNotice('/d.html', 1),
     ]);
     expect(base * SITE_UNAVAILABLE_SLOWDOWN_FACTOR ** 3).toBe(maximum);
-    // pacer の待ち: 各ページの 1 回目はその時点の間隔、待った後の確かめ直しは Desktop を待たず Mobile は間隔の全体。/e.html は上限の 40 秒。
+    // pacer の待ち: 各ページの 1 回目はその時点の間隔（P03: sitemap.xml と開始のページの前は待たない）、待った後の確かめ直しは Desktop を待たず Mobile は
+    // 間隔の全体。/e.html は上限の 40 秒。
     expect(sleeps).toEqual([
-      base,
-      nextScreenWait(base),
       nextScreenWait(base),
       firstDelayMs,
       base,
