@@ -254,7 +254,7 @@ export function playwrightAuditLoadPortsOf(
         ledgers: () => sessions.ledgers(),
         createSession: async (viewport: Viewport): Promise<AuditStressSession> => {
           const session = await sessions.createSession(viewport);
-          return Object.freeze({ view: contextViewOf(session.page, () => sessions.ledgers()), close: () => session.close() });
+          return Object.freeze({ view: contextViewOf(session.page, () => sessions.ledgers()), close: (onReleased?: () => void) => session.close(onReleased) });
         },
       });
     },

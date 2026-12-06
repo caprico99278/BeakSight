@@ -65,13 +65,13 @@ export interface FakeAuditScript {
   readonly stressLoad?: (width: number) => MainFrameLoadObservation;
   /** page の操作を差し替える（collector の失敗・PARTIAL など）。`emit` で crash を起こせる。`emit.url` は、その page の今の URL。 */
   readonly view?: (name: FakeViewName, emit: { readonly crash: () => void; readonly url: () => string }) => Partial<AuditView>;
-  /** Passive の Context を閉じた失敗（省略は失敗なし）。 */
-  readonly closeFailure?: (profile: ViewportProfile) => Error | null;
+  /** Passive の Context（P12: 幅のセッションも）を閉じた失敗（省略は失敗なし）。 */
+  readonly closeFailure?: (name: FakeViewName) => Error | null;
   /**
-   * P02: Passive の Context の閉じる前の待ち（省略・`null` は待たない）。渡すと、閉じる口は `onReleased` を呼んで `released:<名前>` を残し、待ちが終わってから
-   * `closed:<名前>` を残して閉じ終える。
+   * P02: Passive の Context（P12: 幅のセッションも）の閉じる前の待ち（省略・`null` は待たない）。渡すと、閉じる口は `onReleased` を呼んで `released:<名前>` を残し、
+   * 待ちが終わってから `closed:<名前>` を残して閉じ終える。
    */
-  readonly closeSettle?: (profile: ViewportProfile) => Promise<void> | null;
+  readonly closeSettle?: (name: FakeViewName) => Promise<void> | null;
   /** 幅の page を開いた後（違反を記録するなど）。 */
   readonly afterStressOpen?: (width: number) => void;
   /** SWR: 大きさを変えた幅の page の後（押す期間の移動を数えるなど）。 */
@@ -230,20 +230,24 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
       attachConsole: () => handleOf(sample({ messages: [] })),
     };
   };
+  // P02・P12: 閉じる口（`closeSettle` の待ちと `closeFailure` の失敗。失敗は返す）。
+  const closeOf = async (name: FakeViewName, onReleased: (() => void) | undefined): Promise<Error | null> => {
+    events.push(`close:${name}`);
+    const settle = script.closeSettle?.(name) ?? null;
+    if (settle !== null) {
+      onReleased?.();
+      events.push(`released:${name}`);
+      await settle;
+      events.push(`closed:${name}`);
+    }
+    return script.closeFailure?.(name) ?? null;
+  };
   const ports: AuditLoadPorts = {
     openPassive: async (viewport: Viewport): Promise<AuditPassiveOpening> => {
       const profile: ViewportProfile = viewport.width >= 1024 ? 'desktop' : 'mobile';
       events.push(`open:${profile}`);
       const close = async (onReleased?: () => void): Promise<readonly { readonly step: 'context'; readonly error: unknown }[]> => {
-        events.push(`close:${profile}`);
-        const settle = script.closeSettle?.(profile) ?? null;
-        if (settle !== null) {
-          onReleased?.();
-          events.push(`released:${profile}`);
-          await settle;
-          events.push(`closed:${profile}`);
-        }
-        const failure = script.closeFailure?.(profile) ?? null;
+        const failure = await closeOf(profile, onReleased);
         return failure === null ? [] : [{ step: 'context', error: failure }];
       };
       switch (script.open?.(profile) ?? 'OPENED') {
@@ -272,7 +276,15 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
           const view = viewOf(name, viewport.width, () => 'https://site.test/');
           opened.push(view.ledger());
           script.afterStressOpen?.(viewport.width);
-          return { view, close: async () => { events.push(`close:${name}`); } };
+          return {
+            view,
+            close: async (onReleased) => {
+              const failure = await closeOf(name, onReleased);
+              if (failure !== null) {
+                throw failure;
+              }
+            },
+          };
         },
       };
     },

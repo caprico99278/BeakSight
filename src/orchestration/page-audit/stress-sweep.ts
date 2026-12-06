@@ -237,6 +237,7 @@ function stressWidthScreenshot(
  * の読み込みと同じ）、その幅の事実（`sameStressLayoutFacts`）が大きさを変えて測ったものと違えば、大きさを変えて集めた幅の証拠を捨てて、残りの幅を今どおり
  * 幅ごとに読み込み直す。大きさを変えて回す途中で幅が終わった（失敗・page を閉じた・見張りが静まらない幅を終えた）ときも、全部の幅を幅ごとに読み込み直す。
  * 1 画面の幅の走査の読み込みは、ふだん 2 回、違いが出た画面は幅の数 + 1 回まで。違反・不調・セッションの切れの確かめは、大きさを変える前にも行う。
+ * P12: 認証のない Context では、幅のセッションの page が離れたら、閉じる前の待ちと重ねて次の幅のセッションを始め、閉じる処理は走査の段の中で待ち合わせる。
  */
 export async function sweepStressWidths(
   context: StressSweepContext,
@@ -270,6 +271,8 @@ export async function sweepStressWidths(
   let loadingStressLoad: SessionLossLoad | null = null;
   // DEF-247: 読み込み中の幅の session を閉じる口（1 回だけ閉じる。`stressWidthSessionCloser`）。
   let loadingStressClose: (() => Promise<void>) | null = null;
+  // P12: 次の幅のセッションと重ねている、幅のセッションの閉じる処理（閉じる失敗は `error` に持つ。走査の終わりに待ち合わせる）。
+  const overlappedCloses: Promise<{ readonly error: unknown } | null>[] = [];
   // L1: 今の幅の進みの見張りの口（幅ごとに `#watchStressWidth` が作る）。
   let widthSignals: ProgressSignals | null = null;
   // DEF-398 の追加: 今の幅の段ごとの時間（測りの記録が入のときだけ、幅ごとに作る）。
@@ -331,7 +334,7 @@ export async function sweepStressWidths(
       // 続く。始めない条件のときは待たない）。待つ間も、その幅の見張りに中身の進みの印を付ける（BeakSight 自身の間隔は「反応なし」に数えない）。
       // DEF-247: その幅の session を閉じる口（factory が持ち主として Context ごと閉じる）を、1 回だけ閉じる形にする。幅を早く終える所（外部スキームの記録・
       // 見張りが終えた幅）と、collector の後片付けの両方が使う（page だけを閉じると、Guard が印のない session の切れを違反にする）。
-      const closeSession = stressWidthSessionCloser(() => session.close());
+      const closeSession = stressWidthSessionCloser((onReleased) => session.close(onReleased));
       loadingStressClose = closeSession;
       return Object.freeze({
         view: shownView,
@@ -341,7 +344,16 @@ export async function sweepStressWidths(
           if (!shownView.isClosed() && state.nextLoadMayStart()) {
             await context.waitWithPageShown(shownView, safety, widthSignals);
           }
-          await closeSession();
+          // P12（P02 と同じ形）: その幅の page が離れたら（factory の `onReleased`。認証つきの Context とポップアップの残る Context は閉じ終えたら）、閉じる前の待ちと
+          // 重ねて次の幅のセッションへ進み、閉じる処理は走査の終わりに待ち合わせる（`sweepThenJoinCloses`）。離れる前に閉じる処理が失敗したら、今どおり collector へ返す。
+          let release: () => void = () => undefined;
+          const released = new Promise<'RELEASED'>((resolve) => {
+            release = () => resolve('RELEASED');
+          });
+          const closing = closeSession(() => release());
+          if (await Promise.race([released, closing.then(() => 'CLOSED' as const)]) === 'RELEASED') {
+            overlappedCloses.push(closing.then(() => null, (error: unknown) => ({ error })));
+          }
         },
       });
     } catch (error) {
@@ -657,9 +669,24 @@ export async function sweepStressWidths(
     const reloaded = await reloadWidths(otherWidths);
     return Object.freeze([...reloaded.results, ...verified.results]);
   };
+  /**
+   * P12: 走査の後に、重ねた幅のセッションの閉じる処理を、段の中で待ち合わせる（走査を例外で終えたときも）。閉じる失敗は、重ねないときに次の幅より先に
+   * collector が投げたのと同じく、走査の例外より先に投げる（段の理由は `stressSweepFailureReason` で決まり、重ねないときと同じ）。
+   */
+  const sweepThenJoinCloses = async (): Promise<StressSweepResults> => {
+    const outcome = await sweepAllWidths().then((value) => ({ value }), (error: unknown) => ({ error }));
+    const closeFailure = (await Promise.all(overlappedCloses)).find((failure) => failure !== null);
+    if (closeFailure !== undefined) {
+      throw closeFailure.error;
+    }
+    if ('error' in outcome) {
+      throw outcome.error;
+    }
+    return outcome.value;
+  };
   const swept = await runner.attempt(
     'stress-layout',
-    sweepAllWidths,
+    sweepThenJoinCloses,
     false,
     (error) => (context.safetyViolationRecorded() ? SAFETY_VIOLATION_ABORT_CODE : stressSweepFailureReason(error) ?? STRESS_SWEEP_FAILED_REASON),
   );

@@ -310,6 +310,42 @@ describe('the order of the loads and the pacing waits (keep 4, DEF-191)', () => 
     expect(codesOf(outcome.result.viewports.desktop.incompleteReasons)[0]).toBe('UNHANDLED_FAILURE:passive-context-close:close failed');
   });
 
+  // P12: 幅のセッションの page が離れたら、閉じる前の待ちと重ねて次の幅のセッションを始める。幅の走査の段の中で閉じ終えるのを待ち、閉じる失敗の理由は重ねないときと同じ。
+  it('starts the next stress session while the previous one waits to close, and waits for that close within the stress stage', async () => {
+    const script: FakeAuditScript = {
+      closeFailure: (name) => (name === 'stress-1024' ? new Error('close failed') : null),
+      stressLayout: (width, mode) => (width === 320 && mode === 'LOADED' ? null : EMPTY_STRESS_LAYOUT),
+    };
+    let settle: () => void = () => undefined;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const fake = createFakeAuditLoadPorts({ ...script, closeSettle: (name) => (name === 'stress-1024' ? settled : null) });
+    const auditor = new PageAuditor(fakeAuditorDependencies(fake, {}, PLAIN));
+    let audited = false;
+    const auditing = auditor.audit(FAKE_PAGE.url as NormalizedHttpUrlEvidence, FAKE_PAGE.pageId).then((outcome) => {
+      audited = true;
+      return outcome;
+    });
+    await vi.waitFor(() => expect(fake.events).toContain('close:stress-320'));
+    await wait(10);
+    expect(audited).toBe(false);
+    expect(fake.events).not.toContain('open:mobile');
+    settle();
+    const outcome = await auditing;
+    expect(fake.events).toEqual([
+      'pacer', 'open:desktop', 'navigate:desktop', 'shown-wait:desktop', 'close:desktop',
+      'pacer', 'open:stress-1024', 'resize:stress-1024:768', 'resize:stress-1024:320', 'shown-wait:stress-1024', 'close:stress-1024', 'released:stress-1024',
+      'pacer', 'open:stress-320', 'shown-wait:stress-320', 'close:stress-320',
+      'closed:stress-1024',
+      'pacer', 'open:mobile', 'navigate:mobile', 'close:mobile',
+    ]);
+    const serial = await run(script, PLAIN);
+    expect(serial.fake.events).not.toContain('open:stress-320');
+    expect(codesOf(outcome.result.viewports.desktop.incompleteReasons)).toEqual(codesOf(serial.outcome.result.viewports.desktop.incompleteReasons));
+    expect(stressWidthsOf(outcome)).toEqual(stressWidthsOf(serial.outcome));
+  });
+
   it('goes back to loading each width when the narrowest width differs between the resized and the loaded page', async () => {
     const overflowing = { ...EMPTY_STRESS_LAYOUT, document: { ...EMPTY_STRESS_LAYOUT.document, horizontalOverflowPx: 40 } };
     const { fake, outcome } = await run({ stressLayout: (width, mode) => (width === 320 && mode === 'RESIZED' ? overflowing : EMPTY_STRESS_LAYOUT) }, PLAIN);

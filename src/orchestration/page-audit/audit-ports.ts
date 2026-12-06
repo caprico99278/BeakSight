@@ -172,7 +172,8 @@ export type AuditPassiveOpening =
 /** RB-10: 幅の走査の 1 つの幅のセッション。 */
 export interface AuditStressSession {
   readonly view: AuditView;
-  readonly close: () => Promise<void>;
+  /** P12: `onReleased` は、閉じ終える前に次の幅のセッションを始めてよくなったときに呼ばれうる（`AuditPassiveClose` と同じ。呼ばれなければ、閉じ終えるまで待つ）。 */
+  readonly close: (onReleased?: () => void) => Promise<void>;
 }
 
 /** RB-10: 幅の走査のセッションを作る口（`createStressSessionFactory` の形）。 */
