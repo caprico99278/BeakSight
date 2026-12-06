@@ -7,13 +7,13 @@
 //   `DISCOVERY_SESSION_DETACH_TIMEOUT_MS` まで待つ（超えても切る処理は続く。失敗は投げない）。
 // - 命令は、呼ぶ側が閉じた一覧（`*_CDP_COMMANDS`）の名前を型で絞って渡す。ここは期限の中で送り、結果が record でなければ失敗にする
 //   （引数の形は CDP の定義に任せ、結果は呼ぶ側が形を見てから使う）。
-// - L6/L3-1: 操作さがしの 1 画面の見張り（`screen-watch.ts`）の中では、命令が返るたびに進みの印を付け（ブラウザからの応答）、見張りが画面を終えた後は
+// - L6/L3-1: 操作さがしの 1 画面の見張り（`screen-watch.ts`。口は `screen-watch-slot.ts` で読む）の中では、命令が返るたびに進みの印を付け（ブラウザからの応答）、見張りが画面を終えた後は
 //   session を開かない（見放した読み取りを続けない）。
 import type { CDPSession, Page } from 'playwright';
 import type { ProgressSignals } from '../../core/progress-watch.js';
 import { awaitBeforeDeadline } from '../../core/deadline.js';
 import { isRecord } from '../../core/guards.js';
-import { screenWatchEnded, screenWatchForBrowserResponses } from './screen-watch.js';
+import { screenWatchEnded, screenWatchForBrowserResponses } from './screen-watch-slot.js';
 import { SYSTEM_CLOCK } from '../../core/clock.js';
 
 /** L6/L3-1: 1 画面の見張りの中で開いた session の、見張りの口（命令が返るたびに印を付ける）。 */

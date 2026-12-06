@@ -32,7 +32,7 @@ import { validateArtifact } from '../../src/core/schema-validator.js';
 import { beforeNavigationOf, createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import { templatedIdentityDigestForRecordIdOf } from '../../src/discovery/fingerprint.js';
-import { readCandidatePage } from '../../src/browser/discovery/read-executor.js';
+import { readCandidatePage } from '../../src/browser/discovery/discover-page.js';
 import { InFlightRequestCounter } from '../../src/browser/discovery/settle.js';
 import { authenticatedContextOptions, type RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';

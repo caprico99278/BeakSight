@@ -22,6 +22,11 @@
 // 画面の記録は、成果物 `discovery.json`（T27d）の 1 画面分の形（純粋な部品 `discovery-result.ts` の `DiscoveryReadPageRecord`。型は 1 つ。
 // PRE42-CC 組 5b。CC-070 (a)）: 画面の Origin と path（http(s) でなければ null）、読み切れなかった理由（重複なし、閉じた一覧の順）、候補（どの
 // 候補にも、画面の理由を同じく付ける）。候補 0 件の不完全な画面も表せる。
+// READ の確かめと書き込みの、候補の今の形の確かめ（`readCandidatePage`。T27e。Q62 で `read-executor.ts` から移した）: 発見の入口で対象の画面を読み、
+// 純粋な確かめ（`confirmReadTargetOnPage`）に渡す（同じ画面の定義は、1 回の読み込みで確かめる）。凍結は戻せず、凍結した Context では READ の URL の
+// 読み込み（`goto`）ができないので、呼ぶ側（`src/worker/read-check-run.ts`）は、READ の URL を、別の新しい Context で読む。対象の候補が見つからず、
+// 画面を読み切れていない（発見の成果物で「読んだ画面」に数えない理由がある。判定は発見の owner の `isDiscoveryPageReadInFull` に任せる）ときは、
+// 候補が消えたと言わずに `UNREADABLE`。
 import type { Page } from 'playwright';
 import { composeInPage, type StandardReaders } from '../in-page-readers.js';
 import { awaitBeforeDeadline, wait } from '../../core/deadline.js';
@@ -41,7 +46,7 @@ import {
   type IncompleteReason,
 } from '../../discovery/candidate-contracts.js';
 import { classifyCandidate, type CandidateClassificationPolicy } from '../../discovery/classify.js';
-import { discoveryScreenNameOf, type DiscoveryReadPageRecord, type DiscoveryScreenName } from '../../discovery/discovery-result.js';
+import { discoveryScreenNameOf, isDiscoveryPageReadInFull, type DiscoveryReadPageRecord, type DiscoveryScreenName } from '../../discovery/discovery-result.js';
 import { readInIsolatedWorld } from './isolated-read.js';
 import { computeCandidateDigests, stateTemplateIdentityDigestOf } from '../../discovery/fingerprint.js';
 import { readCandidateListeners } from './listeners.js';
@@ -518,4 +523,34 @@ export async function discoverPageCandidates(page: Page, options: DiscoverPageOp
   const screenName = await readScreenName(page);
   const record = pageRecord(location, reasons, linked);
   return screenName === null ? record : Object.freeze({ ...record, screenName });
+}
+
+/** 対象の画面の候補（`readCandidatePage`）。 */
+export interface ReadCandidatePage {
+  /** 今の画面の候補（発見の入口が読んだもの。まとめる前）。 */
+  readonly candidates: readonly DiscoveryCandidate[];
+  /** 画面を読み切れたか（発見の成果物で「読んだ画面」に数えるか。偽なら、候補が見つからなくても消えたと言わない）。 */
+  readonly reliable: boolean;
+}
+
+/** 対象の画面の読み取りの指定。 */
+export interface ReadCandidatePageOptions {
+  readonly classificationPolicy: CandidateClassificationPolicy;
+  /** 進行中の要求の数え方（画面を読み込む前に作ったもの。呼ぶ側が `dispose` する）。 */
+  readonly requestCounter: InFlightRequestCounter;
+  readonly settlePolicy?: DiscoverySettlePolicy | undefined;
+}
+
+/**
+ * 読み込んだ対象の画面（Guard の付いた Passive の Context の、ただ 1 つの page）の候補を、発見の入口で読む（例外を投げない）。凍結をかけるので、
+ * この Context では、以後、ページを読み込まない。候補の確かめは、純粋な `confirmReadTargetOnPage` で行う（同じ画面の定義のすべてに使う）。
+ */
+export async function readCandidatePage(page: Page, options: ReadCandidatePageOptions): Promise<ReadCandidatePage> {
+  const record = await discoverPageCandidates(page, {
+    classificationPolicy: options.classificationPolicy,
+    requestCounter: options.requestCounter,
+    settlePolicy: options.settlePolicy,
+  });
+  // 候補が消えたと言えるのは、読み切れた画面だけ（判定は発見の owner の `isDiscoveryPageReadInFull` に任せる）。
+  return Object.freeze({ candidates: record.candidates, reliable: isDiscoveryPageReadInFull(record) });
 }

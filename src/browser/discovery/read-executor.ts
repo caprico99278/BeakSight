@@ -1,10 +1,7 @@
 // READ の確かめの、ページを読む部品（Task 27 の設計書 4.5、変更履歴の「T27a の報告」の (6)。T27e）。ブラウザの部品
 // （`tests/architecture/discovery-boundary.test.ts` の `BROWSER_DISCOVERY_FILES`）。ページを操作しない（同じ Gate の (w)）。
-// - 候補の今の形の確かめ（`readCandidatePage`）: 発見の入口（`discoverPageCandidates`。落ち着きの待ち → 凍結 → isolated world の 1 回の読み取り → 分類と指紋）で
-//   対象の画面を読み、純粋な確かめ（`confirmReadTargetOnPage`）に渡す（同じ画面の定義は、1 回の読み込みで確かめる）。凍結は戻せず、凍結した Context では READ の URL の読み込み（`goto`）ができないので、
-//   呼ぶ側（`src/worker/read-check-run.ts`）は、READ の URL を、別の新しい Context で読む。対象の候補が見つからず、画面を読み切れていない
-//   （発見の成果物で「読んだ画面」に数えない理由がある。判定は発見の owner の `isDiscoveryPageReadInFull` に任せる）ときは、候補が消えたと言わずに
-//   `UNREADABLE`。
+// - 候補の今の形の確かめの読み取り（`readCandidatePage`）は、発見の入口と同じ所（`discover-page.ts`）に置く（Q62。発見の入口がここの行の判定を読むので、
+//   ここから発見の入口を読むとファイルの輪になる）。
 // - READ の結果の構造（`readSettledPageStructure`）: 発見と同じ落ち着きの待ち（`waitForDiscoverySettled`。読み取りの集合は、構造の全体の 1 つの
 //   文字列）の後の、最後の読み取り。読み取りは isolated world の 1 回の読み取り（`readInIsolatedWorld` で `readStructureInPage` を動かす。
 //   DEF-087。ページの JS は、`HTMLCollection` の length や innerText などを書き換えて結果を偽れず、読み取りの間に走らない）で、標準の
@@ -17,12 +14,8 @@
 import type { Page } from 'playwright';
 import { isNonNegativeSafeInteger, isRecord } from '../../core/guards.js';
 import { normalizeWhitespace, UNICODE_COMPATIBILITY_NORMALIZATION_FORM } from '../../core/text.js';
-import type { CandidateClassificationPolicy } from '../../discovery/classify.js';
-import { discoverPageCandidates } from './discover-page.js';
-import { isDiscoveryPageReadInFull } from '../../discovery/discovery-result.js';
 import { readElementsInIsolatedWorld, readInIsolatedWorld, type InPageElementsResult } from './isolated-read.js';
 import { composeInPage, type StandardReaders } from '../in-page-readers.js';
-import type { DiscoveryCandidate } from '../../discovery/candidate-contracts.js';
 import {
   READ_PAGE_REGIONS,
   readTextForComparison,
@@ -474,36 +467,6 @@ export async function readSettledPageStructure(
     }
     return signals.track(readPageStructure(page, undefined, false));
   }, watchEndedOf, READ_FAILED, watch);
-}
-
-/** 対象の画面の候補（`readCandidatePage`）。 */
-export interface ReadCandidatePage {
-  /** 今の画面の候補（発見の入口が読んだもの。まとめる前）。 */
-  readonly candidates: readonly DiscoveryCandidate[];
-  /** 画面を読み切れたか（発見の成果物で「読んだ画面」に数えるか。偽なら、候補が見つからなくても消えたと言わない）。 */
-  readonly reliable: boolean;
-}
-
-/** 対象の画面の読み取りの指定。 */
-export interface ReadCandidatePageOptions {
-  readonly classificationPolicy: CandidateClassificationPolicy;
-  /** 進行中の要求の数え方（画面を読み込む前に作ったもの。呼ぶ側が `dispose` する）。 */
-  readonly requestCounter: InFlightRequestCounter;
-  readonly settlePolicy?: DiscoverySettlePolicy | undefined;
-}
-
-/**
- * 読み込んだ対象の画面（Guard の付いた Passive の Context の、ただ 1 つの page）の候補を、発見の入口で読む（例外を投げない）。凍結をかけるので、
- * この Context では、以後、ページを読み込まない。候補の確かめは、純粋な `confirmReadTargetOnPage` で行う（同じ画面の定義のすべてに使う）。
- */
-export async function readCandidatePage(page: Page, options: ReadCandidatePageOptions): Promise<ReadCandidatePage> {
-  const record = await discoverPageCandidates(page, {
-    classificationPolicy: options.classificationPolicy,
-    requestCounter: options.requestCounter,
-    settlePolicy: options.settlePolicy,
-  });
-  // 候補が消えたと言えるのは、読み切れた画面だけ（判定は発見の owner の `isDiscoveryPageReadInFull` に任せる）。
-  return Object.freeze({ candidates: record.candidates, reliable: isDiscoveryPageReadInFull(record) });
 }
 
 // ---------------------------------------------------------------------------------------------------------------

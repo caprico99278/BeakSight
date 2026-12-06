@@ -122,12 +122,11 @@ import {
   type ReadEvidenceDocument,
   type ReadEvidenceSummary,
 } from '../discovery/read-check-evaluation.js';
+import { readCandidatePage, type ReadCandidatePage } from '../browser/discovery/discover-page.js';
 import {
   findListRowsContainingValue,
-  readCandidatePage,
   readSettledPageStructure,
   type ListRowReference,
-  type ReadCandidatePage,
   type ReadStructureOutcome,
 } from '../browser/discovery/read-executor.js';
 import { TEXT_CONTAINS_EXPECTATION_KIND } from '../core/read-check-expectation-kinds.js';
