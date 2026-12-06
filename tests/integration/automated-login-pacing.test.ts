@@ -6,8 +6,8 @@
 //   サーバに届くのは、ログインの段の最後の要求（ログインの POST と、その応答のリダイレクトの先の画面）が届いてから、設定の間隔以上後である
 //   （ログインの段の Guard が、送った時刻と応答を受けた時刻を pacer に記録する）。
 // - CCX-22（CC-085）: 監査（AUDIT）のジョブも同じ。Run Coordinator に、ログインの段と同じ pacer を渡すと、Run の最初の読み込み（robots.txt）が
-//   サーバに届くのは、ログインの段の最後の要求が届いてから設定の間隔以上後で、robots.txt・sitemap.xml・最初のページの間も設定の間隔以上空く
-//   （DEF-338: 同じページの Mobile の読み込みは待たない）。`run.json` の負荷の記録（読み込みの回数）には、ログインの段の読み込みを入れない。
+//   サーバに届くのは、ログインの段の最後の要求が届いてから設定の間隔以上後で、sitemap.xml・最初のページも同じ（P03: robots.txt・sitemap.xml の後は
+//   待たないが、ログインの段の起点は残る。DEF-338: 同じページの Mobile の読み込みは待たない）。`run.json` の負荷の記録（読み込みの回数）には、ログインの段の読み込みを入れない。
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -188,15 +188,14 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stag
     const lastLoginArrival = Math.max(...loginRequests.map(({ atMs }) => atMs));
     expect.soft((runRequests[0]?.atMs ?? Number.NaN) - lastLoginArrival, 'interval from the login stage to the first load of the Run')
       .toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
-    // DEF-338・DEF-372: 間隔を空けるのは、種類のない読み込み（robots.txt・sitemap.xml）と次のページへの移りだけ。同じページの Mobile の読み込みは待たない。
+    // P03: robots.txt・sitemap.xml は `SITE_FILE` で、後の読み込みの間隔の起点を残さない。ログインの段の起点は消さないので、sitemap.xml と最初のページも
+    // ログインの段の最後の要求から間隔以上後に届き、そのうえで site file を待たない。DEF-338: 同じページの Mobile の読み込みは待たない。
     const runLoads = loads.slice(loginNavigations);
-    expect(runLoads.map(({ load }) => load)).toEqual([undefined, undefined, 'NEXT_SCREEN', 'WITHIN_SCREEN']);
-    expect(runLoads[3]?.waitedMs).toBe(0);
+    expect(runLoads.map(({ load }) => load)).toEqual(['SITE_FILE', 'SITE_FILE', 'NEXT_SCREEN', 'WITHIN_SCREEN']);
+    expect(runLoads.slice(1).map(({ waitedMs }) => waitedMs)).toEqual([0, 0, 0]);
     for (const [index, request] of runRequests.entries()) {
-      if (index > 0 && runLoads[index]?.load !== 'WITHIN_SCREEN') {
-        expect.soft(request.atMs - (runRequests[index - 1]?.atMs ?? Number.NaN), `interval before ${request.path} (${index})`)
-          .toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
-      }
+      expect.soft(request.atMs - lastLoginArrival, `interval from the login stage to ${request.path} (${index})`)
+        .toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
     }
     // Run の負荷の記録は、Run の読み込みだけを数える（ログインの段の 2 回を入れない）。
     expect(loginNavigations).toBe(2);

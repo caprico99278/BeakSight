@@ -23,7 +23,7 @@ import type { AuditConfig } from '../../src/config/types.js';
 import type { EvidenceRecord, EvidenceRecordFor, EvidenceType, PageAuditOutcome, ViewportProfile } from '../../src/core/contracts.js';
 import { wait } from '../../src/core/deadline.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
-import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
+import { createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectSiteMetadata } from '../../src/orchestration/site-metadata.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
@@ -221,13 +221,13 @@ async function auditWith(
 }
 
 /**
- * 届く間隔の test（DEF-100 fix）の、ページの読み込みの最小の間隔（ms）。Passive の監査の後の処理（固定の待ちなど。ループバックの fixture で
- * 約 1.1 s）と、遅らせた Context の作成（`DESKTOP_CONTEXT_CREATION_DELAY_MS`）を足しても、この間隔に届かないので、pacer は間隔のちょうどまで
- * 待つ。前の読み込みの要求が、その開始より遅れてサーバに届いた分だけ、開始から数える間隔ではサーバの側の間隔が短くなる（DEF-100）。
+ * 届く間隔の test（DEF-100 fix）の、ページの読み込みの最小の間隔（ms）。前の読み込みの遅らせた Context の作成（`DESKTOP_CONTEXT_CREATION_DELAY_MS`）と、
+ * Run の始まり（robots.txt の待ちまで）を足しても、この間隔に届かないので、robots.txt の前で pacer は待つ。前の読み込みの要求が、その開始より遅れて
+ * サーバに届いた分だけ、開始から数える間隔ではサーバの側の間隔が短くなる（DEF-100）。
  */
-const ARRIVAL_INTERVAL_MS = 3_000;
+const ARRIVAL_INTERVAL_MS = 5_000;
 /**
- * 届く間隔の test で、Desktop の幅の Context（Desktop の Passive の監査と Interaction の候補。どちらも、間隔の待ちの後に作る）の作成を
+ * 届く間隔の test で、Desktop の幅の Context（前の読み込みと、Desktop の Passive の監査と Interaction の候補。どれも、間隔の待ちの後に作る）の作成を
  * 遅らせる時間（ms）。混雑した環境で Context の作成が遅い場合（DEF-100 の調査で、CLI の監査で最大約 0.7 s）を作る。ほかの幅の Context
  * （幅の走査と Mobile）は遅らせない（揺れ）。
  */
@@ -241,16 +241,6 @@ const ARRIVAL_PACING_OVERRIDES: TestConfigOverrides = {
 /** Desktop の幅（`desktopWidth`）の Context だけ、作成を `DESKTOP_CONTEXT_CREATION_DELAY_MS` 遅らせる（`browserDelayingNewContext` に渡す）。 */
 const delayingDesktopContexts = (desktopWidth: number) => (options: Parameters<Browser['newContext']>[0]): number =>
   (options?.viewport?.width === desktopWidth ? DESKTOP_CONTEXT_CREATION_DELAY_MS : 0);
-
-/** サーバが受け取った順の要求の、受け取った時刻の間隔が、どれも `intervalMs` 以上である（許容なし。DEF-100 fix）。 */
-function expectServerArrivalIntervals(received: readonly ReceivedRequest[], intervalMs: number): void {
-  for (const [index, request] of received.entries()) {
-    if (index > 0) {
-      expect(request.atMs - (received[index - 1]?.atMs ?? Number.NaN), `server-side interval before ${request.pathname} (${index})`)
-        .toBeGreaterThanOrEqual(intervalMs);
-    }
-  }
-}
 
 // SLIM-GROUP（設計書 `2026-11-14-beaksight-slim-and-simplify-design.md` 5.4）: 前の「ページの監査の間隔」の describe（Page Auditor 1 回の、開始の間隔と
 // サーバに届く間隔）は、Run 版（下の「Run の間隔」。Passive・幅の走査・Interaction・robots.txt・sitemap.xml を全部含み、待った後の Context の作成を
@@ -359,7 +349,7 @@ describe('Navigation pacing of the stress sweep (DEF-209)', () => {
 
 // L2（設計書 4.1）: Run で1つの pacer が、robots.txt と sitemap.xml も含めた、すべての読み込みの前で待つ（本番の待ちを使う）。
 describe('Navigation pacing of a Run (load control design 4.1)', () => {
-  it('paces robots.txt, sitemap.xml and every page navigation of the Run with one pacer and the production sleep', async () => {
+  it('paces robots.txt, sitemap.xml and every page navigation of the Run with one pacer, and a one-page Run waits for none of them (P03)', async () => {
     const server = await startServer();
     server.resetRequestObservations();
     const requests: DocumentRequest[] = [];
@@ -408,15 +398,14 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
       `${server.origin}/sitemap.xml`,
       ...Array.from({ length: TOGGLE_PAGE_LOADS }, () => pageUrl),
     ]);
-    // robots.txt と sitemap.xml は、それぞれの要求の前に待つ。Run の最初の読み込み（robots.txt）は待たず、sitemap.xml は、
-    // robots.txt の開始から間隔が空くまで待つ（robots.txt の取得と page の作り直しは、間隔より十分に短い）。
+    // robots.txt と sitemap.xml は、それぞれの要求の前に待ちを通す。Run の最初の読み込み（robots.txt）は待たず、P03: sitemap.xml も robots.txt を
+    // 待たない（robots.txt は間隔の起点を残さない）。
     expect(metadataRequestsAtWaits).toEqual([0, 1]);
-    expect(metadataWaits).toHaveLength(2);
-    expect(metadataWaits[0]).toBe(0);
-    expect(metadataWaits[1]).toBeGreaterThan(0);
-    // すべての読み込みが、Run で1つの pacer を通った。
+    expect(metadataWaits).toEqual([0, 0]);
+    // すべての読み込みが、Run で1つの pacer を通った。前の読み込みのない 1 画面の Run は、どこでも待たない（P03: 最初の画面も robots.txt・sitemap.xml を
+    // 待たない。DEF-338: 画面の中は待たない）。
     expect(runPacer?.snapshot().navigationCount).toBe(requests.length);
-    expect(runPacer?.snapshot().totalWaitMs).toBeGreaterThan(0);
+    expect(runPacer?.snapshot().totalWaitMs).toBe(0);
     const observed = server.getRequestObservations();
     expect(observed.filter(({ pathname }) => pathname === TOGGLE_PAGE)).toHaveLength(TOGGLE_PAGE_LOADS);
     expect(observed.filter(({ pathname }) => pathname === '/robots.txt')).toHaveLength(1);
@@ -427,30 +416,51 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
     expect(result.run.incompleteReasons.filter(({ code }) => code === 'DEADLINE_EXCEEDED')).toEqual([]);
   });
 
-  it('keeps the intervals at which robots.txt, sitemap.xml and the first document of the page reach the server at least the interval (DEF-100), and waits for none within the page (DEF-338)', async () => {
+  it('keeps robots.txt, sitemap.xml and the first document of the page at least the interval after the previous load reached the server (DEF-100), and holds none of them behind the site files (P03) or within the page (DEF-338)', async () => {
     const server = await startTimedTogglePageServer();
     const config = createTestConfig(server.origin, TOGGLE_PAGE, ARRIVAL_PACING_OVERRIDES);
-    const launcher = createRunLauncher((launched) => browserDelayingNewContext(
-      launched,
-      delayingDesktopContexts(config.viewports.primaryDesktop.width),
-    ));
+    const delayingDesktop = delayingDesktopContexts(config.viewports.primaryDesktop.width);
+    const launcher = createRunLauncher((launched) => browserDelayingNewContext(launched, delayingDesktop));
     runLaunchers.push(launcher);
-
-    const result = await new RunCoordinator({
-      config,
-      launchBrowser: launcher.launcher,
-      createSafetyLedger: () => new SafetyLedger(),
-      clock: SYSTEM_CLOCK,
-      outputDirectory: await temporaryDirectory('beaksight-navigation-arrival-run-'),
-    }).run();
+    // 前の読み込み（前の段・前の起動の最後の読み込みの代わり。Run に同じ pacer を渡す）: 間隔の待ちの後に Context の作成が遅れ、要求は開始より遅れて届く。
+    // Run の始まりを間隔の中に収めるため、その Context は Run の後に閉じる。
+    const pacer = createNavigationPacer({ minIntervalMs: ARRIVAL_INTERVAL_MS, now: () => Date.now(), sleep: wait });
+    const factory = new BrowserContextFactory(browserDelayingNewContext(browser, delayingDesktop), config, () => new SafetyLedger(), { navigationPacer: pacer });
+    let result: Awaited<ReturnType<RunCoordinator['run']>>;
+    let previous: readonly ReceivedRequest[];
+    let runStart: number;
+    try {
+      await pacer.beforeNavigation();
+      const context = await factory.createPassiveContext(config.viewports.primaryDesktop);
+      const page = await factory.createPassivePage(context);
+      await page.goto(`${server.origin}${TOGGLE_PAGE}`);
+      previous = server.received.filter(({ pathname }) => pathname === TOGGLE_PAGE);
+      runStart = server.received.length;
+      result = await new RunCoordinator({
+        config,
+        launchBrowser: launcher.launcher,
+        createSafetyLedger: () => new SafetyLedger(),
+        clock: SYSTEM_CLOCK,
+        outputDirectory: await temporaryDirectory('beaksight-navigation-arrival-run-'),
+        navigationPacer: pacer,
+      }).run();
+      await factory.closePassiveContext(context);
+    } finally {
+      await factory.close();
+    }
+    expect(previous).toHaveLength(1);
 
     // robots.txt と sitemap.xml（どちらも 404）、ページの読み込み（`TOGGLE_PAGE_LOADS`）の順に届く。
-    const received = server.received.filter(({ pathname }) => ['/robots.txt', '/sitemap.xml', TOGGLE_PAGE].includes(pathname));
+    const received = server.received.slice(runStart).filter(({ pathname }) => ['/robots.txt', '/sitemap.xml', TOGGLE_PAGE].includes(pathname));
     expect(received.map(({ pathname }) => pathname)).toEqual(['/robots.txt', '/sitemap.xml', ...Array.from({ length: TOGGLE_PAGE_LOADS }, () => TOGGLE_PAGE)]);
-    expectServerArrivalIntervals(received.slice(0, 3), ARRIVAL_INTERVAL_MS);
-    // 待つのは、sitemap.xml とページの最初の読み込みの 2 回だけ（どちらも間隔以下）。
+    // DEF-100: どれも、前の読み込みの要求が届いてから間隔以上後に届く（遅れて送った時刻から数える）。P03: robots.txt・sitemap.xml は前の読み込みの起点を消さない。
+    for (const request of received.slice(0, 3)) {
+      expect(request.atMs - (previous[0]?.atMs ?? Number.NaN), `server-side interval from the previous load to ${request.pathname}`)
+        .toBeGreaterThanOrEqual(ARRIVAL_INTERVAL_MS);
+    }
+    // P03: 待つのは robots.txt だけ（前の読み込みから。間隔以下）。sitemap.xml と最初の画面は、robots.txt・sitemap.xml を待たない。
     expect(result.run.load.pacingWaitMs).toBeGreaterThan(0);
-    expect(result.run.load.pacingWaitMs).toBeLessThan(ARRIVAL_INTERVAL_MS * 3);
+    expect(result.run.load.pacingWaitMs).toBeLessThanOrEqual(ARRIVAL_INTERVAL_MS);
     const withinPageMs = received.slice(3).map((request, index) => request.atMs - (received[index + 2]?.atMs ?? Number.NaN));
     expect(Math.min(...withinPageMs)).toBeLessThan(ARRIVAL_INTERVAL_MS);
     expect(result.pages.summaries().map((page) => page.status)).toEqual(['AUDITED']);
