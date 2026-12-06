@@ -127,9 +127,10 @@ import {
   type ProbedCandidate,
 } from '../browser/discovery/probe.js';
 import {
-  noteOnScreen, notingOnScreen, pendingStepOnScreen, pointOnScreen, screenWatchEnded, screenWatchOf, timedOnScreen, trackOnScreen, untrackedOnScreen,
+  noteOnScreen, notingOnScreen, pendingStepOnScreen, pointOnScreen, screenWatchOf, timedOnScreen, trackOnScreen, untrackedOnScreen,
   type PendingStep,
 } from '../browser/discovery/screen-watch.js';
+import { screenWatchEnded } from '../browser/discovery/screen-watch-slot.js';
 import {
   isSearchRead,
   searchReadRecordOf,

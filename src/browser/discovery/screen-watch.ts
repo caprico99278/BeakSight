@@ -9,18 +9,17 @@
 //   page に残る口は終えたままにする（見放した処理が、後から押さないように）。
 // この見張りは BeakSight 自身の処理の守りで、網羅の上限ではない。
 // - ページの画面の変化の見回り（`attachPageProgressSignals` の isolated world の読み取り）は、BeakSight の段の中身の進みではない。見回りの読み取りは
-//   `pageChangePollerReads` の中で動かし、CDP の命令の印（`cdp-session.ts`）を付けない（付けると、見回りが続くだけで画面を終えず、押す 1 手が返らない
-//   ときに待ち続ける）。
+//   `pageChangePollerReads` の中で動かす。口の置き場と、CDP の命令の印の口（`screenWatchForBrowserResponses`）・終えたか（`screenWatchEnded`）は
+//   `screen-watch-slot.ts`（Q62。CDP の session の部品がここを読むとファイルの輪になるので分けた）。
 // DTIME: 1 画面の時間の内訳を測る口（`PageTimeRecorder`）も、page ごとに置く（`attachScreenTiming`。深い部品は `timedOnScreen` で待ちを測る。口がなければ、
 // そのまま待つ）。見張りが画面を終えたら、最後の中身の進みから終わりまでを、見張りの終わりで失った時間にする。
-import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Page } from 'playwright';
 import { attachPageProgressSignals } from '../page-progress-signals.js';
+import { pageChangePollerReads, screenWatches } from './screen-watch-slot.js';
 import { CONTENT_PROGRESS_SIGNAL_KINDS, watchProgress, type ProgressSignals, type WatchedOutcome } from '../../core/progress-watch.js';
 import type { PageTimePart, PageTimeRecorder, ScreenNote } from '../../discovery/page-time-breakdown.js';
 import { SYSTEM_CLOCK } from '../../core/clock.js';
 
-const screenWatches = new WeakMap<Page, ProgressSignals>();
 /** DTIME: page ごとの、1 画面の時間の内訳を測る口。 */
 const screenTimings = new WeakMap<Page, PageTimeRecorder>();
 
@@ -127,26 +126,14 @@ const screenWatchQuietLimits = new WeakMap<Page, number>();
 /** この page の 1 画面の見張りの反応なしの長さ（見張りの外か、指定がなければ `undefined`。`undefined` は `PROGRESS_WATCH_QUIET_LIMIT_MS`）。 */
 export const screenWatchQuietLimitOf = (page: Page): number | undefined => screenWatches.has(page) ? screenWatchQuietLimits.get(page) : undefined;
 
-/** 画面の変化の見回りの読み取り（この中で始めた非同期の処理は、BeakSight の段の進みに数えない）。 */
-const pageChangePollerReads = new AsyncLocalStorage<true>();
-
 /** この page の 1 画面の見張りの口（見張りの外なら `undefined`）。 */
 export const screenWatchOf = (page: Page): ProgressSignals | undefined => screenWatches.get(page);
-
-/**
- * CDP の命令の印を付ける、この page の見張りの口（見張りの外か、画面の変化の見回りの読み取りの中なら `undefined`）。`cdp-session.ts` だけが使う。
- */
-export const screenWatchForBrowserResponses = (page: Page): ProgressSignals | undefined =>
-  pageChangePollerReads.getStore() === true ? undefined : screenWatches.get(page);
 
 /**
  * REV-DQF の Important-1: 返らない 1 手を待つ間の確かめの読み取り（的の要素が別の要素に替わったか）を、段の中身の進みに数えずに動かす（数えると、確かめが
  * 続くだけで見張りが画面を終えない）。画面の変化の見回りと同じ扱い。
  */
 export const untrackedOnScreen = <T>(read: () => Promise<T>): Promise<T> => pageChangePollerReads.run(true, read);
-
-/** この page の 1 画面の見張りが、画面を終えたか（見張りの外なら偽）。 */
-export const screenWatchEnded = (page: Page): boolean => screenWatches.get(page)?.signal.aborted === true;
 
 /** ブラウザの呼び出しを、この page の見張りの口があれば `track` に通す（返ったら進みの印）。口がなければ、そのまま待つ。 */
 export const trackOnScreen = <T>(page: Page, call: PromiseLike<T>): Promise<T> => {

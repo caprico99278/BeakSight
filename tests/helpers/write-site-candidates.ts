@@ -27,7 +27,7 @@ import { validateReadCheckDefinition } from '../../src/control/read-check-policy
 import type { ControlDatabase } from '../../src/control/store/control-database.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
-import { readCandidatePage } from '../../src/browser/discovery/read-executor.js';
+import { readCandidatePage } from '../../src/browser/discovery/discover-page.js';
 import { InFlightRequestCounter } from '../../src/browser/discovery/settle.js';
 import { authenticatedContextOptions, type RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';

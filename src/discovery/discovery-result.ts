@@ -612,7 +612,7 @@ export const discoveryCandidatesOf = (document: Pick<DiscoveryDocument, 'pages'>
 /**
  * この画面の記録は読み切れたか（候補が見つからなければ、消えたと言える画面か）。画面の場所があり、`UNRELIABLE_INCOMPLETE_REASONS` の理由が
  * ないもの。判定の唯一の owner（CCX-10）: 読んだ画面の path（`discoveryReadPagePaths`）と、READ の確かめの対象の画面の読み取り
- * （`src/browser/discovery/read-executor.ts` の `readCandidatePage`）が、ここを使う（`tests/architecture/read-check-ssot.test.ts`）。
+ * （`src/browser/discovery/discover-page.ts` の `readCandidatePage`）が、ここを使う（`tests/architecture/read-check-ssot.test.ts`）。
  */
 export const isDiscoveryPageReadInFull = (record: DiscoveryReadPageRecord): record is DiscoveryReadPageRecord & { readonly location: CandidateLocation } =>
   record.location !== null && !record.incompleteReasons.some((reason) => UNRELIABLE_INCOMPLETE_REASONS.has(reason));

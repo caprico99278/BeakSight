@@ -279,7 +279,7 @@ import {
   type CandidateLocation,
   type DiscoveredCandidate,
 } from '../discovery/candidate-contracts.js';
-import { DISCOVERY_READ_TIMEOUT_MS } from '../browser/discovery/discover-page.js';
+import { DISCOVERY_READ_TIMEOUT_MS, readCandidatePage, type ReadCandidatePage } from '../browser/discovery/discover-page.js';
 import {
   formShapeKeyOf,
   listRowFormTemplatedIdentityDigestOf,
@@ -292,11 +292,9 @@ import type { ReadCheckExecutedEvidence } from '../discovery/read-check-evaluati
 import {
   findListRowsContainingValue,
   listRowOfFormPath,
-  readCandidatePage,
   readListRowPaths,
   type ListRowReference,
   type ListRowSearchOutcome,
-  type ReadCandidatePage,
 } from '../browser/discovery/read-executor.js';
 import {
   InFlightRequestCounter,

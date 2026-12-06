@@ -23,7 +23,7 @@ import type { WorkerStartWrite } from '../../src/control/worker-protocol.js';
 import { ACTION_RUN_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
-import { readCandidatePage } from '../../src/browser/discovery/read-executor.js';
+import { readCandidatePage } from '../../src/browser/discovery/discover-page.js';
 import { InFlightRequestCounter } from '../../src/browser/discovery/settle.js';
 import { authenticatedContextOptions, type RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';

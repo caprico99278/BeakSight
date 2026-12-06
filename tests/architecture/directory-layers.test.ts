@@ -8,8 +8,8 @@
  * - 例外は、`<参照するファイル> -> <参照されるファイル（拡張子なし）>` か、ファイルのすべての参照を除く `<参照するファイル>` の閉じた一覧（理由と
  *   行き先つき）。使われなくなった例外も誤りにする。
  * - Q44: 同じフォルダの中のファイルの循環（import の輪）も止める（層は、フォルダの間の循環しか止めない）。数えるのは実行時に読み込む参照だけ
- *   （型だけの import と export（`import type`・`export type`）は数えない。実行時には消え、読み込みの順の誤りを起こさないため）。今ある輪は、
- *   輪のファイルの閉じた一覧（理由と行き先つき）にする。輪が変われば（ファイルが増える・減る）誤りにし、使われなくなった例外も誤りにする。
+ *   （型だけの import と export（`import type`・`export type`）は数えない。実行時には消え、読み込みの順の誤りを起こさないため）。例外は、
+ *   輪のファイルの閉じた一覧（理由と行き先つき。Q62 から空）にする。輪が変われば（ファイルが増える・減る）誤りにし、使われなくなった例外も誤りにする。
  * - 判定は、`fs`、正規表現、文字列の走査だけで行う（`source-scan.ts` の走査を共用する）。近似の検査である。
  */
 import { describe, expect, it } from 'vitest';
@@ -136,21 +136,10 @@ const judge = (rules: LayerRules, files: readonly SourceFile[]): { readonly viol
 const cycleKeyOf = (paths: readonly string[]): string => [...paths].sort().join(', ');
 
 /**
- * 今あるファイルの輪（Q44。輪のファイルの鍵 → 理由と行き先）。どちらも、関数を別のファイルに移さないと解けない（ファイルの置き場所だけでは解けない）。
+ * ファイルの輪の例外（輪のファイルの鍵 → 理由と行き先）。Q44 で入れた 2 組は、Q62 で輪を作る部品を別のファイルに移して解き、例外はなくなった。
+ * 新しく例外を足すときは、理由と行き先を書き、解いたら消す（使われない例外は `judgeCycles` が落とす）。
  */
-const FILE_CYCLE_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze({
-  [cycleKeyOf([
-    'src/browser/page-progress-signals.ts',
-    'src/browser/discovery/isolated-read.ts',
-    'src/browser/discovery/cdp-session.ts',
-    'src/browser/discovery/screen-watch.ts',
-  ])]:
-    '画面の進み具合の印（page-progress-signals）が隔離した世界の読み取り（isolated-read）を使い、読み取りの CDP のセッション（cdp-session）が画面の見張り' +
-    '（screen-watch）を使い、見張りが進み具合の印を付ける。行き先: 隔離した世界の読み取りの最小の口か、見張りの付け方を別のファイルに分ける（後続）',
-  [cycleKeyOf(['src/browser/discovery/read-executor.ts', 'src/browser/discovery/discover-page.ts'])]:
-    'READ の実行（read-executor）が 1 画面の候補の発見（discoverPageCandidates）を使い、発見が一覧の行の判定（isInsideListRow・listRowOfFormPath・' +
-    'readListRowPaths）を read-executor から読む。行き先: 一覧の行の判定を別のファイルに分ける（後続）',
-});
+const FILE_CYCLE_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze({});
 
 /** 実行時に読み込む参照（型だけの import と export を除く）の、ファイルの輪（2 つ以上のファイルの強連結成分と、自分を読むファイル）の鍵。 */
 const fileCyclesOf = (files: readonly SourceFile[]): readonly string[] => {

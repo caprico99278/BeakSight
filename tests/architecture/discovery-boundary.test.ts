@@ -115,6 +115,8 @@ const BROWSER_DISCOVERY_FILES: readonly string[] = [
   'src/browser/discovery/selector-count.ts',
   // L6/L3-1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 操作さがしの 1 画面の進みの見張りと、page ごとの見張りの口。
   'src/browser/discovery/screen-watch.ts',
+  // Q62: 1 画面の見張りの、page ごとの口の置き場（CDP の session の部品が読む。ファイルの輪を解くために分けた）。
+  'src/browser/discovery/screen-watch-slot.ts',
 ];
 
 /** (e)・(c)（DEF-087）: isolated world の読み取りの部品と、CDP の session の共通の部品。 */
