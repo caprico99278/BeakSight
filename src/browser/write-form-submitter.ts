@@ -86,7 +86,6 @@
  * 例外を投げない。
  */
 import type { Locator, Page } from 'playwright';
-import { wait } from '../core/deadline.js';
 import { isRecord } from '../core/guards.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
 import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';

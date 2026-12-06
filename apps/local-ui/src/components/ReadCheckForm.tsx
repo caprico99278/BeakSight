@@ -17,7 +17,7 @@ import {
   TEXT_CONTAINS_EXPECTATION_KIND,
 } from '../../../../src/core/read-check-expectation-kinds.js';
 import { READ_CHECK_EXPECTATION_KIND_CATALOG, sortByDisplayOrder } from '../../../../src/presentation/catalog.js';
-import { formatCount, formatInteger } from '../../../../src/presentation/format.js';
+import { formatInteger } from '../../../../src/presentation/format.js';
 import {
   LOCAL_UI_READ_CHECK_TEXT,
   LOCAL_UI_TEXT,

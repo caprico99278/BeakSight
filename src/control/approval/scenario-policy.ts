@@ -129,9 +129,7 @@ import {
 import { PROFILE_ID_PATTERN } from '../contracts.js';
 import { requireSchemaCheckedCopy } from '../schema-checked-copy.js';
 import {
-  APPROVAL_TTL_DAYS,
   DEFAULT_MAX_CREATES_PER_RUN,
-  DEFAULT_MAX_CUMULATIVE_CREATES,
   FORM_RECORD_ID_SOURCE,
   FORM_STRUCTURE_RESULT_JUDGEMENT,
   RETIRED_SCENARIO_VERIFICATION_ITEMS,

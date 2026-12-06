@@ -59,7 +59,7 @@ import {
 import type { CredentialChangeCheck } from '../../../../src/control/job/audit-job-manager.js';
 import { clearAutoLoginHold, readAutoLoginHold, recordCredentialEvent } from '../../../../src/control/job/auto-login-store.js';
 import type { ControlDatabase } from '../../../../src/control/store/control-database.js';
-import { ACTIVE_PROFILE_STATUS, RETIRED_PROFILE_STATUS, type ProfileStatus } from '../../../../src/control/store/profile-records.js';
+import { RETIRED_PROFILE_STATUS, type ProfileStatus } from '../../../../src/control/store/profile-records.js';
 import { getProfile, type StoredProfile } from '../../../../src/control/store/profile-store.js';
 import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import { formatCompactUtcTimestamp } from '../../../../src/core/utc-timestamp.js';

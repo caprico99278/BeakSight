@@ -72,7 +72,7 @@
  * 読み込みから空ける。同じ画面の読み直し（残りの候補・選択肢・凍結の中のたどり・再開の押し直し）とほかのレーンの読み込みでは待たない。不調・減速の後は Run 全体。
  */
 import { basename, resolve } from 'node:path';
-import type { AuthenticatedStorageState, BrowserContextFactory } from '../browser/context-factory.js';
+import type { BrowserContextFactory } from '../browser/context-factory.js';
 import { WorkContextFactory } from '../browser/work-context-factory.js';
 import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../core/exit-codes.js';
 import type { AuditConfig } from '../config/types.js';
@@ -198,7 +198,7 @@ import {
 import { authSeriesOperationsOf, playwrightStagePortsOf, type StageAuthSeries, type StagePorts, type StageSession } from './stage-ports.js';
 import { LANE_LOGIN_AUTH_SERIES, type LaneLoginSeed } from './chain-stage.js';
 import { DiscoveryLaneSeries } from './discovery-lane-series.js';
-import { endWorkerRun, hasViolation, startWorkerRun, visitGuardedPage, type GuardedPageView, type WorkerRunStart } from './worker-run-session.js';
+import { endWorkerRun, startWorkerRun, visitGuardedPage, type GuardedPageView, type WorkerRunStart } from './worker-run-session.js';
 import { navigatePage } from '../orchestration/page-navigation.js';
 import { dateOfCompactUtcTimestamp } from '../core/utc-timestamp.js';
 

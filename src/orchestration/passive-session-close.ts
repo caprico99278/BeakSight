@@ -1,4 +1,4 @@
-import type { BrowserContext, Page } from 'playwright';
+import type { BrowserContext } from 'playwright';
 import type { BrowserContextFactory } from '../browser/context-factory.js';
 import { awaitBeforeDeadline, resolveTimeoutMs } from '../core/deadline.js';
 import { CONTEXT_CLOSE_TIMEOUT_MS } from '../core/limits.js';

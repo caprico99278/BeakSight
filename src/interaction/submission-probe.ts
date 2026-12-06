@@ -120,9 +120,7 @@ import {
 import { destructiveActionFactsFrom, isAiAction, isAiRequest, isDestructiveAction, textsHaveDestructiveActionWord } from '../discovery/destructive-action.js';
 import { FIELD_SELECTOR, LAYOUT_FRAME_INPUT, LAYOUT_LANDMARK_INPUT, readLayoutFramesInPage } from './layout-frame-read.js';
 import {
-  probePageCandidates,
   probePageCandidatesWithSubmitters,
-  type PageProbeOutcome,
   type PageProbeWithSubmittersOutcome,
   type ProbedCandidate,
 } from '../browser/discovery/probe.js';

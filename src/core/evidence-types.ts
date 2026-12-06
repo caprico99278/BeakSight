@@ -16,7 +16,6 @@ import {
   type InteractionStatus,
   type ObservationStatus,
   type PageId,
-  type PartialFailureReason,
   type ViewportProfile,
   type ViewportRecheckRecord,
 } from './contracts.js';
@@ -3569,9 +3568,9 @@ type AssertTrue<TCondition extends true> = TCondition;
 /**
  * `SAFETY_EVENT_KINDS` の要素の型と、`SafetyEventsEvidence` の事象の一覧の項目の鍵の型が、互いに等しいことの検査。
  * core の Evidence に事象の一覧を加えたり消したりして、`SAFETY_EVENT_KINDS` を直し忘れると、ここが型のエラーになる
- * （検査のためだけの型なので、export しない）。
+ * （`src/config/config-error.ts` の `ConfigErrorDescriptionsCoverEveryKind` と同じ形で、公開して使われない型にしない）。
  */
-type SafetyEventKindsMatchEvidence = AssertTrue<IsSameType<SafetyEventKind, SafetyEventListKey>>;
+export type SafetyEventKindsMatchEvidence = AssertTrue<IsSameType<SafetyEventKind, SafetyEventListKey>>;
 
 // ---------------------------------------------------------------------------------------------------------------
 // ナビゲーションの結果と sitemap（Cross-page rule の入力。Task 12・13 の設計書 第7章、Task 14〜17 の設計書 4.3.0）

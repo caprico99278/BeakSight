@@ -67,7 +67,6 @@ import {
 import {
   isUpdatePathBoundToLedger,
   validateScenarioDraft,
-  type ScenarioDraftContext,
   type ScenarioDraftError,
   type ScenarioDraftRejectionReason,
 } from './scenario-policy.js';

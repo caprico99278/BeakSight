@@ -47,47 +47,8 @@ const unusedValuesOf = (file: Pick<SourceFile, 'code' | 'bare'>): readonly strin
   return names.filter((name) => (occurrences.get(name) ?? 0) <= 1);
 };
 
-const UNUSED_IMPORT = '使われない import。行き先: import から消す（後続。振る舞いは変わらない）';
-const UNUSED_TYPE_IMPORT = '使われない型の import。行き先: import から消す（後続。振る舞いは変わらない）';
-const UNUSED_CONSTANT = '使われない定数（使う所がなくなった）。行き先: 消す（後続。振る舞いは変わらない）';
-const UNUSED_FUNCTION = '使われない関数（使う所がなくなった）。行き先: 消す（後続。振る舞いは変わらない）';
-const UNUSED_TYPE = '使われない型の宣言。行き先: 消す（後続。型の一致の確かめなら、使う形に直す）';
-
-/** 今の版の使われない値（`<ファイル>: <名前>` → 理由と行き先）。Q44 で tsc の `noUnusedLocals` でも出ることを確かめた。 */
-const UNUSED_VALUE_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze({
-  'src/browser/context-factory.ts: writeStageEgressBudget': UNUSED_FUNCTION,
-  'src/browser/write-form-submitter.ts: wait': UNUSED_IMPORT,
-  'src/control/approval/form-scenario-autodraft.ts: ScenarioDraftContext': UNUSED_TYPE_IMPORT,
-  'src/control/approval/scenario-policy.ts: APPROVAL_TTL_DAYS': UNUSED_IMPORT,
-  'src/control/approval/scenario-policy.ts: DEFAULT_MAX_CUMULATIVE_CREATES': UNUSED_IMPORT,
-  'src/control/approval/scenario-store.ts: ScenarioVerificationRecordId': UNUSED_TYPE_IMPORT,
-  'src/control/read-check-policy.ts: deepFreeze': UNUSED_IMPORT,
-  'src/core/evidence-types.ts: SafetyEventKindsMatchEvidence': UNUSED_TYPE,
-  'src/core/evidence-types.ts: PartialFailureReason': UNUSED_TYPE_IMPORT,
-  'src/interaction/notification-overlay.ts: NotificationFrameEvidence': UNUSED_TYPE_IMPORT,
-  'src/interaction/submission-probe.ts: probePageCandidates': UNUSED_IMPORT,
-  'src/interaction/submission-probe.ts: PageProbeOutcome': UNUSED_TYPE_IMPORT,
-  'src/orchestration/passive-session-close.ts: Page': UNUSED_TYPE_IMPORT,
-  'src/orchestration/run-coordinator.ts: RunSummary': UNUSED_TYPE_IMPORT,
-  'src/orchestration/run-coordinator.ts: auditPageOutcomeOf': UNUSED_IMPORT,
-  'src/orchestration/run-coordinator.ts: RunSafetyTotals': UNUSED_TYPE_IMPORT,
-  'src/safety/passive-request-guard.ts: MAX_GUARD_OOPIF_SESSIONS': UNUSED_CONSTANT,
-  'src/safety/passive-request-guard.ts: PREFLIGHT_INITIATOR_RETENTION_MS': UNUSED_CONSTANT,
-  'src/safety/passive-request-guard.ts: MAX_PREFLIGHT_INITIATORS': UNUSED_CONSTANT,
-  'src/safety/passive-request-guard.ts: SCRIPT_INITIATOR_RETENTION_MS': UNUSED_CONSTANT,
-  'src/safety/passive-request-guard.ts: MAX_SCRIPT_INITIATORS': UNUSED_CONSTANT,
-  'src/safety/passive-request-guard.ts: MAX_FROZEN_FRAME_DOCUMENTS': UNUSED_CONSTANT,
-  'src/safety/write-payload-policy.ts: BASE64_BYTES_PER_QUAD': UNUSED_CONSTANT,
-  'src/worker/discovery-run.ts: AuthenticatedStorageState': UNUSED_TYPE_IMPORT,
-  'src/worker/discovery-run.ts: hasViolation': UNUSED_IMPORT,
-  'apps/local-ui/src/components/ReadCheckForm.tsx: formatCount': UNUSED_IMPORT,
-  'apps/local-ui/src/display/catalog-coverage.ts: AuthSetupStoreRejectionReason': UNUSED_TYPE_IMPORT,
-  'apps/local-ui/src/display/next-steps.ts: usesScenarios': UNUSED_IMPORT,
-  'apps/local-ui/src/routes/profiles/$profileId.tsx: useId': UNUSED_IMPORT,
-  'apps/local-ui/src/routes/profiles/$profileId.tsx: formatCount': UNUSED_IMPORT,
-  'apps/local-ui/src/routes/read-checks/$profileId/$readCheckId.tsx: LOCAL_UI_TEXT': UNUSED_IMPORT,
-  'apps/local-ui/src/server/credential-service.ts: ACTIVE_PROFILE_STATUS': UNUSED_IMPORT,
-});
+/** 使われない値の例外（`<ファイル>: <名前>` → 理由と行き先）。Q61 で、Q44 の 32 件を製品から消して空にした。 */
+const UNUSED_VALUE_EXCEPTIONS: Readonly<Record<string, string>> = Object.freeze({});
 
 describe('unused value detector', () => {
   it('finds top-level declarations and imports that appear only once, and keeps exports and used names (control)', () => {

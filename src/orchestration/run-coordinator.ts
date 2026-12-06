@@ -25,7 +25,6 @@ import type {
   RunId,
   RunProgressReport,
   RunRetryRecord,
-  RunSummary,
   ViewportAuditResult,
 } from '../core/contracts.js';
 import { CHECKED_WRITE_SCREENS_SCOPE, type RunPageScopeRecord } from '../core/audit-page-scope.js';
@@ -84,7 +83,6 @@ import {
 } from './audit-stage-run.js';
 import { auditSendOptionsOf } from '../browser/audit-send-options.js';
 import { CrawlFrontier, type CrawlUrlEntry } from './crawl-frontier.js';
-import { auditPageOutcomeOf } from './audit-page-structure.js';
 import { classifyUrl } from '../core/admission-policy.js';
 import {
   collectRunEnvironment as collectRunEnvironmentDefault,
@@ -160,7 +158,6 @@ import {
   countInteractionOutcomes,
   countPagesByStatus,
   countPartialViewports,
-  RunSafetyTotals,
   viewportEvidenceOfType,
 } from './run-aggregation.js';
 import { createRunIdFromTime } from './run-id.js';

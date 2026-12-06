@@ -20,7 +20,6 @@ import {
   startEgressProxy,
   type EgressProxy,
   type EgressRejection,
-  type EgressRequestBudget,
   type EgressRequestPolicy,
   type EgressTunnelAdmission,
   type EgressUpstreamPolicy,
@@ -676,7 +675,7 @@ export function passiveEgressRequestPolicy(
     // T39c・DEF-099 fix: 書き込みの段の、承認の送信先への書き込み（送り手が中継を通して送る 1 回。API は承認した API の Origin と path への `POST`・`PATCH`、
     // フォームは承認の送信先への `POST`。形は `writeStageEndpointRequestOf` の 1 か所）。LU-SFIX2-B（LU-SREV2 の Minor-2）: その形の要求は、Guard が通した
     // （照合に一致した）要求の写し `writeEndpointAdmissions` に当たるものだけを通す（Guard を通らずに中継へ直に送った要求は、窓の前でも後でも、予算の中でも
-    // 通さない。写しがなければ通さない。fail-closed）。回数は今のとおり予算（`writeStageEgressBudget`）が 1 回に限る。
+    // 通さない。写しがなければ通さない。fail-closed）。写しは 1 回ずつ使う（回数の上限は L12a で撤廃した）。
     if (writeEndpointAdmissions !== null && writeEndpointAdmissions.matches(method, url)) {
       return writeEndpointAdmissions.take(method, url);
     }
@@ -995,10 +994,6 @@ function egressScriptRequestPolicy(script: GuardScriptLogin): ScriptRequestLogin
   });
 }
 
-/** DEF-099 fix: 書き込みの段の中継が通す、承認の送信先への POST の回数（承認された 1 回の CREATE）。 */
-const WRITE_STAGE_EGRESS_POSTS = 1;
-
-/** DEF-099 fix: 書き込みの段の中継の、承認の送信先への POST の数え方（絶対形の HTTP の要求だけ。送信先の比べ方は要求の判定の owner）。 */
 /**
  * T39R-fix（M-1）: API の書き込みの段の、承認の endpoint（承認した API の Origin と、照合へ回す要求の path）。LU-5（fix round 1 の案 A）: path は照合の
  * 側の唯一の部品 `apiWriteCheckPathOf`（path の形の更新は `{id}` を台帳の ID にした具体的な path、ほかは path の型のまま）。作れない期待は空の文字で、
@@ -1008,20 +1003,15 @@ const apiWriteEndpointOf = (writeStage: GuardApiWriteStage): SubmissionEndpoint 
   Object.freeze({ origin: writeStage.expectation.spec.request.origin, path: apiWriteCheckPathOf(writeStage.expectation) ?? '' });
 
 /**
- * T39R-fix（M-1）: 要求が、承認の endpoint への `POST`・`PATCH` か（query は問わない）。中継の方針（送り手の 1 回を通す）と予算（その回数を数える）が
- * 同じ形を使う（要求の判定の owner の部品 `isApiWriteCheckTarget`・`isApiWriteEndpointUrl`）。
+ * T39R-fix（M-1）: 要求が、承認の endpoint への `POST`・`PATCH` か（query は問わない。要求の判定の owner の部品 `isApiWriteCheckTarget`・
+ * `isApiWriteEndpointUrl`）。
  */
 const isApiWriteEndpointRequest = (method: string, url: string, endpoint: SubmissionEndpoint): boolean =>
   isApiWriteCheckTarget(method, url, endpoint.origin) && isApiWriteEndpointUrl(url, endpoint);
 
 /**
- * T39c（Task 39 の設計書 3.4）: API の書き込みの段の中継の、承認の endpoint への `POST`・`PATCH` の数え方（絶対形の HTTP の要求だけ。https の
- * CONNECT の中身は数えない。宛先は DEF-125 の受け入れで Guard が知らせたものだけ）。送り手の 1 回のほかは止めて記録する。T39R-fix（M-1）: 数えるのは
- * 承認の endpoint（Origin と path）への要求だけ（窓の外で通した登録した読み取りの手続きの呼び出しは数えない。方針の側と同じ形）。
- */
-/**
  * LU-SFIX2-B: 書き込みの段の、承認の送信先への書き込みの形（唯一の組み立て）。API は承認の endpoint への `POST`・`PATCH`（query は問わない）、フォームは
- * 承認の送信先への `POST`（DEF-099 fix）。中継の予算（`writeStageEgressBudget`）と、Guard が通した写し（`EgressSendAdmissions` の `admits`）が同じ形を使う。
+ * 承認の送信先への `POST`（DEF-099 fix）。Guard が通した写し（`EgressSendAdmissions` の `admits`）と中継の方針が同じ形を使う。
  */
 const writeStageEndpointRequestOf = (writeStage: GuardWriteStage): ((method: string, url: string) => boolean) => {
   if (isGuardApiWriteStage(writeStage)) {
@@ -1031,10 +1021,6 @@ const writeStageEndpointRequestOf = (writeStage: GuardWriteStage): ((method: str
   const endpoint = Object.freeze({ origin: writeStage.expectation.request.origin, path: writeStage.expectation.request.path });
   return (method, url) => method.toUpperCase() === SUBMISSION_POST_METHOD && isWriteEndpointUrl(url, endpoint);
 };
-
-/** 書き込みの段の中継の予算（承認の送信先への書き込みは `WRITE_STAGE_EGRESS_POSTS` 回まで。形は `writeStageEndpointRequestOf`）。 */
-const writeStageEgressBudget = (writeStage: GuardWriteStage): EgressRequestBudget =>
-  Object.freeze({ matches: writeStageEndpointRequestOf(writeStage), limit: WRITE_STAGE_EGRESS_POSTS });
 
 /** 承認したサービスの Origin からの、認証の失敗の応答の status（T35c。数えるだけ）。 */
 const HTTP_UNAUTHORIZED_STATUS = 401;

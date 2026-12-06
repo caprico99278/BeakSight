@@ -189,11 +189,6 @@ const OWNER_PAGE_CLOSE_MARKER_RETENTION_MS = 100;
 const GUARD_PENDING_TASK_DRAIN_TIMEOUT_MESSAGE =
   'Guard-owned listener tasks did not settle before cleanup deadline';
 /**
- * 1つの page の中で、同時に横取りを付けておく、別のプロセスの iframe（OOPIF）の session の数の上限（入れ子を含む。C18i）。
- * 超えた OOPIF は、一時停止のまま進めず、`OOPIF_GUARD_ATTACH_FAILED` の違反にして Context を閉じる（fail-closed）。
- */
-const MAX_GUARD_OOPIF_SESSIONS = 64;
-/**
  * 1つの CDP の session で覚える、文書の要求の、ブラウザによる取り消しの証拠（DEF-026。同じ session の `Network.loadingFailed` で、
  * `canceled` が真で、`type` が `Document` のもの）の数の上限。証拠は、一時停止の通知より先に届く（DEF-026-fix の実験。282件のすべてで、
  * 一時停止の通知の 3〜55ms 前）ので、一時停止の有無によらず覚える。一時停止の通知が来ないまま取り消された文書の要求の証拠も含むので、
@@ -3755,15 +3750,6 @@ export class AwaitedRouteAuditSends {
 }
 
 /**
- * CORS の事前確認（preflight）の要求の `networkId` を覚えておく時間（ms。DEF-042 の設計書 2.4）。`Network.requestWillBeSent`
- * （`initiator.type` が `preflight`）を受けてから数える。同じ要求の `Fetch.requestPaused`（Request の段階）は、ふつう数 ms 以内に届く。
- * 過ぎた記録は捨て、その要求は、ヘッダ（`Access-Control-Request-Method`）で判定する。
- */
-const PREFLIGHT_INITIATOR_RETENTION_MS = 1_000;
-/** 同時に覚えておく、CORS の事前確認の要求の `networkId` の数の上限。超えた要求は覚えず、ヘッダで判定する。 */
-const MAX_PREFLIGHT_INITIATORS = 256;
-
-/**
  * 同じ session の `Network.requestWillBeSent` で、`initiator.type` が `preflight` だった要求の `networkId` の記録（DEF-042 の設計書 2.4。
  * CORS の事前確認の判定の第一の根拠）。
  */
@@ -3794,12 +3780,6 @@ class PreflightInitiatorRegistry {
   }
 }
 
-/**
- * T39b: ページのスクリプトが始めた要求の frame の記録を覚えておく時間（ms）と、件数の上限。`Network.requestWillBeSent` は、ふつう一時停止の通知の
- * 前に届く（T39b の実験で、両方の Chromium の main frame の fetch で確かめた）。
- */
-const SCRIPT_INITIATOR_RETENTION_MS = 30_000;
-const MAX_SCRIPT_INITIATORS = 256;
 /**
  * T39b: API の書き込みの照合にかける要求の一時停止で、その要求の `Network.requestWillBeSent` がまだ届いていないときに待つ時間（ms）。届かなければ、main
  * frame のページのスクリプトの要求とみなさない（止まる。fail-closed）。Worker の要求は、page の session に `Network.requestWillBeSent` が届かない（実験）。
@@ -4935,9 +4915,6 @@ export function decideGuardRequest(input: GuardRequestInput): GuardRequestVerdic
   }
   return admittedVerdictOf(input, request, decision);
 }
-
-/** DEF-208-1: 凍結の段で通した子の frame の文書の URL を覚える数の上限。 */
-const MAX_FROZEN_FRAME_DOCUMENTS = 256;
 
 /** fix round 2: Run の中で覚えた更新の必須の query の値がないとき。 */
 const NO_LEARNED_QUERY_VALUES: ReadonlyMap<string, ReadonlySet<string>> = new Map();

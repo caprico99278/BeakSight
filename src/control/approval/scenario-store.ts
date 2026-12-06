@@ -147,7 +147,6 @@ import {
   type ScenarioKind,
   type ScenarioKindFact,
   type ScenarioReadCheckDefinitionFact,
-  type ScenarioVerificationRecordId,
   type ScenarioRevision,
   type ScenarioState,
   type ScenarioTransport,

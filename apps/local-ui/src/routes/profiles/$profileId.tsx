@@ -1,9 +1,9 @@
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { Link, createFileRoute, notFound, useNavigate, useRouter } from '@tanstack/react-router';
 import { useServerFn } from '@tanstack/react-start';
 import { RETIRED_PROFILE_STATUS } from '../../../../../src/control/store/profile-records.js';
 import { WORKER_AUDIT_JOB_KIND, WORKER_ENTRY_CHECK_JOB_KIND } from '../../../../../src/core/audit-job-values.js';
-import { formatCount, formatPlainDateTime } from '../../../../../src/presentation/format.js';
+import { formatPlainDateTime } from '../../../../../src/presentation/format.js';
 import {
   AUDIT_JOB_START_REJECTION_DESCRIPTIONS,
   LOCAL_UI_AUTH_SETUP_PROPOSAL_TEXT,

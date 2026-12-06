@@ -81,7 +81,7 @@ import type {
 } from '../../../../src/control/discovery-view.js';
 import type { DiscoveryIndexDrift } from '../../../../src/control/job/discovery-index-store.js';
 import type { ReadCheckDefinitionRejectionReason } from '../../../../src/control/read-check-policy.js';
-import type { AuthSetupFreshness, AuthSetupStoreRejectionReason } from '../../../../src/control/store/auth-setup-store.js';
+import type { AuthSetupFreshness } from '../../../../src/control/store/auth-setup-store.js';
 import type { LoginTransport } from '../../../../src/control/auth/auth-setup-contracts.js';
 import type { ProfileStatus } from '../../../../src/control/store/profile-records.js';
 import type {

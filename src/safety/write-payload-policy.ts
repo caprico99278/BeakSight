@@ -268,8 +268,7 @@ export interface WriteRequestFacts {
 
 /** 文書の文字コードの、UTF-8 の名前（`document.characterSet` の値。大文字と小文字を区別しない）。 */
 const UTF8_CHARSET = 'utf-8';
-/** base64 の 4 文字が表す bytes の数。 */
-const BASE64_BYTES_PER_QUAD = 3;
+/** base64 の文字の並びの区切りの長さ（4 文字で 1 組）。 */
 const BASE64_CHARACTERS_PER_QUAD = 4;
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/u;
 /** multipart の区切りの文字列の長さの上限（RFC 2046）と、使える文字。 */

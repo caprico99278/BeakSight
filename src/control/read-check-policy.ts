@@ -21,7 +21,6 @@
 // - T40b-2（Task 40 の設計書 7 章の「T40b-2 の設計」）: 画面の path の確かめ（正規の形、開始の URL、Origin、読まないパス・読む範囲・ログインの画面、危険な語）の
 //   判定は、ワーカーの照合の READ の確かめ直しと共有する唯一の owner `read-check-page-path.ts` の `readCheckPagePathRejectionsOf` に移した。ここは理由を
 //   誤りの文に写すだけ（理由の値と順は変えない）。
-import { deepFreeze } from '../core/immutable.js';
 import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
 import { READ_CANDIDATE_CLASSIFICATION, type DiscoveryCandidate } from '../discovery/candidate-contracts.js';
 import { readParametersHaveDestructiveWord } from '../discovery/classify.js';

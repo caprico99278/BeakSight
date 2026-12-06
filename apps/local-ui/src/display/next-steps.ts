@@ -32,7 +32,7 @@ import { LOCAL_UI_JOB_SUMMARY_TEXT } from '../../../../src/presentation/messages
 import type { JobSummaryFinishedResult } from '../server/audit-job-functions';
 import type { AutoDraftPreviewView } from '../server/scenario-autodraft-functions';
 import type { AuditStartBlocker } from '../server/audit-start-check';
-import { isExecutableProfile, usesAuthSetup, usesAutomatedLogin, usesDiscovery, usesScenarios } from './labels';
+import { isExecutableProfile, usesAuthSetup, usesAutomatedLogin, usesDiscovery } from './labels';
 
 /** 保存の後の次の手順（閉じた一覧。並べる順）。 */
 export const PROFILE_NEXT_STEPS = Object.freeze(['AUTH_SETUP', 'CREDENTIAL', 'AUDIT_START'] as const);

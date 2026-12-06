@@ -17,7 +17,6 @@ import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 import { isRecord } from '../core/guards.js';
 import { PRODUCTION_OBSERVATION_WINDOWS, observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
 import type {
-  NotificationFrameEvidence,
   NotificationFrameHiddenAt,
   NotificationFrameHiddenReason,
   NotificationFrameStatus,
