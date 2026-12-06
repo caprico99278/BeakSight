@@ -38,6 +38,8 @@ const WAIT_OPTIONS = Object.freeze({ limitMs: 240_000, pollMs: 100 });
 const PROCESS_EXIT_LIMIT_MS = 15_000;
 /** 画面の移りの最小の間隔（ms）。 */
 const INTERVAL_MS = 500;
+/** 起動の案内のファイル（画面の移りに数えない）。 */
+const SITE_FILE_PATHS: ReadonlySet<string> = new Set(['/robots.txt', '/sitemap.xml']);
 const PAGE_COUNT = 6;
 const START_PATH = '/index.html';
 /** 一時の版の並列度を渡す環境変数（版の写しだけを書き換えて読ませる。製品に口は作らない）。 */
@@ -246,9 +248,12 @@ const runToEnd = async (name: string, parallelism: number, script: typeof onMess
   return observe(job, outputDirectory);
 };
 
-/** 画面の移り（前の画面の最後の文書の要求から、次の画面の最初の文書の要求まで）の間隔（ms。並列度 1 の Run）。 */
+/**
+ * 画面の移り（前の画面の最後の文書の要求から、次の画面の最初の文書の要求まで）の間隔（ms。並列度 1 の Run）。P03: 起動の robots.txt・sitemap.xml は
+ * 画面でなく、間隔の起点を残さない読み込み（`SITE_FILE`）なので数えない。
+ */
 const screenGapsOf = (records: readonly RequestRecord[]): readonly number[] => {
-  const documents = records.filter(({ document }) => document);
+  const documents = records.filter(({ document, path }) => document && !SITE_FILE_PATHS.has(path));
   return documents.slice(1).flatMap(({ path, atMs }, index) => {
     const previous = documents[index];
     return previous === undefined || previous.path === path ? [] : [atMs - previous.atMs];
