@@ -231,7 +231,7 @@ export function playwrightAuditLoadPortsOf(
     openPassive: async (viewport: Viewport, deadlineAtMs: number, deadlines: ResolvedPassiveSessionDeadlines): Promise<AuditPassiveOpening> => {
       // T44b（設計者の判断の (1)）: ページの監査の読み込み（Desktop と Mobile）の印。閉じる前にページを離れて待つのは、この読み込みだけ。
       const opened = await openPassiveSessionBeforeDeadline(creating, viewport, deadlineAtMs, { ...deadlines, pageAuditLoad: true });
-      const closeOf = (context: BrowserContext | undefined) => () => closePassivePageAndContext(factory, context, deadlines);
+      const closeOf = (context: BrowserContext | undefined) => (onReleased?: () => void) => closePassivePageAndContext(factory, context, deadlines, onReleased);
       switch (opened.status) {
         case 'OPENED': {
           const { page, context, ledger } = opened;
