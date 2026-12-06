@@ -18,7 +18,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { wait } from '../../src/core/deadline.js';
-import { AUDIT_SEND_CLOSE_SETTLE_MS, BrowserContextFactory, type AuditStageServiceRequests } from '../../src/browser/context-factory.js';
+import { AUDIT_SEND_CLOSE_SETTLE_MS, BrowserContextFactory, type AuditStageServiceRequests, type AuthenticatedStorageState } from '../../src/browser/context-factory.js';
 import { ResourceCache, type ResourceDeliveryRole } from '../../src/safety/resource-delivery.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
@@ -291,17 +291,20 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
    * P1-2: Passive の Context（役割 `role`）で閉じるページを開き、すぐに持ち主が閉じる。認証つきの factory（localStorage を受け継ぐ）で、読み込みの間隔の部品
    * の記録の数を数える。閉じた後、同じ factory の次の Context で、受け継いだ値を読む。閉じるのにかかった時間、アプリに届いた読み取りでない要求、記録、
    * 読み込みの間隔の部品に記録した数（閉じる前と後）、ページの文書の要求の数（DEF-129）、受け継いだ値を返す。
+   * P02: `authenticated` が偽なら認証のない factory で開く。閉じ始めてから `onReleased` が呼ばれるまでの時間（呼ばれなければ `null`）も返す。
    */
-  const openAndClose = async (auditSend: boolean, role: ResourceDeliveryRole = 'PRIMARY', pageAuditLoad = true) => {
+  const openAndClose = async (auditSend: boolean, role: ResourceDeliveryRole = 'PRIMARY', pageAuditLoad = true, authenticated = true) => {
     let documentRequestsSent = 0;
     const config = fastRunConfig(app.origin, CLOSING_PAGE_PATH);
     const factory = new BrowserContextFactory(browser, config, () => new SafetyLedger(), {
       ...TEST_FACTORY_OPTIONS,
-      authentication: {
-        initialState: { cookies: [], origins: [] },
-        filterState: (state) => state,
-        auditExclusions: { excludedPathPrefixes: [], auditPathPrefixes: [], dangerousTerms: DEFAULT_EXCLUDED_URL_WORDS },
-      },
+      ...(authenticated ? {
+        authentication: {
+          initialState: { cookies: [], origins: [] },
+          filterState: (state: AuthenticatedStorageState) => state,
+          auditExclusions: { excludedPathPrefixes: [], auditPathPrefixes: [], dangerousTerms: DEFAULT_EXCLUDED_URL_WORDS },
+        },
+      } : {}),
       navigationPacer: { recordDocumentRequestSent: (): void => { documentRequestsSent += 1; } },
       ...(auditSend
         ? { auditSend: { policy: 'PASS_EXCEPT_DELETE' as const, approvedServiceOrigins: [service.origin], dangerousTerms: DEFAULT_EXCLUDED_URL_WORDS } }
@@ -315,7 +318,10 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
       await page.goto(`${app.origin}${CLOSING_PAGE_PATH}`, { timeout: PAGE_TIMEOUT_MS });
       const pacerBeforeClose = documentRequestsSent;
       const closeStartedAt = Date.now();
-      await factory.closePassiveContext(context);
+      let releasedMs: number | null = null;
+      await factory.closePassiveContext(context, () => {
+        releasedMs = Date.now() - closeStartedAt;
+      });
       const closeMs = Date.now() - closeStartedAt;
       const pacerAfterClose = documentRequestsSent;
       const pageLoad = pageLoadFactsOf(page);
@@ -330,6 +336,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
       await factory.closePassiveContext(next);
       return {
         closeMs,
+        releasedMs,
         arrived,
         passed: ledger.passedAuditSendRequests?.requests.map(({ method, path }) => `${method} ${path}`) ?? [],
         blockedRequests: ledger.blockedRequests.map(({ method, url, reason }) => `${method} ${new URL(url).pathname} ${reason}`),
@@ -361,12 +368,25 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
       // 待つのは 1 回の閉じ方あたり名前つきの時間まで（閉じる処理そのものの時間の余裕を足した上限）。
       expect(result.closeMs).toBeGreaterThanOrEqual(AUDIT_SEND_CLOSE_SETTLE_MS - 50);
       expect(result.closeMs).toBeLessThan(AUDIT_SEND_CLOSE_SETTLE_MS + 10_000);
+      // P02（DEF-191）: 認証つきの Context は、閉じ終えるまで次のセッションを始めさせない。
+      expect(result.releasedMs).toBeNull();
     }
     // ページは閉じたので、閉じた後の送信（`AFTER_CLOSE_SEND_DELAY_MS` の timer）は出られない。受けている途中の要求がなくなるまで待って数え直す。
     const start = records.length;
     await settleLateDeliveries(AFTER_CLOSE_SEND_DELAY_MS, app, service);
     expect(records.slice(start).filter(({ method }) => method !== 'GET')).toEqual([]);
     expect(records.filter(({ path }) => path === '/api/after-close-beacon')).toEqual([]);
+  });
+
+  // P02: 認証のない Context は、ページが離れたら、待ちの前に次のセッションを始めてよい印を出す。待ちの長さと、離れるときの送信の届き方・記録は変わらない。
+  it('P02: on a context without authentication, signals the release after the page left and before the wait; the wait and the leaving sends do not change', async () => {
+    const result = await openAndClose(true, 'PRIMARY', true, false);
+    expect(result.violations).toEqual([]);
+    expect([...result.arrived].sort()).toEqual(LEAVING_SENDS);
+    expect([...result.passed].sort()).toEqual(LEAVING_SENDS);
+    expect(result.blockedRequests).toEqual([]);
+    expect(result.releasedMs).not.toBeNull();
+    expect(result.closeMs - (result.releasedMs ?? result.closeMs)).toBeGreaterThanOrEqual(AUDIT_SEND_CLOSE_SETTLE_MS - 50);
   });
 
   // SD-2（設計書 2.4）: ページを離れる手順は、ページの送信を通す全部の Context に広げた（幅の走査、印のない PRIMARY）。
@@ -386,6 +406,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
     for (let round = 0; round < ROUNDS; round += 1) {
       const result = await openAndClose(false, 'PRIMARY', true);
       expect(result.violations).toEqual([]);
+      expect(result.releasedMs).toBeNull();
       expect(result.arrived).toEqual([]);
       expect(result.passed).toEqual([]);
       expect(result.inherited).toBe('kept');
@@ -412,8 +433,11 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
       await beforeClose?.(page);
       const beforeLeave = records.length;
       let closeFailure: string | null = null;
+      let released = false;
       try {
-        await factory.closePassiveContext(context);
+        await factory.closePassiveContext(context, () => {
+          released = true;
+        });
       } catch (error) {
         closeFailure = String(error);
       }
@@ -421,6 +445,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
       const ledger = factory.getSafetyLedger(context).snapshot();
       return {
         closeFailure,
+        released,
         all: records.slice(start),
         afterLeave: records.slice(beforeLeave),
         facts: pageLoadFactsOf(page),
@@ -438,6 +463,8 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T44b: the audit send policy PASS_EXCEPT_
       const result = await openAndCloseLeavePage(POPUP_OPENER_PAGE_PATH);
       expect(result.violations).toEqual([]);
       expect(result.closeFailure).toBeNull();
+      // P02: ポップアップの残る Context は、閉じ終えるまで次のセッションを始めさせない（ポップアップは、離れた後の opener を戻しにかかる）。
+      expect(result.released).toBe(false);
       expect(result.all.filter(({ path }) => path === POPUP_PAGE_PATH).length).toBeGreaterThan(0);
       expect(result.all.filter(({ path }) => path === RETURN_PAGE_PATH || path.startsWith('/api/return-'))).toEqual([]);
       expect(result.blockedReasons).toContain('PAGE_LEAVE_REQUEST_LIMIT_REACHED');

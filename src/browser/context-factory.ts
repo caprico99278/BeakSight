@@ -2873,8 +2873,11 @@ export class BrowserContextFactory {
    * 3. 名前つきの時間だけ待つ（送信を自然に終えさせる）。
    * 待つ間に factory が閉じ始めた（違反など）なら、その閉じる処理に合流する。factory が自分で閉じる処理（`#beginFactoryClose`）は、待たずページも離れない
    * （`#closeContextNow`）。
+   * P02: `onReleased` は、2 の後、認証のない Context で、Context の全部の page（ポップアップを含む）が about:blank へ離れたときだけ、3 の待ちの前に 1 回呼ぶ
+   * （持ち主が、同じ画面の次のセッションを待ちと重ねて始めてよい印。離れた page は、文書の読み込みもポップアップも始められない）。待ちと閉じる処理は
+   * 変えない。認証つきの Context は呼ばない（DEF-191: 生きている認証の Context は系列ごとに 1 つ。次へ渡す状態は閉じた順）。
    */
-  async closePassiveContext(context: BrowserContext): Promise<void> {
+  async closePassiveContext(context: BrowserContext, onReleased?: () => void): Promise<void> {
     // DEF-044、DEF-049、DEF-085: factory が自分で閉じ始めた Context は、その閉じる処理に合流する。
     const factoryClose = this.#factoryInitiatedCloses.get(context);
     if (factoryClose !== undefined) {
@@ -2888,7 +2891,10 @@ export class BrowserContextFactory {
     if (generation !== undefined) {
       await this.#captureAuthenticatedState(context, generation);
     }
-    await this.#leavePagesBeforeClose(context);
+    const left = await this.#leavePagesBeforeClose(context);
+    if (left && generation === undefined) {
+      onReleased?.();
+    }
     await wait(this.#auditSendCloseSettleMs);
     const closingByFactory = this.#factoryInitiatedCloses.get(context);
     if (closingByFactory !== undefined) {
@@ -2911,11 +2917,14 @@ export class BrowserContextFactory {
    * T44b: Context の page（factory が作ったもの）を、閉じる前に about:blank（`AUDIT_SEND_PAGE_LEAVE_URL`）へ移す（人がページを閉じるのと同じく、ページの
    * `pagehide`・`visibilitychange`・`unload` を起こす）。サイトへの要求ではないので、Guard は判定せず、読み込みの間隔とページの移動の上限（DEF-129）にも
    * 数えない（BeakSight 自身の読み込みの知らせ `announceOwnMainFrameNavigation` も呼ばない）。移動の失敗と期限切れは投げない（離れずに閉じる側へ進む）。
+   * P02: Context の開いている page（factory が作っていないポップアップを含む）が、どれも離れた page かを返す。
    */
-  async #leavePagesBeforeClose(context: BrowserContext): Promise<void> {
+  async #leavePagesBeforeClose(context: BrowserContext): Promise<boolean> {
     const pages = [...(this.#contextPages.get(context) ?? [])].filter((page) => !page.isClosed());
     // 離れられなくても、待ってから閉じる（閉じた後の送信は、今どおり Guard が止める）。
-    await Promise.all(pages.map(async (page): Promise<boolean> => this.#leavePage(page)));
+    const results = await Promise.all(pages.map(async (page): Promise<boolean> => this.#leavePage(page)));
+    const left = new Set(pages.filter((_page, index) => results[index] === true));
+    return context.pages().every((page) => page.isClosed() || left.has(page));
   }
 
   /**

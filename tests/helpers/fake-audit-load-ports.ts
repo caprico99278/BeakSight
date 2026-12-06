@@ -67,6 +67,11 @@ export interface FakeAuditScript {
   readonly view?: (name: FakeViewName, emit: { readonly crash: () => void; readonly url: () => string }) => Partial<AuditView>;
   /** Passive の Context を閉じた失敗（省略は失敗なし）。 */
   readonly closeFailure?: (profile: ViewportProfile) => Error | null;
+  /**
+   * P02: Passive の Context の閉じる前の待ち（省略・`null` は待たない）。渡すと、閉じる口は `onReleased` を呼んで `released:<名前>` を残し、待ちが終わってから
+   * `closed:<名前>` を残して閉じ終える。
+   */
+  readonly closeSettle?: (profile: ViewportProfile) => Promise<void> | null;
   /** 幅の page を開いた後（違反を記録するなど）。 */
   readonly afterStressOpen?: (width: number) => void;
   /** SWR: 大きさを変えた幅の page の後（押す期間の移動を数えるなど）。 */
@@ -229,8 +234,15 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
     openPassive: async (viewport: Viewport): Promise<AuditPassiveOpening> => {
       const profile: ViewportProfile = viewport.width >= 1024 ? 'desktop' : 'mobile';
       events.push(`open:${profile}`);
-      const close = async (): Promise<readonly { readonly step: 'context'; readonly error: unknown }[]> => {
+      const close = async (onReleased?: () => void): Promise<readonly { readonly step: 'context'; readonly error: unknown }[]> => {
         events.push(`close:${profile}`);
+        const settle = script.closeSettle?.(profile) ?? null;
+        if (settle !== null) {
+          onReleased?.();
+          events.push(`released:${profile}`);
+          await settle;
+          events.push(`closed:${profile}`);
+        }
         const failure = script.closeFailure?.(profile) ?? null;
         return failure === null ? [] : [{ step: 'context', error: failure }];
       };

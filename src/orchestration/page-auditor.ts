@@ -153,6 +153,7 @@ import { auditInteractions, type InteractionStageContext } from './page-audit/in
 import type { InteractionCandidateContext } from './page-audit/interaction-candidate.js';
 import type { OpenedStateContext } from './page-audit/interaction-opened-state.js';
 import { closeFailureReasons } from './page-audit/session-failure-reasons.js';
+import type { PassiveSessionCloseFailure } from './passive-session-close.js';
 
 /** page rule の評価をするもの（`RuleEngine`）。評価のたびに、採番器の Finding の連番から新しく作る（設計書 4.5.3）。 */
 export type PageRuleEvaluator = Pick<RuleEngine, 'evaluate'>;
@@ -761,6 +762,9 @@ export class PageAuditor {
     // DEF-236: 証拠を集め終えたか（例外で終えた読み込みでは、見せたまま待たない）。
     let evidenceSettled = false;
     let stages: StageRunner | undefined;
+    // P02: 幅の走査と重ねて閉じている D の閉じる処理（幅の走査の後に待ち合わせる）と、その失敗の理由を入れる位置。
+    let closing: Promise<readonly PassiveSessionCloseFailure[]> | null = null;
+    let closeReasonsAt = 0;
     // RB-10: 開いた Passive の page と、閉じる口・見張り・collector（閉じる順は `ViewportSession.close` の 1 か所）。
     const session = new ViewportSession();
     // AUD-2a: 安定の判定の結果と、通知の枠の扱い（段を始めなければ `null`）。
@@ -1012,11 +1016,17 @@ export class PageAuditor {
       settlePermit();
       // 6. page と Context を必ず閉じる。閉じる処理の失敗も、理由として記録する。ページの期限を過ぎて見放した段階は、
       // Context を閉じると終わる（メインスレッドが止まったページも含む。設計書 4.5.7）。閉じる順と、ページを離れる手順（T44b）は変えない。
-      reasons.push(...closeFailureReasons(await session.close({
+      closeReasonsAt = reasons.length;
+      let release: () => void = () => undefined;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      closing = session.close({
+        released: () => release(),
         disposeRoutes: () => sessionLoss.disposeRoutes(),
         // DEF-236（設計書 `2026-11-09-beaksight-visible-pacing-wait-design.md` 3.1 の 1・4・5）: 次の読み込みがあるなら、collector を外した後、閉じる前に、この画面を
         // 見せたまま読み込みの間隔を待つ（待ちは閉じる処理の期限の外）。違反・不調・セッションの切れ・ダウンロード・Run の時間の上限・crash の後と、最後のページの
-        // 後は、待たずに閉じる。待ちの後に閉じ、次のセッションを作る（同時に 2 つの Context は生かさない）。
+        // 後は、待たずに閉じる。待ちの後に閉じ、次のセッションを作る（P02 の幅の走査のほかは、同時に 2 つの Context は生かさない）。
         waitWithPageShown: async (shownView) => {
           if (waitsWithPageShown({
             evidenceSettled,
@@ -1029,48 +1039,67 @@ export class PageAuditor {
             await this.#waitWithPageShown(shownView, safety, null, profile === VIEWPORT_PROFILES[VIEWPORT_PROFILES.length - 1] ? this.#nextScreenPacer : this.#pacer);
           }
         },
-      })));
+      });
+      // P02: Desktop の幅の走査は、D の page が離れたら（factory の `onReleased`。認証つきの Context とポップアップの残る Context は閉じ終えたら）、閉じる前の待ちと
+      // 重ねて始める。例外で終えた読み込みと、幅の走査の続かないビューポートは、今どおり閉じ終えるまで待つ。
+      if (evidenceSettled && deferredStressSweep.value !== null) {
+        await Promise.race([released, closing]);
+      } else {
+        reasons.push(...closeFailureReasons(await closing));
+        closing = null;
+      }
     }
     // DF-3: Context を閉じた後にも、もう一度確かめる（閉じる間に Guard が止めた main frame の移動を含める。Ledger は閉じた後も factory から読める）。
+    // P02: 認証つきの Context は、閉じ終えてからここへ来る（セッションの切れを確かめるのは認証つきの Run だけ）。
     sessionLoss.detect(viewportEndCheckPointOf(profile));
 
     // 閉じた後の段: 押す期間の移動・点検の範囲の外への移動で測った Evidence を捨て、Desktop の幅の走査を回して layout の Evidence に包む（`viewport-closed.ts`）。
+    // P02: 押す期間の数は、D の page が離れた後は増えない（離れた page は文書を読み込めず、ポップアップの残る Context は閉じ終えてから来る）。
     const closedView = session.view;
-    const movedOutside = discardAfterViewportClosed({
-      url,
-      allowedQueryParameters,
-      closedView,
-      outsideUrl: () => session.outsideUrl(),
-      navigation,
-      evidence,
-      reasons,
-      deferredStressSweep,
-      recheck: pendingRecheck,
-      openedStates,
-    });
-    if (movedOutside !== null) {
-      navigation = movedOutside;
-      failed = true;
-    }
-    const pendingSweep = deferredStressSweep.value;
-    if (pendingSweep !== null && closedView !== undefined) {
-      await sweepDeferredStressWidths(this.#stressSweepContext(), {
+    try {
+      const movedOutside = discardAfterViewportClosed({
         url,
-        pageId,
-        screenshotRetryAttempt,
+        allowedQueryParameters,
         closedView,
-        pending: pendingSweep,
-        pageStopped: stages?.crashed === true || stages?.documentLeft === true,
-        checkPoint: viewportEndCheckPointOf(profile),
+        outsideUrl: () => session.outsideUrl(),
+        navigation,
         evidence,
         reasons,
-        safety,
-        siteUnavailability,
-        sessionLoss,
-        nextLoadMayStart: mayStartNextLoad,
-        notification,
-        record,
+        deferredStressSweep,
+        recheck: pendingRecheck,
+        openedStates,
       });
+      if (movedOutside !== null) {
+        navigation = movedOutside;
+        failed = true;
+      }
+      const pendingSweep = deferredStressSweep.value;
+      if (pendingSweep !== null && closedView !== undefined) {
+        await sweepDeferredStressWidths(this.#stressSweepContext(), {
+          url,
+          pageId,
+          screenshotRetryAttempt,
+          closedView,
+          pending: pendingSweep,
+          pageStopped: stages?.crashed === true || stages?.documentLeft === true,
+          checkPoint: viewportEndCheckPointOf(profile),
+          evidence,
+          reasons,
+          safety,
+          siteUnavailability,
+          sessionLoss,
+          nextLoadMayStart: mayStartNextLoad,
+          notification,
+          record,
+        });
+      }
+    } finally {
+      // P02: 重ねた D の閉じる処理を、Safety の Evidence（閉じた後の snapshot）と読み込みの事実を読む前に待ち合わせる。失敗の理由は、閉じ終えてから足したときと
+      // 同じ位置に入れる。
+      if (closing !== null) {
+        reasons.splice(closeReasonsAt, 0, ...closeFailureReasons(await closing));
+        closing = null;
+      }
     }
     // AUD-2e: 確かめ直しで集め直した主の layout を、1 回目の layout の Evidence の後に残す（集めた段 `recheck` の状態と時刻のまま）。1 回目の layout の
     // Evidence がない（捨てた）ビューポートでは残さない（比べる相手がない）。

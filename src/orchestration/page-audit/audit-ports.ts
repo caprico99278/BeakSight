@@ -157,10 +157,16 @@ export interface AuditPassiveLoad {
   readonly attachConsole: () => CollectorHandle<EvidencePayloadByType['console']>;
 }
 
+/**
+ * Passive の Context を閉じ、失敗を返す口。P02: `onReleased` は、閉じ終える前に同じ画面の次のセッションを始めてよくなったときに呼ばれうる（factory の
+ * `closePassiveContext`。呼ばれなければ、閉じ終えるまで次を始めない）。
+ */
+export type AuditPassiveClose = (onReleased?: () => void) => Promise<readonly PassiveSessionCloseFailure[]>;
+
 /** RB-10: Passive の Context と page を開いた結果（`openPassiveSessionBeforeDeadline` の形。`close` は Context を閉じ、失敗を返す）。 */
 export type AuditPassiveOpening =
-  | { readonly status: 'OPENED'; readonly ledger: SafetyLedger; readonly load: AuditPassiveLoad; readonly close: () => Promise<readonly PassiveSessionCloseFailure[]> }
-  | { readonly status: 'FAILED'; readonly ledger: SafetyLedger | null; readonly error: unknown; readonly close: () => Promise<readonly PassiveSessionCloseFailure[]> }
+  | { readonly status: 'OPENED'; readonly ledger: SafetyLedger; readonly load: AuditPassiveLoad; readonly close: AuditPassiveClose }
+  | { readonly status: 'FAILED'; readonly ledger: SafetyLedger | null; readonly error: unknown; readonly close: AuditPassiveClose }
   | { readonly status: 'DEADLINE_EXCEEDED'; readonly ledger: SafetyLedger | null; readonly closeFailures: readonly PassiveSessionCloseFailure[] };
 
 /** RB-10: 幅の走査の 1 つの幅のセッション。 */

@@ -8,7 +8,7 @@ import type { NetworkCollectorHandle } from '../../evidence/network-collector.js
 import type { EvidencePayloadByType, IncompleteReason } from '../../core/contracts.js';
 import type { AuditScopeWatch } from '../../safety/audit-scope-watch.js';
 import type { PassiveSessionCloseFailure } from '../passive-session-close.js';
-import type { AuditPassiveLoad, AuditPassiveOpening, AuditView } from './audit-ports.js';
+import type { AuditPassiveClose, AuditPassiveLoad, AuditPassiveOpening, AuditView } from './audit-ports.js';
 import { closeFailureReasons, SESSION_FAILURE_LABELS, sessionFailureReason, sessionOpenDeadlineReason } from './session-failure-reasons.js';
 
 /** 閉じる途中で、資源の外の持ち主に任せる手順（順は `ViewportSession.close` が決める）。 */
@@ -17,12 +17,14 @@ export interface ViewportSessionCloseSteps {
   readonly disposeRoutes: () => void;
   /** DEF-236: 開いた page があるときだけ呼ぶ。待つかどうかは持ち主が決める（collector を外した後、閉じる前）。 */
   readonly waitWithPageShown: (view: AuditView) => Promise<void>;
+  /** P02: Context を閉じ終える前に、同じ画面の次のセッションを始めてよくなったときに呼ばれうる（閉じる口の `onReleased`）。 */
+  readonly released?: (() => void) | undefined;
 }
 
 /** RB-10: 開いた Passive の page と、Context を閉じる口と、取り付けた見張り・collector。開いた順に足し、`close` で決まった順に外す。 */
 export class ViewportSession {
   #view: AuditView | undefined;
-  #closePassive: (() => Promise<readonly PassiveSessionCloseFailure[]>) | null = null;
+  #closePassive: AuditPassiveClose | null = null;
   #stopCrashWatch: (() => void) | null = null;
   #network: NetworkCollectorHandle | undefined;
   #console: CollectorHandle<EvidencePayloadByType['console']> | undefined;
@@ -35,13 +37,13 @@ export class ViewportSession {
   }
 
   /** 開いた Context（page と閉じる口）を持つ。 */
-  opened(view: AuditView, close: () => Promise<readonly PassiveSessionCloseFailure[]>): void {
+  opened(view: AuditView, close: AuditPassiveClose): void {
     this.#view = view;
     this.#closePassive = close;
   }
 
   /** 開けなかった Context の閉じる口だけを持つ（Guard がまだ閉じていなければ、`close` で閉じる）。 */
-  openFailed(close: () => Promise<readonly PassiveSessionCloseFailure[]>): void {
+  openFailed(close: AuditPassiveClose): void {
     this.#closePassive = close;
   }
 
@@ -100,6 +102,6 @@ export class ViewportSession {
     }
     this.#scopeWatch?.outsideUrl();
     this.#scopeWatch?.dispose();
-    return this.#closePassive === null ? [] : this.#closePassive();
+    return this.#closePassive === null ? [] : this.#closePassive(steps.released);
   }
 }
