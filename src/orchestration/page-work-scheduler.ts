@@ -17,6 +17,7 @@ import { createPageWork, transitionPageWork, type PageWork, type PageWorkId } fr
  * - 終わりの条件: 取得の口が何も返さず、`WAITING`・`RUNNING`・`AWAITING_COMMIT` の作業がどれも 0。取得の口が何も返さなくても、実行中か確定待ちの作業があれば、
  *   それが確定した後（子が増えうる）にもう一度取る。
  * - 実行か確定が失敗したら、新しく取らず、確定もせず、実行中の作業が終わるのを待ってから、最初の失敗を投げる。
+ * - P23: 実行の口は、結果より先に枠を返してよい（`releaseLane`）。返した枠には次の作業を始め、返した作業は終わるまで実行中（確定を待つ数・終わりの条件）に数える。
  * 並列度と窓の既定は 1（直列。今の輪と同じ順に、取得・実行・確定を 1 件ずつ行う）。新しい秒の値を持たない。
  */
 
@@ -48,8 +49,11 @@ export interface PageWorkSchedulerPorts<Item, Result> {
    * 確定の途中には呼ばれない。
    */
   readonly claim: () => PageWorkClaim<Item> | undefined;
-  /** 作業を実行する（`lane` は 0 から P−1 の実行の枠の番号。同時に同じ枠で 2 つの作業を実行しない）。共有の状態には書かない。 */
-  readonly run: (work: ScheduledPageWork<Item>, lane: number) => Promise<PageWorkRunOutcome<Result>>;
+  /**
+   * 作業を実行する（`lane` は 0 から P−1 の実行の枠の番号。同時に同じ枠で 2 つの作業を実行しない）。共有の状態には書かない。
+   * P23: `releaseLane` を呼ぶと、結果を待たずに枠を返す（その後は枠を使わない。2 回目からは何もしない）。呼ばなければ、終わったときに返す。
+   */
+  readonly run: (work: ScheduledPageWork<Item>, lane: number, releaseLane: () => void) => Promise<PageWorkRunOutcome<Result>>;
   /** 結果を確定する（論理の順に 1 件ずつ。共有の状態にはここで書く）。 */
   readonly commit: (work: ScheduledPageWork<Item>, result: Result) => Promise<PageWorkCommitOutcome>;
 }
@@ -145,7 +149,10 @@ const driveScheduler = async <Item, Result>(
   const open: Slot<Item, Result>[] = [];
   const freeLanes = Array.from({ length: parallelism }, (_, lane) => lane);
   let nextOrder = 0;
+  /** 枠を使っている実行の数。 */
   let running = 0;
+  /** 終わっていない実行の数（P23: 枠を先に返した実行を含む）。 */
+  let inFlight = 0;
   /** 実行か確定の失敗（最初のものを投げる。実行の終わりの知らせの中でも足すので、配列で持つ）。 */
   const failures: unknown[] = [];
   const failed = (): boolean => failures.length > 0;
@@ -185,7 +192,13 @@ const driveScheduler = async <Item, Result>(
     }
     slot.work = transitionPageWork(slot.work, 'RUNNING');
     running += 1;
-    const release = (): void => {
+    inFlight += 1;
+    let laneHeld = true;
+    const releaseLane = (): void => {
+      if (!laneHeld) {
+        return;
+      }
+      laneHeld = false;
       running -= 1;
       freeLanes.push(lane);
       freeLanes.sort((left, right) => left - right);
@@ -193,7 +206,7 @@ const driveScheduler = async <Item, Result>(
     };
     let started: Promise<PageWorkRunOutcome<Result>>;
     try {
-      started = ports.run({ id: slot.work.id, item: slot.item }, lane);
+      started = ports.run({ id: slot.work.id, item: slot.item }, lane, releaseLane);
     } catch (error) {
       started = Promise.reject(error);
     }
@@ -204,7 +217,15 @@ const driveScheduler = async <Item, Result>(
       } else {
         slot.work = transitionPageWork(slot.work, 'DROPPED');
       }
-    }).catch(fail).finally(release);
+    }).catch(fail).finally(() => {
+      inFlight -= 1;
+      // 知らせは 1 回（枠をまだ持っていれば、返すときに知らせる）。
+      if (laneHeld) {
+        releaseLane();
+      } else {
+        signal();
+      }
+    });
   };
 
   /** 確定を待つ結果になりうる作業の数（確定待ちと、先頭でない実行中の作業）。 */
@@ -329,10 +350,10 @@ const driveScheduler = async <Item, Result>(
     } catch (error) {
       fail(error);
     }
-    if (failed() ? running === 0 : open.length === 0) {
+    if (failed() ? inFlight === 0 : open.length === 0) {
       break;
     }
-    if (!failed() && running === 0) {
+    if (!failed() && inFlight === 0) {
       // 実行中がなく、先頭が確定も実行もできない（起きない形。黙って止まらないための誤り）。
       fail(new Error('page work scheduler cannot make progress'));
       continue;

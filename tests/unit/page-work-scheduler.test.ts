@@ -27,6 +27,8 @@ interface FakeSite {
   readonly redo?: readonly number[];
   /** 実行が失敗するページ。 */
   readonly failing?: readonly number[];
+  /** P23: 実行の初めに、結果より先に枠を返すページ。 */
+  readonly released?: readonly number[];
 }
 
 /** fake の port と、呼ばれた記録。 */
@@ -46,13 +48,19 @@ const fakePorts = (site: FakeSite) => {
       log.push(`claim ${page ?? '-'}`);
       return page === undefined ? undefined : { pageId: createPageId(page), revisit: null, item: page };
     },
-    run: async (work: { readonly id: PageWorkId; readonly item: number }, lane: number): Promise<PageWorkRunOutcome<string>> => {
+    run: async (work: { readonly id: PageWorkId; readonly item: number }, lane: number, releaseLane: () => void): Promise<PageWorkRunOutcome<string>> => {
       if (lanesInUse.has(lane)) {
         throw new Error(`lane ${lane} is used twice`);
       }
       lanesInUse.add(lane);
       maxRunning = Math.max(maxRunning, lanesInUse.size);
       log.push(`run ${work.item}#${work.id.pass}`);
+      let holding = true;
+      if (site.released?.includes(work.item) === true) {
+        holding = false;
+        lanesInUse.delete(lane);
+        releaseLane();
+      }
       try {
         if (site.failing?.includes(work.item) === true) {
           throw new Error(`run ${work.item} failed`);
@@ -62,7 +70,9 @@ const fakePorts = (site: FakeSite) => {
         }
         return await new Promise((resolve) => { waiters.set(work.item, resolve); });
       } finally {
-        lanesInUse.delete(lane);
+        if (holding) {
+          lanesInUse.delete(lane);
+        }
       }
     },
     commit: async (work: { readonly id: PageWorkId; readonly item: number }, result: string): Promise<PageWorkCommitOutcome> => {
@@ -169,6 +179,32 @@ describe('page work scheduler (PERF-02 S2)', () => {
     await fake.finish(1);
     await rejected;
     expect(fake.log).toEqual(['claim 1', 'run 1#1', 'claim 2', 'run 2#1']);
+  });
+
+  // P23: 結果より先に返した枠では、次の作業を始める。返した作業は、終わるまで確定を待たせ、段の終わりと失敗もそれを待つ。
+  it('starts the next work on a lane handed back before the result, and commits and ends only after that run settles', async () => {
+    const fake = fakePorts({ queued: [1, 2, 3], manual: [1, 2, 3], released: [1] });
+    const { finished, isDone } = start(fake, { parallelism: 2 });
+    await settle();
+    expect(fake.log).toEqual(['claim 1', 'run 1#1', 'claim 2', 'run 2#1', 'claim 3', 'run 3#1']);
+    await fake.finish(2);
+    await fake.finish(3);
+    expect(committedOf(fake.log)).toEqual([]);
+    expect(isDone()).toBe(false);
+    await fake.finish(1);
+    await finished;
+    expect(committedOf(fake.log)).toEqual([1, 2, 3].map((page) => `commit result ${page}#1`));
+  });
+
+  it('rejects after a run that handed back its lane settles, when another run fails', async () => {
+    const fake = fakePorts({ queued: [1, 2], manual: [1], released: [1], failing: [2] });
+    let ended = false;
+    const finished = schedulePageWorks(fake.ports, { parallelism: 2 }).finally(() => { ended = true; });
+    const rejected = expect(finished).rejects.toThrow('run 2 failed');
+    await settle();
+    expect(ended).toBe(false);
+    await fake.finish(1);
+    await rejected;
   });
 
   // PERF-09 G3（設計書 `doc/design/2026-11-26-beaksight-perf-09-lane-governor-design.md` 5 章）: 実行の枠を途中で変える口。
