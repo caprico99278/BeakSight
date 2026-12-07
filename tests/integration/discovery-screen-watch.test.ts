@@ -65,6 +65,10 @@ const SLOW_ANSWER_PATH = '/api/slow';
 const SLOW_ANSWER_MS = OPEN_DATA_REQUEST_QUIET_MS * 4;
 /** REV-DQF: 押したときにページが出す読み取りの path（押した回数を数える）。 */
 const PRESS_HIT_PATH = '/api/hit/save';
+/** P19（DEF-308）: 保存のボタンが一時だけ文書から外れたときにページが出す読み取りの path（外れたことを数える）。 */
+const BLINK_HIT_PATH = '/api/hit/blink';
+/** P19（DEF-308）: 名前の欄に入ったときにページが出す読み取りの path（押す前に入れ直したかを見る）。 */
+const INPUT_HIT_PATH = '/api/hit/input';
 
 // TEST-POLICY の 3: 2 つの Chromium で流すのは安全の漏れの確かめだけなので、この振る舞いの場面は既定の Chromium だけで流す。
 const CASES = DEFAULT_CHROMIUM_LAUNCHERS.flatMap(([label, launch]) =>
@@ -133,16 +137,15 @@ document.getElementById('save').addEventListener('click', () => { ${SAVE_FETCH} 
 document.getElementById('name').addEventListener('input', () => { if (!redrawn) { redrawn = true; redraw('sa'); } });
 document.getElementById('title').addEventListener('input', () => redraw('sb'));
 document.addEventListener('click', (event) => { if (event.target instanceof Element && event.target.closest('.save') !== null) { ${SAVE_FETCH} } });</script>`),
-  // REV-DQF の Important-1: 入れると透明な覆いが出て（押す 1 手が待つ）、少し後に保存のボタンが一時だけ文書から外れて同じ要素で戻り、その後に覆いが消える。
-  // 押した回数は、押したときの読み取り（`/api/hit/save`）で数える。
-  '/blink-covered': htmlOf('blink', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label>
+  // REV-DQF の Important-1: 入れた後に、保存のボタンが一時だけ文書から外れて同じ要素で戻る。P19（DEF-308）: 前は入れると透明な覆いが 1 秒出て、押す 1 手を
+  // 待たせた。PSKIP（2026-11-20）の後は、覆われた的を押す前に即決で止める（`COVERED_BY_OTHER`。覆いの場面は '/covered'・'/fill-cover'）ので、覆いを除き、
+  // 外れて戻るのを入れた後の落ち着きの待ちの中に置いた。押した（`/api/hit/save`）・外れた（`/api/hit/blink`）・入れた（`/api/hit/input`）を読み取りで数える。
+  '/blink-after-fill': htmlOf('blink', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label>
 <div style="position:relative;display:inline-block"><button type="button" id="save" style="width:160px;height:48px">保存</button></div></main>
 <script>let armed = false; const save = document.getElementById('save');
 const blink = (element) => { const parent = element.parentNode; const next = element.nextSibling; element.remove(); setTimeout(() => parent.insertBefore(element, next), 160); };
-document.getElementById('name').addEventListener('input', () => { if (armed) return; armed = true;
-  const r = save.getBoundingClientRect(); const cover = document.createElement('div');
-  cover.style.cssText = 'position:fixed;left:' + (r.left - 5) + 'px;top:' + (r.top - 5) + 'px;width:' + (r.width + 10) + 'px;height:' + (r.height + 10) + 'px;z-index:99;background:transparent';
-  document.body.append(cover); setTimeout(() => blink(save), 600); setTimeout(() => cover.remove(), 1000); });
+document.getElementById('name').addEventListener('input', () => { fetch('${INPUT_HIT_PATH}').catch(() => {}); if (armed) return; armed = true;
+  setTimeout(() => { fetch('${BLINK_HIT_PATH}').catch(() => {}); blink(save); }, 100); });
 save.addEventListener('click', () => { fetch('${PRESS_HIT_PATH}').catch(() => {}); ${SAVE_FETCH} });</script>`),
   // REV-DQF の Important-A: mousedown で送り、同時に押せない状態にするボタン（click は出ない）と、window の capture で click を先に受けて止め、自分で送る画面。
   '/mousedown-send': htmlOf('mousedown', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label><button type="button" id="save">保存</button></main>
@@ -454,10 +457,13 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-289: presses that used to stop the p
 
   it('REV-DQF: presses once a save button that leaves the document for a moment and comes back as the same element', async () => {
     const since = seen.length;
-    const document = await run('/blink-covered', UNRESPONSIVE_QUIET_LIMIT_MS);
+    const document = await run('/blink-after-fill', UNRESPONSIVE_QUIET_LIMIT_MS);
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     const nonReads = await nonReadsSince(since);
-    expect(seen.slice(since).filter(({ path }) => path === PRESS_HIT_PATH)).toHaveLength(1);
+    // 入れて、外れて戻り、入れ直さずに 1 回だけ押した（押した後の読み取りの確かめが入れるのは数えない）。
+    const hits = seen.slice(since).map(({ path }) => path).filter((path) => [INPUT_HIT_PATH, BLINK_HIT_PATH, PRESS_HIT_PATH].includes(path));
+    expect(hits.slice(0, hits.indexOf(PRESS_HIT_PATH) + 1)).toEqual([INPUT_HIT_PATH, BLINK_HIT_PATH, PRESS_HIT_PATH]);
+    expect(hits.filter((path) => path === PRESS_HIT_PATH)).toHaveLength(1);
     expect(nonReads).toEqual([]);
   });
 
