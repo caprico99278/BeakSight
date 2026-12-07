@@ -329,6 +329,12 @@ export interface PageAuditAttempt {
    * `pages/<pageId>/revisit-<番号>/` の下に置く（前の結果の画像を上書きしない）。省略は、ふだんの読み込み。
    */
   readonly revisit?: number | undefined;
+  /**
+   * P23: レーン（並列の枠）を、このページの結果より先に空ける口（並列の点検の段だけが渡す）。Page Auditor は、最後のビューポート（Mobile）の Context の
+   * page が離れたとき（factory の `onReleased`。認証つき・ポップアップの残る Context では呼ばれない）に、後に読み込みが続かず（再試行がない）、手放した
+   * Interaction の session がなければ、閉じる前の待ちの前に 1 回だけ呼ぶ。閉じる処理・Safety の snapshot・Rule の評価は今どおり続け、結果はその後に返す。
+   */
+  readonly releaseLane?: (() => void) | undefined;
 }
 
 /** `auditViewport()` の中間の結果。ページの結果は、両方のビューポートのこれから組み立てる。 */
@@ -382,8 +388,13 @@ export class PageAuditor {
   readonly #desktopInteractionCandidates: { value: readonly InteractionCandidate[] | null } = { value: null };
   /** EV-5: 今のページの試行の撮影（読み直しの番号ごと。ページを始めるたびに作り直す）。 */
   #shots: PageScreenshots;
-  /** DUP: 今のページの点検の深さと作りの鍵（同じ作りの画面の口 `PageAuditorDependencies.pageSameness` に聞く）。 */
-  readonly #depth: PageAuditDepth;
+  /**
+   * DUP: 今のページの点検の深さと作りの鍵（同じ作りの画面の口 `PageAuditorDependencies.pageSameness` に聞く）。P23: ページごとに `nextPage` で作り直す
+   * （レーンを空けた前のページの終わりの段は、自分のページの物を読む）。
+   */
+  #depth: PageAuditDepth;
+  /** P23: レーンを空けた前のページの、閉じ終える前の Context の閉じる処理（同じレーンで閉じる途中の Context を 1 つまでにする）。 */
+  #releasedClose: Promise<unknown> = Promise.resolve();
   /** COV-4 の区切り 3: 開いた状態の構造の鍵を受け付ける口（`PageAuditorDependencies.acceptOpenedStructure`）。 */
   readonly #acceptOpenedStructure: (structureKey: string) => boolean;
   /** M-3: 受け付けた鍵を外す口（`PageAuditorDependencies.releaseOpenedStructure`）。 */
@@ -574,10 +585,18 @@ export class PageAuditor {
    * 詳細（`<ビューポート>:<段階>:<判定の詳細>`）である（サイトが応答しないときに Run を止める設計書 3.1）。
    */
   async audit(url: NormalizedHttpUrlEvidence, pageId: PageId, attempt?: PageAuditAttempt): Promise<PageAuditOutcome> {
+    let laneReleased = false;
+    const releaseLane = attempt?.releaseLane;
     try {
-      return await this.#auditPage(url, pageId, attempt);
+      return await this.#auditPage(url, pageId, attempt, releaseLane === undefined ? null : () => {
+        laneReleased = true;
+        releaseLane();
+      });
     } finally {
-      await this.#retryAbandonedInteractions();
+      // P23: レーンを空けた後は、同じレーンの次のページがこの Page Auditor を使う（空けたのは、手放した session がないときだけ）。
+      if (!laneReleased) {
+        await this.#retryAbandonedInteractions();
+      }
     }
   }
 
@@ -595,12 +614,18 @@ export class PageAuditor {
     }
   }
 
-  async #auditPage(url: NormalizedHttpUrlEvidence, pageId: PageId, attempt?: PageAuditAttempt): Promise<PageAuditOutcome> {
+  async #auditPage(
+    url: NormalizedHttpUrlEvidence,
+    pageId: PageId,
+    attempt: PageAuditAttempt | undefined,
+    releaseLane: (() => void) | null,
+  ): Promise<PageAuditOutcome> {
     if (attempt !== undefined && (
       !isPositiveSafeInteger(attempt.attempt)
       || typeof attempt.precedesRetry !== 'function'
       || (attempt.nextPageFollows !== undefined && typeof attempt.nextPageFollows !== 'function')
       || (attempt.revisit !== undefined && !isPositiveSafeInteger(attempt.revisit))
+      || (attempt.releaseLane !== undefined && typeof attempt.releaseLane !== 'function')
     )) {
       throw new TypeError('PageAuditor attempt needs a positive safe integer attempt number and a precedesRetry function');
     }
@@ -609,8 +634,9 @@ export class PageAuditor {
     const outcomes: ViewportAuditOutcome[] = [];
     // L5 の N5: 前のページの Desktop の候補を、このページの Mobile に持ち込まない。
     this.#desktopInteractionCandidates.value = null;
-    // DUP: 深さは、このページの Desktop の layout の後に決める（決めるまでは、しっかり点検する）。
-    this.#depth.reset();
+    // DUP: 深さは、このページの Desktop の layout の後に決める（決めるまでは、しっかり点検する）。P23: このページの物（レーンを空けた後も読む）。
+    this.#depth = this.#depth.nextPage();
+    const depth = this.#depth;
     // 再試行の前の試行なら、その試行の番号（スクリーンショットを `retry-<番号>` に置く）。Desktop の監査を終えた後に決める（DEF-007）。
     let screenshotRetryAttempt: number | null = null;
     // 最初に検知したサイトの不調の詳細（設計書 3.1）。検知しなければ `null`。
@@ -632,13 +658,13 @@ export class PageAuditor {
       });
       // DUP（設計者の判断 2026-11-18）: 表示の中身が点検した画面と同じページは、Mobile を始めない（段の表の `viewport`。理由は同じ中身の画面のページの ID。
       // 途中で止まった理由ではない）。REV-DUP の M-2: 時間切れより先に当てる（省くビューポートを、時間切れの読み直しの候補にしない）。
-      const skippedBySameness = !this.#depth.stagesOf(profile).viewport;
+      const skippedBySameness = !depth.stagesOf(profile).viewport;
       if (skipReason !== null && !(skippedBySameness && skipReason.code === RUN_TIME_LIMIT_SKIP_REASON.code)) {
         outcomes.push(skippedViewportOutcome(url, pageId, profile, skipReason));
         continue;
       }
       if (skippedBySameness) {
-        outcomes.push(skippedViewportOutcome(url, pageId, profile, Object.freeze({ code: 'SAME_CONTENT_AS_EARLIER_PAGE', detail: this.#depth.decision.sameAs })));
+        outcomes.push(skippedViewportOutcome(url, pageId, profile, Object.freeze({ code: 'SAME_CONTENT_AS_EARLIER_PAGE', detail: depth.decision.sameAs })));
         continue;
       }
       // DEF-236: このビューポートの後に読み込みが続くか（閉じる前に、前の画面を見せたまま待つかを決める）。Desktop の後は、幅の走査か Mobile。Mobile の後は、
@@ -651,8 +677,10 @@ export class PageAuditor {
         || attempt?.nextPageFollows?.([...earlierEvidence, ...viewportEvidence]) === true;
       // AUD-2a: 状態 ID の試行の番号（Run Coordinator の試行。渡さなければ 1）。
       // DBG-1: ビューポートごと（Desktop・Mobile）の時間を測る（切なら何もしない）。
+      // P23: 最後のビューポートの後に読み込みが続かない（再試行がない）ときだけ、閉じる前の待ちの間にレーンを空けてよい。
+      const releasesLane = isLastProfile && !retryFollows ? releaseLane : null;
       const outcome = await this.#debugTiming.measure('AUDIT_VIEWPORT', () => ({ pageId, stateId: evidenceStateIdOf(pageId, profile, attempt?.attempt ?? 1) }),
-        () => this.#auditViewport(url, pageId, profile, screenshotRetryAttempt, laterLoadFollows, attempt?.attempt ?? 1));
+        () => this.#auditViewport(url, pageId, profile, screenshotRetryAttempt, laterLoadFollows, attempt?.attempt ?? 1, releasesLane));
       outcomes.push(outcome);
       if (outcome.authSessionLostStage !== null) {
         // セッションの切れを検知したので、次のビューポートを始めない。再試行の判断（`precedesRetry`）も呼ばない。
@@ -671,7 +699,7 @@ export class PageAuditor {
     ) as Record<ViewportProfile, ViewportAuditResult>;
     // DUP: 表示の中身が同じなので始めなかったビューポートは、ページの状態と未完了の理由に入れない（ページを PARTIAL にしない）。
     const auditedOutcomes = outcomes.filter((outcome) => !isSameContentSkippedViewport(outcome.result));
-    const { depth, sameAs } = this.#depth.decision;
+    const { depth: pageDepth, sameAs } = depth.decision;
     const result: PageAuditResult = {
       schemaVersion: PAGE_SCHEMA_VERSION,
       pageId,
@@ -681,9 +709,9 @@ export class PageAuditor {
       evidence: outcomes.flatMap((outcome) => outcome.evidence),
       findings: outcomes.flatMap((outcome) => outcome.findings),
       incompleteReasons: pageIncompleteReasons(auditedOutcomes.map((outcome) => outcome.result)),
-      ...(depth === 'FULL' || sameAs === null ? {} : { sameness: Object.freeze({ depth, sameAs }) }),
+      ...(pageDepth === 'FULL' || sameAs === null ? {} : { sameness: Object.freeze({ depth: pageDepth, sameAs }) }),
       // AUD-5（S-07）: 題名の重なりを同じ画面の別のデータと分けるために、作りの鍵を残す（作れたときだけ）。
-      ...(this.#depth.templateKey === null ? {} : { templateKey: this.#depth.templateKey }),
+      ...(depth.templateKey === null ? {} : { templateKey: depth.templateKey }),
     };
     // 違反の集計は、Context を閉じた後の snapshot で行う（閉じる処理の中で記録された違反も含めるため）。
     const safety = summarizePageSafety(outcomes.flatMap(({ safety: sources }) => [
@@ -713,8 +741,11 @@ export class PageAuditor {
     screenshotRetryAttempt: number | null,
     laterLoadFollows: (viewportEvidence: readonly EvidenceRecord[]) => boolean = () => false,
     attemptNumber = 1,
+    releaseLane: (() => void) | null = null,
   ): Promise<ViewportAuditOutcome> {
     const config = this.#config;
+    // P23: このページの深さ（レーンを空けた後に、同じレーンの次のページが作り直しても、このビューポートの Rule の評価は、このページの物を読む）。
+    const depth = this.#depth;
     const viewportSize = viewportSizeFor(config, profile);
     // AUD-2a: この読み込みの状態 ID。
     const stateId = evidenceStateIdOf(pageId, profile, attemptNumber);
@@ -1016,13 +1047,24 @@ export class PageAuditor {
       settlePermit();
       // 6. page と Context を必ず閉じる。閉じる処理の失敗も、理由として記録する。ページの期限を過ぎて見放した段階は、
       // Context を閉じると終わる（メインスレッドが止まったページも含む。設計書 4.5.7）。閉じる順と、ページを離れる手順（T44b）は変えない。
+      // P23: レーンを空けた前のページの Context を閉じ終えてから閉じる（同じレーンで閉じる途中の Context は 1 つまで。ふつうは閉じ終えている）。
+      await this.#releasedClose;
       closeReasonsAt = reasons.length;
       let release: () => void = () => undefined;
       const released = new Promise<void>((resolve) => {
         release = resolve;
       });
+      // P23: 最後のビューポートの page が離れたら、閉じる前の待ちの間に、レーンを次のページへ空ける（例外で終えた読み込みと、手放した Interaction の session が
+      // あるときは空けない）。閉じる処理・Safety の snapshot・Rule の評価と結果は、今どおり閉じ終えてから。
+      const releasesLane = evidenceSettled && this.#abandonedInteractions.size === 0 ? releaseLane : null;
       closing = session.close({
-        released: () => release(),
+        released: () => {
+          release();
+          if (releasesLane !== null && closing !== null) {
+            this.#releasedClose = closing.catch(() => undefined);
+            releasesLane();
+          }
+        },
         disposeRoutes: () => sessionLoss.disposeRoutes(),
         // DEF-236（設計書 `2026-11-09-beaksight-visible-pacing-wait-design.md` 3.1 の 1・4・5）: 次の読み込みがあるなら、collector を外した後、閉じる前に、この画面を
         // 見せたまま読み込みの間隔を待つ（待ちは閉じる処理の期限の外）。違反・不調・セッションの切れ・ダウンロード・Run の時間の上限・crash の後と、最後のページの
@@ -1122,7 +1164,7 @@ export class PageAuditor {
       evidence,
       reasons,
       ruleInputs,
-      ruleEvidenceTypes: this.#depth.stagesOf(profile).ruleEvidenceTypes,
+      ruleEvidenceTypes: depth.stagesOf(profile).ruleEvidenceTypes,
       recheck: pendingRecheck.value,
       openedStates,
     });

@@ -1320,7 +1320,7 @@ export class RunCoordinator {
         }
         // PERF-09 G4・G5: 減速は、この実行か前の段で間隔を設定より上げたか（`intervalTrackingNavigationPacer` の `slowed`）。
         await measureRunFinish(this.#debugTimingLog, 'PAGE_WORKS', () => schedulePageWorks(
-          { claim: () => works.claim(), run: (work, lane) => works.run(work, lane), commit: (work, run) => works.commit(work, run) },
+          { claim: () => works.claim(), run: (work, lane, releaseLane) => works.run(work, lane, releaseLane), commit: (work, run) => works.commit(work, run) },
           // DEF-338: 点検の段の間隔はレーンごとなので、間隔の使われ方（DEF-326）は見ない（PERF-09 のメモリ・CPU・減速の決まりだけ）。
           laneSchedulerOptionsOf(parallelism, this.#runLaneGovernor, {
             decelerated: progress.navigationSlowed,
@@ -1538,7 +1538,7 @@ export class RunCoordinator {
       notify: (notice) => this.#notify(notice),
       reportProgress: (facts, currentPageUrl) => this.#reportProgress(progress, facts, currentPageUrl),
       waitBeforeRecheck: (url, delayMs, attempt, runtimeLimitReached) => this.#waitBeforeRecheck(url, delayMs, attempt, runtimeLimitReached),
-      auditWithRetry: (auditor, entry, nextPageFollows, revisit) => this.#auditWithRetry(auditor, entry, progress, nextPageFollows, revisit),
+      auditWithRetry: (auditor, entry, nextPageFollows, revisit, releaseLane) => this.#auditWithRetry(auditor, entry, progress, nextPageFollows, revisit, releaseLane),
       linksToNewPage: (entry, evidence, knownUrls) => {
         const { maxDepth } = this.#config.crawl;
         return (maxDepth === undefined || entry.depth + 1 <= maxDepth)
@@ -1922,6 +1922,7 @@ export class RunCoordinator {
     progress: RunProgress,
     nextPageFollows: (evidence: readonly EvidenceRecord[]) => boolean,
     revisit: number | null = null,
+    releaseLane?: () => void,
   ): Promise<RunPageAudit> {
     let outcome: PageAuditOutcome | undefined;
     const earlierEvidence: EvidenceRecord[] = [];
@@ -1940,6 +1941,8 @@ export class RunCoordinator {
         nextPageFollows,
         // EV-5: 読み直しなら、画像を前の結果と別の場所（`revisit-<番号>/`）に置く。
         ...(revisit === null ? {} : { revisit }),
+        // P23: 再試行のない最後のビューポートの page が離れたら、レーンを空けてよい（Page Auditor が決める。再試行の後に読み込みは続かない）。
+        ...(releaseLane === undefined ? {} : { releaseLane }),
       });
       // サイトの不調の印があれば、再試行しない（設計書 3.3）。再試行の判断（`retryAfter`）より先に確かめ、判断を呼ばない。
       // T25c: セッションの切れの印があっても、再試行しない（ページを捨てて Run を止める）。

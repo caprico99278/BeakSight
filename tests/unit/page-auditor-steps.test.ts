@@ -346,6 +346,56 @@ describe('the order of the loads and the pacing waits (keep 4, DEF-191)', () => 
     expect(stressWidthsOf(outcome)).toEqual(stressWidthsOf(serial.outcome));
   });
 
+  // P23: 最後のビューポート（Mobile）の page が離れたら、閉じる前の待ちの間にレーンを空ける。そのページの結果は、閉じ終えてから、重ねないときと同じ形で返す
+  // （同じレーンの次のページが、その間に始まって深さを決めても変わらない）。次のページは、前のページの Context を閉じ終えてから自分の Context を閉じる。
+  it('releases the lane while the Mobile Context waits to close, and returns the serial result after the close while the next page runs', async () => {
+    const REFERENCE = 'PAGE-000009' as PageId;
+    const script: FakeAuditScript = {
+      candidates: () => ['a'],
+      view: () => ({
+        collectDomEvidence: async () => dom(1, FAKE_PAGE.pageId, 'desktop', '本文').payload,
+        collectLayoutEvidence: async () => ({ status: 'PARTIAL', reason: 'DEADLINE_EXCEEDED', layout: null }),
+      }),
+      closeFailure: (name) => (name === 'mobile' ? new Error('close failed') : null),
+    };
+    let nextPageStarted = false;
+    const sameness = (): PageSamenessPort => ({
+      referenceOf: () => (nextPageStarted ? REFERENCE : null), sameContentAs: () => null, familyReferenceOf: () => null, decided: () => undefined,
+    });
+    let settle: () => void = () => undefined;
+    const settled = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const fake = createFakeAuditLoadPorts({ ...script, closeSettle: (name) => (name === 'mobile' ? settled : null) });
+    const auditor = new PageAuditor(fakeAuditorDependencies(fake, { pageSameness: sameness() }, NO_STRESS));
+    let nextPage = Promise.resolve<Outcome | null>(null);
+    const first = auditor.audit(FAKE_PAGE.url as NormalizedHttpUrlEvidence, FAKE_PAGE.pageId, {
+      attempt: 1,
+      precedesRetry: () => false,
+      releaseLane: () => {
+        fake.events.push('lane-released');
+        nextPageStarted = true;
+        // レーンの次のページは、スケジューラが後で始める。
+        queueMicrotask(() => {
+          nextPage = auditor.audit(FAKE_PAGE.url as NormalizedHttpUrlEvidence, FAKE_PAGE.pageId);
+        });
+      },
+    });
+    await vi.waitFor(() => expect(fake.events.filter((event) => event === 'navigate:desktop')).toHaveLength(2));
+    await wait(10);
+    expect(after(fake.events, 'close:mobile')).toEqual(['lane-released', 'released:mobile', 'pacer', 'open:desktop', 'navigate:desktop']);
+    settle();
+    const outcome = await first;
+    expect((await nextPage)?.result.sameness).toEqual({ depth: 'LIGHT', sameAs: REFERENCE });
+    expect(fake.events.indexOf('closed:mobile')).toBeLessThan(fake.events.lastIndexOf('close:desktop'));
+    nextPageStarted = false;
+    const serial = await run(script, NO_STRESS, () => ({ pageSameness: sameness() }));
+    expect(outcome.result.sameness).toBeUndefined();
+    expect(codesOf(outcome.result.viewports.mobile.incompleteReasons)).toEqual(codesOf(serial.outcome.result.viewports.mobile.incompleteReasons));
+    expect(codesOf(outcome.result.viewports.mobile.incompleteReasons)).toContain('UNHANDLED_FAILURE:passive-context-close:close failed');
+    expect(outcome.result.evidence.map(({ type, viewport }) => `${viewport}:${type}`)).toEqual(serial.outcome.result.evidence.map(({ type, viewport }) => `${viewport}:${type}`));
+  });
+
   it('goes back to loading each width when the narrowest width differs between the resized and the loaded page', async () => {
     const overflowing = { ...EMPTY_STRESS_LAYOUT, document: { ...EMPTY_STRESS_LAYOUT.document, horizontalOverflowPx: 40 } };
     const { fake, outcome } = await run({ stressLayout: (width, mode) => (width === 320 && mode === 'RESIZED' ? overflowing : EMPTY_STRESS_LAYOUT) }, PLAIN);

@@ -12,7 +12,7 @@ import type {
 } from '../../core/contracts.js';
 import { watchEventLoopDelay, type DebugTimingLog } from '../../core/debug-timing.js';
 import type { NormalizedHttpUrlEvidence, SessionLossEvidence } from '../../core/evidence-types.js';
-import { isLaneNavigationPacer, navigationPacerForLane, type NavigationPacer } from '../../crawl/navigation-pacer.js';
+import { isLaneNavigationPacer, navigationPacerForLane, NavigationPacerHaltedError, type NavigationPacer } from '../../crawl/navigation-pacer.js';
 import type { SafetyLedger } from '../../safety/safety-ledger.js';
 import { auditPageOutcomeOf } from '../audit-page-structure.js';
 import { serviceUnauthorizedSessionLostDetailFor, sessionKeyLostDetailOf } from '../audit-stage-run.js';
@@ -171,6 +171,8 @@ export interface CrawlPageWorksPort {
     entry: CrawlUrlEntry,
     nextPageFollows: (evidence: readonly EvidenceRecord[]) => boolean,
     revisit: number | null,
+    /** P23: レーンを結果より先に空ける口（Page Auditor の `PageAuditAttempt.releaseLane`）。省略は空けない。 */
+    releaseLane?: () => void,
   ): Promise<RunPageAudit>;
   /**
    * DEF-236: このページの Evidence の Desktop の Link に、これから監査する URL（巡回の記録にない、深さの上限の中の、読める URL）があるか（待ち行列が空のとき）。
@@ -555,10 +557,26 @@ export class CrawlPageWorks {
     };
   }
 
-  /** 実行: 1 ページの監査（再試行を含む `#auditWithRetry` まで）。共有の状態には書かない（確定で書く）。 */
-  async run({ id, item }: ScheduledPageWork<PageWorkItem>, lane: number): Promise<PageWorkRunOutcome<PageWorkRun>> {
+  /**
+   * 実行: 1 ページの監査（再試行を含む `#auditWithRetry` まで）。共有の状態には書かない（確定で書く）。
+   * P23: 並列（P≥2）で段の持ち主のない段は、最後のビューポートの page が離れたら、閉じる前の待ちの間にレーンを空ける（`releaseLane`）。その後は、このレーンの
+   * 許可と halt の覚えを読まない（次の作業の物になる）。この作業の止めの判断と結果は、今どおり閉じ終えた後の監査の結果で行う。
+   */
+  async run({ id, item }: ScheduledPageWork<PageWorkItem>, lane: number, releaseLane: () => void): Promise<PageWorkRunOutcome<PageWorkRun>> {
     const progress = this.#progress;
     const tabStage = this.#tabStage;
+    const lanePacer = navigationPacerForLane(progress.navigationPacer, () => lane);
+    // P23: レーンを空けたときの、このレーンの halt の断りの覚え（空けた後は読み込まないので、変わらない）。空けていなければ `null`。
+    let rejectedAtRelease: boolean | null = null;
+    const releaseLaneEarly = this.#parallelism >= 2 && tabStage === null
+      ? (): void => {
+        if (rejectedAtRelease === null) {
+          rejectedAtRelease = this.#halt.rejected(lane);
+          lanePacer.releaseNavigationPermit();
+          releaseLane();
+        }
+      }
+      : undefined;
     // DEF-332: 画面の作業の時間（読み直しは、残りの画面ではない）。
     this.#times.start(item, item.revisiting === null);
     // PERF-03 の S10: このレーンの DUP の口が聞く作業の状態（作り直しの試行は、決めを戻してから始める）。
@@ -579,10 +597,10 @@ export class CrawlPageWorks {
       await this.#port.debugTimingLog.flush();
       let audit: RunPageAudit | null;
       try {
-        audit = await this.#auditPageWork(this.#lanes.auditorOf(lane), item);
+        audit = await this.#auditPageWork(this.#lanes.auditorOf(lane), item, releaseLaneEarly);
       } catch (error) {
         // PERF-03 の S11: 止めた pacer に許可を断られて監査が例外で終わった作業は、結果なしで返す（確定の口が捨てる）。ほかの例外は今どおり投げる。
-        if (!this.#halt.isHaltRefusal(error, lane)) {
+        if (!(rejectedAtRelease === null ? this.#halt.isHaltRefusal(error, lane) : error instanceof NavigationPacerHaltedError || rejectedAtRelease)) {
           throw error;
         }
         audit = null;
@@ -621,7 +639,7 @@ export class CrawlPageWorks {
         kind: 'FINISHED',
         result: {
           audit,
-          haltRejected: audit === null || this.#halt.rejected(lane),
+          haltRejected: audit === null || (rejectedAtRelease ?? this.#halt.rejected(lane)),
           ledgers,
           unauthorizedResponses: workFactory.serviceUnauthorizedResponseCount(),
           lane,
@@ -634,8 +652,11 @@ export class CrawlPageWorks {
       loopDelay.end();
       // DEF-327: この作業の確かめの印を残さない（例外・断りでも、待つ後の作業を必ず起こす）。
       this.#auditMemory.endInteractionChecks(id);
-      // PERF-03 の S6（設計書 4 章の (d)）: レーンの作業の終わりに、そのレーンの許可・予約を必ず決着させる（持ったまま終わるレーンを作らない）。
-      navigationPacerForLane(progress.navigationPacer, () => lane).releaseNavigationPermit();
+      // PERF-03 の S6（設計書 4 章の (d)）: レーンの作業の終わりに、そのレーンの許可・予約を必ず決着させる（持ったまま終わるレーンを作らない）。P23: 空けたレーンは、
+      // 空けたときに決着させた（今は次の作業の物）。
+      if (rejectedAtRelease === null) {
+        lanePacer.releaseNavigationPermit();
+      }
       this.#times.stop(item);
       this.#lanes.finish(workFactory);
     }
@@ -653,7 +674,7 @@ export class CrawlPageWorks {
   }
 
   /** 1 ページの監査（再試行を含む `#auditWithRetry`）。 */
-  #auditPageWork(auditor: RunPageAuditor, item: PageWorkItem): Promise<RunPageAudit> {
+  #auditPageWork(auditor: RunPageAuditor, item: PageWorkItem, releaseLane: (() => void) | undefined): Promise<RunPageAudit> {
     const { entry, revisiting } = item;
     return this.#port.auditWithRetry(
       auditor,
@@ -661,6 +682,7 @@ export class CrawlPageWorks {
       (evidence) => this.#nextPageFollows(entry, evidence),
       // EV-5: 読み直しの画像は、前の結果の画像と別の場所（読み直しの番号のディレクトリ）に置く。
       revisiting?.revisitIndex ?? null,
+      releaseLane,
     );
   }
 

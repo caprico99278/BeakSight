@@ -1,6 +1,6 @@
 /**
  * Q37e（A-01）: DUP の、今のページの点検の深さ（同じ作りの画面の口に聞いて、Desktop の layout の後に決める）と、Desktop の作りの鍵。ページを始めるたびに
- * `reset` で戻す。Page Auditor から分けた（振る舞いは同じ）。
+ * `nextPage` で新しく作る（P23: ページごとに別の物。レーンの次のページが始まっても、前のページの終わりの段が読む深さは変わらない）。Page Auditor から分けた。
  */
 
 import type { PageId, ViewportProfile } from '../../core/contracts.js';
@@ -16,7 +16,7 @@ import {
 import type { AuditView } from './audit-ports.js';
 import type { AttemptStage } from './stage-runner.js';
 
-/** DUP: しっかり点検する深さ（ページを始めるたびに戻す値）。 */
+/** DUP: しっかり点検する深さ（ページの初めの値）。 */
 const FULL_DEPTH: PageAuditDepthDecision = Object.freeze({ depth: 'FULL', sameAs: null });
 
 /** DUP: Desktop の DOM の後に作る、作りの鍵と、DEF-403 の家族の鍵（作れなければ `null`）。 */
@@ -56,10 +56,9 @@ export class PageAuditDepth {
     return this.#templateKey;
   }
 
-  /** 深さは、このページの Desktop の layout の後に決める（決めるまでは、しっかり点検する）。 */
-  reset(): void {
-    this.#decision = FULL_DEPTH;
-    this.#templateKey = null;
+  /** 次のページの深さ（同じ口。深さは、そのページの Desktop の layout の後に決める。決めるまでは、しっかり点検する）。 */
+  nextPage(): PageAuditDepth {
+    return new PageAuditDepth(this.#sameness);
   }
 
   /** 今の深さの、そのビューポートの段の表。 */
