@@ -444,7 +444,9 @@ export async function waitForPageSettledWith(
     if (remainingMs <= 0) {
       break;
     }
-    await clock.sleep(Math.min(pollIntervalMs, remainingMs));
+    // P22: 窓の終わりが次の見回りより前に来るなら、そこで見る（窓の終わりから見回り 1 周ぶん遅れて決めない）。過ぎた後は今の間隔で見回る。
+    const untilWindowEndMs = stableSinceMs === undefined ? Infinity : stableSinceMs + stableWindowMs - clock.now();
+    await clock.sleep(Math.min(pollIntervalMs, remainingMs, untilWindowEndMs > 0 ? untilWindowEndMs : Infinity));
   }
 
   return partial('DEADLINE_EXCEEDED', observations, loadPhases);

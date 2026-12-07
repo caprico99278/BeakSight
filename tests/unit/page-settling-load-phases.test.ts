@@ -110,6 +110,29 @@ describe('AUD-2b: the load phases of the settling', () => {
     expect(result.observations.length).toBeGreaterThan(10);
   });
 
+  // P22: 最後の見回りを窓の終わりに合わせる。読み取りに時間がかかっても、窓の終わりから見回り 1 周ぶん遅れて決めない。窓は短くしない。
+  it('settles right after the window ends, counted from the last movement, even when each reading takes time', async () => {
+    const READ_COST_MS = 15;
+    const clock = createFakeClock(1_000);
+    const { port } = fakePortOf([state(900, 10, 0, 0), state(900, 10, 0, 0), state(900, 11, 0, 0)]);
+    const slowPort: PageSettlingPort = {
+      ...port,
+      readDocumentState: async (deadlineAtMs) => {
+        await clock.sleep(READ_COST_MS);
+        return port.readDocumentState(deadlineAtMs);
+      },
+    };
+
+    const result = await settle(slowPort, { pollIntervalMs: 100, stableWindowMs: 500 }, 60_000, clock);
+
+    expect(result.status).toBe('SETTLED');
+    // 窓の中で作りが動いた（要素 11）ら、そこから数え直す。
+    const movedAtMs = result.observations.find(({ elementCount }) => elementCount === 11)?.observedAtMs ?? Number.NaN;
+    const settledAfterMs = (result.observations.at(-1)?.observedAtMs ?? Number.NaN) - movedAtMs;
+    expect(settledAfterMs).toBeGreaterThanOrEqual(500);
+    expect(settledAfterMs).toBeLessThanOrEqual(500 + READ_COST_MS);
+  });
+
   it('settles with a request that stays open only after nothing moves for the open-request quiet length', async () => {
     const { port, current } = fakePortOf([state(900, 10, 1, 1)]);
 
