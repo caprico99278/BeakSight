@@ -76,12 +76,19 @@ function expectSafe(observed: ObservedRun, label: string): void {
   expect(loadsBreakingTheScreenInterval(observed.run.loads, DISCOVERY_PARALLEL_INTERVAL_MS), label).toEqual([]);
 }
 
-/** DEF-340（P=1）: 次の画面の許可の前の、間隔の中に届いた文書の要求（押下で動いた文書・たどりを含む。0 でなければ、間隔を空けていない）。 */
-const documentsWithinTheInterval = (observed: ObservedRun): readonly string[] => observed.run.loads
-  .filter(({ load }) => load === 'NEXT_SCREEN')
-  .flatMap(({ startedAtMs }) => observed.arrivals
-    .filter(({ method, dest, at }) => method === 'GET' && dest === 'document' && at < startedAtMs && at > startedAtMs - DISCOVERY_PARALLEL_INTERVAL_MS)
-    .map(({ path, at }) => `${path} ${String(startedAtMs - at)} ms before`));
+/**
+ * DEF-340・P13（P=1）: 次の画面の許可の前の、間隔の中に届いた、前の画面の最初の文書の要求（その画面の許可の後に最初に届いた文書。0 でなければ、間隔を
+ * 空けていない）。画面の中の読み込み・押下で動いた文書・たどりは、間隔の数え始めにならない（P13）。
+ */
+const screenDocumentsWithinTheInterval = (observed: ObservedRun): readonly string[] => {
+  const screenStarts = observed.run.loads.filter(({ load }) => load === 'NEXT_SCREEN').map(({ startedAtMs }) => startedAtMs);
+  return screenStarts.slice(1).flatMap((startedAtMs, index) => {
+    const previousStart = screenStarts[index] ?? Number.NaN;
+    const first = observed.arrivals.find(({ method, dest, at }) => method === 'GET' && dest === 'document' && at >= previousStart);
+    const gapMs = startedAtMs - (first?.at ?? Number.NaN);
+    return gapMs >= DISCOVERY_PARALLEL_INTERVAL_MS ? [] : [`${first?.path ?? '(none)'} ${String(gapMs)} ms before`];
+  });
+};
 
 describe('PERF-06 D8: discovery page works in parallel (P=2) with the real factory, Guard and discovery flow', () => {
   it('keeps the meaning, the requests that are not reads, the markers and the interval of the serial run, also after a stop and a resume', async () => {
@@ -93,7 +100,7 @@ describe('PERF-06 D8: discovery page works in parallel (P=2) with the real facto
       // 間隔の確かめの場面がある（query のない画面の読み込みが、入口の数より多い）。
       expect(ownDocumentGapsOf(observed.arrivals).length, label).toBeGreaterThan(MIN_OWN_DOCUMENT_GAPS);
     }
-    expect(documentsWithinTheInterval(serial)).toEqual([]);
+    expect(screenDocumentsWithinTheInterval(serial)).toEqual([]);
     for (const observed of [serial, parallel]) {
       expect(new Set(observed.run.loads.map(({ load }) => load))).toEqual(new Set(['NEXT_SCREEN', 'WITHIN_SCREEN']));
     }

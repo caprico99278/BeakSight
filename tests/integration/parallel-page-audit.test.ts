@@ -1,7 +1,8 @@
 // PERF-03 の S13（設計書 `doc/design/2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 9・10 章。ロードマップ 6.1・AT-05・AT-07・AT-27・AT-31）:
 // 本物の factory・Guard・Page Auditor・Run Coordinator で、点検の段のページの作業の並列度（`pageWorkParallelism`。テストの依存の注入だけ）を 4 にして、
 // 専用の fixture のサイト（`fixtures/site/perf-parallel/`。10 画面）を点検し、同じ設定の並列度 1 の Run と比べる。
-// - DEF-338（前は Run 全体の間隔）: サーバの記録で、同じレーンの、前の画面の最後の文書の要求から次の画面の最初の文書の要求までが、設定の最小の間隔以上（許容なし）。
+// - DEF-338（前は Run 全体の間隔）: サーバの記録で、同じレーンの、前の画面の最初の文書の要求から次の画面の最初の文書の要求までが、設定の最小の間隔以上（許容なし。
+//   P13: 間隔は画面の最初の読み込みから数え、画面の中の読み込みは数え始めにならない）。
 // - ID と時刻を除いて意味が同じ（ページの集合・深さと参照先・ビューポートの状態・未完了の理由・指摘の規則と対象の鍵・Evidence の種類ごとの数・FRET と
 //   通知の指摘の集合）。並列で受け持つページが変わりうる物（FRET・通知の枠。設計書 3 章）は、ページを外した集合で比べる。
 // - 読み取りでない要求がサーバに届かず、違反 0。
@@ -115,7 +116,7 @@ async function runWith(parallelism: number): Promise<ObservedRun> {
 }
 
 /**
- * 同じレーンで続けて点検した 2 画面の、前の画面の最後の文書の要求から次の画面の最初の文書の要求までの時間（ms）。監査の間に届いた、その画面の path の要求だけを見る
+ * 同じレーンで続けて点検した 2 画面の、前の画面の最初の文書の要求から次の画面の最初の文書の要求までの時間（ms。P13）。監査の間に届いた、その画面の path の要求だけを見る
  * （302 の移った先は、別のレーンがその画面を点検していることがあるので見ない）。
  */
 function screenMovesOf({ observations, audits }: ObservedRun): readonly { readonly move: string; readonly gapMs: number }[] {
@@ -126,7 +127,7 @@ function screenMovesOf({ observations, audits }: ObservedRun): readonly { readon
   const byLane = Map.groupBy([...audits].sort((left, right) => left.startedAtMs - right.startedAtMs), ({ lane }) => lane);
   return [...byLane.values()].flatMap((lane) => lane.slice(1).map((audit, index) => {
     const previous = lane[index] as LaneAudit;
-    return { move: `${String(audit.lane)}: ${previous.pathname} -> ${audit.pathname}`, gapMs: Math.min(...arrivalsOf(audit)) - Math.max(...arrivalsOf(previous)) };
+    return { move: `${String(audit.lane)}: ${previous.pathname} -> ${audit.pathname}`, gapMs: Math.min(...arrivalsOf(audit)) - Math.min(...arrivalsOf(previous)) };
   }));
 }
 

@@ -33,8 +33,11 @@ import { readEvidenceMeaningOf, type ReadEvidenceMeaning } from './read-evidence
 import { createTestConfig } from './test-config.js';
 import { TEST_SHORT_SETTLE_OBSERVATION_WINDOWS } from './test-waits.js';
 
-/** 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。 */
-export const READ_CHECK_PARALLEL_INTERVAL_MS = 400;
+/**
+ * 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。P13 から間隔は画面の最初の読み込みから数えるので、1 画面の処理（P=1 で約 1.1 秒。
+ * 2026-12-07）より長くして、次の画面の前の待ちが効くようにする。
+ */
+export const READ_CHECK_PARALLEL_INTERVAL_MS = 1_500;
 const ENOUGH_PAGES = 50;
 const R = DISCOVERY_SITE_READ_CHECK_PATHS;
 

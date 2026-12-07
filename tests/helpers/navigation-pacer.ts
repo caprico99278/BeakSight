@@ -46,14 +46,17 @@ export const recordingLoadsWithInterval = (minIntervalMs: number): ReturnType<ty
   recordingLoadsPacer(createNavigationPacer({ minIntervalMs, now: () => Date.now(), sleep: wait }));
 
 /**
- * DEF-340: 間隔の決まりを破る読み込み（レーンごと）: 種類のない読み込み、待った画面の中の読み込み、そのレーンの前の読み込みの開始から間隔より早い次の画面。
+ * DEF-340: 間隔の決まりを破る読み込み（レーンごと）: 種類のない読み込み、待った画面の中の読み込み、そのレーンの前の画面の最初の読み込み（種類のない
+ * 読み込みを含む）の開始から間隔より早い次の画面。P13: 画面の中の読み込みは、レーンの起点を残さない。P03: robots.txt・sitemap.xml も残さない。
  */
 export const loadsBreakingTheScreenInterval = (loads: readonly RecordedLoad[], minIntervalMs: number): readonly RecordedLoad[] => {
-  const last = new Map<number, number>();
+  const lastScreen = new Map<number, number>();
   return loads.filter(({ lane, load, startedAtMs, waitedMs }) => {
-    const previous = last.get(lane ?? 0);
-    last.set(lane ?? 0, startedAtMs);
-    return load === undefined || (load === 'WITHIN_SCREEN' ? waitedMs > 0 : previous !== undefined && startedAtMs - previous < minIntervalMs);
+    if (load === 'WITHIN_SCREEN') return waitedMs > 0;
+    if (load === 'SITE_FILE') return false;
+    const previous = lastScreen.get(lane ?? 0);
+    lastScreen.set(lane ?? 0, startedAtMs);
+    return load === undefined || (previous !== undefined && startedAtMs - previous < minIntervalMs);
   });
 };
 

@@ -23,8 +23,11 @@ import { probeQuietWindowsOf } from './test-waits.js';
 
 /** 巡回の入口。 */
 export const DISCOVERY_PARALLEL_START_PATH = '/d8/p1';
-/** 読み込みの最小の間隔（ms。ループバックの fixture なので短い値。本番の既定は待たない）。 */
-export const DISCOVERY_PARALLEL_INTERVAL_MS = 1_000;
+/**
+ * 読み込みの最小の間隔（ms。ループバックの fixture なので短い値）。P13 から間隔は画面の最初の読み込みから数えるので、1 画面の処理（P=1 で約 2.2 秒。
+ * 2026-12-07）より長くして、次の画面の前の待ちが効くようにする。
+ */
+export const DISCOVERY_PARALLEL_INTERVAL_MS = 3_000;
 /** 押した後に静まるまで待つ時間（ms。テストの値）。 */
 const QUIET_WAIT_MS = 300;
 /** checkpoint の続きを確かめる値（テストの値）。 */

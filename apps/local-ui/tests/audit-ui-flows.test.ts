@@ -20,7 +20,6 @@ import { readFileSync } from 'node:fs';
 import type { Browser, BrowserContext, Locator, Page, Route } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { AUDIT_JOB_STATE_CATALOG, RUN_EXECUTION_END_REASON_CATALOG, RUN_STATUS_CATALOG } from '../../../src/presentation/catalog.js';
-import { RUN_LANE_CEILING } from '../../../src/core/run-lane-governor.js';
 import { formatCount } from '../../../src/presentation/format.js';
 import {
   AUDIT_JOB_FAILURE_REASON_DESCRIPTIONS,
@@ -87,13 +86,6 @@ const PROCESS_EXIT_LIMIT_MS = 60_000;
 const MAX_TAB_PRESSES = 60;
 /** 止める場面と、強制終了から再開する場面の間隔（ms。最初のページの後、次のページを終える前に止めるため）。 */
 const SLOW_INTERVAL_MS = 3_000;
-/**
- * サーバの側の間隔の許容（ms）。DEF-100 fix から、pacer は、読み込みの開始と、前の読み込みの文書の要求を送った時刻・その応答を受けた時刻の
- * 最も遅い方から間隔を数えるので、応答を返した文書の要求がサーバに届く間隔は、設定の間隔以上になる（`tests/integration/navigation-pacing.test.ts`
- * の DEF-100 の test は、許容なしで確かめる）。この画面の test も、DEF-100 の後片付けで許容を 0 にした（両方の Chromium の設定で 5 回ずつ流し、
- * 届く間隔は設定の間隔より 18〜51ms 長かった。2026-10-13）。
- */
-const ARRIVAL_JITTER_TOLERANCE_MS = 0;
 /** テストの値（匿名）。 */
 const STOP_PROFILE = 't24f-ui-stop';
 const RESUME_PROFILE = 't24f-ui-resume';
@@ -257,26 +249,17 @@ const screenMovesOf = (arrivals: readonly SiteRequest[]): readonly SiteRequest[]
 };
 
 /**
- * DEF-338 の決まり（仕様 `doc/spec/site-load.md`「ページの読み込みの間隔」）で、読み込みの間隔を確かめる。間隔を空けるのは、1 つの処理が次の画面へ
- * 移るときだけ。同じ画面の中の読み込みと、ほかの処理の読み込みは待たない。サーバの記録からは処理（レーン）が分からないので、次の 2 つで確かめる。
- * - 始めの処理（robots.txt → sitemap.xml → 最初の画面）: 最初の画面を終えるまで処理は 1 つなので、隣どうしの間隔を確かめる。
- * - 画面へ移る読み込みを時刻の順に `RUN_LANE_CEILING + 1` 個ずつとると、同じ処理の 2 つが必ず含まれる（処理の数は天井以下）。その幅を確かめる。
+ * 始めの処理の読み込み（仕様 `doc/spec/site-load.md`「ページの読み込みの間隔」）を確かめる: robots.txt → sitemap.xml → 最初の画面の順で、P03 から、
+ * robots.txt・sitemap.xml の後は待たない（この新しい Run には前の読み込みがないので、最初の画面までのどこでも間隔に届かない）。画面から画面の間隔は、
+ * サーバの記録からは処理（レーン）が分からず、止めるまでの画面の移りも天井 + 1 に足りないので、ここでは確かめない（レーンごとの間隔は
+ * `tests/integration/parallel-page-audit.test.ts` がサーバの側で、許容なしで確かめる）。
  */
-const expectPacedArrivals = (arrivals: readonly SiteRequest[], intervalMs: number): void => {
+const expectOpeningArrivals = (arrivals: readonly SiteRequest[], intervalMs: number): void => {
   const listed = describeArrivals(arrivals);
-  const minimumMs = intervalMs - ARRIVAL_JITTER_TOLERANCE_MS;
-  const screenMoves = screenMovesOf(arrivals);
-  expect(screenMoves.slice(0, OPENING_PATHS.length).map((arrival) => arrival.pathname), `opening order; arrivals: ${listed}`).toEqual(OPENING_PATHS);
-  for (let index = 1; index < OPENING_PATHS.length; index += 1) {
-    const gap = (screenMoves[index]?.atMs ?? 0) - (screenMoves[index - 1]?.atMs ?? 0);
-    expect(gap, `interval before ${screenMoves[index]?.pathname ?? ''} in the opening; arrivals: ${listed}`).toBeGreaterThanOrEqual(minimumMs);
-  }
-  const windowSize = RUN_LANE_CEILING + 1;
-  expect(screenMoves.length, `screen moves for one window of ${windowSize}; arrivals: ${listed}`).toBeGreaterThanOrEqual(windowSize);
-  for (let start = 0; start + windowSize <= screenMoves.length; start += 1) {
-    const span = (screenMoves[start + windowSize - 1]?.atMs ?? 0) - (screenMoves[start]?.atMs ?? 0);
-    expect(span, `span of screen moves ${start}..${start + windowSize - 1}; arrivals: ${listed}`).toBeGreaterThanOrEqual(minimumMs);
-  }
+  const opening = screenMovesOf(arrivals).slice(0, OPENING_PATHS.length);
+  expect(opening.map((arrival) => arrival.pathname), `opening order; arrivals: ${listed}`).toEqual(OPENING_PATHS);
+  const span = (opening.at(-1)?.atMs ?? Number.NaN) - (opening[0]?.atMs ?? Number.NaN);
+  expect(span, `robots.txt to the first screen, held behind no site file (P03); arrivals: ${listed}`).toBeLessThan(intervalMs);
 };
 
 beforeAll(async () => {
@@ -335,7 +318,7 @@ describe('local UI: audit from the screen', () => {
     expect(new URL(start.url()).pathname).toBe(`/jobs/${jobId}`);
     expect(await start.getByTestId('job-run-status').getAttribute('data-run-status')).toBe('PARTIAL');
     expect(await start.getByRole('button', { name: text.job.stop(AUDIT_JOB_STOP_TARGET_NAMES.AUDIT), exact: true }).count()).toBe(0);
-    expectPacedArrivals(navigationArrivals(site?.requests() ?? [], auditStartedAt, auditFinishedAt), SLOW_INTERVAL_MS);
+    expectOpeningArrivals(navigationArrivals(site?.requests() ?? [], auditStartedAt, auditFinishedAt), SLOW_INTERVAL_MS);
     await start.close();
 
     // 画面を閉じて開き直すと、同じ状態。
