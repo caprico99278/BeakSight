@@ -28,6 +28,7 @@ import { compareCodeUnits } from '../core/text.js';
 import type { NavigationPacerSnapshot } from '../crawl/navigation-pacer.js';
 import type { SiteMetadataResult } from './site-metadata.js';
 import type { SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
+import { samplingPathsOf } from '../core/crawl-sampling.js';
 import { CrawlFrontier, type CrawlFrontierSnapshot, type CrawlUrlEntry } from './crawl-frontier.js';
 import { IdAllocator, type IdAllocatorSnapshot } from './id-allocator.js';
 import { RunSafetyTotals } from './run-aggregation.js';
@@ -358,7 +359,7 @@ export function runCheckpointContent(input: {
       return { frontier: crawl.frontier.snapshot(), allocator: crawl.allocator.snapshot() };
     }
     const allocator = new IdAllocator();
-    return { frontier: new CrawlFrontier(config.crawl.maxDepth, allocator).snapshot(), allocator: allocator.snapshot() };
+    return { frontier: new CrawlFrontier(config.crawl.maxDepth, allocator, samplingPathsOf(config.crawl)).snapshot(), allocator: allocator.snapshot() };
   };
   return {
     runId: identity.runId,
@@ -522,7 +523,7 @@ export interface RestoredRunCheckpointCrawl {
 export function restoreRunCheckpointCrawl(
   // DEF-200: 操作さがしの状態の保存も、同じ作り直しを使う（読むのは巡回の深さの上限と残してよい query の名前だけ）。
   checkpoint: Pick<RunCheckpoint, 'allocator' | 'frontier'> & {
-    readonly effectiveConfig: { readonly crawl: Pick<RunCheckpoint['effectiveConfig']['crawl'], 'maxDepth' | 'allowedQueryParameters'> };
+    readonly effectiveConfig: { readonly crawl: Pick<RunCheckpoint['effectiveConfig']['crawl'], 'maxDepth' | 'allowedQueryParameters' | 'sampling'> };
   },
   allocator: IdAllocator = IdAllocator.restore(checkpoint.allocator),
 ): RestoredRunCheckpointCrawl {
@@ -532,6 +533,8 @@ export function restoreRunCheckpointCrawl(
     allocator,
     allowedQueryParameters: new Set(allowedQueryParameters),
     requeueSkipReasonCodes,
+    // 似た画面を見本だけ読む（設計書 2.2 の再開）: Run の設定の写しの場所を使う。
+    samplingPaths: samplingPathsOf(checkpoint.effectiveConfig.crawl),
   });
   return { allocator, frontier };
 }

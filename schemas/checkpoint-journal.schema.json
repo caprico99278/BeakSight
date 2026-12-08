@@ -51,6 +51,14 @@
       },
       {
         "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": {
+          "at": { "const": ["representedBySample"] },
+          "value": { "$ref": "urn:beaksight:schema:checkpoint:1.0#/$defs/frontier/properties/representedBySample/items" }
+        }
+      },
+      {
+        "type": "object",
         "additionalProperties": false,
         "required": ["at", "key", "remove"],
         "properties": {
@@ -77,7 +85,8 @@
         { "const": ["coverage", "closedChains"] },
         { "const": ["openedStructureKeys"] },
         { "const": ["openedPresses"] },
-        { "const": ["pageReferences"] }
+        { "const": ["pageReferences"] },
+        { "const": ["representedBySample"] }
       ]
     }
   }

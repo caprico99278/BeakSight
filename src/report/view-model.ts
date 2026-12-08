@@ -135,6 +135,7 @@ import {
   nextStepOfIncompleteReasonOf,
   samenessPageText,
   samenessSummaryText,
+  samplingSummaryText,
 } from '../presentation/messages.js';
 import {
   artifactReferenceDraftsOfPage,
@@ -453,6 +454,11 @@ export interface RunSummaryView {
   readonly environment: RunEnvironment;
   /** DUP: 軽い点検にした画面と、点検を省いた画面のまとめの 1 文（`samenessSummaryText`。どちらもなければ `null`）。 */
   readonly samenessNote: string | null;
+  /**
+   * 似た画面を見本だけ読む: 見本で代表した（読んでいない）画面の数と場所ごとの数の 1 文（`samplingSummaryText`。`RunSummary.pagesRepresentedBySample` から。
+   * なければ `null`）。
+   */
+  readonly samplingNote: string | null;
 }
 
 /**
@@ -2401,6 +2407,7 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
         pageDrafts.filter(({ sameness }) => sameness?.depth === 'SAME').length,
         formatInteger,
       ),
+      samplingNote: samplingSummaryText((run.pagesRepresentedBySample ?? []).map(({ path, urls }) => ({ path, count: urls.length })), formatInteger),
     },
     // PL-R: まとめの段（Rule ごとの要約と件数は、上で 1 回だけ作ったものを使う）。
     overview: overviewView(run, ruleDigests, findingCounts, facts, findings, findingGroups),

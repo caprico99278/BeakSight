@@ -233,6 +233,19 @@
             }
           }
         },
+        "representedBySample": {
+          "description": "Optional (doc/design/2026-12-08-beaksight-sample-pages-design.md 2.2): the pages not read because a sample page under the same sampling path was read (in the order found). Only a Run with sampling paths has it.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "url"],
+            "properties": {
+              "path": { "type": "string", "minLength": 1 },
+              "url": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
         "pageReferences": {
           "description": "DUP (doc/design/2026-11-18-beaksight-same-structure-pages-design.md): the audited pages by template key and content digest (the first FULL page of a template is the fully audited first page; a LIGHT page is only a page of the same content). Kept after a resume. An earlier checkpoint has none (read as empty).",
           "type": "array",

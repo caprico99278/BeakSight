@@ -32,8 +32,10 @@ export type LinkCheckStatus = (typeof LINK_CHECK_STATUSES)[number];
  * 未検証の理由の閉じた一覧（行き先のページを読んでいない・行き先のページの記録はあるが、どのビューポートでも移動していない・DEF-296: 行き先が巡回の候補の
  * 除外（読む範囲の外・読まないパス・危険な語。判定は呼び出し側が渡す `isExcludedCrawlCandidate` の 1 か所）に当たり、意図して読んでいない）。
  * `OUTSIDE_READ_SCOPE` は、確かめていないリンクの数（`counts.unverified`）に入れず、`counts.outsideReadScope` に数える。
+ * 似た画面を見本だけ読む（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: `REPRESENTED_BY_SAMPLE` は、行き先が見本で代表した行き先
+ * （`RunSummary.pagesRepresentedBySample`。巡回の記録が決めた結果）。確かめていないリンクの数に入れず、`counts.representedBySample` に数える。
  */
-export const LINK_UNVERIFIED_REASONS = Object.freeze(['TARGET_NOT_AUDITED', 'TARGET_NOT_NAVIGATED', 'OUTSIDE_READ_SCOPE'] as const);
+export const LINK_UNVERIFIED_REASONS = Object.freeze(['TARGET_NOT_AUDITED', 'TARGET_NOT_NAVIGATED', 'OUTSIDE_READ_SCOPE', 'REPRESENTED_BY_SAMPLE'] as const);
 export type LinkUnverifiedReason = (typeof LINK_UNVERIFIED_REASONS)[number];
 
 /** 行き先の遮断・権限の状態の閉じた一覧（開けた・BeakSight が止めた・権限がないという応答）。 */
@@ -110,6 +112,8 @@ export interface LinkChecksView {
     readonly unverified: number;
     /** DEF-296: 未検証のうち、行き先が読む範囲の外のもの（理由が `OUTSIDE_READ_SCOPE`）。 */
     readonly outsideReadScope: number;
+    /** 未検証のうち、行き先が見本で代表した行き先のもの（理由が `REPRESENTED_BY_SAMPLE`）。 */
+    readonly representedBySample: number;
   };
   readonly links: readonly LinkCheckView[];
 }
@@ -190,7 +194,7 @@ interface LinkDraft {
  * MEM-4（DEF-266）: リンクごとの確かめの状態を、ページを 1 つずつ足して作るもの（ページを持たない）。持つのは、リンクと、URL ごとの行き先のページの事実
  * （同じ URL のページが 2 つある不正な Run では、先にあるもの）だけ。行き先は、全部のページを足した後に照らす（後のページへのリンクがあるため）。
  */
-export function createLinkChecksCollector(run: Pick<RunSummary, 'retries' | 'crawlLimits'>): {
+export function createLinkChecksCollector(run: Pick<RunSummary, 'retries' | 'crawlLimits' | 'pagesRepresentedBySample'>): {
   /** ページを足す（URL の発見の順に）。 */
   readonly addPage: (page: PageAuditResult) => void;
   /**
@@ -236,7 +240,7 @@ export function createLinkChecksCollector(run: Pick<RunSummary, 'retries' | 'cra
 
 /** 足したリンクの行き先を照らして、リンクごとの確かめの状態にする。 */
 function linkChecksOf(
-  run: Pick<RunSummary, 'crawlLimits'>,
+  run: Pick<RunSummary, 'crawlLimits' | 'pagesRepresentedBySample'>,
   drafts: readonly LinkDraft[],
   targets: ReadonlyMap<string, LinkTargetFacts>,
   isOutsideReadScope: (url: string) => boolean,
@@ -244,6 +248,7 @@ function linkChecksOf(
   const crawlLimitsReached = (Object.keys(CRAWL_LIMIT_NAMES) as (keyof CrawlLimitState)[])
     .filter((name) => run.crawlLimits[name])
     .map((name) => CRAWL_LIMIT_NAMES[name]);
+  const representedBySample: ReadonlySet<string> = new Set((run.pagesRepresentedBySample ?? []).flatMap(({ urls }) => urls));
   const links: LinkCheckView[] = [];
   let navigatedBroken = 0;
   for (const { base, targetUrl } of drafts) {
@@ -261,7 +266,7 @@ function linkChecksOf(
     }
     const reason: LinkUnverifiedReason = target !== undefined
       ? 'TARGET_NOT_NAVIGATED'
-      : isOutsideReadScope(targetUrl) ? 'OUTSIDE_READ_SCOPE' : 'TARGET_NOT_AUDITED';
+      : isOutsideReadScope(targetUrl) ? 'OUTSIDE_READ_SCOPE' : representedBySample.has(targetUrl) ? 'REPRESENTED_BY_SAMPLE' : 'TARGET_NOT_AUDITED';
     links.push({
       ...base,
       targetPageId,
@@ -277,15 +282,18 @@ function linkChecksOf(
     });
   }
   const countOf = (status: LinkCheckStatus): number => links.filter((link) => link.status === status).length;
-  const outsideReadScope = links.filter((link) => link.unverified?.reason === 'OUTSIDE_READ_SCOPE').length;
+  const reasonCountOf = (reason: LinkUnverifiedReason): number => links.filter((link) => link.unverified?.reason === reason).length;
+  const outsideReadScope = reasonCountOf('OUTSIDE_READ_SCOPE');
+  const represented = reasonCountOf('REPRESENTED_BY_SAMPLE');
   return {
     counts: {
       total: links.length,
       navigated: countOf('NAVIGATED'),
       navigatedBroken,
       staticCandidate: countOf('STATIC_CANDIDATE'),
-      unverified: countOf('UNVERIFIED') - outsideReadScope,
+      unverified: countOf('UNVERIFIED') - outsideReadScope - represented,
       outsideReadScope,
+      representedBySample: represented,
     },
     links,
   };

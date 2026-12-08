@@ -16,6 +16,7 @@ import { createSha256Fingerprint, isPageId, isSha256Fingerprint } from '../core/
 import type { CrawlEnqueueOptions } from '../crawl/crawl-queue.js';
 import { normalizeUrl } from '../core/normalize-url.js';
 import { checkpointJournalTableLines, type CheckpointJournalLine } from '../core/checkpoint-journal.js';
+import { samplingPlaceOf } from '../core/crawl-sampling.js';
 import { COVERAGE_QUEUE_JOURNAL_TABLES, CoverageQueue, type CoverageQueueSnapshot } from '../discovery/coverage-queue.js';
 import { stateLocationKeyOf } from '../discovery/state-keys.js';
 import type { IdAllocator } from './id-allocator.js';
@@ -50,6 +51,17 @@ export interface CrawlFrontierSnapshot {
   readonly openedPresses?: readonly OpenedPressKey[];
   /** DUP: 同じ作りの 1 回目と、点検を終えた画面の中身の表（受け付けた順）。前の版の保存にはない（空として読む）。 */
   readonly pageReferences?: readonly PageReferenceRecord[];
+  /** 似た画面を見本だけ読む: 見本で代表した行き先（見つけた順）。見本だけ読む場所のある Run だけが持つ。 */
+  readonly representedBySample?: readonly RepresentedPage[];
+}
+
+/**
+ * 似た画面を見本だけ読む（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 見本で代表した行き先（読まない画面。ページの記録と ID は作らない）と、
+ * 当たった場所。
+ */
+export interface RepresentedPage {
+  readonly path: string;
+  readonly url: NormalizedHttpUrlEvidence;
 }
 
 /**
@@ -164,6 +176,8 @@ export interface StoredCrawlFrontierSnapshot {
   readonly openedPresses?: unknown;
   /** DUP: 同じ作りの 1 回目と、点検を終えた画面の中身の表（JSON から読んだ値。形の違う値は `RangeError`）。前の版の保存にはない。 */
   readonly pageReferences?: unknown;
+  /** 似た画面を見本だけ読む: 見本で代表した行き先（JSON から読んだ値。形の違う値は `RangeError`）。見本だけ読む場所のない Run の保存にはない。 */
+  readonly representedBySample?: unknown;
 }
 
 /** `CrawlFrontier.restore` の設定。`maxDepth` と `allowedQueryParameters` は、Run の設定から取る。 */
@@ -176,6 +190,8 @@ export interface CrawlFrontierRestoreOptions {
   readonly allowedQueryParameters: ReadonlySet<string>;
   /** この理由のコードの `SKIPPED` を、`QUEUED` に戻す（待ち行列に戻す）。 */
   readonly requeueSkipReasonCodes: ReadonlySet<IncompleteReasonCode>;
+  /** 見本だけ読む場所（`samplingPathsOf(config.crawl)`。省略は空）。 */
+  readonly samplingPaths?: readonly string[];
 }
 
 /** 深さの上限を超えた URL の理由（設計書 5.6.3）。 */
@@ -219,6 +235,7 @@ const FRONTIER_JOURNAL_TABLES = Object.freeze([
   { at: ['openedStructureKeys'], keyOf: (value: unknown): string => value as string },
   { at: ['openedPresses'], keyOf: (value: unknown): string => openedPressKeyText(value as OpenedPressKey) },
   { at: ['pageReferences'], keyOf: (value: unknown): string => (value as PageReferenceRecord).pageId },
+  { at: ['representedBySample'], keyOf: (value: unknown): string => (value as RepresentedPage).url },
 ] as const satisfies readonly { readonly at: readonly string[]; readonly keyOf: (value: unknown, index: number) => string }[]);
 
 /** 写しの `at` の場所の値（ない欄は `undefined`）。 */
@@ -232,6 +249,7 @@ const emptyFrontierOf = (snapshot: CrawlFrontierSnapshot): CrawlFrontierSnapshot
   ...(snapshot.openedStructureKeys === undefined ? {} : { openedStructureKeys: [] }),
   ...(snapshot.openedPresses === undefined ? {} : { openedPresses: [] }),
   ...(snapshot.pageReferences === undefined ? {} : { pageReferences: [] }),
+  ...(snapshot.representedBySample === undefined ? {} : { representedBySample: [] }),
 });
 
 /**
@@ -366,8 +384,22 @@ export class CrawlFrontier {
   readonly #openedRefusals = new Map<number, { readonly structures: Set<string>; readonly presses: Set<string> }>();
   /** DUP: 同じ作りの 1 回目と、点検を終えた画面の中身の表（ページの ID ごとに 1 件。受け付けた順）。 */
   readonly #pageReferences = new Map<PageId, PageReferenceRecord>();
-  /** P25: 先入れした辺（読んでいる途中のページの URL・入れた状態の ID・作った記録）。取り消すか、そのページの `completePage` で外す。 */
-  #early: { readonly url: string; readonly stateIds: readonly string[]; readonly entries: readonly MutableEntry[] } | null = null;
+  /**
+   * P25: 先入れした辺（読んでいる途中のページの URL・入れた状態の ID・作った記録・見本で代表した行き先の URL）。取り消すか、そのページの `completePage` で
+   * 外す。
+   */
+  #early: {
+    readonly url: string;
+    readonly stateIds: readonly string[];
+    readonly entries: readonly MutableEntry[];
+    readonly represented: readonly string[];
+  } | null = null;
+  /** 見本だけ読む場所（空は全部読む）。 */
+  readonly #samplingPaths: readonly string[];
+  /** 場所ごとの、その下の記録（見本。前の見本が監査を終えられなければ 2 つ以上）。 */
+  readonly #samplesByPlace = new Map<string, MutableEntry[]>();
+  /** 見本で代表した行き先（URL ごと。見つけた順）。 */
+  readonly #representedBySample = new Map<string, RepresentedPage>();
   /**
    * P25: 先入れを取り消して空いたページの ID（振った順）。次に作る記録が先に使う（先入れなしと同じ ID にする）。使っている採番器は戻さない（`id-allocator.ts`
    * の決まり）。空いた ID はいつも最後に振った ID なので、保存に書く採番器だけを、その数だけ戻す（`reservedPageIdCount`）。
@@ -377,12 +409,14 @@ export class CrawlFrontier {
   readonly #maxDepth: number | undefined;
   readonly #allocator: IdAllocator;
 
-  constructor(maxDepth: number | undefined, allocator: IdAllocator) {
+  /** `samplingPaths` は見本だけ読む場所（`samplingPathsOf(config.crawl)`。省略は空で、全部読む）。 */
+  constructor(maxDepth: number | undefined, allocator: IdAllocator, samplingPaths: readonly string[] = []) {
     if (maxDepth !== undefined && !isNonNegativeSafeInteger(maxDepth)) {
       throw new RangeError('crawl max depth must be a non-negative safe integer');
     }
     this.#maxDepth = maxDepth;
     this.#allocator = allocator;
+    this.#samplingPaths = Object.freeze([...samplingPaths]);
   }
 
   /**
@@ -395,7 +429,7 @@ export class CrawlFrontier {
    * 不正な記録（`restoreEntry`）は `RangeError`、同じ URL と同じページの ID が2回ある場合は `Error` を投げる。
    */
   static restore(snapshot: StoredCrawlFrontierSnapshot, options: CrawlFrontierRestoreOptions): CrawlFrontier {
-    const frontier = new CrawlFrontier(options.maxDepth, options.allocator);
+    const frontier = new CrawlFrontier(options.maxDepth, options.allocator, options.samplingPaths);
     const pageIds = new Set<PageId>();
     snapshot.entries.forEach((stored, index) => {
       const entry = restoreEntry(stored, index, options);
@@ -411,6 +445,21 @@ export class CrawlFrontier {
     const entries = [...frontier.#entries.values()];
     for (const entry of entries) {
       frontier.#entriesByStateId.set(entry.stateId, entry);
+      frontier.#addSample(entry);
+    }
+    // 似た画面を見本だけ読む（設計書 2.2 の再開）: 見本の決まりは記録から作り直し（`#addSample`）、代表した行き先は保存から読む（前に外した画面は戻さない）。
+    const represented: unknown = snapshot.representedBySample ?? [];
+    if (!Array.isArray(represented)) {
+      throw new RangeError('crawl frontier snapshot has represented pages that are not a list');
+    }
+    for (const page of represented as readonly unknown[]) {
+      const { path, url } = (typeof page === 'object' && page !== null ? page : {}) as Record<string, unknown>;
+      const normalized = typeof url === 'string' ? normalizeUrl(url, url, options.allowedQueryParameters) : undefined;
+      if (normalized === undefined || !normalized.ok || normalized.url !== url || typeof path !== 'string'
+        || samplingPlaceOf(normalized.url, frontier.#samplingPaths) !== path || frontier.#entries.has(normalized.url)) {
+        throw new RangeError('crawl frontier snapshot has a represented page that is not a page under a sampling place');
+      }
+      frontier.#representedBySample.set(normalized.url, Object.freeze({ path, url: normalized.url }));
     }
     // COV-4 の区切り 3（設計者の判断 2026-11-10）: 監査した開いた状態の構造の鍵。前の版の保存（欄がない）は、空の集合として読む。
     const openedKeys: unknown = snapshot.openedStructureKeys ?? [];
@@ -471,7 +520,13 @@ export class CrawlFrontier {
       openedStructureKeys: Object.freeze([...this.#openedStructureKeys.keys()]),
       openedPresses: Object.freeze([...this.#openedPresses.values()]),
       pageReferences: Object.freeze([...this.#pageReferences.values()]),
+      ...(this.#samplingPaths.length === 0 ? {} : { representedBySample: Object.freeze([...this.#representedBySample.values()]) }),
     });
+  }
+
+  /** 似た画面を見本だけ読む: 見本で代表した行き先（見つけた順。凍結した値）。 */
+  pagesRepresentedBySample(): readonly RepresentedPage[] {
+    return Object.freeze([...this.#representedBySample.values()]);
   }
 
   /** Q41: その URL の今の状態（発見していなければ `undefined`）。 */
@@ -741,20 +796,7 @@ export class CrawlFrontier {
         }
       }
     }
-    // 待ち行列に入った（場所の鍵がまだなかった）辺だけに、記録を作る（辺の順。閉じた続きの辺は入らないので、記録も作らない）。
-    const added: CrawlUrlEntry[] = [];
-    for (const edge of edges) {
-      const stateId = stateIdOfUrl(edge.url);
-      if (!queued.has(stateId) || this.#entries.has(edge.url)) {
-        continue;
-      }
-      const created = this.#addEntry(edge.url, entry.depth + 1);
-      if (created.state !== 'SKIPPED') {
-        created.state = 'QUEUED';
-      }
-      added.push(this.#snapshot(created));
-    }
-    return added;
+    return this.#addQueuedEdges(edges, queued, entry.depth + 1).created.map((created) => this.#snapshot(created));
   }
 
   /**
@@ -769,20 +811,50 @@ export class CrawlFrontier {
     }
     const edges = outcomeEdges.filter((edge) => edge.url !== url);
     const stateIds = this.#queue.addEarlyEdges(entry.stateId, edges.map((edge) => ({ kind: edge.kind, url: edge.url, frame: null, openedRegion: null })));
-    const queued = new Set(stateIds);
-    const added: MutableEntry[] = [];
+    const { created, represented } = this.#addQueuedEdges(edges, new Set(stateIds), entry.depth + 1);
+    this.#early = { url, stateIds, entries: created, represented };
+    return created.map((added) => this.#snapshot(added));
+  }
+
+  /**
+   * 待ち行列に入った（場所の鍵がまだなかった）辺だけに、記録を作る（辺の順。閉じた続きの辺は入らないので、記録も作らない。`completePage` と先入れの 1 か所）。
+   * 似た画面を見本だけ読む（設計書 2.2）: 見本だけ読む場所の下の画面は、その場所に生きている見本（待っている・読んでいる・読み終えた記録）があれば記録を
+   * 作らず、見本で代表した行き先にする。見本の決まりは、待ち行列に入れる時に決める（レーンの数に左右されない）。待ち行列の場所の鍵には入れたままにし
+   * （終わりのない続きの閉じ方を全部読むときと同じにする）、`next` が記録のない状態として読まずに飛ばす。
+   */
+  #addQueuedEdges(edges: readonly CrawlPageEdge[], queued: ReadonlySet<string>, depth: number): { readonly created: MutableEntry[]; readonly represented: string[] } {
+    const created: MutableEntry[] = [];
+    const represented: string[] = [];
     for (const edge of edges) {
-      if (!queued.has(stateIdOfUrl(edge.url)) || this.#entries.has(edge.url)) {
+      if (!queued.has(stateIdOfUrl(edge.url)) || this.#entries.has(edge.url) || this.#representedBySample.has(edge.url)) {
         continue;
       }
-      const created = this.#addEntry(edge.url, entry.depth + 1);
-      if (created.state !== 'SKIPPED') {
-        created.state = 'QUEUED';
+      const place = samplingPlaceOf(edge.url, this.#samplingPaths);
+      if (place !== null && this.#hasLiveSample(place)) {
+        this.#representedBySample.set(edge.url, Object.freeze({ path: place, url: edge.url }));
+        represented.push(edge.url);
+        continue;
       }
-      added.push(created);
+      const entry = this.#addEntry(edge.url, depth);
+      if (entry.state !== 'SKIPPED') {
+        entry.state = 'QUEUED';
+      }
+      created.push(entry);
     }
-    this.#early = { url, stateIds, entries: added };
-    return added.map((created) => this.#snapshot(created));
+    return { created, represented };
+  }
+
+  /** 場所に、生きている見本（監査を終えられなかった・飛ばした記録でないもの）があるか。 */
+  #hasLiveSample(place: string): boolean {
+    return (this.#samplesByPlace.get(place) ?? []).some((entry) => entry.state !== 'FAILED' && entry.state !== 'SKIPPED');
+  }
+
+  /** 見本だけ読む場所の下の記録を、その場所の見本にする（記録を作るときと、作り直すとき）。 */
+  #addSample(entry: MutableEntry): void {
+    const place = samplingPlaceOf(entry.url, this.#samplingPaths);
+    if (place !== null) {
+      this.#samplesByPlace.set(place, [...(this.#samplesByPlace.get(place) ?? []), entry]);
+    }
   }
 
   /**
@@ -800,6 +872,13 @@ export class CrawlFrontier {
       this.#entries.delete(created.url);
       this.#entriesByStateId.delete(created.stateId);
       this.#reading.delete(created.stateId);
+      for (const [place, samples] of this.#samplesByPlace) {
+        this.#samplesByPlace.set(place, samples.filter((sample) => sample !== created));
+      }
+    }
+    // 似た画面を見本だけ読む: 先入れで代表した行き先も戻す（見本の決まりも先入れの前に戻る）。
+    for (const url of early.represented) {
+      this.#representedBySample.delete(url);
     }
     this.#early = null;
     return early.entries.map(({ url }) => url);
@@ -909,6 +988,7 @@ export class CrawlFrontier {
     };
     this.#entries.set(url, entry);
     this.#entriesByStateId.set(entry.stateId, entry);
+    this.#addSample(entry);
     if (this.#maxDepth !== undefined && depth > this.#maxDepth) {
       entry.state = 'SKIPPED';
       entry.skipReason = MAX_DEPTH_REACHED_REASON;

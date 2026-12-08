@@ -668,6 +668,15 @@ export interface PageSamenessRecord {
   readonly sameAs: PageId;
 }
 
+/**
+ * 似た画面を見本だけ読む（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 場所ごとの、見本で代表した行き先（読んでいない画面の URL。見つけた順）。
+ * 巡回の記録（`CrawlFrontier`）が決めた結果で、リンクの確かめと報告は、これを使う（判定し直さない）。
+ */
+export interface RunPagesRepresentedBySample {
+  readonly path: string;
+  readonly urls: readonly string[];
+}
+
 /** DUP: 軽い点検にしたページと、点検を省いたページの数（`RunSummary.pageSamenessCounts`）。 */
 export interface RunPageSamenessCounts {
   readonly lightPages: number;
@@ -1117,6 +1126,11 @@ export interface RunSummary {
    * DUP: 同じ作りの 2 つ目以降として、軽い点検にしたページと、点検を省いたページの数（任意の項目。どちらかが 1 以上のときだけ持つ。前の書き手の `run.json` にもない）。
    */
   readonly pageSamenessCounts?: RunPageSamenessCounts;
+  /**
+   * 似た画面を見本だけ読む: 場所ごとの、見本で代表した行き先（任意の項目。1 件以上あるときだけ持つ。場所は代表した行き先を最初に見つけた順）。進み具合の分母
+   * （`discoveredPageCount`）とページの数には入らない。
+   */
+  readonly pagesRepresentedBySample?: readonly RunPagesRepresentedBySample[];
   /** サイトへの負荷の記録（サイトへの負荷の制御の設計書 4.5）。PREFLIGHT の失敗などで早く終わった Run にも入れる。 */
   readonly load: RunLoad;
   /**

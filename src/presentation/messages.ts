@@ -66,6 +66,7 @@ export type {
 export {
   FINDING_HOLD_REASON_TEXT,
   samenessSummaryText,
+  samplingSummaryText,
   samenessPageText,
   REPORT_COMPONENT_TEXT,
   ruleVersionText,

@@ -20,6 +20,7 @@ import {
   type ViewportRecheckRecord,
 } from './contracts.js';
 import type { AuditSendPolicyName } from './audit-send-policy.js';
+import type { CrawlSamplingSetting } from './crawl-sampling.js';
 import type { InternalTroubleCode } from './safety-violation-dispositions.js';
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -3653,6 +3654,10 @@ export interface EffectiveAuditConfig {
      */
     readonly maxInteractionsPerPage?: number;
     readonly allowedQueryParameters: readonly string[];
+    /**
+     * 似た画面の読み方（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.1。形と確かめは `src/core/crawl-sampling.ts`）。書いていなければ `ALL`（全部読む）。
+     */
+    readonly sampling?: CrawlSamplingSetting;
   };
   readonly browser: {
     readonly headed: boolean;

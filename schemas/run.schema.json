@@ -159,7 +159,17 @@
             "interactionTimeoutMs": { "type": "integer", "minimum": 1 },
             "minNavigationIntervalMs": { "type": "integer", "minimum": 0 },
             "maxInteractionsPerPage": { "type": "integer", "minimum": 1 },
-            "allowedQueryParameters": { "type": "array", "items": { "type": "string" } }
+            "allowedQueryParameters": { "type": "array", "items": { "type": "string" } },
+            "sampling": {
+              "description": "Optional (doc/design/2026-12-08-beaksight-sample-pages-design.md 2.1): how to read similar pages. ALL reads every page; PATHS reads one page under each path. Absent means ALL (src/core/crawl-sampling.ts checks the paths).",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "paths"],
+              "properties": {
+                "mode": { "enum": ["ALL", "PATHS", "TEMPLATE"] },
+                "paths": { "type": "array", "items": { "type": "string" } }
+              }
+            }
           }
         },
         "browser": {
@@ -368,6 +378,20 @@
         },
         "if": { "properties": { "detail": { "const": "BLOCKED_EXTERNAL_REDIRECT" } }, "required": ["detail"] },
         "then": { "properties": { "code": { "const": "NAVIGATION_FAILED" } } }
+      }
+    },
+    "pagesRepresentedBySample": {
+      "description": "Optional (doc/design/2026-12-08-beaksight-sample-pages-design.md 2.2): by sampling path, the pages not read because a sample page under the same path was read. They have no page record and are not in discoveredPageCount. Absent when there is none (the version stays 1.0).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "urls"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1 },
+          "urls": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } }
+        }
       }
     },
     "pageSamenessCounts": {

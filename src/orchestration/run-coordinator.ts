@@ -10,6 +10,7 @@ import type { AuditConfig } from '../config/types.js';
 import { createRunArtifactDirectoryForStart, type RunArtifactDirectoryCreation } from '../core/artifact-layout.js';
 import { auditSendPolicyOf } from '../core/audit-send-policy.js';
 import { buildLocationOf } from '../core/build-versions.js';
+import { samplingPathsOf } from '../core/crawl-sampling.js';
 import type {
   AuditRunResult,
   EvidenceRecord,
@@ -82,7 +83,7 @@ import {
   type ServiceRequestPacingNotice,
 } from './audit-stage-run.js';
 import { auditSendOptionsOf } from '../browser/audit-send-options.js';
-import { CrawlFrontier, type CrawlUrlEntry } from './crawl-frontier.js';
+import { CrawlFrontier, type CrawlUrlEntry, type RepresentedPage } from './crawl-frontier.js';
 import { classifyUrl } from '../core/admission-policy.js';
 import {
   collectRunEnvironment as collectRunEnvironmentDefault,
@@ -1263,7 +1264,8 @@ export class RunCoordinator {
       // 設計書 3.2、4.2、4.10 の DEF-022）。
       const allocator = progress.allocator ?? new IdAllocator();
       progress.allocator = allocator;
-      const frontier = progress.frontier ?? new CrawlFrontier(config.crawl.maxDepth, allocator);
+      // 似た画面を見本だけ読む（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 場所の下の画面は、巡回の記録が待ち行列に入れる時に見本だけにする。
+      const frontier = progress.frontier ?? new CrawlFrontier(config.crawl.maxDepth, allocator, samplingPathsOf(config.crawl));
       progress.frontier = frontier;
       if (saved === null) {
         for (const url of scopeSeeds ?? [startUrl]) {
@@ -2007,8 +2009,9 @@ export class RunCoordinator {
           // WSO（REV-WSO の I-2）: 「チェックした画面だけ」の点検は、sitemap と比べず、全部を巡回した前提の判定をしない。
           sitemap: this.#pageScope === null ? sitemapOf(progress.metadata) : null,
           crawlCoversSite: this.#pageScope === null,
-          // DEF-296: 巡回の候補から外した行き先へのリンクは、確かめていないリンクに数えない（巡回と同じ判定）。
-          isOutsideReadScope: excludedCrawlCandidateOf(config, this.#authentication),
+          // DEF-296: 巡回の候補から外した行き先へのリンクは、確かめていないリンクに数えない（巡回と同じ判定）。似た画面を見本だけ読む（設計書 2.2）:
+          // 見本で代表した行き先（巡回の記録が決めた結果）へのリンクも数えない。
+          isOutsideReadScope: notReadOnPurposeOf(excludedCrawlCandidateOf(config, this.#authentication), progress.frontier?.pagesRepresentedBySample() ?? []),
         });
         progress.allocator.advanceFindingSequence(crossPage.nextFindingSequence);
         findings.push(...crossPage.findings);
@@ -2155,6 +2158,12 @@ export function excludedCrawlCandidateOf(config: AuditConfig, authentication: Ru
   return authentication === null
     ? (url: string): boolean => crawlUrlHasDestructiveWord(url)
     : (url: string): boolean => isExcludedCrawlCandidate(url, crawlAllowedOrigins, authentication);
+}
+
+/** 意図して読まない行き先か（巡回の候補の除外に当たるか、見本で代表した行き先）。Cross-page rule の確かめていないリンクの数から外す。 */
+function notReadOnPurposeOf(excluded: (url: string) => boolean, represented: readonly RepresentedPage[]): (url: string) => boolean {
+  const representedUrls: ReadonlySet<string> = new Set(represented.map(({ url }) => url));
+  return (url) => excluded(url) || representedUrls.has(url);
 }
 
 /**

@@ -522,6 +522,8 @@ function renderSummary(summary: RunSummaryView, level: SectionHeadingLevel): rea
       renderKeyValueList(PAGE_COVERAGE_ITEMS.map((item) => ({ label: RUN_SUMMARY_TEXT.coverage[item], value: formatCount(summary.coverage[item]) }))),
       // DUP: 軽い点検にした画面と、点検を省いた画面のまとめの 1 文（表示用モデルの文のまま）。
       ...(summary.samenessNote === null ? [] : [renderParagraph(summary.samenessNote)]),
+      // 似た画面を見本だけ読む: 読んでいない画面の数の 1 文（表示用モデルの文のまま）。
+      ...(summary.samplingNote === null ? [] : [renderParagraph(summary.samplingNote)]),
     ]),
     subsection(level, text.countsHeading, SUMMARY_ANCHORS.counts, [
       renderParagraph(text.countsNote),

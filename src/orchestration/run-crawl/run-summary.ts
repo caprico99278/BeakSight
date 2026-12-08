@@ -12,6 +12,7 @@ import type {
   RunId,
   RunLoad,
   RunPageSamenessCounts,
+  RunPagesRepresentedBySample,
   RunSafetySummary,
   RunStatus,
   RunSummary,
@@ -33,6 +34,7 @@ import {
   countViewportPages,
   type InteractionOutcomeCounts,
 } from '../run-aggregation.js';
+import type { RepresentedPage } from '../crawl-frontier.js';
 import type { RunCheckpointExecution } from '../run-checkpoint.js';
 import { skippedPageResult } from '../skipped-page.js';
 import { CRAWL_LIMIT_REASON_CODES, RUN_INTERRUPTED_SKIP_REASON, siteUnavailableReason, type CrawlLimitReasonCode } from './crawl-page-works.js';
@@ -200,6 +202,8 @@ export function runSummaryOf(input: {
     ...pageIncompleteReasonCountsPartOf(summaries),
     // DUP: 軽い点検にしたページと、点検を省いたページの数（どちらかがあるときだけ。ほかの Run の `run.json` は変えない）。
     ...pageSamenessCountsPartOf(summaries),
+    // 似た画面を見本だけ読む: 見本で代表した行き先（あるときだけ。ほかの Run の `run.json` は変えない）。
+    ...pagesRepresentedBySamplePartOf(progress.frontier?.pagesRepresentedBySample() ?? []),
     load: runLoad(config, progress),
     // T35c（Task 35 の設計書 3.7）: スクリプトで送るログインの監査の Run だけ、監査の段の数を記録する（ほかの Run の `run.json` は変えない）。
     // DEF-138: この実行がセッションの切れで止まったら、その証拠も記録する（監査の段の数のない Run は、証拠だけ）。
@@ -242,6 +246,17 @@ function pageIncompleteReasonCountsPartOf(
 }
 
 /** DUP: `run.json` の `pageSamenessCounts`（軽い点検のページも、省いたページもなければ項目を持たない）。 */
+/** 見本で代表した行き先を、場所ごとにまとめる（場所は最初に見つけた順、URL は見つけた順）。なければ項目を持たない。 */
+function pagesRepresentedBySamplePartOf(
+  represented: readonly RepresentedPage[],
+): { readonly pagesRepresentedBySample?: readonly RunPagesRepresentedBySample[] } {
+  const byPath = new Map<string, string[]>();
+  for (const { path, url } of represented) {
+    byPath.set(path, [...(byPath.get(path) ?? []), url]);
+  }
+  return byPath.size === 0 ? {} : { pagesRepresentedBySample: [...byPath].map(([path, urls]) => ({ path, urls })) };
+}
+
 function pageSamenessCountsPartOf(pages: readonly RunPageSummary[]): { readonly pageSamenessCounts?: RunPageSamenessCounts } {
   const counts = countPagesBySameness(pages);
   return counts === null ? {} : { pageSamenessCounts: counts };

@@ -1,4 +1,5 @@
 import { AUDIT_SEND_POLICIES, isAuditSendPolicyName } from '../core/audit-send-policy.js';
+import { crawlSamplingProblemsOf, type CrawlSamplingProblemCode } from '../core/crawl-sampling.js';
 import { MAX_TIMER_DELAY_MS } from '../core/deadline.js';
 import { isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord, isStringArray } from '../core/guards.js';
 import {
@@ -55,6 +56,16 @@ const optionalCrawlIntegerKeys = [
  * `maxRuntimeMs` などはタイマーへ直接渡らない（`Math.min` で丸めるか、`awaitBeforeDeadline` が分けて待つ）ので、ここに入れない。
  */
 const timerDelayCrawlKeys: readonly string[] = ['navigationTimeoutMs', 'interactionTimeoutMs'];
+
+/** 似た画面の読み方（`crawl.sampling`）の誤りのコードごとの、設定のファイルの誤りの文（行の番号は後ろに付ける）。 */
+const SAMPLING_PROBLEM_ERRORS: Readonly<Record<CrawlSamplingProblemCode, string>> = Object.freeze({
+  SAMPLING_SHAPE: 'crawl.sampling must be an object with only mode and paths (a string array)',
+  SAMPLING_MODE_UNSUPPORTED: 'crawl.sampling.mode must be ALL or PATHS',
+  SAMPLING_PATHS_EMPTY: 'crawl.sampling.paths must have one path or more when crawl.sampling.mode is PATHS',
+  SAMPLING_PATH_FORM: 'must be a normalized path that starts and ends with "/" (no URL, query, or fragment)',
+  SAMPLING_PATH_WHOLE_SITE: 'must not be "/" (the whole site)',
+  SAMPLING_PATH_OVERLAP: 'must not be the same place as, or inside or around, an earlier path',
+});
 
 const timerDelayLimitError = (key: string): string =>
   `crawl.${key} must be at most ${MAX_TIMER_DELAY_MS} ms (the longest delay a Node.js timer accepts)`;
@@ -236,7 +247,7 @@ export const validateConfig = (input: unknown): ConfigValidationResult => {
   }
 
   const crawlKeys = ['minNavigationIntervalMs', 'allowedQueryParameters'];
-  if (!isRecord(crawl) || !hasExactKeys(withoutKeys(crawl, optionalCrawlIntegerKeys), crawlKeys)) {
+  if (!isRecord(crawl) || !hasExactKeys(withoutKeys(crawl, [...optionalCrawlIntegerKeys, 'sampling']), crawlKeys)) {
     errors.push('crawl must be an object with only supported settings');
   } else {
     for (const key of optionalCrawlIntegerKeys) {
@@ -257,6 +268,12 @@ export const validateConfig = (input: unknown): ConfigValidationResult => {
     validateNavigationInterval(crawl, site, errors);
     if (!isStringArray(crawl.allowedQueryParameters)) {
       errors.push('crawl.allowedQueryParameters must be a string array');
+    }
+    // 似た画面の読み方（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 任意の項目。確かめは owner（`crawlSamplingProblemsOf`）の 1 か所。
+    if (Object.hasOwn(crawl, 'sampling')) {
+      for (const { code, index } of crawlSamplingProblemsOf(crawl.sampling)) {
+        errors.push(index === null ? SAMPLING_PROBLEM_ERRORS[code] : `crawl.sampling.paths[${index}] ${SAMPLING_PROBLEM_ERRORS[code]}`);
+      }
     }
   }
 

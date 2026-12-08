@@ -5,6 +5,7 @@
  */
 import type { FindingCategory, PageSamenessDepth } from '../../core/contracts.js';
 import { deepFreeze } from '../../core/immutable.js';
+import { listText } from './common.js';
 import { LOCAL_UI_WRITE_TEXT } from './local-ui-write.js';
 
 /** EV-2: 指摘の保留の理由（`FINDING_HOLD_REASONS`）ごとの、利用者向けの 1 文（報告の画像の欄に出す）。 */
@@ -26,6 +27,19 @@ export const samenessSummaryText = (lightPages: number, samePages: number, count
     ...(samePages > 0 ? [`中身がまったく同じ画面 ${count(samePages)} 個は、点検を省きました。`] : []),
   ];
   return sentences.length === 0 ? null : sentences.join('');
+};
+
+/**
+ * 似た画面を見本だけ読む（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 報告の要点の 1 文（読んでいない画面の数と、場所ごとの数）。読んでいない画面が
+ * なければ `null`（文を出さない）。数の書き方は、呼ぶ側の書き方（`count`）。
+ */
+export const samplingSummaryText = (places: readonly { readonly path: string; readonly count: number }[], count: (value: number) => string): string | null => {
+  const total = places.reduce((sum, place) => sum + place.count, 0);
+  if (total === 0) {
+    return null;
+  }
+  const byPlace = listText(places.map((place) => `「${place.path}」の下 ${count(place.count)} 件`));
+  return `似た画面は見本だけ読みました（${count(total)} 件を読んでいません。${byPlace}）。`;
 };
 
 /**
@@ -508,4 +522,6 @@ export const LINK_CHECK_NEXT_STEP_TEXT = deepFreeze({
   TARGET_NOT_NAVIGATED: '行き先のページを開けませんでした。行き先を読み直す点検で確かめられます。',
   // DEF-296: 巡回の候補から外した行き先（読む範囲の外・読まないパス・危険な語）。
   OUTSIDE_READ_SCOPE: '点検の範囲の外のページなので、読んでいません。',
-} as const satisfies Record<'TARGET_NOT_AUDITED' | 'TARGET_NOT_NAVIGATED' | 'OUTSIDE_READ_SCOPE', string>);
+  // 似た画面を見本だけ読む（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 見本で代表した行き先。
+  REPRESENTED_BY_SAMPLE: '似た画面の見本を 1 つ読んだので、このページは読んでいません。',
+} as const satisfies Record<'TARGET_NOT_AUDITED' | 'TARGET_NOT_NAVIGATED' | 'OUTSIDE_READ_SCOPE' | 'REPRESENTED_BY_SAMPLE', string>);
