@@ -12,7 +12,7 @@
 //   その理由（`AUTH_SESSION_LOST_SKIP_REASON`、`authSessionLostReason`）。DF-3: 確かめる時機の一覧（`SESSION_LOSS_CHECK_POINTS`）と、時機を付けて
 //   判定を呼ぶ補助（`sessionLostUrlAt`。Page Auditor とワーカーの 1 画面の読み込みは、これを通す）。
 // - 認証つきの Run の設定の確かめ（`secretAllowedQueryParameters`。T25f round 1）: `crawl.allowedQueryParameters` に、URL の伏せ字の一覧
-//   （伏せ字の owner の `isSecretUrlQueryParameterName`）に当たる名前があれば、監査を始めない（`assertRunAuthentication` から呼ぶ）。
+//   （正規化と伏せ字の判定 `isSecretUrlQueryName`）に当たる名前があれば、監査を始めない（`assertRunAuthentication` から呼ぶ）。
 // 秘密（Cookie と localStorage の値）は、ここで読まず、誤りの文にも入れない。
 import type { Page, Request } from 'playwright';
 import {
@@ -50,7 +50,7 @@ import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import { crawlUrlHasDestructiveWord } from '../discovery/destructive-action.js';
 import { loginObservedQueryOf, newStorageKeyShapesOf } from '../discovery/login-observation.js';
 import { recordedRequestPathOf } from '../safety/login-stage-blocked-requests.js';
-import { isSecretUrlQueryParameterName } from '../safety/redact.js';
+import { isSecretUrlQueryName } from '../core/secret-query-names.js';
 import {
   NOTIFICATION_DISMISSAL_BLOCK_REASON,
   isAuditExcludedUrl,
@@ -144,12 +144,12 @@ export function authSessionLostReason(detail: string): IncompleteReason {
 }
 
 /**
- * 設定の `crawl.allowedQueryParameters` のうち、URL の伏せ字の一覧に当たる名前（伏せ字の owner の `isSecretUrlQueryParameterName`。T25f round 1）。
+ * 設定の `crawl.allowedQueryParameters` のうち、URL の伏せ字の名前（正規化で捨てる名前と同じ `isSecretUrlQueryName`。T25f round 1、DEF-435）。
  * 認証つきの Run では、成果物と保存に書く URL の、これらの値を伏せる。巡回の記録（ページの URL）に、これらの名前を残すと、伏せ字の後の保存から
  * 再開できず、伏せ字で別のページが同じに見えるので、認証つきの Run では受けない（`assertRunAuthentication`）。並びは設定のまま。
  */
 export function secretAllowedQueryParameters(config: Pick<AuditConfig, 'crawl'>): readonly string[] {
-  return config.crawl.allowedQueryParameters.filter((name) => isSecretUrlQueryParameterName(name));
+  return config.crawl.allowedQueryParameters.filter((name) => isSecretUrlQueryName(name));
 }
 
 /**

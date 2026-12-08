@@ -1,6 +1,6 @@
 import type { LinkNormalizationEvidence, NormalizedHttpUrlEvidence, UrlRejectionReason } from './evidence-types.js';
 import { REDACTED } from './redaction.js';
-import { isSecretUrlQueryParameterName } from './secret-query-names.js';
+import { isSecretUrlQueryName } from './secret-query-names.js';
 import { compareCodeUnits } from './text.js';
 
 /** 正規化済みの http(s) URL。定義は `src/core/evidence-types.ts` に1か所だけ置く。 */
@@ -35,7 +35,7 @@ const canonicalizePathPercentEncoding = (pathname: string): string => pathname.r
  * 正規化で残す query の名前か（L14。設計書 `2026-11-09-beaksight-remove-limits-design.md` 6 の L14、表 A の N7）。
  * - 追跡用の名前（`utm_*`・`gclid`・`fbclid`）は、いつも捨てる。
  * - 残す名前を選んでいない（空の集合。設定の `crawl.allowedQueryParameters` の既定 `[]`）なら、ほかの名前を全部残す（操作さがしの場所の鍵 COV-2 と同じく、
- *   query の違うページを別のページとして読む）。ただし、URL の伏せ字の一覧に当たる名前（`isSecretUrlQueryParameterName`。token・session など）は捨てる
+ *   query の違うページを別のページとして読む）。ただし、URL の秘密に見える名前（`isSecretUrlQueryName`。token・session・`<語>_token` など）は捨てる
  *   （正規化した URL は、記録・報告に書くため。認証つきの Run が、この名前を選ばせない決まり `secretAllowedQueryParameters` と同じ扱い）。
  * - 選んだ名前があれば、その名前だけを残す（今までどおり）。
  */
@@ -43,7 +43,7 @@ const isKeptQueryParameter = (name: string, allowedQueryParameters: ReadonlySet<
   if (isTrackingParameter(name)) {
     return false;
   }
-  return allowedQueryParameters.size === 0 ? !isSecretUrlQueryParameterName(name) : allowedQueryParameters.has(name);
+  return allowedQueryParameters.size === 0 ? !isSecretUrlQueryName(name) : allowedQueryParameters.has(name);
 };
 
 /** 認証情報を含むURLを受け入れないときの理由（`URL_REJECTION_REASONS` の1つ）。 */

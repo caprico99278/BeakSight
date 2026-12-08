@@ -2,7 +2,7 @@ import { measurementTagOf } from '../core/measurement-services.js';
 import { REDACTED } from '../core/redaction.js';
 import { asHttpSchemeUrl, redactServiceOriginUrl, redactUrlQueryValues } from '../core/url-redaction.js';
 import { canonicalizeAllowedOrigins, redactUrlCredentials } from '../core/normalize-url.js';
-import { isSecretLikeHeaderName, isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
+import { isSecretLikeHeaderName, isSecretUrlQueryName } from '../core/secret-query-names.js';
 import { hasCanonicalAllowedOrigin } from './request-policy.js';
 
 /**
@@ -31,13 +31,13 @@ const QUERY_START = '?';
 /**
  * URL（絶対でも相対でもよい。成果物に書く形のまま）の秘密を伏せる。
  * 1. userinfo は、`redactUrlCredentials` で伏せる（今の規則と同じ）。
- * 2. query の組のうち、名前が値を伏せる名前（`isSecretUrlQueryParameterName`）の組の値を伏せる（組の扱いの owner は `src/core/url-redaction.ts` の
+ * 2. query の組のうち、名前が値を伏せる名前（`isSecretUrlQueryName`。DEF-435）の組の値を伏せる（組の扱いの owner は `src/core/url-redaction.ts` の
  *    `redactUrlQueryValues`。T35c で移した）。ほかの部分（path、値を伏せない組、区切り）は、書かれたまま残す。
  * 3. fragment（`#` から後）は触らない。`#` が `?` より前にあれば、query はない。
  * 同じ値を 2 回通しても変わらない。
  */
 export function redactUrlSecrets(url: string): string {
-  return redactUrlQueryValues(redactUrlCredentials(url), isSecretUrlQueryParameterName);
+  return redactUrlQueryValues(redactUrlCredentials(url), isSecretUrlQueryName);
 }
 
 /**

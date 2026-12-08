@@ -115,6 +115,13 @@ describe('redactUrlSecrets', () => {
     expect(redactUrlSecrets(url)).toBe(expected);
   });
 
+  // DEF-435: 最後の語が秘密の語の名前の値を伏せ、画面を分ける名前の値は伏せない。
+  it('replaces the values of names whose last word is a secret word, and keeps the other names', () => {
+    const kept = 'product_code=1&sort_key=2&page_state=3&class_session=4&keyword=5&author=6&page=7';
+    expect(redactUrlSecrets(`/a?foo_token=${SECRET}&fooToken=${SECRET}&foo-session-id=${SECRET}&foo_password=${SECRET}&${kept}`))
+      .toBe(`/a?foo_token=${REDACTED}&fooToken=${REDACTED}&foo-session-id=${REDACTED}&foo_password=${REDACTED}&${kept}`);
+  });
+
   it('replaces every value of a repeated name', () => {
     expect(redactUrlSecrets(`https://site.test/?token=${SECRET}&x=1&TOKEN=${SECRET}2&token=${SECRET}3`))
       .toBe(`https://site.test/?token=${REDACTED}&x=1&TOKEN=${REDACTED}&token=${REDACTED}`);

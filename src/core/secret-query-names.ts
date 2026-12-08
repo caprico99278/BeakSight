@@ -1,5 +1,5 @@
-// 秘密に見える名前の方針の、語の一覧と比べ方の唯一の owner（CCX-4。共通化の台帳の N3）。次の 4 つの方針を、名前を付けて並べる。
-// 4 つは意味が違う（同じ名前でも結果が違ってよい）ので、まとめない。
+// 秘密に見える名前の方針の、語の一覧と比べ方の唯一の owner（CCX-4。共通化の台帳の N3）。次の方針を、名前を付けて並べる。
+// 方針は意味が違う（同じ名前でも結果が違ってよい）ので、まとめない。
 // 1. URL の query の伏せ字（完全一致）: `SECRET_URL_QUERY_PARAMETER_NAMES`、`isSecretUrlQueryParameterName`。Task 25 の設計書 4.6 の URL の
 //    伏せ字（Task 25・26）と、READ の定義の拒否（T27c）が使う。T25f で `src/safety/redact.ts` に作り、T27c でここへ移した（Task 27 の設計書の
 //    変更履歴「Blocker: T27c」の行の (1)）。`src/safety/redact.ts` は、今の名前のまま公開し直す。
@@ -20,6 +20,9 @@
 //    `src/discovery/classify.ts` の `isApiWriteKeyNameSecretLike`（このファイルは import を持たず、NFKC の正規化は `src/core/text.ts` の部品だけが書き、
 //    欄の名前の語の分け方の owner は `classify.ts` のため。方針 4・5 と同じ。一覧はここにだけ書く）。T41a: 語を足し、結合文字を除いた形（NFD の後。
 //    `src/core/text.ts` の `stripCombiningMarks`）でも比べる。
+// 7. URL の正規化と伏せ字だけで使う、最後の語の一致（DEF-435）: `SECRET_URL_QUERY_NAME_TAIL_WORDS`、`isSecretUrlQueryName`。方針 1 に加えて、
+//    `<語>_token` のような名前の終わりの語で当てる。`src/core/normalize-url.ts`・`src/safety/redact.ts`・`src/discovery/state-keys.ts`・
+//    `src/orchestration/authenticated-run.ts`・`src/control/ui-server-log.ts`・`src/core/secret-like-text.ts` が使う（ほかは方針 1 のまま）。
 // - `src/control/` と `src/discovery/` は `src/safety/` を import できない（`tests/architecture/control-boundary.test.ts` の (b) など）ので、
 //   ここを直接使う。純粋な定義と関数だけのファイル（import なし。`tests/architecture/secret-name-policies.test.ts` の (b)）。
 // - 秘密に見える語の一覧（配列のリテラル）は、`src/**` の中で、ここにだけ書く（同じ Gate の (a)）。
@@ -89,13 +92,14 @@ const HEXADECIMAL_RADIX = 16;
 /** form の書き方の空白。 */
 const FORM_SPACE = '+';
 
-/** query の名前を、比べる形にする（`+` と percent-encode を戻し、小文字にし、区切りを除く）。 */
-const comparableQueryName = (name: string): string => name
+/** query の名前の `+` と percent-encode を戻す。 */
+const decodedQueryName = (name: string): string => name
   .split(FORM_SPACE)
   .join(' ')
-  .replace(PERCENT_ENCODED_OCTET, (_match, octet: string) => String.fromCharCode(Number.parseInt(octet, HEXADECIMAL_RADIX)))
-  .toLowerCase()
-  .replace(QUERY_NAME_SEPARATORS, '');
+  .replace(PERCENT_ENCODED_OCTET, (_match, octet: string) => String.fromCharCode(Number.parseInt(octet, HEXADECIMAL_RADIX)));
+
+/** query の名前を、比べる形にする（`+` と percent-encode を戻し、小文字にし、区切りを除く）。 */
+const comparableQueryName = (name: string): string => decodedQueryName(name).toLowerCase().replace(QUERY_NAME_SEPARATORS, '');
 
 const SECRET_QUERY_NAME_SET: ReadonlySet<string> = new Set(SECRET_URL_QUERY_PARAMETER_NAMES.map(comparableQueryName));
 
@@ -103,6 +107,52 @@ const SECRET_QUERY_NAME_SET: ReadonlySet<string> = new Set(SECRET_URL_QUERY_PARA
 export function isSecretUrlQueryParameterName(name: string): boolean {
   const comparable = comparableQueryName(name);
   return comparable.length > 0 && SECRET_QUERY_NAME_SET.has(comparable);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// 方針 7: URL の正規化と伏せ字だけで使う、最後の語の一致（DEF-435。設計書 `2026-12-08-beaksight-def-435-url-token-query-design.md` 2 章）
+// ---------------------------------------------------------------------------------------------------------------
+
+/**
+ * query の名前の最後の語として秘密に見える語（閉じた一覧）。比べ方は `isSecretUrlQueryName`。`code`・`state`・`key`・`session` などは、画面を分ける
+ * 正当な名前（`product_code`・`sort_key`・`class_session`）の最後の語になりやすいので入れない。
+ */
+export const SECRET_URL_QUERY_NAME_TAIL_WORDS = Object.freeze([
+  'token',
+  'jwt',
+  'sessionid',
+  'secret',
+  'password',
+  'passwd',
+  'apikey',
+  'signature',
+  'credential',
+  'credentials',
+] as const);
+
+const SECRET_TAIL_WORD_SET: ReadonlySet<string> = new Set(SECRET_URL_QUERY_NAME_TAIL_WORDS);
+
+/** 語の境（小文字の後の大文字）。 */
+const CAMEL_CASE_BOUNDARY = /(?<=\p{Ll})(?=\p{Lu})/u;
+
+/** query の名前の語（`+` と percent-encode を戻し、区切りと camelCase の境で分けて、小文字にする）。 */
+const queryNameWordsOf = (name: string): readonly string[] => decodedQueryName(name)
+  .split(QUERY_NAME_SEPARATORS)
+  .flatMap((part) => part.split(CAMEL_CASE_BOUNDARY))
+  .filter((word) => word.length > 0)
+  .map((word) => word.toLowerCase());
+
+/**
+ * URL の query の名前が、正規化で捨て、記録と報告で値を伏せる名前か。方針 1 に当たるか、2 語以上の名前の終わりの語（続く語をつないだ形。
+ * `session-id` は `sessionid`、`api_key` は `apikey`）が `SECRET_URL_QUERY_NAME_TAIL_WORDS` のどれかと同じなら当たる。区切りのない名前
+ * （`footoken`）は当たらない。拒む・止める判定（フォーム・READ の確かめ・承認など）は方針 1 のまま使う。
+ */
+export function isSecretUrlQueryName(name: string): boolean {
+  if (isSecretUrlQueryParameterName(name)) {
+    return true;
+  }
+  const words = queryNameWordsOf(name);
+  return words.length > 1 && words.some((_word, index) => SECRET_TAIL_WORD_SET.has(words.slice(index).join('')));
 }
 
 // ---------------------------------------------------------------------------------------------------------------

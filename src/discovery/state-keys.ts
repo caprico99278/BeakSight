@@ -18,7 +18,7 @@
 // 純粋な関数だけのファイル（`tests/architecture/discovery-boundary.test.ts` の純粋な部品）。
 import type { UrlRejectionReason } from '../core/evidence-types.js';
 import { createSha256Fingerprint, isSha256Fingerprint } from '../core/ids.js';
-import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
+import { isSecretUrlQueryName } from '../core/secret-query-names.js';
 import { compareCodeUnits } from '../core/text.js';
 import { redactUrlQueryValues } from '../core/url-redaction.js';
 import { normalizeUrl } from '../core/normalize-url.js';
@@ -78,7 +78,7 @@ export const stateLocationKeyOf = (input: StateLocationInput): StateLocationKeyR
   }
   const { url } = normalized;
   const extra: ReadonlySet<string> = new Set(input.redactedQueryNames ?? []);
-  const redactedUrl = redactUrlQueryValues(url, (name) => isSecretUrlQueryParameterName(name) || extra.has(name));
+  const redactedUrl = redactUrlQueryValues(url, (name) => isSecretUrlQueryName(name) || extra.has(name));
   const key = createSha256Fingerprint(JSON.stringify([STATE_LOCATION_KEY_FORMAT, redactedUrl, input.frame, input.openedRegion]));
   return Object.freeze({ ok: true, key, url, redactedUrl });
 };

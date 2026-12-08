@@ -21,7 +21,7 @@
 - 語の一覧 `SECRET_URL_QUERY_NAME_TAIL_WORDS`: `token`、`jwt`、`sessionid`、`secret`、`password`、`passwd`、`apikey`、`signature`、`credential`、`credentials`。
 - 判定 `isSecretUrlQueryName(name)` は、次のどちらかで真になる。
   1. 方針 1 に当たる（`isSecretUrlQueryParameterName`）。
-  2. 名前を語に分け、最後の語が上の一覧のどれかと同じである。
+  2. 名前を語に分け、終わりの語を後ろから 1 つ以上つないだ形が、上の一覧のどれかと同じである（`session-id` は `sessionid`、`api_key` は `apikey` として当たる）。
 - 語の分け方: percent-encode と `+` を戻し、区切り（`-`、`_`、`.`、空白）と、小文字の後の大文字（camelCase）で分けて、小文字にする。語が 2 つ以上あるときだけ 2. を見る（1 語なら 1. だけで決まる）。
 - 区切りのない名前（`batoken` のような形）は当たらない。これは残る限界として書く。
 
@@ -38,7 +38,8 @@
 - `src/safety/redact.ts` の `redactUrlSecrets`（記録と報告の URL の伏せ字）。
 - `src/discovery/state-keys.ts` の状態の鍵の前の伏せ字。
 - `src/orchestration/authenticated-run.ts` の、選んでよくない `allowedQueryParameters` の名前の確かめ。正規化で捨てる名前と同じにする。
-- `src/control/ui-server-log.ts` と `src/core/secret-like-text.ts` の、文の中の秘密の名前の判定。伏せるだけなので、広げても止めることは増えない。
+- `src/control/ui-server-log.ts` の、ログの文の伏せ字。伏せるだけなので、広げても止めることは増えない。
+- `src/core/secret-like-text.ts` の、文の中の秘密に見える値の判定。これは、利用者が書く参照の文と、記録に残す文に資格情報を入れないための拒む判定である。`<語>_token=値` の形を含む文は、今後は拒む。サイトの判定（点検の結果）には関わらないので、「判定できない」は増えない。
 
 方針 1 のままにする所（変えない）:
 
@@ -67,3 +68,4 @@
 ## 変更履歴
 
 - 2026-12-08: 初版（DEF-435）。
+- 2026-12-08: 実装者（D435）の報告で 2 点を直した。2.1 の比べ方を「終わりの語をつないだ形」に（受け入れ条件 2 の `<語>-session-id` を当てるため）。2.2 の `secret-like-text.ts` を、伏せ字でなく拒む判定と書き直した。
