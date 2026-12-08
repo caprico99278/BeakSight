@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PageAuditResult } from '../../src/core/contracts.js';
 import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
-import { SafetyLedger } from '../../src/safety/safety-ledger.js';
+import { createAuditRunSafetyLedger } from '../../src/safety/safety-ledger.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
@@ -99,7 +99,8 @@ async function runWith(name: string, path: '/' | '/band', parallelism = 1) {
   const startedAt = performance.now();
   const result = await new RunCoordinator({
     observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
-    config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: SYSTEM_CLOCK, 
+    // DEF-434: 製品の点検の Run と同じ帳簿（内部の不調は違反に数えず記録して続け、止める種類のコードは違反のまま）。
+    config, launchBrowser: launcher.launcher, createSafetyLedger: createAuditRunSafetyLedger, clock: SYSTEM_CLOCK, 
     outputDirectory: config.output.directory, pageWorkParallelism: parallelism,
   }).run();
   const pages: PageAuditResult[] = [];
