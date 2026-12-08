@@ -18,6 +18,7 @@ import { createPageWork, transitionPageWork, type PageWork, type PageWorkId } fr
  *   それが確定した後（子が増えうる）にもう一度取る。
  * - 実行か確定が失敗したら、新しく取らず、確定もせず、実行中の作業が終わるのを待ってから、最初の失敗を投げる。
  * - P23: 実行の口は、結果より先に枠を返してよい（`releaseLane`）。返した枠には次の作業を始め、返した作業は終わるまで実行中（確定を待つ数・終わりの条件）に数える。
+ * - P25: 実行の口は、途中で取得の口が返す作業が増えたことを知らせてよい（`wake`）。知らせを受けたら、空いた枠を埋め直す。
  * 並列度と窓の既定は 1（直列。今の輪と同じ順に、取得・実行・確定を 1 件ずつ行う）。新しい秒の値を持たない。
  */
 
@@ -52,8 +53,9 @@ export interface PageWorkSchedulerPorts<Item, Result> {
   /**
    * 作業を実行する（`lane` は 0 から P−1 の実行の枠の番号。同時に同じ枠で 2 つの作業を実行しない）。共有の状態には書かない。
    * P23: `releaseLane` を呼ぶと、結果を待たずに枠を返す（その後は枠を使わない。2 回目からは何もしない）。呼ばなければ、終わったときに返す。
+   * P25: `wake` を呼ぶと、作業の終わりを待たずに、空いた枠を埋め直す（実行の途中で取得の口が返す作業が増えたとき。確定はしない）。
    */
-  readonly run: (work: ScheduledPageWork<Item>, lane: number, releaseLane: () => void) => Promise<PageWorkRunOutcome<Result>>;
+  readonly run: (work: ScheduledPageWork<Item>, lane: number, releaseLane: () => void, wake: () => void) => Promise<PageWorkRunOutcome<Result>>;
   /** 結果を確定する（論理の順に 1 件ずつ。共有の状態にはここで書く）。 */
   readonly commit: (work: ScheduledPageWork<Item>, result: Result) => Promise<PageWorkCommitOutcome>;
 }
@@ -206,7 +208,7 @@ const driveScheduler = async <Item, Result>(
     };
     let started: Promise<PageWorkRunOutcome<Result>>;
     try {
-      started = ports.run({ id: slot.work.id, item: slot.item }, lane, releaseLane);
+      started = ports.run({ id: slot.work.id, item: slot.item }, lane, releaseLane, signal);
     } catch (error) {
       started = Promise.reject(error);
     }

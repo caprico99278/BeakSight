@@ -663,6 +663,54 @@ export class CoverageQueue {
     return Object.freeze({ queuedStateIds: Object.freeze(queuedStateIds), closedChain, rejectedReasons: Object.freeze(rejectedReasons) });
   }
 
+  /**
+   * P25: 読んでいる途中の、鎖の始まりの状態（`chainLength` 0。続きを閉じる判定がない）の移動の辺を、読み終える前に入れる（入れた状態の ID を、辺の順に返す）。
+   * 入れ方は `completeRead` の辺と同じ（深さ・続きの印・親）。後の `completeRead` では、同じ辺は見た状態になる。読んでいる途中でない状態・作り直し・鎖の途中の
+   * 状態・ページの中の辺は、呼び出し側の誤り。
+   */
+  addEarlyEdges(stateId: string, edges: readonly CoverageNavigationEdgeInput[]): readonly string[] {
+    const state = this.#state(stateId);
+    if (state.status !== 'READING' || state.url === null || state.chainLength !== 0 || this.#rebuilding.has(stateId)
+      || !edges.every((edge) => isOneOf(COVERAGE_NAVIGATION_EDGE_KINDS, edge.kind))) {
+      throw new Error('coverage early edges need a navigation edge of a state being read at the start of a chain');
+    }
+    const shape = locationShapeOf(state.url, state.frame, state.openedRegion);
+    const queued: string[] = [];
+    for (const edge of edges) {
+      const resolved = this.#resolve(edge);
+      if (!('stateId' in resolved)) {
+        continue;
+      }
+      const continuation = resolved.edge.kind === state.kind && locationShapeOf(resolved.url, resolved.edge.frame, resolved.edge.openedRegion) === shape;
+      const result = this.#addState(resolved, state.depth + 1, continuation ? 1 : 0, false, state);
+      if (result.status === 'QUEUED') {
+        queued.push(result.stateId);
+      }
+    }
+    return Object.freeze(queued);
+  }
+
+  /**
+   * P25: `addEarlyEdges` で入れた状態を取り消す（入れる前と同じ待ち行列に戻す）。まだ読み終えていない状態だけ。読み終えた状態・知らない状態は呼び出し側の誤り。
+   */
+  withdrawEarlyStates(stateIds: readonly string[]): void {
+    for (const stateId of stateIds) {
+      const state = this.#state(stateId);
+      if (state.status === 'READ') {
+        throw new Error('coverage early state was already read');
+      }
+      const index = this.#pending.indexOf(stateId);
+      if (index >= 0) {
+        this.#pending.splice(index, 1);
+        if (index < this.#preferredCount) {
+          this.#preferredCount -= 1;
+        }
+      }
+      this.#states.delete(stateId);
+      this.#locationKeys.delete(state.locationKey);
+    }
+  }
+
   /** 押す辺の採否。まだ見ていない組なら記録して真、見た組なら偽。digest でない値・負の順番は `RangeError`。 */
   acceptPress(key: CoveragePressKey): boolean {
     checkStructureKey(key.structureKey);

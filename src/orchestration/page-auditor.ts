@@ -43,6 +43,7 @@ import {
 } from '../core/progress-watch.js';
 import {
   PAGE_SCHEMA_VERSION,
+  type LinkDiscoveryEvidence,
   type NormalizedHttpUrlEvidence,
   type ScrollEvidence,
   type SessionLossEvidence,
@@ -264,6 +265,11 @@ export interface PageAuditorDependencies {
    */
   readonly pageSameness?: PageSamenessPort | undefined;
   /**
+   * P25: このページの Desktop の Link の Evidence を記録した時点の知らせ（点検の段の口。入口の画面の辺を確定の前に待ち行列に入れる）。Desktop の読み込みが OK の
+   * ときだけ呼ぶ（再試行が続かないとき）。省略すると知らせない。
+   */
+  readonly desktopLinksRecorded?: ((links: LinkDiscoveryEvidence) => void) | undefined;
+  /**
    * L0（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1 の 4）: Run の時間の上限の時刻（`now` と同じ基準。利用者の `maxRuntimeMs` を、Run Coordinator
    * がこの実行の開始から数えたもの）。ページの途中でも効かせるため、ページの期限と Interaction の段の期限を、この時刻より後にしない（差し込み口。
    * 上限を過ぎた段は、今の期限切れと同じく `<段階>:DEADLINE_EXCEEDED` で終わり、残りのページは Run Coordinator が `MAX_RUNTIME_REACHED` にする）。
@@ -382,6 +388,8 @@ export class PageAuditor {
   readonly #sessionLossRules: SessionLossRules;
   /** SD-2: 読み込んだ画面の URL が点検の範囲の外か（`PageAuditorDependencies.isOutsideAuditScope`）。省略は `undefined`（判定しない）。 */
   readonly #isOutsideAuditScope: ((url: string) => boolean) | undefined;
+  /** P25: Desktop の Link の記録の知らせ（`PageAuditorDependencies.desktopLinksRecorded`）。 */
+  readonly #desktopLinksRecorded: ((links: LinkDiscoveryEvidence) => void) | undefined;
   /** DEF-138: 承認したサービスの Origin（証拠の Origin の区別だけ）。 */
   readonly #approvedServiceOrigins: readonly string[];
   /** L5 の N5: 今のページの Desktop で見つけた Interaction の候補（Mobile で同じ候補を確かめ直さないため。ページを始めるたびに `null` に戻す）。 */
@@ -463,6 +471,7 @@ export class PageAuditor {
       throw new TypeError('PageAuditor isOutsideAuditScope must be a function when given');
     }
     this.#isOutsideAuditScope = dependencies.isOutsideAuditScope;
+    this.#desktopLinksRecorded = dependencies.desktopLinksRecorded;
     const { approvedServiceOrigins } = dependencies;
     if (approvedServiceOrigins !== undefined
       && (!Array.isArray(approvedServiceOrigins) || !approvedServiceOrigins.every((origin) => typeof origin === 'string'))) {
@@ -1339,6 +1348,11 @@ export class PageAuditor {
     }));
     if (links.ok) {
       record('link', links.value);
+      // P25: Desktop の Link を記録した時点で知らせる（点検の段が入口の画面の辺を先に入れる）。収集は Desktop の読み込みが OK のときだけなので、このページに
+      // 再試行（Desktop の読み込みの失敗だけが対象）は続かない。
+      if (profile === 'desktop') {
+        this.#desktopLinksRecorded?.(links.value);
+      }
     }
 
     // Interaction は、Link の抽出の後、Safety の Evidence と Rule の評価の前に、Desktop だけで行う（設計書 4.5.2）。

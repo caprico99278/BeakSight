@@ -1320,7 +1320,7 @@ export class RunCoordinator {
         }
         // PERF-09 G4・G5: 減速は、この実行か前の段で間隔を設定より上げたか（`intervalTrackingNavigationPacer` の `slowed`）。
         await measureRunFinish(this.#debugTimingLog, 'PAGE_WORKS', () => schedulePageWorks(
-          { claim: () => works.claim(), run: (work, lane, releaseLane) => works.run(work, lane, releaseLane), commit: (work, run) => works.commit(work, run) },
+          { claim: () => works.claim(), run: (work, lane, releaseLane, wake) => works.run(work, lane, releaseLane, wake), commit: (work, run) => works.commit(work, run) },
           // DEF-338: 点検の段の間隔はレーンごとなので、間隔の使われ方（DEF-326）は見ない（PERF-09 のメモリ・CPU・減速の決まりだけ）。
           laneSchedulerOptionsOf(parallelism, this.#runLaneGovernor, {
             decelerated: progress.navigationSlowed,

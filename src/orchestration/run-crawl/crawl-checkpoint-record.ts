@@ -119,7 +119,7 @@ export class CrawlCheckpointRecord {
   crawlRecord(frontier: CrawlFrontier, allocator: IdAllocator, safetyLedgers: readonly SafetyLedger[]): RunCheckpointCrawlRecord {
     return {
       frontier,
-      allocator: this.#allocatorToSave(allocator),
+      allocator: this.#allocatorToSave(allocator, frontier.reservedPageIdCount),
       // Q41: 確定していない作業の URL だけを見る（保存のたびに、巡回の記録の全部を写さない）。
       pagesStarted: this.#pagesStarted - [...this.#unsettledStartedUrls].filter((url) => frontier.stateOf(url) === 'AUDITING').length,
       outsidePageSnapshots: outsidePageLedgerSnapshots(this.#savedOutsidePageSnapshots, safetyLedgers, this.#pageLedgers),
@@ -128,17 +128,25 @@ export class CrawlCheckpointRecord {
     };
   }
 
-  #allocatorToSave(allocator: IdAllocator): IdAllocator {
+  /**
+   * 保存に書く採番器（使っている採番器は戻さない）。P25: 先入れの取り消しで空いたページの ID（いつも最後に振った ID。`reservedPageIds` 個）は、振っていない
+   * ことにする（再開した実行が、中断しなかった Run と同じ ID を振る）。
+   */
+  #allocatorToSave(allocator: IdAllocator, reservedPageIds: number): IdAllocator {
     const discarded = this.#discardedSiteMetadataEvidence;
-    if (discarded === null) {
+    if (discarded === null && reservedPageIds === 0) {
       return allocator;
     }
     const current = allocator.snapshot();
     // 捨てた取得の後に Evidence を採番していれば、戻すと番号が重なる（取得を捨てた実行は、新しいページを始めないので起きない）。
-    if (current.nextEvidenceSequence !== discarded.after) {
+    if (discarded !== null && current.nextEvidenceSequence !== discarded.after) {
       throw new Error('an Evidence ID was allocated after the discarded site metadata');
     }
-    return IdAllocator.restore({ ...current, nextEvidenceSequence: discarded.before });
+    return IdAllocator.restore({
+      ...current,
+      nextPageSequence: current.nextPageSequence - reservedPageIds,
+      nextEvidenceSequence: discarded?.before ?? current.nextEvidenceSequence,
+    });
   }
 }
 
