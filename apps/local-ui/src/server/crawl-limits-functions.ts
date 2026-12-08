@@ -11,6 +11,7 @@
  *   ダイアログは、途中の Run があれば再開されない旨を、いつも出す（`LOCAL_UI_CRAWL_LIMITS_TEXT.resumeNotice`）。
  * - 保存（`saveCrawlLimitsFn`。POST）: 同じ確かめの後に、`replaceTargetConfig` で置き換える（画面が見た中身のときだけ）。プロファイルの改訂は変えない。
  * 入力は `ui-target-crawl-limits` のスキーマで確かめる（値の範囲はスキーマで縛らず、欄ごとの誤りとして返す）。
+ * S1b: 似た画面の読み方（`limits.sampling`）も同じ口で確かめて保存する。場所の行のそろえ方と確かめは `target-config-writer.ts` の 1 か所。
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';

@@ -68,6 +68,7 @@ import {
   RUN_SUMMARY_TEXT,
   TARGET_CRAWL_LIMIT_PROBLEM_DESCRIPTIONS,
   TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS,
+  TARGET_CRAWL_SAMPLING_PROBLEM_DESCRIPTIONS,
   TARGET_SITE_PROBLEM_DESCRIPTIONS,
 } from '../../../src/presentation/messages.js';
 import { runSummary } from '../../../tests/helpers/audit-run-fixture.js';
@@ -1922,6 +1923,39 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
     expect(await start.getByText(LOCAL_UI_AUDIT_TEXT.start.configNote).count()).toBe(1);
   });
 
+  // S1b（設計書 `2026-12-08-beaksight-sample-pages-design.md` 3 章の 6）: 似た画面の読み方。
+  it('shows the places only when reading one page under them is chosen, rejects another site by row, and writes crawl.sampling', async () => {
+    const page = await openPage(`/profiles/${PROFILE_ID}`);
+    const panel = await panelOf(page);
+    const places = panel.getByLabel(text.sampling.paths, { exact: true });
+    expect(await panel.getByLabel(text.sampling.choices.ALL, { exact: true }).isChecked()).toBe(true);
+    expect(await places.count()).toBe(0);
+    await panel.getByLabel(text.sampling.choices.PATHS, { exact: true }).check();
+    await places.fill('https://other.example.test/articles/\n/articles/');
+    await tabTo(page, panel.getByRole('button', { name: text.review }));
+    await page.keyboard.press('Enter');
+    await expect.poll(() => places.getAttribute('aria-invalid'), { timeout: UI_TIMEOUT_MS }).toBe('true');
+    expect(await panel.locator('.field', { has: page.getByLabel(text.sampling.paths, { exact: true }) }).locator('.field-error').textContent())
+      .toBe(text.sampling.rowProblem('https://other.example.test/articles/', TARGET_CRAWL_SAMPLING_PROBLEM_DESCRIPTIONS.SAMPLING_PATH_OTHER_SITE));
+    await screenshot(page, 's1b-01-sampling-rejected');
+
+    await places.fill(`${ORIGIN}/articles/a\narticles`);
+    await tabTo(page, panel.getByRole('button', { name: text.review }));
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: text.dialog.title });
+    await dialog.waitFor({ timeout: UI_TIMEOUT_MS });
+    const rows = dialog.getByTestId('crawl-limits-change-row');
+    expect(await rows.evaluateAll((elements) => elements.map((element) => element.getAttribute('data-field')))).toEqual(['sampling', 'samplingPaths']);
+    expect(await rows.nth(0).locator('td').allTextContents()).toEqual([text.sampling.choices.ALL, text.sampling.choices.PATHS]);
+    expect(await rows.nth(1).locator('td').allTextContents()).toEqual([text.sampling.noPaths, '/articles/']);
+    await screenshot(page, 's1b-02-sampling-dialog');
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.getByTestId('crawl-limits-saved').waitFor({ timeout: UI_TIMEOUT_MS });
+    expect(targetFile()['crawl']?.['sampling']).toEqual({ mode: 'PATHS', paths: ['/articles/'] });
+    await screenshot(page, 's1b-03-sampling-saved');
+  });
+
   it('does not change a target configuration outside local/targets from the screen', async () => {
     const page = await openPage(`/profiles/${FIXED_PROFILE_ID}`);
     const panel = await panelOf(page);
@@ -1964,6 +1998,8 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
         { ...valid, expectedTargetConfigDigest: 'sha256:x' },
         { ...valid, limits: { maxPages: 1, maxRuntimeMs: 1 } },
         { ...valid, limits: { ...valid.limits, maxPages: '5' } },
+        // S1b: 同じ型の画面は 1 件だけ読む（`TEMPLATE`）は、まだ受け付けない。
+        { ...valid, limits: { ...valid.limits, sampling: { mode: 'TEMPLATE', paths: [] } } },
         { ...valid, extra: 1 },
       ]) {
         expect((await call(name, method, data)).response.status, `${name} ${JSON.stringify(data)}`).toBe(STATUS.BAD_REQUEST);

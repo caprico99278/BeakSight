@@ -244,6 +244,50 @@ describe('N02: the limits chosen on the screen that equal an old default', () =>
   });
 });
 
+// S1b（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2・3 章の 6）: 似た画面の読み方の場所。
+describe('S1b: the places where only one page is read', () => {
+  const sampling = (...paths: string[]) => ({ ...LIMITS, sampling: { mode: 'PATHS' as const, paths } });
+
+  it('turns the rows into paths, merges the same and the nested places, and writes crawl.sampling that loadConfig reads', async () => {
+    const prepared = prepareTargetCrawlLimitsChange(
+      contentOf(PUBLIC_ORIGIN),
+      sampling(`${PUBLIC_ORIGIN}/articles/a?page=2`, 'news', '/articles/', '/articles/a/', '/news/'),
+    );
+    expect(prepared).toMatchObject({ ok: true, after: { sampling: { mode: 'PATHS', paths: ['/news/', '/articles/'] } } });
+    if (!prepared.ok) {
+      return;
+    }
+    expect(await loadedCrawlOf(prepared.content)).toMatchObject({ sampling: { mode: 'PATHS', paths: ['/news/', '/articles/'] } });
+    // 同じ場所をもう一度保存しても書かない。
+    expect(prepareTargetCrawlLimitsChange(prepared.content, sampling('/news/', '/articles/'))).toEqual({
+      ok: false, reason: 'CRAWL_LIMITS_UNCHANGED', problems: [],
+    });
+  });
+
+  it('rejects a URL of another site, the whole site, and no place, by row, and writes nothing', () => {
+    const content = contentOf(PUBLIC_ORIGIN);
+    expect(prepareTargetCrawlLimitsChange(content, sampling('/articles/', 'https://other.example.test/articles/'))).toEqual({
+      ok: false, reason: 'CRAWL_LIMITS_INVALID', problems: [{ field: 'sampling', code: 'SAMPLING_PATH_OTHER_SITE', index: 1 }],
+    });
+    expect(prepareTargetCrawlLimitsChange(content, sampling('/articles/', `${PUBLIC_ORIGIN}/`))).toEqual({
+      ok: false, reason: 'CRAWL_LIMITS_INVALID', problems: [{ field: 'sampling', code: 'SAMPLING_PATH_WHOLE_SITE', index: 1 }],
+    });
+    expect(prepareTargetCrawlLimitsChange(content, sampling())).toEqual({
+      ok: false, reason: 'CRAWL_LIMITS_INVALID', problems: [{ field: 'sampling', code: 'SAMPLING_PATHS_EMPTY', index: null }],
+    });
+  });
+
+  it('removes crawl.sampling from the file when the user goes back to reading all pages', async () => {
+    const prepared = prepareTargetCrawlLimitsChange(contentOf(PUBLIC_ORIGIN, { ...LIMITS, sampling: { mode: 'PATHS', paths: ['/articles/'] } }), LIMITS);
+    expect(prepared).toMatchObject({ ok: true, before: { sampling: { mode: 'PATHS', paths: ['/articles/'] } } });
+    if (!prepared.ok) {
+      return;
+    }
+    expect(prepared.after.sampling).toBeUndefined();
+    expect((await loadedCrawlOf(prepared.content))['sampling']).toBeUndefined();
+  });
+});
+
 describe('T44d: replacing the target configuration', () => {
   const writeCurrent = (root: string, content: string): void => {
     mkdirSync(join(root, 'local/targets'), { recursive: true });

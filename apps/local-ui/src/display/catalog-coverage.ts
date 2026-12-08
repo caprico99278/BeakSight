@@ -196,6 +196,8 @@ import type {
   TargetCrawlLimitField,
   TargetCrawlLimitProblemCode,
   TargetCrawlLimitsChangeFailure,
+  TargetCrawlSamplingChoice,
+  TargetCrawlSamplingProblemCode,
   TargetSiteProblem,
 } from '../../../../src/config/target-config-draft.js';
 import type { IncompleteReasonCode, RunExecutionEndReason, RunStatus, SessionLostDetail } from '../../../../src/core/contracts.js';
@@ -210,6 +212,7 @@ import type {
   TARGET_CONFIG_CREATION_FAILURE_DESCRIPTIONS,
   TARGET_CRAWL_LIMIT_PROBLEM_DESCRIPTIONS,
   TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS,
+  TARGET_CRAWL_SAMPLING_PROBLEM_DESCRIPTIONS,
   TARGET_SITE_PROBLEM_DESCRIPTIONS,
 } from '../../../../src/presentation/messages.js';
 import type { InputRuleState } from '../shared/data-rules';
@@ -287,6 +290,13 @@ export type TargetCrawlLimitsChangeFailureDescriptionsCoverEveryReason = AssertT
   SameKeys<TargetCrawlLimitsChangeFailure, keyof typeof TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS>
 >;
 export type CrawlLimitFieldLabelsCoverEveryField = AssertTrue<SameKeys<TargetCrawlLimitField, keyof typeof LOCAL_UI_CRAWL_LIMITS_TEXT.fields>>;
+// S1b: 似た画面の読み方の選択肢と、場所の欄の誤りのすべてに、文言がある。
+export type CrawlSamplingChoiceLabelsCoverEveryChoice = AssertTrue<
+  SameKeys<TargetCrawlSamplingChoice, keyof typeof LOCAL_UI_CRAWL_LIMITS_TEXT.sampling.choices>
+>;
+export type TargetCrawlSamplingProblemDescriptionsCoverEveryCode = AssertTrue<
+  SameKeys<TargetCrawlSamplingProblemCode, keyof typeof TARGET_CRAWL_SAMPLING_PROBLEM_DESCRIPTIONS>
+>;
 
 // T44e（Task 44 の設計書 P2-7）: ジョブの画面の「次にできること」は、終わり方と Run の状態のすべてにある（成功は `null`）。
 type JobNextSteps = typeof LOCAL_UI_JOB_NEXT_STEPS;

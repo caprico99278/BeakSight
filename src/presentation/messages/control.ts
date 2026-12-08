@@ -228,6 +228,17 @@ export const TARGET_CRAWL_LIMIT_PROBLEM_DESCRIPTIONS = deepFreeze({
 } as const);
 
 /**
+ * S1b（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 似た画面の読み方の場所の欄の誤りごとの説明（欄に出す）。一覧は
+ * `src/config/target-config-draft.ts` の `TARGET_CRAWL_SAMPLING_PROBLEMS`。書き漏れと余分は画面の `display/catalog-coverage.ts` で型で確かめる。
+ */
+export const TARGET_CRAWL_SAMPLING_PROBLEM_DESCRIPTIONS = deepFreeze({
+  SAMPLING_PATHS_EMPTY: '場所を 1 つ以上入れてください。',
+  SAMPLING_PATH_FORM: '場所として読めません。/articles/ のように、アドレスの後ろを入れてください。',
+  SAMPLING_PATH_WHOLE_SITE: 'サイト全体は指定できません。もっと下の場所を入れてください。',
+  SAMPLING_PATH_OTHER_SITE: '開始のアドレスと違うサイトのアドレスです。このサイトのアドレスを入れてください。',
+} as const);
+
+/**
  * T44d: 「監査の負荷」を変えられなかった理由ごとの説明と手順（欄の上に出す）。一覧は `src/config/target-config-draft.ts` の
  * `TARGET_CRAWL_LIMITS_CHANGE_FAILURES`。書き漏れと余分は画面の `display/catalog-coverage.ts` で型で確かめる。
  */
@@ -285,6 +296,22 @@ export const LOCAL_UI_CRAWL_LIMITS_TEXT = deepFreeze({
   },
   /** 欄の下の、今の値（`valueText` は書式を整えた値）。 */
   currentValue: (valueText: string): string => `今の値: ${valueText}`,
+  /** S1b（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.1・2.2）: 似た画面の読み方。 */
+  sampling: {
+    label: '似た画面の読み方',
+    choices: {
+      ALL: '全部読む',
+      PATHS: '指定した場所の下は 1 件だけ読む',
+    },
+    paths: '1 件だけ読む場所（1 行に 1 つ）',
+    /** 確認のダイアログと、変えられないときの値の項目の名前。 */
+    pathsItem: '1 件だけ読む場所',
+    pathsHint: 'この場所の下の画面は、最初に見つけた 1 件だけを読みます。一覧の画面は今までどおり読みます。',
+    /** 確認のダイアログの、場所がないとき（全部読む）。 */
+    noPaths: 'なし',
+    /** 場所の行の誤り（`row` は入れた行、`description` は誤りの説明）。 */
+    rowProblem: (row: string, description: string): string => `「${row}」: ${description}`,
+  },
   /** L14: ページの上限と時間の上限の欄の下に添える、空の意味。 */
   emptyMeansNoLimit: '空にすると、上限を決めずに点検します。',
   /** 読み込みの間隔の下限（`floorText` は `formatDuration` の結果）。 */

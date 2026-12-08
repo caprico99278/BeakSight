@@ -68,8 +68,38 @@ export type TargetCrawlLimitField = (typeof TARGET_CRAWL_LIMIT_FIELDS)[number];
  * 読み込みの間隔はいつも持つ（サイトへの負荷の守り）。
  */
 export type TargetCrawlLimits = Readonly<
-  Partial<Record<Exclude<TargetCrawlLimitField, 'minNavigationIntervalMs'>, number>> & { readonly minNavigationIntervalMs: number }
+  Partial<Record<Exclude<TargetCrawlLimitField, 'minNavigationIntervalMs'>, number>> & {
+    readonly minNavigationIntervalMs: number;
+    /**
+     * 似た画面の読み方（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2。S1b）。ないときは「全部読む」（`ALL`。設定のファイルからも除く）。
+     * 画面が送る値の `paths` は入れたままの行で、サーバが path にそろえる（`target-config-writer.ts`）。サーバが返す値は、そろえた path。
+     */
+    readonly sampling?: TargetCrawlSampling;
+  }
 >;
+
+/** S1b: 画面で選べる似た画面の読み方（この順に出す。`TEMPLATE` は S2 の試作で採ると決めるまで出さない）。 */
+export const TARGET_CRAWL_SAMPLING_CHOICES = Object.freeze(['ALL', 'PATHS'] as const);
+export type TargetCrawlSamplingChoice = (typeof TARGET_CRAWL_SAMPLING_CHOICES)[number];
+
+/** S1b: 「指定した場所の下は 1 件だけ読む」の値（設定のファイルの `crawl.sampling` と同じ形）。 */
+export interface TargetCrawlSampling {
+  readonly mode: 'PATHS';
+  readonly paths: readonly string[];
+}
+
+/** S1b: 似た画面の読み方の場所の欄の誤り（閉じた一覧。欄に出す）。 */
+export const TARGET_CRAWL_SAMPLING_PROBLEMS = Object.freeze([
+  /** 場所が 1 つもない。 */
+  'SAMPLING_PATHS_EMPTY',
+  /** 場所の形にできない（`//` で始まるなど）。 */
+  'SAMPLING_PATH_FORM',
+  /** サイト全体（`/` だけ）。 */
+  'SAMPLING_PATH_WHOLE_SITE',
+  /** 開始の URL と違うサイトの URL。 */
+  'SAMPLING_PATH_OTHER_SITE',
+] as const);
+export type TargetCrawlSamplingProblemCode = (typeof TARGET_CRAWL_SAMPLING_PROBLEMS)[number];
 
 /** T44d: 負荷の値の欄の誤り（閉じた一覧。欄に出す）。 */
 export const TARGET_CRAWL_LIMIT_PROBLEMS = Object.freeze([

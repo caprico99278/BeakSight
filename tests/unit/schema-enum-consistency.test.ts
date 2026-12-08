@@ -24,6 +24,7 @@ import { createEvidenceId } from '../../src/core/ids.js';
 import * as apiRequestShape from '../../src/core/api-request-shape.js';
 import { AUDIT_SEND_POLICIES } from '../../src/core/audit-send-policy.js';
 import { AUDIT_PAGE_SCOPE_KINDS } from '../../src/core/audit-page-scope.js';
+import { CRAWL_SAMPLING_MODES } from '../../src/core/crawl-sampling.js';
 import { JSON_SCALAR_VALUE_TYPES } from '../../src/core/json-value.js';
 import * as apiShapeClassification from '../../src/discovery/api-shape-classification.js';
 import * as discoveryCandidateContracts from '../../src/discovery/candidate-contracts.js';
@@ -98,6 +99,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('run', '/$defs/jobSafetyViolation/properties/stage/enum', 'JOB_SAFETY_VIOLATION_STAGES'),
   // WSO: 点検の範囲（「チェックした画面だけ」。保存は run.json の定義を参照する）。
   mapping('run', '/properties/pageScope/properties/kind/enum', 'AUDIT_PAGE_SCOPE_KINDS'),
+  // S1a: 似た画面の読み方（実効の設定の `crawl.sampling.mode`。任意の項目）。
+  mapping('run', '/properties/effectiveConfig/properties/crawl/properties/sampling/properties/mode/enum', 'CRAWL_SAMPLING_MODES'),
   // DEF-417・Q12（B-08）: 後片付けの不調のコード（page の記録と、run.json の安全の要約のコードごとの数）。
   mapping('page', '/$defs/ownerCleanupAnomalies/properties/events/items/properties/code/enum', 'INTERNAL_TROUBLE_CODES'),
   mapping('run', '/properties/safety/properties/ownerCleanupAnomaliesByCode/propertyNames/enum', 'INTERNAL_TROUBLE_CODES'),
@@ -478,6 +481,8 @@ const coreExports: Readonly<Record<string, unknown>> = Object.freeze({
   AUDIT_SEND_POLICIES,
   // WSO: 点検の範囲（owner は `src/core/audit-page-scope.ts`。名前を指定して足す）。
   AUDIT_PAGE_SCOPE_KINDS,
+  // S1a: 似た画面の読み方（owner は `src/core/crawl-sampling.ts`。名前を指定して足す）。
+  CRAWL_SAMPLING_MODES,
 });
 
 const mappingKey =(schema: string, pointer: string): string => `${schema}.schema.json#${pointer}`;
