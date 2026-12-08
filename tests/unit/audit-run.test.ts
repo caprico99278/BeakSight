@@ -192,6 +192,35 @@ describe('executeAuditRun: a new Run (RAN)', () => {
     expect(created[0]?.resumeFrom).toBeUndefined();
   });
 
+  // D436（設計書 `2026-10-26-beaksight-plain-ui-design.md` 13 章の 11 の「まとめの段」）: ページの作業を終えた後、終わりの処理の段を RECORD → REPORT の順に
+  // 知らせ、REPORT では、まとめファイルの部の数が決まった後、書き終えた部の数と全部の数を知らせる。
+  it('D436: tells the finishing steps after the work on the pages, RECORD then REPORT with the written bundle parts', async () => {
+    const config = configFor('ran-finishing');
+    const runDirectory = runArtifactDirectory(config.output.directory, FIXTURE_RUN_ID);
+    const { dependencies } = fakeDependencies({
+      run: async (input) => {
+        const result = await startingRun(runDirectory)(input);
+        input.dependencies.onFinalizing?.();
+        return result;
+      },
+    });
+    const calls: unknown[] = [];
+    await executeAuditRun(config, dependencies, { startNew: false }, {
+      onProgress: () => calls.push('PROGRESS'),
+      onFinishingStep: (finishing) => calls.push(finishing),
+    });
+
+    const last = calls.at(-1) as { readonly bundleParts?: { readonly total: number } };
+    const total = last.bundleParts?.total ?? 0;
+    expect(total).toBeGreaterThanOrEqual(1);
+    expect(calls).toEqual([
+      'PROGRESS',
+      { step: 'RECORD' },
+      { step: 'REPORT' },
+      ...Array.from({ length: total + 1 }, (_, written) => ({ step: 'REPORT', bundleParts: { written, total } })),
+    ]);
+  });
+
   it('returns the Run Status after the schema validation of the written Run, with its exit code', async () => {
     const config = configFor('ran-revalidated');
     const [firstPage] = auditRun().pages;

@@ -26,7 +26,7 @@ import { WORKER_AUDIT_JOB_KIND, WORKER_ENTRY_CHECK_JOB_KIND } from '../../../../
 import { profileStageOf, siteAuditRunningOf, type ProfileStage } from '../display/next-steps';
 import { auditJobRowOf, type AuditJobRowView } from './audit-job-functions';
 import { auditStartCheckOf, type AuditStartBlocker } from './audit-start-check';
-import { listJobArtifacts, type JobArtifactKind, type JobArtifactView } from './artifact-files';
+import { jobArtifactsPending, listJobArtifacts, type JobArtifactKind, type JobArtifactView } from './artifact-files';
 import { localUiAuditJobs } from './audit-jobs';
 import { localUiStore } from './control-store';
 import { entryCheckAuthSetupStateOf, lastFinishedEntryCheckOf } from './entry-check-functions';
@@ -55,6 +55,8 @@ export interface ProfileOnboardingView {
    * まだなければ空）。読み方は `latestReportHref` と同じ（同じ成果物の一覧から）。AUD-1d: まとめファイルを分けたときは、全部の部（部の番号の順。番号と数を添える）。
    */
   readonly latestBundles: readonly Pick<JobArtifactView, 'href' | 'part'>[];
+  /** D436: 最新の点検の作業がその Run を書いている間（できたファイルを出さず、終わると出ることを言う）。 */
+  readonly artifactsPending: boolean;
 }
 
 /** サイトの一覧の 1 行の段（サイトの画面と同じ判定）。 */
@@ -153,6 +155,7 @@ const profileStageReadingOf = async (profileId: string): Promise<ProfileStageRea
       writeModeSwitch,
       latestReportHref,
       latestBundles,
+      artifactsPending: lastAuditJob !== null && jobArtifactsPending(lastAuditJob),
     },
     lastJob,
   };

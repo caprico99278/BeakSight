@@ -411,6 +411,29 @@ describe('audit worker session: from READY to FINISHED', () => {
     expect(harness.stderr).toEqual([]);
   });
 
+  // D436（設計書 `2026-10-26-beaksight-plain-ui-design.md` 13 章の 11 の「まとめの段」）: 中核が知らせる終わりの処理の段を、最後の進み具合に足して `PROGRESS` で
+  // 送る（進み具合をまだ送っていなければ送らない）。
+  it('D436: relays the finishing steps of the core as PROGRESS with the last progress', async () => {
+    const harness = startHarness();
+    harness.channel.emit(START);
+    await harness.runStarted;
+    const call = onlyRunCall(harness);
+    call.observer.onFinishingStep?.({ step: 'RECORD' });
+    call.observer.onProgress?.(PROGRESS);
+    call.observer.onFinishingStep?.({ step: 'RECORD' });
+    call.observer.onFinishingStep?.({ step: 'REPORT', bundleParts: { written: 120, total: 247 } });
+    harness.outcome.resolve(ranOutcome());
+
+    expect(await harness.worker.exited).toBe(EXIT_CODES.COMPLETE);
+    const reports = harness.channel.sent.flatMap((message) => (message.type === 'PROGRESS' ? [message.report] : []));
+    expect(reports).toEqual([
+      PROGRESS,
+      { ...PROGRESS, finishing: { step: 'RECORD' } },
+      { ...PROGRESS, finishing: { step: 'REPORT', bundleParts: { written: 120, total: 247 } } },
+    ]);
+    expect(harness.channel.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
+  });
+
   it('sends heartbeats at the interval while it lives, and stops them after it exits', async () => {
     // DEF-149（TS-d）: 間隔と待つ時間を壁時計で待たず、偽のタイマー（注入した時計）で進める。混雑でタイマーが遅れると、待ちの終わりと合図の
     // タイマーが同じ回に並び、数える前に合図が 1 つしか出ていないことがあった。偽のタイマーでは、進めた時間の分だけ合図が出る。

@@ -41,6 +41,7 @@ const BASE: Facts = Object.freeze({
   forceStopAvailable: false,
   forceStopOfferAfterMs: 1,
   artifacts: [],
+  artifactsPending: false,
   lastAuthState: null,
   sessionLostUrl: null,
   sessionLoss: null,
@@ -493,6 +494,44 @@ describe('PL-2: the estimate while waiting (13 章の 11。DEF-192: 2026-11-04 �
     expect(line).not.toContain('長くても');
     // DPROG: 操作さがしの段は画面の語で、新しい画面が見つかると延びることを言う。
     expect(LOCAL_UI_JOB_SUMMARY_TEXT.stageProgressEstimate('2', '6', '1')).toBe('確かめた画面 2 / 見つけた画面 6。あと 約 1 分（新しい画面が見つかると延びます）');
+  });
+});
+
+// D436（13 章の 11 の「まとめの段」）: 点検が全ページの作業を終えた後の終わりの処理の間は、ワーカーの段の知らせを要点に渡し、見積もりを出さない。段の知らせが
+// ないときは今のまま。まとめて実行の点検の段でも同じ。
+describe('D436: the finishing steps after the work on the pages', () => {
+  const progress = {
+    pagesFinished: 1071, pagesDiscovered: 1071, elapsedMs: 1_000_000, navigationCount: 1071, pacingWaitMs: 0,
+    requests: { allowedOrigins: { count: 3, peakPerMinute: 3 }, otherOrigins: { count: 0, peakPerMinute: 0 }, servedFromCache: 0, withheldOtherOrigins: 0 },
+    recentPerMinute: { allowedOrigins: 3, otherOrigins: 0 },
+  };
+  const limits = { estimateLimits: { maxRuntimeMs: undefined, baseline: { pagesFinished: 0, elapsedMs: 0 } }, awaitingRegistration: false };
+  const running: Partial<Facts> = { active: true, state: 'RUNNING', runStatus: null, finishedAt: null };
+  const report = { step: 'REPORT', bundleParts: { written: 120, total: 247 } } as const;
+
+  it('gives the step instead of the estimate, and keeps the estimate without the step', () => {
+    expect(jobSummaryOf({ ...BASE, ...running, lastProgress: { ...progress, finishing: { step: 'RECORD' } } }, limits))
+      .toMatchObject({ result: 'RUNNING', finishing: { step: 'RECORD' }, estimate: null });
+    expect(jobSummaryOf({ ...BASE, ...running, lastProgress: { ...progress, finishing: report } }, limits))
+      .toMatchObject({ finishing: report, estimate: null });
+    expect(jobSummaryOf({ ...BASE, ...running, lastProgress: progress }, limits))
+      .toMatchObject({ finishing: null, estimate: { jobKind: 'AUDIT', pagesFinished: 1071, pagesTotal: 1071 } });
+    // 止めている間は、止めた文のまま。
+    expect(jobSummaryOf({ ...BASE, ...running, state: 'STOPPING', lastProgress: { ...progress, finishing: report } }, limits).finishing).toBeNull();
+  });
+
+  it('gives the step of the audit stage of a running chain', () => {
+    const auditing = chainOf('RUNNING', [['RUNNING', 'job-d436-audit']]);
+    const stage = { jobId: 'job-d436-audit', kind: 'AUDIT', progress: { ...progress, finishing: report } } as const;
+    expect(jobSummaryOf({ ...BASE, jobKind: 'ENTRY_CHECK', stageChain: auditing, chainStageProgress: stage }, limits))
+      .toMatchObject({ chainStage: 'AUDIT', finishing: report, estimate: null });
+  });
+
+  it('words the summary and the steps in the catalog', () => {
+    const text = LOCAL_UI_JOB_SUMMARY_TEXT.finishing;
+    expect(text.summary).toBe('ページの点検は終わりました。結果をまとめています。');
+    expect(text.step).toEqual({ RECORD: '結果の記録を書いています（1 / 2）。', REPORT: '報告とまとめファイルを作っています（2 / 2）。' });
+    expect(text.bundleParts('120', '247')).toBe('まとめファイル 120 / 247 個');
   });
 });
 

@@ -35,7 +35,9 @@ import {
   DEBUG_TIMING_OFF, measureRunFinish, measuredRunFinishChunks, type DebugTimingLog, type DebugTimingSwitch,
 } from '../core/debug-timing.js';
 import type { NavigationPacer } from '../crawl/navigation-pacer.js';
-import type { AuditRunResult, RunId, RunExecutionAutomaticRelogin, RunProgressReport, RunStatus } from '../core/contracts.js';
+import type {
+  AuditRunResult, RunFinishingProgress, RunId, RunExecutionAutomaticRelogin, RunProgressReport, RunStatus,
+} from '../core/contracts.js';
 import type { RunPages } from '../core/run-page-store.js';
 import {
   artifactFilePath,
@@ -381,6 +383,12 @@ export interface AuditRunObserver {
    * 書き出し、止めたときの片付け）に入る知らせ（Run Coordinator の `onFinalizing`）。ワーカーは、親へ `RUN_FINALIZING` を送る。
    */
   readonly onFinalizing?: (() => void) | undefined;
+  /**
+   * D436（設計書 `2026-10-26-beaksight-plain-ui-design.md` 13 章の 11 の「まとめの段」）: 終わりの処理の今の段。`RECORD` は `onFinalizing` と同時に 1 回、
+   * `REPORT` は結果の記録を書き終えた後に 1 回と、まとめファイルの部の数が決まった後と部を 1 つ書き終えるたびに（書き終えた部の数と全部の数つき）。
+   * ワーカーは、最後の進み具合に足して `PROGRESS` で送る（表示のためだけ）。
+   */
+  readonly onFinishingStep?: ((finishing: RunFinishingProgress) => void) | undefined;
 }
 
 /** 観測の口を、例外と reject を握りつぶして呼ぶ（Run Coordinator の `#reportProgress` と同じ扱い）。 */
@@ -557,7 +565,11 @@ async function startAndRunAudit(input: {
     onProgress: (report) => notifyObserver(observer.onProgress, report),
     onNotice: (notice) => notifyObserver(observer.onNotice, notice),
     // DEF-143: 「Run の終わり」の段に入る知らせ（この後の成果物の書き出しも、その段に含む）。
-    onFinalizing: () => notifyObserver(observer.onFinalizing, undefined),
+    // D436: その段の始め（ページの作業の終わり）から、結果の記録を書き終えるまでが、まとめの段の `RECORD`。
+    onFinalizing: () => {
+      notifyObserver(observer.onFinalizing, undefined);
+      notifyObserver(observer.onFinishingStep, { step: 'RECORD' });
+    },
     checkpointSession: session,
     ...(resumeFrom === undefined ? {} : { resumeFrom }),
     // DEF-200: ログインし直して自動で始めた実行の印と回数（あるときだけ）。
@@ -625,7 +637,8 @@ async function startAndRunAudit(input: {
     // MEM-3d: Run Coordinator の置き場所を、そのまま書き出し・表示用モデル・HTML・バンドルに渡す（全ページを配列に戻さない）。
     // DEF-296: リンクの確かめは、巡回と同じ除外の判定で、読む範囲の外の行き先を分ける。
     outputs = await writeAuditRunOutputs(result, outputDirectory, writer, options.profileName, options.plannedWriteScreenCount,
-      excludedCrawlCandidateOf(config, dependencies.authentication ?? null), debugTiming);
+      excludedCrawlCandidateOf(config, dependencies.authentication ?? null), debugTiming,
+      (finishing) => notifyObserver(observer.onFinishingStep, finishing));
   } catch (error) {
     await concludeCheckpointAfterOutputFailure(conclusion, session);
     await debugTiming.flush();
@@ -923,6 +936,7 @@ export interface AuditRunOutputs {
  * `plannedWriteScreenCount` は省略できる（OP-H。この後に登録・更新するチェックした画面の数。表示用モデルの事実。CLI は渡さない）。
  * `isOutsideReadScope` は省略できる（DEF-296。巡回の候補の除外の判定 `excludedCrawlCandidateOf`。表示用モデルの事実。省略は、除外なし）。
  * `debugTiming` は省略できる（Q45。Run の測りの記録の口。書き出しの段ごとの時間を足す。省略は測らない）。
+ * `onFinishingStep` は省略できる（D436。まとめの段 `REPORT` の知らせ。1. の後に 1 回、4. の後と部を 1 つ書き終えるたびに部の数つき。省略は知らせない）。
  */
 export async function writeAuditRunOutputs(
   result: AuditRunResult<RunPages>,
@@ -932,6 +946,7 @@ export async function writeAuditRunOutputs(
   plannedWriteScreenCount: number | undefined = undefined,
   isOutsideReadScope: ((url: string) => boolean) | undefined = undefined,
   debugTiming: DebugTimingLog = DEBUG_TIMING_OFF,
+  onFinishingStep: (finishing: RunFinishingProgress) => void = () => undefined,
 ): Promise<AuditRunOutputs> {
   // Q51b（DEF-427）: 表示用モデルのページは、writeRun が伏せたページを書く回で足す（worker が先のページを処理する間に組み立てる。全ページを戻し直さない）。
   const assemblies: PublishedReportViewModelAssembly[] = [];
@@ -943,6 +958,7 @@ export async function writeAuditRunOutputs(
       return assembly.addPage;
     },
   }), () => ({ pages: result.pages.length }));
+  onFinishingStep({ step: 'REPORT' });
   // AUD-1c: 発表の前に、参照先のファイルがあるかを確かめてから表示用モデルを作る（HTML とバンドルが同じ欠けの数を示す）。
   const viewModel = await measureRunFinish(debugTiming, 'VIEW_MODEL', () => assembledViewModelOf(assemblies).finish(
     written.result,
@@ -958,12 +974,14 @@ export async function writeAuditRunOutputs(
   // 終える）、部は 1 つずつ作って書く。
   const prepared = await measureRunFinish(debugTiming, 'BUNDLE_PREPARE',
     () => prepareChatGptBundleParts(viewModel, written.result, artifactBundleFiles(written.runDirectory)));
+  const reportParts = (written: number): void => onFinishingStep({ step: 'REPORT', bundleParts: { written, total: prepared.partCount } });
+  reportParts(0);
   await writer.writePresentation(written, {
     reportHtml,
     // PL-R: 報告の小さなまとめ（同じ表示用モデルから。画面の作業の画面が問題の数を読む）。
     reportSummary: reportSummaryDocumentOf(viewModel),
     bundle: {
-      bytes: { partCount: prepared.partCount, parts: measuredRunFinishChunks(debugTiming, 'BUNDLE_PARTS', bundlePartBytesOf(prepared)) },
+      bytes: { partCount: prepared.partCount, parts: measuredRunFinishChunks(debugTiming, 'BUNDLE_PARTS', bundlePartBytesOf(prepared, reportParts)) },
       lastExecutionFinishedAt: viewModel.summary.executions.lastFinishedAt,
       profileName,
     },
@@ -988,9 +1006,18 @@ function assembledViewModelOf(assemblies: readonly PublishedReportViewModelAssem
   return assembly;
 }
 
-/** 用意したバンドルの部の ZIP を、順に 1 つずつ作って渡す（`writePresentation` が受け取るたびに書く）。 */
-async function* bundlePartBytesOf(prepared: PreparedChatGptBundle): AsyncGenerator<Uint8Array, void, undefined> {
+/**
+ * 用意したバンドルの部の ZIP を、順に 1 つずつ作って渡す（`writePresentation` が受け取るたびに書く）。D436: 受け手が次の部を求めた時（渡した部を書き終えた時）に、
+ * 書き終えた部の数を `onPartWritten` に渡す。
+ */
+async function* bundlePartBytesOf(
+  prepared: PreparedChatGptBundle,
+  onPartWritten: (written: number) => void,
+): AsyncGenerator<Uint8Array, void, undefined> {
+  let written = 0;
   for await (const part of prepared.parts()) {
     yield part.bytes;
+    written += 1;
+    onPartWritten(written);
   }
 }

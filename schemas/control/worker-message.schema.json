@@ -758,6 +758,34 @@
               "description": "L0: the URL of the page the audit just started (only in the progress sent when a page starts; URL-LEN: never truncated).",
               "type": "string",
               "minLength": 1
+            },
+            "finishing": {
+              "description": "Optional (D436): only in the progress of the audit after the work on the pages. The step of the finishing work (RECORD: writing the run record; REPORT: the report and the bundle, with the written and total bundle parts once the parts are decided).",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["step"],
+                  "properties": { "step": { "const": "RECORD" } }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["step"],
+                  "properties": {
+                    "step": { "const": "REPORT" },
+                    "bundleParts": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["written", "total"],
+                      "properties": {
+                        "written": { "$ref": "#/$defs/count" },
+                        "total": { "$ref": "#/$defs/count" }
+                      }
+                    }
+                  }
+                }
+              ]
             }
           }
         }

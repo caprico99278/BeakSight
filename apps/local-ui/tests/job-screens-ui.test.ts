@@ -356,6 +356,21 @@ describe('job-screen-ui: PL-2 the job screen', () => {
       await screenshot(page, 'pl2-01-running');
     });
 
+    // D436（13 章の 11 の「まとめの段」）: 全ページの点検を終えた後のまとめの段は、要点の 1 行と段の行で言い、見積もりを出さない（判定は `job-summary.test.ts`）。
+    it('D436: says the finishing step after the work on the pages, with the bundle parts', async () => {
+      startAuditJob('job-d436-finishing');
+      const finishing = { step: 'REPORT', bundleParts: { written: 120, total: 247 } } as const;
+      withDatabase((database) => expect(recordProgress(database, 'job-d436-finishing', { ...PROGRESS, finishing })).toBe(true));
+      const page = await openPage('/jobs/job-d436-finishing');
+      await waitForResult(page, 'RUNNING');
+      const summary = page.getByTestId('job-summary-panel');
+      expect(await summary.getByTestId('job-result').textContent()).toBe(summaryText.finishing.summary);
+      expect(await summary.getByTestId('job-finishing-step').textContent())
+        .toBe(`${summaryText.finishing.step.REPORT}${summaryText.finishing.bundleParts('120', '247')}`);
+      expect(await summary.getByTestId('job-progress-estimate').count()).toBe(0);
+      expect(await summary.getByTestId('job-auto-refresh').textContent()).toBe(summaryText.autoRefresh('点検'));
+    });
+
     it('DEF-195・DPROG: shows the progress of the discovery job in the words of the stage, without the numbers of the audit', async () => {
       startAuditJob('job-def195-discovery', 'DISCOVERY');
       withDatabase((database) => expect(recordProgress(database, 'job-def195-discovery', PROGRESS)).toBe(true));

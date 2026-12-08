@@ -28,9 +28,12 @@ const SETUP_TIMEOUT_MS = 120_000;
 const UI_TIMEOUT_MS = 15_000;
 const PROFILE_ID = 'def406-download-all';
 const JOB_ID = 'job-def406-download-all';
+/** D436: 同じ Run を続ける（再開した）点検の作業。 */
+const RESUMED_JOB_ID = 'job-d436-resumed';
 /** まとめファイルの部の数（`run.json` と合わせて、Chromium の上限の 10 件を超える 12 個）。 */
 const BUNDLE_PART_COUNT = 11;
 const FINISHED_AT = '2026-12-04T01:02:03.000Z';
+const RUN_ID = createRunId(20261204010203);
 
 const serverKit = createUiServerKit();
 const { started, rootOf, contextOf } = serverKit;
@@ -38,7 +41,7 @@ const { openPage, expectCleanAndClosePages } = createUiPageKit({ contextOf, orig
 
 /** 終わった点検の作業と、その成果物（`run.json` と、部に分けたまとめファイル）を書き、保存されるファイルの名前（`run.json` は Run の ID を頭に付けた名前）を返す。 */
 const writeFinishedJobWithFiles = (): readonly string[] => {
-  const runId = createRunId(20261204010203);
+  const runId = RUN_ID;
   const runDirectory = join(rootOf().root, outputDirectoryOf(PROFILE_ID), runId);
   mkdirSync(runDirectory, { recursive: true });
   writeFileSync(join(runDirectory, RUN_ARTIFACT_FILE_NAMES.run), JSON.stringify(runSummary({ runId })), 'utf8');
@@ -85,6 +88,35 @@ describe('DEF-406: the button to download all the files of a job', () => {
     const saved = await Promise.all(downloads.map(async (download) => ({ name: download.suggestedFilename(), path: await download.path() })));
     expect(saved.filter(({ path }) => path === null)).toEqual([]);
     expect(saved.map(({ name }) => name).sort()).toEqual([...fileNames].sort());
+    await expectCleanAndClosePages();
+  });
+
+  // D436（設計書 `2026-10-26-beaksight-plain-ui-design.md` 13 章の 11 の「作り直しの間のできたファイル」）: 同じ Run を続ける点検の作業が動いている間は、
+  // できたファイルの一覧とまとめてダウンロードを出さずに案内の 1 行を出し、古いリンクからのダウンロードも渡さない。
+  it('D436: hides the files of the Run and refuses their downloads while an audit writes the Run', async () => {
+    const bundleUrl = `${started().origin}/artifacts/${JOB_ID}/${bundleFileName(FINISHED_AT, undefined, { partNumber: 1, partCount: BUNDLE_PART_COUNT })}`;
+    const before = await openPage(`/jobs/${JOB_ID}`);
+    expect((await before.request.get(bundleUrl)).status()).toBe(200);
+    await expectCleanAndClosePages();
+    const database = openControlDatabase(resolveControlDatabasePath(rootOf().root));
+    try {
+      const at = formatCompactUtcTimestamp(new Date(), 'test job time');
+      expect(createStartingJob(database, { jobId: RESUMED_JOB_ID, jobKind: 'AUDIT', profileId: PROFILE_ID, profileRevision: 1, startNew: false, createdAt: at }, () => null))
+        .toEqual({ ok: true });
+      expect(recordRunStarted(database, RESUMED_JOB_ID, { runId: RUN_ID, runDirectory: RUN_ID, startedAt: at })).toBe(true);
+    } finally {
+      closeControlDatabase(database);
+    }
+
+    const page = await openPage(`/jobs/${JOB_ID}`);
+    await openAdvancedSettings(page, 'job-details', UI_TIMEOUT_MS);
+    expect(await page.getByTestId('job-artifacts-pending').textContent()).toBe(LOCAL_UI_AUDIT_TEXT.job.artifactsPending);
+    expect(await page.getByTestId('job-artifacts').count()).toBe(0);
+    expect(await page.getByTestId('job-artifacts-download-all').count()).toBe(0);
+    expect((await page.request.get(bundleUrl)).status()).toBe(404);
+    const site = await openPage(`/profiles/${PROFILE_ID}`);
+    expect(await site.getByTestId('profile-artifacts-pending').textContent()).toBe(LOCAL_UI_AUDIT_TEXT.job.artifactsPending);
+    expect(await site.getByTestId('profile-bundle-download').count()).toBe(0);
     await expectCleanAndClosePages();
   });
 });

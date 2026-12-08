@@ -751,6 +751,8 @@ export const LOCAL_UI_AUDIT_TEXT = deepFreeze({
     stopRequestFailed:
       '画面のサーバとのやりとりで誤りが起きたため、止める操作を届けられませんでした。画面のサーバが動いているかを、BeakSight を起動した黒い画面（コンソール）で確かめてから、もう一度止めてください。',
     artifactsHeading: 'できたファイル',
+    /** D436（13 章の 11）: 点検の作業がその Run を書いている間の、できたファイルの代わりの 1 行（作業の画面とサイトの画面）。 */
+    artifactsPending: 'できたファイルは、点検が終わると出ます。',
     openReport: 'HTML レポートを開く',
     downloadRunJson: 'run.json をダウンロードする',
     downloadAuditJson: 'audit.json をダウンロードする',
@@ -844,6 +846,18 @@ export const LOCAL_UI_JOB_SUMMARY_TEXT = deepFreeze({
     WRITE_CREATE: 'チェックした画面で登録しています。',
     WRITE_UPDATE: 'チェックした画面で更新しています。',
     NEXT: '点検の続きを始めています。',
+  },
+  /**
+   * D436（13 章の 11 の「まとめの段」）: 点検が全ページの作業を終えた後の、終わりの処理の間。`summary` は結果の 1 行（まとめて実行の点検の段でも同じ）、
+   * `step` は見積もりの行の代わりの今の段（鍵は `RunFinishingStep`）、`bundleParts` は 2 つ目の段に添える部の数（数は `formatInteger`）。
+   */
+  finishing: {
+    summary: 'ページの点検は終わりました。結果をまとめています。',
+    step: {
+      RECORD: '結果の記録を書いています（1 / 2）。',
+      REPORT: '報告とまとめファイルを作っています（2 / 2）。',
+    },
+    bundleParts: (writtenText: string, totalText: string): string => `まとめファイル ${writtenText} / ${totalText} 個`,
   },
   /** WSO: 「チェックした画面だけ」の点検の作業の画面の要点の 1 行。 */
   checkedScreensOnly: 'この点検は、チェックした画面だけを見ます。',

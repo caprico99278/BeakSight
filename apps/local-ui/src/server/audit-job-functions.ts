@@ -75,6 +75,7 @@ import type {
   RunAuditSendSummary,
   RunAuthenticationSummary,
   RunExecutionEndReason,
+  RunFinishingProgress,
   RunProgressPageWork,
   RunProgressReport,
   RunStatus,
@@ -87,7 +88,7 @@ import type {
   ReadCheckEndReason,
 } from '../../../../src/control/discovery-view.js';
 import type { SessionLossEvidence } from '../../../../src/core/evidence-types.js';
-import { listJobArtifacts, readJobResultDocument, type JobArtifactView, type JobResultDocumentKind } from './artifact-files';
+import { jobArtifactsPending, listJobArtifacts, readJobResultDocument, type JobArtifactView, type JobResultDocumentKind } from './artifact-files';
 import { readDiscoveryDocuments } from './discovery-documents';
 import { searchCheckOutcomeOf, type ReadEvidenceDocument, type SearchCheckOutcome } from '../../../../src/control/discovery-view.js';
 import type { AuthSetupErrorView } from './auth-setup-errors';
@@ -148,8 +149,10 @@ export interface AuditJobDetailView extends AuditJobRowView {
   readonly forceStopAvailable: boolean;
   /** 止める要求から「強制的に止める」を出すまでの時間（ms。`AUDIT_JOB_FORCE_STOP_OFFER_AFTER_MS`。画面の説明の文に使う）。 */
   readonly forceStopOfferAfterMs: number;
-  /** あるものだけ。 */
+  /** あるものだけ。D436: 点検の作業がこの Run を書いている間は空（`artifactsPending`）。 */
   readonly artifacts: readonly JobArtifactView[];
+  /** D436: 点検の作業がこの Run を書いている間（できたファイルを出さず、終わると出ることを言う）。 */
+  readonly artifactsPending: boolean;
   /** 最後の認証の状態（認証つきの監査だけ。ほかは `null`。T25e）。 */
   readonly lastAuthState: WorkerAuthState | null;
   /** セッションが切れて止まったページの URL（`SESSION_LOST` のときだけ。Ledger と同じ伏せ字の後の値。T25e）。 */
@@ -379,6 +382,11 @@ export interface AuditJobSummaryView {
    * 見ている作業が動いている間と、連鎖のない作業・連鎖が終わった後は `null`。
    */
   readonly chainStage: JobSummaryChainStage | null;
+  /**
+   * D436（13 章の 11 の「まとめの段」）: 点検が全ページの作業を終えた後の、終わりの処理の今の段（ワーカーの知らせのまま）。点検が動いている間（見ている作業か、
+   * まとめて実行の点検の段）で、段の知らせがあるときだけ。ほかは `null`。あるときは、見積もり（`estimate`）を出さない。
+   */
+  readonly finishing: RunFinishingProgress | null;
 }
 
 // OP-G2 の今の段の閉じた一覧（`JOB_SUMMARY_CHAIN_STAGES`）は、ブラウザ側からも読める `shared/job-summary-values.ts` に移した（OP-H。DEF-066 の境界）。
@@ -630,6 +638,7 @@ const detailWithoutSummaryOf = async (job: AuditJobView): Promise<Omit<AuditJobD
   forceStopAvailable: isForceStopAvailable(job),
   forceStopOfferAfterMs: AUDIT_JOB_FORCE_STOP_OFFER_AFTER_MS,
   artifacts: [...(await listJobArtifacts(job))],
+  artifactsPending: jobArtifactsPending(job),
   lastAuthState: job.lastAuthState,
   sessionLostUrl: job.sessionLostUrl,
   sessionLoss: job.sessionLoss === null ? null : structuredClone(job.sessionLoss),
@@ -1013,6 +1022,12 @@ const progressEstimateOf = (detail: JobDetailFacts, limits: EstimateLimits | nul
   return remainingMs === null ? null : { jobKind: source.kind, pagesFinished, pagesTotal, ...split, remainingMs };
 };
 
+/** D436: まとめの段（点検が動いている間の、点検の作業の進み具合の段の知らせ。止めている間は出さない）。 */
+const finishingOf = (detail: JobDetailFacts, result: JobSummaryResult, chainStage: JobSummaryChainStage | null): RunFinishingProgress | null => {
+  const source = progressSourceOf(detail);
+  return (result === 'RUNNING' || chainStage === WORKER_AUDIT_JOB_KIND) && source?.kind === WORKER_AUDIT_JOB_KIND ? source.progress.finishing ?? null : null;
+};
+
 /** 書き込みのジョブの結果の 1 行の種類。 */
 const writeResultOf = (write: WriteResultSummaryView | null): JobSummaryFinishedResult => {
   switch (write?.result ?? null) {
@@ -1258,16 +1273,20 @@ export const jobSummaryOf = createServerOnlyFn((
   const result = jobSummaryResultOf(detail);
   // OP-1: 続けて始める点検を待つ間も、背後の結果を待つ間として読み直す（まだ移さない）。
   const awaitingRegistration = options.awaitingRegistration || detail.entryCheckFollowUp?.state === 'WAITING';
+  const chainStage = chainStageOf(detail);
+  const finishing = finishingOf(detail, result, chainStage);
   return {
     result,
     primary: primaryActionOf(detail, result),
     advance: advanceOf(detail, result, awaitingRegistration),
-    estimate: progressEstimateOf(detail, options.estimateLimits),
+    // D436: まとめの段の間は、見積もりの元がないので出さない。
+    estimate: finishing === null ? progressEstimateOf(detail, options.estimateLimits) : null,
     loginStageRegistration: loginStageRegistrationStateOf(detail, awaitingRegistration),
     incomplete: incompleteOf(detail),
     problemCount: result === 'AUDIT_COMPLETE' ? detail.reportSummary?.problemCount ?? null : null,
     awaitingRegistration,
-    chainStage: chainStageOf(detail),
+    chainStage,
+    finishing,
   };
 });
 

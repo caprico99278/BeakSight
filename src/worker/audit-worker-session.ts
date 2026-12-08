@@ -954,6 +954,16 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     sendChecked({ protocol: WORKER_PROTOCOL_VERSION, type: 'RUN_FINALIZING' });
   };
 
+  /**
+   * D436: 監査の最後に送った進み具合（終わりの処理の段の知らせは、これに段を足して `PROGRESS` で送る。監査の始めに空にする）。進み具合をまだ送っていない
+   * Run（ページを読む前に終わった Run）は、段を送らない（画面は今のまま）。
+   */
+  let lastAuditProgress: RunProgressReport | null = null;
+  const sendAuditProgress = (report: RunProgressReport): void => {
+    lastAuditProgress = toWorkerProgress(report);
+    sendChecked({ protocol: WORKER_PROTOCOL_VERSION, type: 'PROGRESS', report: lastAuditProgress });
+  };
+
   const observerFor = (outputDirectory: string): AuditRunObserver => ({
     onRunStarted: ({ runId, runDirectory, resumeDecision }) => {
       sendChecked({
@@ -964,9 +974,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         resumeDecision: toWorkerResumeDecision(resumeDecision),
       });
     },
-    onProgress: (report) => {
-      sendChecked({ protocol: WORKER_PROTOCOL_VERSION, type: 'PROGRESS', report: toWorkerProgress(report) });
-    },
+    onProgress: sendAuditProgress,
     onNotice: (notice) => {
       // T25d: セッションの切れは、止まったページの URL つきの `AUTH_STATE`（`SESSION_LOST`）で送る（ほかの知らせは `NOTICE`）。
       if (notice.kind === 'AUTH_SESSION_LOST') {
@@ -978,6 +986,12 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     },
     // DEF-143: 「Run の終わり」の段に入る知らせ（親は、その段の間だけ途絶えの上限を延ばす）。
     onFinalizing: sendRunFinalizing,
+    // D436: 終わりの処理の今の段（表示のためだけ）。
+    onFinishingStep: (finishing) => {
+      if (lastAuditProgress !== null) {
+        sendChecked({ protocol: WORKER_PROTOCOL_VERSION, type: 'PROGRESS', report: { ...lastAuditProgress, finishing } });
+      }
+    },
   });
 
   /**
@@ -1523,6 +1537,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     stageHandedOver = false;
     const marks = acceptsHandover(start, config, runOptions) ? { jobId: start.jobId, requested: false, taken: false } : null;
     auditHandover = marks;
+    lastAuditProgress = null;
     const outcome = await dependencies.executeAuditRun(
       config,
       {
@@ -1533,7 +1548,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         // ページが、ジョブの最後の進み具合に残る）。CLI の進み具合の 1 行（`onProgress`）は変えない。
         createRunCoordinator: (coordinatorDependencies) => (dependencies.runDependencies.createRunCoordinator ?? createDefaultRunCoordinator)({
           ...coordinatorDependencies,
-          onPageStarted: (report) => sendChecked({ protocol: WORKER_PROTOCOL_VERSION, type: 'PROGRESS', report: toWorkerProgress(report) }),
+          onPageStarted: sendAuditProgress,
         }),
         stopSignal: controller.signal,
         ...(authentication === undefined ? {} : { authentication }),

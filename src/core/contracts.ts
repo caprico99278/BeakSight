@@ -1073,7 +1073,23 @@ export interface RunProgressReport {
    * 進み具合と、発見・READ の確かめの進み具合は持たない（項目がない）。認証つきの Run では伏せ字（`redactUrlSecrets`）の後の値。
    */
   readonly currentPageUrl?: string;
+  /**
+   * D436（設計書 `2026-10-26-beaksight-plain-ui-design.md` 13 章の 11 の「まとめの段」）: 全ページの点検を終えた後の、終わりの処理の今の段（点検だけ。
+   * ワーカーが、最後の進み具合にこの項目を足して送る。表示のためだけで、run.json と成果物には書かない）。ページの作業の間は持たない（項目がない）。
+   */
+  readonly finishing?: RunFinishingProgress;
 }
+
+/**
+ * D436: 終わりの処理の段。`RECORD`: ページの作業の終わり（Browser を閉じる段の前）から、結果の記録（`run.json` など）を書き終えるまで。`REPORT`: その後、
+ * 作業の終わりまで（表示用モデル・報告の HTML・まとめファイルの準備と部）。
+ */
+export type RunFinishingStep = 'RECORD' | 'REPORT';
+
+/** D436: 終わりの処理の今の段。`REPORT` は、まとめファイルの部の数が決まった後、書き終えた部の数と全部の数（`bundleParts`）を持つ。 */
+export type RunFinishingProgress =
+  | { readonly step: 'RECORD' }
+  | { readonly step: 'REPORT'; readonly bundleParts?: { readonly written: number; readonly total: number } };
 
 /** クロールの上限に達したか。 */
 export interface CrawlLimitState {

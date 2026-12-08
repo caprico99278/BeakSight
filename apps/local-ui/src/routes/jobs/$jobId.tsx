@@ -211,9 +211,12 @@ const resultTextOf = (job: AuditJobDetailView, result: JobSummaryResult): string
  * （`job-stop-requested`）の印を、同じ 1 行に付ける（状態の札は出さない。結果の文が状態を言う）。
  */
 function ResultLine({ job }: Readonly<{ job: AuditJobDetailView }>) {
-  const { result, chainStage } = job.summary;
+  const { result, chainStage, finishing } = job.summary;
   // OP-G2（OP-G の指示書の 6）: まとめて実行の連鎖が動いている間は、点検の画面にとどまり、今の段を言う（決めるのはサーバの要点 `summary.chainStage`）。
-  const textOfResult = chainStage === null ? resultTextOf(job, result) : LOCAL_UI_JOB_SUMMARY_TEXT.chainStage[chainStage];
+  // D436: 点検が全ページの作業を終えた後のまとめの段の間は、そのことを言う（決めるのはサーバの要点 `summary.finishing`）。
+  const textOfResult = finishing !== null
+    ? LOCAL_UI_JOB_SUMMARY_TEXT.finishing.summary
+    : chainStage === null ? resultTextOf(job, result) : LOCAL_UI_JOB_SUMMARY_TEXT.chainStage[chainStage];
   const inner = result === 'STOPPING'
     ? <span data-testid="job-stop-requested">{textOfResult}</span>
     : job.runStatus === null ? textOfResult : <span data-testid="job-run-status" data-run-status={job.runStatus}>{textOfResult}</span>;
@@ -242,6 +245,15 @@ function ProgressEstimate({ estimate }: Readonly<{ estimate: NonNullable<AuditJo
       {line(formatInteger(estimate.pagesFinished), totalText, formatInteger(minutes))}
     </p>
   );
+}
+
+/** D436: まとめの段の 1 行（見積もりの行の代わり。サーバの `summary.finishing` を書式にかけるだけ）。 */
+function FinishingStep({ finishing }: Readonly<{ finishing: NonNullable<AuditJobDetailView['summary']['finishing']> }>) {
+  const text = LOCAL_UI_JOB_SUMMARY_TEXT.finishing;
+  const parts = finishing.step === 'REPORT' && finishing.bundleParts !== undefined
+    ? text.bundleParts(formatInteger(finishing.bundleParts.written), formatInteger(finishing.bundleParts.total))
+    : '';
+  return <p data-testid="job-finishing-step" data-step={finishing.step}>{text.step[finishing.step]}{parts}</p>;
 }
 
 /** 主のボタン（要点の最後・左。サーバの `summary.primary` を描くだけ）。 */
@@ -869,6 +881,15 @@ function AutoLoginResult({ job, succeeded }: Readonly<{ job: AuditJobDetailView;
 function JobArtifacts({ job }: Readonly<{ job: AuditJobDetailView }>) {
   const text = LOCAL_UI_AUDIT_TEXT.job;
   const artifacts = job.artifacts.filter(({ kind }) => !ARTIFACTS_SHOWN_ELSEWHERE.has(kind));
+  // D436: 点検の作業がこの Run を書いている間は、一覧の代わりに、終わると出ることを言う（決めるのはサーバの `artifactsPending`）。
+  if (job.artifactsPending) {
+    return (
+      <section className="panel">
+        <h2 className="panel-heading">{text.artifactsHeading}</h2>
+        <p data-testid="job-artifacts-pending">{text.artifactsPending}</p>
+      </section>
+    );
+  }
   if (job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND || artifacts.length === 0) {
     return null;
   }
@@ -1013,6 +1034,7 @@ function JobDetailPage() {
         {job.write === null ? null : <p data-testid="job-write-no-cleanup">{LOCAL_UI_WRITE_TEXT.noCleanup}</p>}
         {/* 13 章の 11: 待つ間の進み具合（上限の見積もり）と、閉じても続くこと。 */}
         {summary.estimate === null ? null : <ProgressEstimate estimate={summary.estimate} />}
+        {summary.finishing === null ? null : <FinishingStep finishing={summary.finishing} />}
         {working ? <p data-testid="job-auto-refresh">{LOCAL_UI_JOB_SUMMARY_TEXT.autoRefresh(stopTarget)}</p> : null}
         {job.sessionLostUrl === null ? null : (
           <>

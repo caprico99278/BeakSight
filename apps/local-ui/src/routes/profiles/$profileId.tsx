@@ -7,6 +7,7 @@ import { formatPlainDateTime } from '../../../../../src/presentation/format.js';
 import {
   AUDIT_JOB_START_REJECTION_DESCRIPTIONS,
   LOCAL_UI_AUTH_SETUP_PROPOSAL_TEXT,
+  LOCAL_UI_AUDIT_TEXT,
   LOCAL_UI_CREDENTIAL_TEXT,
   LOCAL_UI_DISCOVERY_TEXT,
   LOCAL_UI_ENTRY_CHECK_TEXT,
@@ -435,7 +436,10 @@ function ProfilePage() {
         )}
         {/* DEF-202: ボタンの列（主のボタンと二次のボタンだけ）の下の、独立した 1 行のふつうのリンク（作業の画面の「できたファイル」と同じ文言）。 */}
         {/* AUD-1d: まとめファイルを分けたときは、全部の部のリンク（全部の数と番号を添える）。DLALL-2: 2 つ以上のときは、上に「まとめてダウンロードする」。 */}
-        <SummaryBundleDownloads bundles={summaryBundles} />
+        {/* D436: 最新の点検の作業がその Run を書いている間は、まとめファイルの代わりに、終わると出ることを言う。 */}
+        {onboarding.artifactsPending
+          ? <p data-testid="profile-artifacts-pending">{LOCAL_UI_AUDIT_TEXT.job.artifactsPending}</p>
+          : <SummaryBundleDownloads bundles={summaryBundles} />}
       </section>
 
       {/* OP-2（D7'）: 「登録・更新を試せる画面」の一覧（チェックの欄。変えたら、その場で保存する）。 */}
