@@ -13,6 +13,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** ページの読み込みの最小の間隔（ms。画面の中の読み込みの間にかかる時間より長くし、待ちが効くようにする）。 */
@@ -63,6 +64,7 @@ describe('DEF-338: a 503 and then a 429 in one of the lanes', () => {
       const notices: RunNotice[] = [];
       const noticedAtMs: number[] = [];
       const result = await new RunCoordinator({
+        observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
         config: createTestConfig(server.origin, '/', {
           crawl: { minNavigationIntervalMs: INTERVAL_MS },
           viewports: { stressWidths: [320] },

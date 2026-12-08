@@ -23,6 +23,7 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const PAGES: Readonly<Record<string, string>> = Object.freeze({
@@ -80,6 +81,7 @@ const createAuditor = async (
   const screenshotRootDirectory = await mkdtemp(join(tmpdir(), 'beaksight-progress-watch-'));
   temporaryDirectories.push(screenshotRootDirectory);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,

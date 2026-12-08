@@ -13,6 +13,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 真なら、押下が変えなかった候補を見分けない（今までの判定だけ）。 */
@@ -97,6 +98,7 @@ async function runWith(name: string, path: '/' | '/band', parallelism = 1) {
   });
   const startedAt = performance.now();
   const result = await new RunCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: SYSTEM_CLOCK, 
     outputDirectory: config.output.directory, pageWorkParallelism: parallelism,
   }).run();

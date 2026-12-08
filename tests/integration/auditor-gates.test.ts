@@ -42,6 +42,7 @@ import {
   runWithCoordinator,
 } from '../helpers/run-harness.js';
 import type { TestConfigOverrides } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 const RUNS_TIMEOUT_MS = 300_000;
 
@@ -118,6 +119,7 @@ async function auditWithCoordinator(startPath: string, overrides: TestConfigOver
   const { value: result, counters, observations } = await withFixtureServer(async (server) => {
     origin = server.origin;
     return await runWithCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: fastRunConfig(server.origin, startPath, overrides),
       launchBrowser: runLauncher.launcher,
       outputDirectory,

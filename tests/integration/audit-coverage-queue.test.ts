@@ -11,6 +11,7 @@ import type { AuditRunResult } from '../../src/core/contracts.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher, runWithCoordinator } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 const LIST_LAST_PAGE = 3;
 
@@ -69,6 +70,7 @@ describe('COV-4: the audit run reads the site by the coverage queue', () => {
     directories.push(outputDirectory);
     const { origin } = server;
     const result: AuditRunResult = await runWithCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: createTestConfig(origin, '/', {
         viewports: { stressWidths: [] },
         audit: { interactions: false, performance: false, screenshots: false, accessibility: false },

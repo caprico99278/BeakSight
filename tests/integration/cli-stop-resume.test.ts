@@ -29,6 +29,7 @@ import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { formatCount } from '../../src/presentation/format.js';
 import { CLI_TEXT, cliCountText, resumingRunText } from '../../src/presentation/messages.js';
 import { captureCliOutput, createRunLauncher, fastRunConfig, readJson } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
@@ -78,6 +79,7 @@ function realDependencies(stopAfterPages?: number): RunCommandDependencies {
     ...base,
     stopSignal: controller.signal,
     createRunCoordinator: (dependencies) => new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       ...dependencies,
       onProgress: (report) => {
         dependencies.onProgress?.(report);

@@ -23,6 +23,7 @@ import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
 import { createDeferred, type Deferred } from '../helpers/deferred.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
 import { clockOf } from '../helpers/fake-clock.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -76,6 +77,7 @@ async function runOverlappingStarts(config: AuditConfig, launchBrowser: BrowserL
     const other = signals[1 - index]!;
     return {
       launchBrowser,
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       clock: clockOf(() => new Date(Date.now() + clockOffsetMs), () => Date.now()),
       createRunCoordinator: (dependencies) => {
         signals[index]!.reachedCoordinator.resolve();

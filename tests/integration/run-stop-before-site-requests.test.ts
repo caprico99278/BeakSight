@@ -16,6 +16,7 @@ import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher, fastRunConfig, TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const START_PATH = '/crawl/index.html';
@@ -38,6 +39,7 @@ afterAll(async () => {
 /** 本物の Run Coordinator と headless Chromium で、止める印 `stopSignal` を渡して Run を行う。 */
 async function runWithStopSignal(config: AuditConfig, stopSignal: AbortSignal): Promise<AuditRunResult> {
   return await auditRunArrayOf(await new RunCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config,
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: () => new SafetyLedger(),

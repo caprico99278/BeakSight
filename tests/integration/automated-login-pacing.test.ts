@@ -34,6 +34,7 @@ import { BROWSER_DEFAULT_FAVICON_PATH, DEFAULT_CHROMIUM_LAUNCHERS } from '../hel
 import { recordingLoadsWithInterval } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 import { createTestCredentialStore, type TestCredentialStore } from '../helpers/test-credential-store.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const PROFILE_ID = 'pacing-auth';
@@ -165,6 +166,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stag
     temporaryDirectories.push(outputDirectory);
 
     const result = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: createTestConfig(fixture.originA, p.homePlain, {
         crawl: { minNavigationIntervalMs: NAVIGATION_INTERVAL_MS, maxPages: 1 },
         viewports: { stressWidths: [] },

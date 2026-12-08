@@ -18,6 +18,7 @@ import { DEFAULT_CHROMIUM_LAUNCHERS, testContextsOf, useSharedRunBrowser } from 
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const TOGGLE = 'onclick="this.setAttribute(\'aria-expanded\', \'true\')"';
@@ -79,6 +80,7 @@ async function auditPage(browser: Browser, path: string): Promise<{ readonly out
   const root = await mkdtemp(join(tmpdir(), 'beaksight-curtain-'));
   try {
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => {
         const ledger = new SafetyLedger();
         ledgers.push(ledger);

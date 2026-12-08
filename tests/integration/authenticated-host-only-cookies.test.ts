@@ -52,6 +52,7 @@ import { BOTH_CHROMIUM_LAUNCHERS, launchHeadlessChromium } from '../helpers/chro
 import { filesUnder, placesWithMarkers } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 許可 Origin の host（`*.localhost` はループバックに解決される）と、そのサブドメイン。 */
@@ -174,6 +175,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
       filterState: filterAuthenticatedState,
     };
     const coordinator = new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: createTestConfig(origin, PATHS.admin, {
         crawl: { maxPages: 1 },
         viewports: { stressWidths: [] },
@@ -224,6 +226,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
       output: { directory: join(workDirectory, `parent-run-${Date.now()}`) },
     });
     const result = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config,
       launchBrowser: async () => {
         const browser = await launch();
@@ -394,6 +397,7 @@ describe('DEF-139: the IndexedDB of the login is carried to the audit', () => {
       filterState: filterAuthenticatedState,
     };
     const result = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config,
       launchBrowser: launch,
       createSafetyLedger: () => new SafetyLedger(),
@@ -414,6 +418,7 @@ describe('DEF-139: the IndexedDB of the login is carried to the audit', () => {
     const withoutIndexedDB = { ...login.state, origins: login.state.origins.map(({ origin, localStorage }) => ({ origin, localStorage })) };
     const controlBefore = site.requests.length;
     const control = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: controlConfig,
       launchBrowser: launch,
       createSafetyLedger: () => new SafetyLedger(),

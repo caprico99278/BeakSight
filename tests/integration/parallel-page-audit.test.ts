@@ -24,6 +24,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { runMeaningDifferences, runMeaningOf, type RunMeaning } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const START_PATH = '/perf-parallel/index.html';
@@ -87,6 +88,7 @@ async function runWith(parallelism: number): Promise<ObservedRun> {
   const startedAt = Date.now();
   const audits: LaneAudit[] = [];
   const result = await new RunCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config,
     launchBrowser: launcher.launcher,
     createSafetyLedger: () => new SafetyLedger(),

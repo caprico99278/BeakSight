@@ -37,6 +37,7 @@ import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** L1: テストの進みの見張りの反応なしの長さ（ms）。 */
@@ -135,6 +136,7 @@ async function auditFixture(pathname: string, options: AuditOptions = {}): Promi
   const screenshotRootDirectory = await mkdtemp(join(tmpdir(), 'beaksight-page-auditor-interaction-'));
   temporaryDirectories.push(screenshotRootDirectory);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: factory,
     config,
     allocator,
@@ -389,6 +391,7 @@ describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
     const openInteractionContexts = (): number => interactionContexts.filter((context) => testContextsOf(browser).includes(context)).length;
     let openAtFinalizing: number | null = null;
     await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: createTestConfig(server.origin, MANY_TOGGLES_PAGE, INTERACTION_ONLY),
       // Run の終わりの Browser の close() は、Run が作った Context を閉じる（Browser の process は、この後のテストが使う）。
       launchBrowser: async () => browserSharedForRun(browser),

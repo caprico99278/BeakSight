@@ -12,6 +12,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 終わらないときにテストを止める数（終わるなら届かない。届けば理由 `interaction:limit` が残る）。 */
@@ -85,6 +86,7 @@ describe('DEF-335 REV-338 and DEF-341: the nested presses end by the facts of th
       output: { directory: join(workDirectory, `${path.slice(1)}-${String(parallelism)}`) },
     });
     const result = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config,
       launchBrowser: launcher.launcher,
       createSafetyLedger: () => new SafetyLedger(),

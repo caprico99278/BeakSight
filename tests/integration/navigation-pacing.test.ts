@@ -36,6 +36,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { forwardingNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** Interaction の候補が1つ（aria-expanded を切り替えるボタン）だけのページ。リンクはない。 */
@@ -208,6 +209,7 @@ async function auditWith(
 ): Promise<PageAuditOutcome> {
   const allocator = new IdAllocator();
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     // 本番（Run Coordinator）と同じく、同じ pacer を factory にも渡す（Guard が送った時刻を記録する。DEF-100 fix）。
     contextFactory: new BrowserContextFactory(targetBrowser, config, () => new SafetyLedger(), { navigationPacer }),
     config,
@@ -366,6 +368,7 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
       .filter(({ pathname }) => pathname === '/robots.txt' || pathname === '/sitemap.xml').length;
 
     const result = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config,
       launchBrowser: launcher.launcher,
       createSafetyLedger: () => new SafetyLedger(),
@@ -437,6 +440,7 @@ describe('Navigation pacing of a Run (load control design 4.1)', () => {
       previous = server.received.filter(({ pathname }) => pathname === TOGGLE_PAGE);
       runStart = server.received.length;
       result = await new RunCoordinator({
+        observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
         config,
         launchBrowser: launcher.launcher,
         createSafetyLedger: () => new SafetyLedger(),

@@ -301,15 +301,25 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
  * （単独の流し）。細くして 2 分以内になったら、ここから外して速い組にする。E-11: 2 分以内でも、子の process で大きなヒープを測るテストはここに置く。
  */
 export const SLOW_LONG_TEST_FILES: readonly string[] = Object.freeze([
+  'tests/integration/api-tenant-filter-update-run.test.ts', // 185 秒（T02 の測り 2026-12-08。1 ワーカー）
   'tests/integration/arr-3-array-rows-write.test.ts', // 152 秒
   'tests/integration/auth-tab-parallel.test.ts', // 255 秒（Q27 の測り。1 ワーカー。PERF-AUTH T9: 点検の段だけのジョブ 6 回（P=1 は型ごとに 1 回を場面の間で使い回す）と、帰属・違反の直接の Run 2 回）
   'tests/integration/discovery-lane-login.test.ts', // 1146〜1185 秒（Q27b の測り。1 ワーカー。ほかの作業と同じ端末。PERF-06 L7: 点検 → 操作のさがし → READ のまとめて実行を 12 回。1 場面に 1 回）
   'tests/integration/discovery-parallel.test.ts', // 165〜173 秒（PERF-06 D8: 公開の画面の組の操作のさがしを P=1・P=2・止めと再開で 4 回）
+  'tests/integration/discovery-press-readiness.test.ts', // 133 秒（T02 の測り 2026-12-08。1 ワーカー）
   'tests/integration/form-list-row-update-run.test.ts', // 130 秒
-  'tests/integration/notification-dismissal.test.ts', // 354 秒
+  'tests/integration/notification-dismissal.test.ts', // 162 秒（T02 の測り 2026-12-07。短い観察の窓の後。前は 242 秒）
+  'tests/integration/opened-state-ends.test.ts', // 122 秒（T02 の測り 2026-12-07。1 ワーカー。テストの短い観察の窓を差し込んだ後。前は 159 秒）
+  'tests/integration/opened-state-expansion.test.ts', // 222 秒（T02 の測り。短い観察の窓の後。前は 315 秒）
+  'tests/integration/opened-state-review.test.ts', // 522 秒（T02 の測り。短い観察の窓の後。前は 579 秒）
+  'tests/integration/page-auditor-recheck.test.ts', // 193 秒（T02 の測り 2026-12-08。1 ワーカー。短い観察の窓の後。同じ端末でほかの監査が動いていた回）
   'tests/integration/page-auditor.test.ts', // 178 秒
-  'tests/integration/parallel-page-audit.test.ts', // 303 秒（PERF-03・PERF-05: 17 画面の Run を P=1 と P=2 で 1 回ずつ）
+  'tests/integration/parallel-page-audit.test.ts', // 140 秒（T02 の測り 2026-12-08。短い観察の窓の後。同じ端末でほかの監査が動いていた回）。前は 303 秒（PERF-03・PERF-05: 17 画面の Run を P=1 と P=2 で 1 回ずつ）
+  'tests/integration/press-once-per-page.test.ts', // 351 秒（T02 の測り。短い観察の窓の後。前は 416 秒）
+  'tests/integration/press-reuse-across-pages.test.ts', // 142 秒（T02 の測り 2026-12-08。同上）
   'tests/integration/resume-page-memory.test.ts', // 22〜40 秒（E-11: 2 分以内だが、子の process で 40 ページと 120 ページのヒープを測り、メモリを使うので区切りに流す）
+  'tests/integration/stable-button-identity.test.ts', // 171 秒（T02 の測り 2026-12-08。同上）
+  'tests/integration/trail-verification.test.ts', // 295 秒（T02 の測り。短い観察の窓の後。前は 350 秒）
   'tests/integration/write-create-run.test.ts', // 192 秒
 ]);
 

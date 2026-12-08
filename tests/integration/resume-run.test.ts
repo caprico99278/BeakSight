@@ -55,6 +55,7 @@ import {
   readRunAudit,
   RUN_IDENTITY_AUDIT_OVERRIDES,
 } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
@@ -208,6 +209,7 @@ async function runCoordinator(input: {
   readonly stageCarry?: RunStageCarry;
 }): Promise<AuditRunResult> {
   return await auditRunArrayOf(await new RunCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config: input.config,
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: input.createSafetyLedger ?? (() => new SafetyLedger()),
@@ -548,6 +550,7 @@ describe('R7b: a resumed execution whose PREFLIGHT fails writes the pages finish
     };
     const resumedSession = newSession(new ArtifactWriter());
     const coordinator = new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config,
       launchBrowser: failingLauncher,
       createSafetyLedger: () => new SafetyLedger(),

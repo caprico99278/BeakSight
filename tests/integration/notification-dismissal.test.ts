@@ -31,6 +31,8 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { countRgbPixels } from '../helpers/png-pixels.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { PRODUCTION_OBSERVATION_WINDOWS, type ObservationWindows } from '../../src/core/observation-windows.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 閉じた後に遅れて届く要求を待つ時間（ms）。 */
@@ -302,7 +304,12 @@ interface AuditSession {
   readonly close: () => Promise<void>;
 }
 
-async function openAuditSession(options: { readonly sessionLostPathPrefix?: string } = {}): Promise<AuditSession> {
+/**
+ * 1 つの Page Auditor を開く。観察の窓は、テストの短い一式（`TEST_SHORT_AUDIT_OBSERVATION_WINDOWS`）。閉じる押下の後に遅れて動く枠（遅れ 300〜1,500ms）を確かめる場面は、
+ * 遅れを押す期間（`notification.dismissWaitMs`）の中に置くために本番の一式を渡す（短い一式では、遅れが押す期間の外に出て、場面の意味が変わる）。
+ */
+async function openAuditSession(options: { readonly sessionLostPathPrefix?: string; readonly observationWindows?: ObservationWindows } = {}): Promise<AuditSession> {
+  const observationWindows = options.observationWindows ?? TEST_SHORT_AUDIT_OBSERVATION_WINDOWS;
   const screenshotRootDirectory = await mkdtemp(join(tmpdir(), 'beaksight-notification-'));
   const config = createTestConfig(server.origin, '/notice/1', {
     crawl: { minNavigationIntervalMs: 200 },
@@ -313,8 +320,9 @@ async function openAuditSession(options: { readonly sessionLostPathPrefix?: stri
   const allocator = new IdAllocator();
   const auditor = new PageAuditor({
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), {
-      ...TEST_FACTORY_OPTIONS, navigationPacer, ...auditSendOptionsOf(config, []),
+      ...TEST_FACTORY_OPTIONS, navigationPacer, ...auditSendOptionsOf(config, []), observationWindows,
     }),
+    observationWindows,
     config,
     allocator,
     clock: SYSTEM_CLOCK,
@@ -382,7 +390,7 @@ describe('NO-2: the new Rules show in the report without changing the report cod
         output: { directory: outputDirectory },
       });
       const outcome = await executeAuditRun(config, {
-        launchBrowser: () => launchTestDefaultChromium(), clock: SYSTEM_CLOCK, 
+        launchBrowser: () => launchTestDefaultChromium(), clock: SYSTEM_CLOCK, observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       }, { startNew: true }, {});
       expect(outcome.kind).toBe('RAN');
       if (outcome.kind !== 'RAN') return;
@@ -530,7 +538,7 @@ describe('NO-2: closing notification frames before the audit', () => {
   });
 
   it('RB-14a (X11): lets the move of a close press reach the site, and does not measure the moved page (PARTIAL with the reason)', async () => {
-    const session = await openAuditSession();
+    const session = await openAuditSession({ observationWindows: PRODUCTION_OBSERVATION_WINDOWS });
     try {
       for (const [path, moved] of [['/move', 'GET /moved'], ['/late-submit', 'POST /api/late-form'], ['/detach', 'GET /moved'], ['/reload', null]] as const) {
         requests.length = 0;
@@ -575,7 +583,7 @@ describe('NO-2: closing notification frames before the audit', () => {
   // 押さないことは `destructive-action-guard` が確かめる。
   // SD-2（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.4）: 許可の外への main frame の移動は届く（止めない）。移った画面は測らない。
   it('fix round 3 (R-C1, R-I4): a late move to another Origin arrives and popups are stopped without violations, and the page is not measured', async () => {
-    const session = await openAuditSession();
+    const session = await openAuditSession({ observationWindows: PRODUCTION_OBSERVATION_WINDOWS });
     try {
       for (const path of ['/later-move-other', '/popup'] as const) {
         requests.length = 0;
@@ -617,7 +625,7 @@ describe('NO-2: closing notification frames before the audit', () => {
   });
 
   it('fix round 4 (N-I1): a late move to the login page in the press period is judged as the end of the session', async () => {
-    const session = await openAuditSession({ sessionLostPathPrefix: '/login' });
+    const session = await openAuditSession({ sessionLostPathPrefix: '/login', observationWindows: PRODUCTION_OBSERVATION_WINDOWS });
     try {
       const { outcome } = await session.audit('/later-login');
       await wait(LATE_REQUEST_WAIT_MS);
@@ -629,7 +637,7 @@ describe('NO-2: closing notification frames before the audit', () => {
   });
 
   it('fix round 5 (F4-M2): a late move to the login page of another Origin in the press period is not judged as the end of the session', async () => {
-    const session = await openAuditSession({ sessionLostPathPrefix: '/login' });
+    const session = await openAuditSession({ sessionLostPathPrefix: '/login', observationWindows: PRODUCTION_OBSERVATION_WINDOWS });
     try {
       otherRequests.length = 0;
       const { outcome } = await session.audit('/later-other-login');

@@ -33,6 +33,7 @@ import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher, fastRunConfig, readJson, TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
@@ -76,6 +77,7 @@ function realDependencies(stopAfterPages?: number): AuditRunDependencies {
     ...base,
     stopSignal: controller.signal,
     createRunCoordinator: (dependencies) => new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       ...dependencies,
       onProgress: (report) => {
         dependencies.onProgress?.(report);
@@ -248,6 +250,7 @@ describe('SU3c: the site stops responding after the k-th page (design 3.1, 3.2, 
         launchBrowser: runLauncher.launcher,
         clock: SYSTEM_CLOCK,
         createRunCoordinator: (coordinatorDependencies) => new RunCoordinator({
+          observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
           ...coordinatorDependencies,
           progressWatchQuietLimitMs: TEST_RUN_PROGRESS_QUIET_LIMIT_MS,
           onProgress: (report) => {

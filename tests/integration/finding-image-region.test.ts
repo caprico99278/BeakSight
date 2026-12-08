@@ -29,6 +29,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { readPngPixels } from '../helpers/png-pixels.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const STRESS_WIDTH = 800;
@@ -200,6 +201,7 @@ describe('AUD-3d: the rectangle of an axe finding', () => {
     const root = await mkdtemp(join(tmpdir(), 'beaksight-image-region-'));
     temporaryDirectories.push(root);
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
@@ -230,6 +232,7 @@ describe('AUD-3d: the image and the region of a finding at a width of the stress
     const root = await mkdtemp(join(tmpdir(), 'beaksight-image-region-'));
     temporaryDirectories.push(root);
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
@@ -294,6 +297,7 @@ describe('EV-2: the image taken after moving to the target', () => {
     const root = await mkdtemp(join(tmpdir(), 'beaksight-reveal-'));
     temporaryDirectories.push(root);
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,

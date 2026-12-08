@@ -24,6 +24,7 @@ import { BOTH_CHROMIUM_LAUNCHERS, testContextsOf, useSharedRunBrowser, withoutBr
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 全部の後に、遅れて届く要求を待つ時間（ms）。 */
@@ -105,6 +106,7 @@ async function auditPage(browser: Browser, path: string): Promise<{ readonly out
   const root = await mkdtemp(join(tmpdir(), 'beaksight-modal-open-'));
   try {
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => {
         const ledger = new SafetyLedger();
         ledgers.push(ledger);

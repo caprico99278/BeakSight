@@ -128,6 +128,8 @@ export interface CoordinatorRunOptions {
   readonly createSafetyLedger?: RunCoordinatorDependencies['createSafetyLedger'];
   /** 注入する期限（省略すると、製品の既定）。 */
   readonly deadlines?: RunCoordinatorDependencies['deadlines'];
+  /** 注入する観察の窓の一式（`test-waits.ts`。省略すると本番の値）。 */
+  readonly observationWindows?: RunCoordinatorDependencies['observationWindows'];
 }
 
 /** Run Coordinator で Run を行う（時計は実際の時刻）。 */
@@ -139,6 +141,7 @@ export async function runWithCoordinator(options: CoordinatorRunOptions): Promis
     clock: SYSTEM_CLOCK,
     outputDirectory: options.outputDirectory,
     ...(options.deadlines === undefined ? {} : { deadlines: options.deadlines }),
+    ...(options.observationWindows === undefined ? {} : { observationWindows: options.observationWindows }),
   }).run());
 }
 

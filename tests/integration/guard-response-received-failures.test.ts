@@ -29,6 +29,7 @@ import { createGateFactory, QUIET_PERIOD_MS } from '../helpers/gate-harness.js';
 import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { fastRunConfig, runWithCoordinator } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 /** 本文のない 4xx・5xx の応答を、Chromium が描かずに読み込みを失敗にしたときの理由。 */
 const HTTP_RESPONSE_CODE_FAILURE = 'net::ERR_HTTP_RESPONSE_CODE_FAILURE';
@@ -401,6 +402,7 @@ describe('DEF-029: Run Coordinator on a site whose robots.txt is an empty 404', 
     workDirectories.push(outputDirectory);
 
     const result = await runWithCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: fastRunConfig(server.origin, START_PATH, { audit: { interactions: false } }),
       launchBrowser: launchRunBrowser,
       outputDirectory,

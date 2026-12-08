@@ -20,6 +20,7 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 
@@ -69,6 +70,7 @@ describe('COV-4 part 3: the opened states are audited without reloading', () => 
     const root = await mkdtemp(join(tmpdir(), 'beaksight-opened-state-'));
     directories.push(root);
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
@@ -147,6 +149,7 @@ describe('COV-4 part 3: the opened states are audited without reloading', () => 
     const root = await mkdtemp(join(tmpdir(), 'beaksight-opened-state-position-'));
     directories.push(root);
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
@@ -237,6 +240,7 @@ describe('COV-4 part 3: the opened states are audited without reloading', () => 
     const root = await mkdtemp(join(tmpdir(), 'beaksight-opened-state-covered-'));
     directories.push(root);
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
@@ -282,6 +286,7 @@ describe('COV-4 part 3: the opened states are audited without reloading', () => 
     const root = await mkdtemp(join(tmpdir(), 'beaksight-opened-state-nested-'));
     directories.push(root);
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
