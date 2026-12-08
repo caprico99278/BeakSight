@@ -124,10 +124,17 @@ function openedPartsOf(page: PageAuditResult): Record<string, OpenedPart> {
   const pathOf = ({ payload }: InteractionRecord): readonly string[] => [...(payload.pressTrail ?? []).map(identityTextOf), identityTextOf(payload)];
   const keyOf = (record: InteractionRecord): string => JSON.stringify([record.viewport, ...pathOf(record)]);
   return Object.fromEntries(interactions.flatMap((record): readonly [string, OpenedPart][] => {
-    const { openedState } = record.payload;
+    const { openedState, reusedFrom } = record.payload;
     const path = pathOf(record);
-    if (openedState === undefined || interactions.filter((other) => keyOf(other) === keyOf(record)).length !== 1) {
+    if (interactions.filter((other) => keyOf(other) === keyOf(record)).length !== 1) {
       return [];
+    }
+    // DEF-390 の 5 章（B）: 別のページの結果を使い回した入れ子の候補は、開いた状態を持たない。開いた状態のない入れ子の候補は、使い回したか自分で押したかの印だけを残す
+    // （比べで、左が使い回し右が自分で押した所の Safety の snapshot を外す相手）。
+    if (openedState === undefined) {
+      return path.length > 1
+        ? [[keyOf(record), { structureKey: '', audited: false, reused: reusedFrom !== undefined, evidenceCounts: {}, imagePaths: [], interactions: [], findings: [] }]]
+        : [];
     }
     const nested = interactions.filter((other) => other.viewport === record.viewport && pathOf(other).length > path.length && path.every((id, index) => pathOf(other)[index] === id));
     const states = new Set([record, ...nested].flatMap(({ payload }) => (
@@ -146,6 +153,7 @@ function openedPartsOf(page: PageAuditResult): Record<string, OpenedPart> {
     return [[keyOf(record), {
       structureKey: openedState.structureKey,
       audited: openedState.status !== 'SAME_STRUCTURE_SEEN',
+      reused: reusedFrom !== undefined,
       evidenceCounts,
       imagePaths: own.flatMap((other) => (other.type === 'screenshot' ? [other.payload.relativePath.split(page.pageId).join('PAGE')] : [])),
       interactions: nested.map(interactionLineOf),
@@ -246,6 +254,8 @@ export interface ReusePart {
 export interface OpenedPart {
   readonly structureKey: string;
   readonly audited: boolean;
+  /** DEF-390 の 5 章（B）: 別のページの結果を使い回した記録か。 */
+  readonly reused: boolean;
   readonly evidenceCounts: Readonly<Record<string, number>>;
   readonly imagePaths: readonly string[];
   readonly interactions: readonly string[];
@@ -317,6 +327,8 @@ const auditedStructuresOf = (meaning: RunMeaning): Map<string, number> => {
 /**
  * DEF-331 の I-2（設計書 `2026-11-30-beaksight-def-331-nested-press-once-per-page-design.md` の変更履歴）: 左の Run が監査した構造を、右の Run（並列）が余分に監査した分
  * （左の同じ所は `SAME_STRUCTURE_SEEN`。余分の数 `extras` まで）の記録と指摘を、右のページから除く。増える側だけ。除いたページの画像は、状態の番号がずれるので番号を除く。
+ * DEF-390 の 5 章（B）の限界（P=2 で同じ鍵に同時に着くと両方が確かめる）: 左が入れ子の候補を別のページの結果で使い回し、右が同じ所を自分で押した
+ * ときも、右の押下の Safety の snapshot と、開いた状態を監査したならその記録と指摘を除く（押下の結果の行は残す。左だけにある記録は除かない）。
  */
 function withoutExtraOpened(
   page: PageMeaning,
@@ -332,11 +344,23 @@ function withoutExtraOpened(
     const path = JSON.parse(key) as string[];
     const left = other[key];
     const extra = extras.get(part.structureKey) ?? 0;
-    if (!part.audited || left === undefined || left.audited || left.structureKey !== part.structureKey || extra <= 0
+    const reusedOnLeft = !part.reused && left?.reused === true && path.length > 2;
+    if (left === undefined || (!reusedOnLeft && (!part.audited || left.audited || left.structureKey !== part.structureKey || extra <= 0))
       || removed.some((outer) => outer.every((id, index) => path[index] === id))) {
       continue;
     }
-    extras.set(part.structureKey, extra - 1);
+    if (reusedOnLeft) {
+      const safetyKey = `safety ${String(path[0])} - own`;
+      const rest = (evidenceCounts[safetyKey] ?? 0) - 1;
+      excluded += 1;
+      if (rest > 0) {
+        evidenceCounts[safetyKey] = rest;
+      } else {
+        delete evidenceCounts[safetyKey];
+      }
+    } else {
+      extras.set(part.structureKey, extra - 1);
+    }
     removed.push(path);
     for (const [countKey, count] of Object.entries(part.evidenceCounts)) {
       const rest = (evidenceCounts[countKey] ?? 0) - count;

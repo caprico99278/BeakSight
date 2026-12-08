@@ -13,7 +13,7 @@
  *   ここで作る。Page Auditor が Desktop の layout の後に読む。
  */
 import type { PageAuditResult } from '../core/contracts.js';
-import type { CollectedDomEvidence, DomEvidence, FormFieldEvidence, LayoutEvidence, SemanticRegionKind } from '../core/evidence-types.js';
+import type { CollectedDomEvidence, DomEvidence, FormFieldEvidence, LayoutEvidence, LinkDiscoveryEvidence, SemanticRegionKind } from '../core/evidence-types.js';
 import { createSha256Fingerprint } from '../core/ids.js';
 import { compareCodeUnits, foldNfkcCase, normalizeWhitespace } from '../core/text.js';
 import { crawlableLinkUrlsOf } from '../crawl/internal-navigable-links.js';
@@ -298,9 +298,7 @@ export function auditPageOutcomeOf(result: PageAuditResult): CrawlPageOutcome {
   const edges: CrawlPageEdge[] = [];
   for (const record of result.evidence) {
     if (record.type === 'link') {
-      // SD-1（設計書 2026-11-16 2.3）: 削除の語のリンク（文字か URL）へは移らない（`crawlableLinkUrlsOf`）。
-      edges.push(...crawlableLinkUrlsOf(record.payload.links).map((url): CrawlPageEdge => ({ kind: 'LINK', url })));
-      edges.push(...(record.payload.frames ?? []).map((url): CrawlPageEdge => ({ kind: 'FRAME', url })));
+      edges.push(...linkRecordEdgesOf(record.payload));
     } else if (record.type === 'interaction' && record.payload.postInteractionUrl !== undefined) {
       const edge = interactionEdgeOf(result.pageUrl, record.payload.postInteractionUrl);
       if (edge !== null) {
@@ -310,6 +308,17 @@ export function auditPageOutcomeOf(result: PageAuditResult): CrawlPageOutcome {
   }
   edges.push(...loadMovedEdgesOf(result));
   return { structureKey: auditPageStructureKeyOf(result), edges };
+}
+
+/**
+ * 1 つの Link の記録の辺（リンク、続けて同じ Origin の子の frame）。読んだページの辺（`auditPageOutcomeOf`）と、P25 の入口の画面の先入れが使う 1 つの選び方。
+ * SD-1（設計書 2026-11-16 2.3）: 削除の語のリンク（文字か URL）へは移らない（`crawlableLinkUrlsOf`）。
+ */
+export function linkRecordEdgesOf(links: LinkDiscoveryEvidence): CrawlPageEdge[] {
+  return [
+    ...crawlableLinkUrlsOf(links.links).map((url): CrawlPageEdge => ({ kind: 'LINK', url })),
+    ...(links.frames ?? []).map((url): CrawlPageEdge => ({ kind: 'FRAME', url })),
+  ];
 }
 
 /**

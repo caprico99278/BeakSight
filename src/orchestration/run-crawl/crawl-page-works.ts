@@ -11,13 +11,13 @@ import type {
   RunRetryRecord,
 } from '../../core/contracts.js';
 import { watchEventLoopDelay, type DebugTimingLog } from '../../core/debug-timing.js';
-import type { NormalizedHttpUrlEvidence, SessionLossEvidence } from '../../core/evidence-types.js';
+import type { LinkDiscoveryEvidence, NormalizedHttpUrlEvidence, SessionLossEvidence } from '../../core/evidence-types.js';
 import { isLaneNavigationPacer, navigationPacerForLane, NavigationPacerHaltedError, type NavigationPacer } from '../../crawl/navigation-pacer.js';
 import type { SafetyLedger } from '../../safety/safety-ledger.js';
-import { auditPageOutcomeOf } from '../audit-page-structure.js';
+import { auditPageOutcomeOf, linkRecordEdgesOf } from '../audit-page-structure.js';
 import { serviceUnauthorizedSessionLostDetailFor, sessionKeyLostDetailOf } from '../audit-stage-run.js';
 import { AUTH_SESSION_LOST_SKIP_REASON, authSessionLostReason } from '../authenticated-run.js';
-import type { CrawlFrontier, CrawlUrlEntry } from '../crawl-frontier.js';
+import type { CrawlFrontier, CrawlPageEdge, CrawlUrlEntry } from '../crawl-frontier.js';
 import {
   SAFETY_VIOLATION_ABORT_REASON,
   acceptsAsSamenessReference,
@@ -141,7 +141,7 @@ export type PageWorkLaneAuditorParts = Required<Pick<
   | 'releaseOpenedStructure'
   | 'acceptOpenedPress'
   | 'auditMemory'
->> & Pick<PageAuditorDependencies, 'tabContextOwner' | 'pageSameness'>;
+>> & Pick<PageAuditorDependencies, 'tabContextOwner' | 'pageSameness' | 'desktopLinksRecorded'>;
 
 /** 点検の段が使う、Run Coordinator の値と手続き（どれも Run の `progress` に結び付けたもの）。 */
 export interface CrawlPageWorksPort {
@@ -261,6 +261,29 @@ const settlePageWorkReservations = (
 };
 
 /**
+ * P25（入口の画面の先入れ）: 入口の画面（この実行の始めの作業）の Desktop の Link の辺を、確定の前に待ち行列に入れた状態。
+ * - `OPEN`: 入口の画面を確定していない。`KEPT`: 入口の画面の結果を残した。`DROPPED`: 入口の画面を確定せずに捨てた（ほかの作業の止めで。取り直す）。
+ *   `WITHDRAWN`: 入口の画面を SKIPPED にしたので、先入れを取り消した（先入れした URL の記録はない）。
+ */
+interface EarlyEntry {
+  readonly work: PageWorkId;
+  readonly item: PageWorkItem;
+  readonly wake: () => void;
+  /** 先入れで作った URL の記録の URL。 */
+  readonly children: Set<string>;
+  /**
+   * 先入れの間（入口の画面の確定の前）に始めた、その URL の作業。確定の前の扱いを決めるのは、この作業だけ（取り消した後や、取り直しで始めた同じ URL の作業は、
+   * 今どおり確定する）。
+   */
+  readonly childItems: Set<PageWorkItem>;
+  state: 'OPEN' | 'KEPT' | 'DROPPED' | 'WITHDRAWN';
+  /** 先入れをしたか（1 回だけ）。 */
+  added: boolean;
+  /** 入口の画面の作業が Run を止めたか（halt。違反・不調・セッションの切れ）。 */
+  halted: boolean;
+}
+
+/**
  * 点検の段の持ち主（A-02 で Run Coordinator の `#crawl` から分けた）。取得（`claim`）・実行（`run`）・確定（`commit`）をスケジューラに渡す。
  * 並列度が 2 以上で、ある作業がサイトの不調・違反・セッションの切れを見つけたら（どのレーンでも）、Run の印を立てて Run で 1 つの pacer を止める（PERF-03 の S11。
  * 設計書 6 章。`PageWorkHalt`）。
@@ -312,6 +335,12 @@ export class CrawlPageWorks {
    * `SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR` 倍）。この実行の間だけで、保存しない。間隔の意味の owner は pacer のまま（ここは倍率の規則だけを持つ）。
    */
   #slowedMinIntervalMs: number;
+  /** 再開した Run か（P25: 入口の画面の先入れをしない）。 */
+  readonly #resumed: boolean;
+  /** P25: この実行の始めの作業を実行したか（先入れの対象を決めたか）。 */
+  #earlyDecided = false;
+  /** P25: 入口の画面の先入れ（この実行の始めの作業が対象のときだけ）。 */
+  #early: EarlyEntry | null = null;
 
   constructor(input: CrawlPageWorksInput) {
     this.#config = input.config;
@@ -328,6 +357,7 @@ export class CrawlPageWorks {
     this.#pageScoped = input.pageScoped;
     this.#excludedCrawlCandidate = input.excludedCrawlCandidate;
     this.#port = input.port;
+    this.#resumed = input.resumed;
     const frontier = input.frontier;
     this.#sameness = new PageWorkSamenessBoard(() => frontier.pageReferences());
     this.#auditMemory = new RunAuditMemory({
@@ -423,6 +453,8 @@ export class CrawlPageWorks {
       auditMemory: this.#auditMemory.claimsFor(() => this.#lanes.workOf(lane), () => this.#halt.halted),
       // DUP: レーンの Page Auditor に渡す DUP の口（そのレーンの今の作業の状態に聞く。WSO では渡さない）。
       ...(this.#pageScoped ? {} : { pageSameness: this.#sameness.port(lane) }),
+      // P25: 入口の画面の Desktop の Link の記録の知らせ（このレーンの今の作業が入口の画面のときだけ、辺を先に入れる）。
+      desktopLinksRecorded: (links) => this.#addEarlyEdges(lane, links),
     };
   }
 
@@ -550,11 +582,12 @@ export class CrawlPageWorks {
       // L0: 始めたページの URL を知らせる（止まったページが、最後の進み具合の記録に残る）。
       this.#port.reportProgress(this.#progressFacts(), entry.url);
     }
-    return {
-      pageId: entry.pageId,
-      revisit: revisiting?.revisitIndex ?? null,
-      item: { entry, revisiting, recheckCount, rechecking, earlierRetries, sameness },
-    };
+    const item: PageWorkItem = { entry, revisiting, recheckCount, rechecking, earlierRetries, sameness };
+    // P25: 先入れで入った URL を、入口の画面の確定の前に始めた。
+    if (this.#early?.state === 'OPEN' && this.#early.children.has(entry.url)) {
+      this.#early.childItems.add(item);
+    }
+    return { pageId: entry.pageId, revisit: revisiting?.revisitIndex ?? null, item };
   }
 
   /**
@@ -562,9 +595,16 @@ export class CrawlPageWorks {
    * P23: 並列（P≥2）で段の持ち主のない段は、最後のビューポートの page が離れたら、閉じる前の待ちの間にレーンを空ける（`releaseLane`）。その後は、このレーンの
    * 許可と halt の覚えを読まない（次の作業の物になる）。この作業の止めの判断と結果は、今どおり閉じ終えた後の監査の結果で行う。
    */
-  async run({ id, item }: ScheduledPageWork<PageWorkItem>, lane: number, releaseLane: () => void): Promise<PageWorkRunOutcome<PageWorkRun>> {
+  async run({ id, item }: ScheduledPageWork<PageWorkItem>, lane: number, releaseLane: () => void, wake: () => void = () => undefined): Promise<PageWorkRunOutcome<PageWorkRun>> {
     const progress = this.#progress;
     const tabStage = this.#tabStage;
+    // P25: この実行の始めの作業（入口の画面）だけ、Desktop の Link を記録した時点で辺を待ち行列に入れ、ほかのレーンを始める（`#addEarlyEdges`）。
+    if (!this.#earlyDecided) {
+      this.#earlyDecided = true;
+      if (this.#parallelism >= 2 && tabStage === null && item.revisiting === null && !item.rechecking && !this.#resumed && this.#finishedBeforeExecution === 0) {
+        this.#early = { work: id, item, wake, children: new Set(), childItems: new Set(), state: 'OPEN', added: false, halted: false };
+      }
+    }
     const lanePacer = navigationPacerForLane(progress.navigationPacer, () => lane);
     // P23: レーンを空けたときの、このレーンの halt の断りの覚え（空けた後は読み込まないので、変わらない）。空けていなければ `null`。
     let rejectedAtRelease: boolean | null = null;
@@ -662,10 +702,83 @@ export class CrawlPageWorks {
     }
   }
 
+  /**
+   * P25: 入口の画面の Desktop の Link を記録した時点で、その辺を待ち行列に入れ、ほかのレーンを始める（スケジューラを起こす）。辺の選び方と絞り込みは、確定の
+   * ときと同じ（`linkRecordEdgesOf`・`#crawlEdgesOf`）。このレーンの今の作業が入口の画面でないとき・先入れ済み・止めの中・新しい画面を始めない理由があるときは
+   * 何もしない。待ち行列の順・ページの ID は、確定のときに入れた場合と同じ（入口の画面より先に確定する作業はなく、Desktop の Link の辺は辺の並びの先頭）。
+   */
+  #addEarlyEdges(lane: number, links: LinkDiscoveryEvidence): void {
+    const early = this.#early;
+    if (early === null || early.state !== 'OPEN' || early.added || this.#halt.halted || this.#stopReason !== null) {
+      return;
+    }
+    const work = this.#lanes.workOf(lane);
+    if (work.order !== early.work.order || work.pass !== early.work.pass) {
+      return;
+    }
+    early.added = true;
+    const added = this.#frontier.addEarlyEdges(early.item.entry.url, this.#crawlEdgesOf(linkRecordEdgesOf(links)));
+    for (const { url } of added) {
+      early.children.add(url);
+    }
+    if (added.length > 0) {
+      early.wake();
+    }
+  }
+
+  /**
+   * P25: 入口の画面を SKIPPED にする確定（不調・セッションの切れ）の前に、先入れを取り消す（先入れした URL の記録と待ち行列を先入れの前に戻し、空いたページの ID は
+   * 次の記録が使う。保存に書く採番器も戻す）。先に始めた画面は、確定のときに捨てる。状態の保存より前に呼ぶ。入口の画面でなければ何もしない。
+   */
+  #withdrawEarlyFor(item: PageWorkItem): void {
+    const early = this.#early;
+    if (early?.item !== item || early.state !== 'OPEN') {
+      return;
+    }
+    early.state = 'WITHDRAWN';
+    this.#frontier.withdrawEarlyEdges();
+  }
+
+  /**
+   * P25: 先入れの間に始めた画面の、確定の前の扱い。捨てたら `'DROPPED'`、今どおり確定の口へ進めるなら `null`。
+   * - 入口の画面を SKIPPED にして先入れを取り消した: 確定せず、取り直さない（その URL の記録はない。入口の画面を読み直した確定で、また入る）。
+   * - 入口の画面が結果を残して Run を止めた（違反・前の実行のきっかけの不調）: この作業の Ledger に違反がなければ捨てて取り直す（止める理由の SKIPPED になる。
+   *   今と同じ）。違反があれば、今どおり確定して違反の証拠を残す。
+   * - ほか（入口の画面の結果を残した・入口の画面をほかの作業の止めで捨てて取り直す）: 今どおり（止めの中の作業の決まりで、確定するか捨てる。この作業が止めの
+   *   きっかけなら、今どおり確かめ直す）。
+   */
+  #earlyChildOutcome(id: PageWorkId, item: PageWorkItem, workViolated: boolean): 'DROPPED' | null {
+    const early = this.#early;
+    if (early === null || !early.childItems.has(item)) {
+      return null;
+    }
+    if (early.state === 'WITHDRAWN') {
+      this.#releaseAttempt(id, item);
+      this.#sameness.drop(item.sameness);
+      this.#halt.settled();
+      this.#record.withdrawStartedPage(item.entry.url);
+      return 'DROPPED';
+    }
+    return early.state === 'KEPT' && early.halted && !workViolated ? this.#dropWork(id, item) : null;
+  }
+
+  /** P25: 確定の口が待ち行列に入れる辺の絞り込み（確定と先入れの 1 か所。許可 Origin の中の移れる URL・除く候補でない・点検の範囲の中）。 */
+  #crawlEdgesOf(edges: readonly CrawlPageEdge[]): CrawlPageEdge[] {
+    // COV-4 の区切り 3: 操作の後の URL の辺（SPA の経路・query の変化）も、受け入れの判定の唯一の入口（`classifyUrl`）で許可 Origin の中のものだけにする。
+    const admission = { allowedOrigins: new Set(this.#config.site.allowedOrigins) };
+    // WSO: 「チェックした画面だけ」の点検は、範囲の画面への辺だけを入れる（ほかの画面へ広げない）。
+    return edges.filter(({ url }) => classifyUrl(new URL(url), admission).kind === 'INTERNAL_NAVIGABLE'
+      && !this.#excludedCrawlCandidate(url) && this.#port.inPageScope(url));
+  }
+
   /** 持ち主のない段は今どおり同期で止める（閉じる約束は持ち主のある段だけ）。 */
   #haltWork(item: PageWorkItem): Promise<void> | null {
     if (!this.#halt.halted) {
       this.#haltTrigger = item;
+    }
+    // P25: 入口の画面が止めた（先に始めた画面は、確定しない）。
+    if (this.#early?.item === item) {
+      this.#early.halted = true;
     }
     this.#halt.halt();
     // DEF-327: 前の作業の確かめを待つ作業を起こす。
@@ -793,6 +906,10 @@ export class CrawlPageWorks {
    * （読み直しで二重に数えない）。
    */
   #dropWork(id: PageWorkId, item: PageWorkItem): 'DROPPED' {
+    // P25: 入口の画面を捨てた（ほかの作業の止めで。取り直す。先に始めた画面は、止めの中の作業の決まりのとおり）。
+    if (this.#early?.item === item && this.#early.state === 'OPEN') {
+      this.#early.state = 'DROPPED';
+    }
     this.#releaseAttempt(id, item);
     this.#sameness.drop(item.sameness);
     this.#halt.settled();
@@ -841,6 +958,11 @@ export class CrawlPageWorks {
     // 確定せずに捨てる。この作業の Ledger に違反があれば、今どおり確定して違反の証拠を残す（結果のない作業は残せないので捨てる）。
     const { audit } = run;
     const workViolated = run.ledgers.some((ledger) => ledger.snapshot().invariantViolationCount > 0);
+    // P25: 入口の画面を SKIPPED にしたか、入口の画面が Run を止めたなら、先入れの間に始めた画面は確定しない。
+    const earlyChild = this.#earlyChildOutcome(id, item, workViolated);
+    if (earlyChild !== null) {
+      return earlyChild;
+    }
     // PERF-AUTH T8（設計書 2 章・4 章）: 段の持ち主で読む段の止めの中は、最初に止めた作業と違反のある作業のほかは、すべて確定せずに捨てる（持ち主の Context を
     // 閉じたので、ほかの作業の結果は途中で切れている）。
     const droppedByTabHalt = this.#tabStage !== null && this.#halt.halted && this.#haltTrigger !== item;
@@ -960,6 +1082,7 @@ export class CrawlPageWorks {
     const frontier = this.#frontier;
     const { entry, revisiting, earlierRetries } = item;
     const { authSessionLostDetail: pathSessionLostDetail, authSessionLoss } = audit;
+    this.#withdrawEarlyFor(item);
     this.#sameness.leave(item.sameness);
     this.#settleWork(id, item, audit, 'DISCARD');
     progress.authSessionLostDetail ??= authSessionLostDetail;
@@ -999,6 +1122,7 @@ export class CrawlPageWorks {
       return true;
     }
     if (!this.#previousTriggerUrls.has(entry.url)) {
+      this.#withdrawEarlyFor(item);
       this.#sameness.leave(item.sameness);
       this.#settleWork(id, item, audit, 'DISCARD');
       // サイトの不調のページを捨てる。巡回の記録で、理由 `SITE_UNAVAILABLE`（`detail` は不調の詳細。止まるきっかけのページの印）の SKIPPED にする
@@ -1071,14 +1195,11 @@ export class CrawlPageWorks {
     // COV-4（網羅の設計書 3.2）: 読んだページの構造の鍵と辺（リンクと同じ Origin の frame）を、待ち行列（`CoverageQueue`）に渡す。待ち行列が、まだ見ていない
     // 場所を入れ、終わりのない続きを閉じる。
     const outcome = auditPageOutcomeOf(result);
-    // COV-4 の区切り 3: 操作の後の URL の辺（SPA の経路・query の変化）も、受け入れの判定の唯一の入口（`classifyUrl`）で許可 Origin の中のものだけにする。
-    const admission = { allowedOrigins: new Set(this.#config.site.allowedOrigins) };
-    frontier.completePage(entry.url, {
-      structureKey: outcome.structureKey,
-      // WSO: 「チェックした画面だけ」の点検は、範囲の画面への辺だけを入れる（ほかの画面へ広げない）。
-      edges: outcome.edges.filter(({ url }) => classifyUrl(new URL(url), admission).kind === 'INTERNAL_NAVIGABLE'
-        && !this.#excludedCrawlCandidate(url) && this.#port.inPageScope(url)),
-    });
+    // P25: 入口の画面の結果を残す（先入れした辺は、ここで見た状態になる）。
+    if (this.#early?.item === item) {
+      this.#early.state = 'KEPT';
+    }
+    frontier.completePage(entry.url, { structureKey: outcome.structureKey, edges: this.#crawlEdgesOf(outcome.edges) });
     // そのページの保存（先）と、状態の保存（後）。状態の `completedPageIds` には、そのページを含める（設計書 4.3）。そのページの
     // すべての Context は、Page Auditor の中で閉じている（そのページの Ledger は、Context を閉じた後のもの）。
     const session = this.#checkpointSession;

@@ -366,6 +366,13 @@ export class CrawlFrontier {
   readonly #openedRefusals = new Map<number, { readonly structures: Set<string>; readonly presses: Set<string> }>();
   /** DUP: 同じ作りの 1 回目と、点検を終えた画面の中身の表（ページの ID ごとに 1 件。受け付けた順）。 */
   readonly #pageReferences = new Map<PageId, PageReferenceRecord>();
+  /** P25: 先入れした辺（読んでいる途中のページの URL・入れた状態の ID・作った記録）。取り消すか、そのページの `completePage` で外す。 */
+  #early: { readonly url: string; readonly stateIds: readonly string[]; readonly entries: readonly MutableEntry[] } | null = null;
+  /**
+   * P25: 先入れを取り消して空いたページの ID（振った順）。次に作る記録が先に使う（先入れなしと同じ ID にする）。使っている採番器は戻さない（`id-allocator.ts`
+   * の決まり）。空いた ID はいつも最後に振った ID なので、保存に書く採番器だけを、その数だけ戻す（`reservedPageIdCount`）。
+   */
+  readonly #reservedPageIds: PageId[] = [];
   /** L14: 深さの上限。`undefined` は上限なし（利用者が指定したときだけ効く）。 */
   readonly #maxDepth: number | undefined;
   readonly #allocator: IdAllocator;
@@ -713,6 +720,9 @@ export class CrawlFrontier {
    */
   completePage(url: NormalizedHttpUrlEvidence, outcome: CrawlPageOutcome): readonly CrawlUrlEntry[] {
     const entry = this.#entry(url);
+    if (this.#early?.url === url) {
+      this.#early = null;
+    }
     const edges = outcome.edges.filter((edge) => edge.url !== url);
     const queued = new Set<string>();
     if (this.#reading.delete(entry.stateId)) {
@@ -745,6 +755,59 @@ export class CrawlFrontier {
       added.push(this.#snapshot(created));
     }
     return added;
+  }
+
+  /**
+   * P25: 読んでいる途中のページ（`next` で渡し、まだ `completePage` を受けていない、鎖の始まりの URL）の移動の辺を、確定の前に入れる。記録の作り方・ページの ID の
+   * 振り方・辺の順は `completePage` と同じ（後の `completePage` では、同じ辺は見た状態になり、記録を作り直さない）。新しく入った URL の記録を返す。
+   * 取り消せるのは、最後に先入れしたページの分だけ（`withdrawEarlyEdges`）。
+   */
+  addEarlyEdges(url: NormalizedHttpUrlEvidence, outcomeEdges: CrawlPageOutcome['edges']): readonly CrawlUrlEntry[] {
+    const entry = this.#entry(url);
+    if (!this.#reading.has(entry.stateId) || this.#early !== null) {
+      throw new Error('crawl early edges need a page being read, once');
+    }
+    const edges = outcomeEdges.filter((edge) => edge.url !== url);
+    const stateIds = this.#queue.addEarlyEdges(entry.stateId, edges.map((edge) => ({ kind: edge.kind, url: edge.url, frame: null, openedRegion: null })));
+    const queued = new Set(stateIds);
+    const added: MutableEntry[] = [];
+    for (const edge of edges) {
+      if (!queued.has(stateIdOfUrl(edge.url)) || this.#entries.has(edge.url)) {
+        continue;
+      }
+      const created = this.#addEntry(edge.url, entry.depth + 1);
+      if (created.state !== 'SKIPPED') {
+        created.state = 'QUEUED';
+      }
+      added.push(created);
+    }
+    this.#early = { url, stateIds, entries: added };
+    return added.map((created) => this.#snapshot(created));
+  }
+
+  /**
+   * P25: 先入れした辺を取り消す（入れる前と同じ記録・待ち行列に戻す。先入れした URL の記録は、状態によらず消す）。先入れがなければ何もしない。消した記録の
+   * ページの ID は、次に作る記録が振った順に使う（先入れの後、確定の前に、ほかの URL の記録は作らないので、空いた ID はいつも最後に振った ID）。
+   */
+  withdrawEarlyEdges(): readonly string[] {
+    const early = this.#early;
+    if (early === null) {
+      return [];
+    }
+    this.#reservedPageIds.unshift(...early.entries.map(({ pageId }) => pageId));
+    this.#queue.withdrawEarlyStates(early.stateIds);
+    for (const created of early.entries) {
+      this.#entries.delete(created.url);
+      this.#entriesByStateId.delete(created.stateId);
+      this.#reading.delete(created.stateId);
+    }
+    this.#early = null;
+    return early.entries.map(({ url }) => url);
+  }
+
+  /** P25: 先入れの取り消しで空き、まだ使っていないページの ID の数（保存に書く採番器の次のページの連番を、この数だけ戻す）。 */
+  get reservedPageIdCount(): number {
+    return this.#reservedPageIds.length;
   }
 
   /**
@@ -842,7 +905,7 @@ export class CrawlFrontier {
   /** 初めての URL の記録を作る（ページの ID を採番する。深さが利用者の上限を超えるなら `SKIPPED`、ほかは `DISCOVERED`）。 */
   #addEntry(url: NormalizedHttpUrlEvidence, depth: number): MutableEntry {
     const entry: MutableEntry = {
-      url, depth, pageId: this.#allocator.allocatePageId(), state: 'DISCOVERED', skipReason: null, stateId: stateIdOfUrl(url), stored: null, storedReason: null,
+      url, depth, pageId: this.#reservedPageIds.shift() ?? this.#allocator.allocatePageId(), state: 'DISCOVERED', skipReason: null, stateId: stateIdOfUrl(url), stored: null, storedReason: null,
     };
     this.#entries.set(url, entry);
     this.#entriesByStateId.set(entry.stateId, entry);

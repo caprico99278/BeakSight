@@ -176,6 +176,46 @@ describe('DEF-325: a candidate reused in one Run and verified in the other', () 
     expect(places(once, runOfPages(['AUDITED', 'AUDITED'], other))).toEqual(['page http://127.0.0.1/1.html evidenceCounts']);
   });
 
+  // DEF-390 の 5 章（B）の限界（P=2 で同じ鍵に同時に着くと両方が確かめる。増える側）: 左（直列）が入れ子の候補を別のページの結果で使い回し、右（並列）が自分で押した
+  // ときだけ、右の押下の Safety の snapshot と、その押下で開いた状態の記録（入れ子・Evidence・画像・指摘）を外す。逆向きと、右で減った分は違いのまま。
+  it('DEF-390 B: leaves out only the opened state of a nested candidate the right Run pressed and the left Run reused', () => {
+    type Nested = 'REUSED' | 'PRESSED' | 'PRESSED_WITHOUT_STATE';
+    const STATE_2 = `${PAGE}:desktop:1:state-2`;
+    const runWith = (nested: Nested): MeaningRun => {
+      const more = { candidateId: 'more', status: 'VERIFIED', reason: 'OBSERVABLE_STATE_CHANGED', pressTrail: [{ candidateId: 'opener', ordinal: 0 }] };
+      const evidence = [
+        safety('PAGE_AUDIT'),
+        interaction('opener', { openedState: { stateId: STATE, structureKey: 's', status: 'AUDITED', duplicateFindingCount: 0 } }),
+        safety('INTERACTION'),
+        { type: 'dom', viewport: 'desktop', capture: { stateId: STATE }, payload: {} },
+        ...(nested === 'REUSED' ? [{ type: 'interaction', viewport: 'desktop', capture: { stateId: `${PAGE}:desktop:1` }, payload: { ...more, reusedFrom: { pageId: 'P-1', evidenceId: 'E-1' } } }] : [
+          { type: 'interaction', viewport: 'desktop', capture: { stateId: `${PAGE}:desktop:1` }, payload: {
+            ...more, ...(nested === 'PRESSED' ? { openedState: { stateId: STATE_2, structureKey: 's2', status: 'AUDITED', duplicateFindingCount: 0 } } : {}) } },
+          safety('INTERACTION'),
+          ...(nested === 'PRESSED' ? [
+            { evidenceId: 'E-label', type: 'dom', viewport: 'desktop', capture: { stateId: STATE_2 }, payload: {} },
+            { type: 'screenshot', viewport: 'desktop', capture: { stateId: STATE_2 }, payload: { relativePath: `pages/${PAGE}/desktop/state-2/viewport.png` } },
+            { type: 'interaction', viewport: 'desktop', capture: { stateId: `${PAGE}:desktop:1` }, payload: {
+              candidateId: 'inner', status: 'NOT_VERIFIABLE', reason: 'NO_OBSERVABLE_CHANGE', pressTrail: [{ candidateId: 'opener', ordinal: 0 }, { candidateId: 'more', ordinal: 1 }] } },
+            safety('INTERACTION'),
+          ] : []),
+        ]),
+      ];
+      const shape = runOfShape({ reused: false });
+      return { ...shape, pages: shape.pages.map((page) => ({
+        ...page,
+        evidence: evidence.map((record, index) => ({ evidenceId: `E-${String(index)}`, ...record })),
+        findings: [...page.findings, ...(nested === 'PRESSED' ? [{ findingId: 'F-2', pageId: PAGE, ruleId: 'A11Y_LABEL', viewport: 'desktop', fingerprint: 'label', groupingKeys: [], evidenceRefs: ['E-label'] }] : [])],
+      } as unknown as PageAuditResult)) };
+    };
+    const compared = (left: Nested, right: Nested) => compareRunMeanings(runMeaningOf(runWith(left)), runMeaningOf(runWith(right)));
+    const places = (left: Nested, right: Nested): readonly string[] => compared(left, right).differences.map((line) => line.slice(0, line.indexOf(': ')));
+    expect(compared('REUSED', 'PRESSED')).toEqual({ differences: [], excluded: 5 });
+    expect(compared('REUSED', 'PRESSED_WITHOUT_STATE')).toEqual({ differences: [], excluded: 1 });
+    expect(places('PRESSED', 'REUSED')).toEqual(['findings', 'evidenceCounts', 'imagePaths', 'interactions'].map((item) => `page http://127.0.0.1/b.html ${item}`));
+    expect(places('PRESSED', 'PRESSED_WITHOUT_STATE')).toEqual(['findings', 'evidenceCounts', 'imagePaths', 'interactions'].map((item) => `page http://127.0.0.1/b.html ${item}`));
+  });
+
   // DEF-333: 見た構造（`SAME_STRUCTURE_SEEN`）の `openedState.stateId` は主の画面の状態なので、主の画面の Evidence は外さない（本物の違いを隠さない）。
   it('DEF-333: keeps comparing the main screen when the verified side opened only a structure already seen', () => {
     const runWith = (reused: boolean, mainDomCount: number): MeaningRun => {
