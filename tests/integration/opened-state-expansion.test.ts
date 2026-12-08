@@ -107,7 +107,9 @@ async function runWith(name: string, path: '/' | '/band', parallelism = 1) {
     pages.push(await result.pages.decode(index));
   }
   expect(requests.filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
-  expect(result.run.safety.invariantViolationCount).toBe(0);
+  // DEF-434: 落ちたときに違反の中身（コード・文・要求の method・Origin・path）が失敗の文に出るよう、数と一緒に比べる。
+  const { invariantViolationCount, invariantViolations } = result.run.safety;
+  expect({ invariantViolationCount, invariantViolations }).toEqual({ invariantViolationCount: 0, invariantViolations: [] });
   const interactions = pages.flatMap(({ evidence }) => evidence.flatMap((record) => (record.type === 'interaction' ? [record.payload] : [])));
   return {
     documents: requests.filter(({ url }) => url === path).length,
