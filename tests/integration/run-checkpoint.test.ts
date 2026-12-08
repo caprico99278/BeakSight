@@ -29,6 +29,7 @@ import { ArtifactWriter } from '../../src/report/artifact-writer.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { createRunLauncher, expectOnlyReadRequests, fastRunConfig, readJson } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const RUN_TEST_TIMEOUT_MS = 300_000;
@@ -89,6 +90,7 @@ beforeAll(async () => {
   server.resetCounters();
   server.resetRequestObservations();
   result = await auditRunArrayOf(await new RunCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config: fastRunConfig(server.origin, START_PATH),
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: () => {

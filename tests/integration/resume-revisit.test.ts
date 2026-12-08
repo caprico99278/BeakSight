@@ -25,6 +25,7 @@ import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { createRunLauncher, expectSchemaValid, fastRunConfig } from '../helpers/run-harness.js';
 import { clockOf } from '../helpers/fake-clock.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -60,6 +61,7 @@ async function runCoordinator(
   const session = new RunCheckpointSession({ store });
   sessions.push(session);
   const coordinator = new RunCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config,
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: () => new SafetyLedger(),

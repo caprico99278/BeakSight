@@ -44,6 +44,7 @@ import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** ブラウザが文書の要求を取り消したときの、失敗の理由（Playwright の `requestfailed` と CDP の `Network.loadingFailed` の `errorText`）。 */
@@ -508,6 +509,7 @@ describe('DEF-027: Page Auditor, when the tab is closed from outside while a vie
     workDirectories.push(screenshotRootDirectory);
     const allocator = new IdAllocator();
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: factory,
       config,
       allocator,

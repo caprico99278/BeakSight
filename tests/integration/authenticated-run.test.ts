@@ -38,6 +38,7 @@ import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { LOADED_BROWSER_CLOSE_TIMEOUT_MS, LOADED_RESOURCE_SETTLING_TIMEOUT_MS } from '../helpers/loaded-deadline.js';
 import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 幅の走査の幅（主の Desktop と Mobile の幅と重ならない幅。Desktop の Context の中で開け閉めする Context。SLIM-GROUP L-4: 回転の確かめは 1 幅で足りる）。 */
@@ -122,6 +123,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25c: the authenticated Run (%s)', (_
     readonly progressWatchQuietLimitMs?: number;
   }): Promise<{ readonly result: AuditRunResult; readonly coordinator: RunCoordinator }> {
     const coordinator = new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: input.config,
       launchBrowser: launcher,
       createSafetyLedger: () => {

@@ -15,6 +15,7 @@ import { ArtifactWriter, type ArtifactWriteResult } from '../../src/report/artif
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { createRunLauncher, runWithCoordinator } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 const RUN_TEST_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -30,6 +31,7 @@ beforeAll(async () => {
   server = await startFixtureServer();
   outputDirectory = await mkdtemp(join(tmpdir(), 'beaksight-report-generation-'));
   crawled = await runWithCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config: createTestConfig(server.origin, START_PATH, { viewports: { stressWidths: [] } }),
     launchBrowser: runLauncher.launcher,
     outputDirectory,

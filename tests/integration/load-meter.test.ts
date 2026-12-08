@@ -22,6 +22,7 @@ import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
 import { createRunLauncher, expectOnlyReadRequests, runWithCoordinator } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** Interaction の候補が1つ（aria-expanded を切り替えるボタン）のページ。クリックの後に要求を送らない。 */
@@ -85,6 +86,7 @@ async function auditWithMeter(
   const screenshotRootDirectory = await mkdtemp(join(tmpdir(), 'beaksight-load-meter-'));
   temporaryDirectories.push(screenshotRootDirectory);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory,
     config,
     allocator,
@@ -226,7 +228,7 @@ describe('the load record of a Run through the Run Coordinator (L4)', () => {
     const outputDirectory = await mkdtemp(join(tmpdir(), 'beaksight-load-meter-run-'));
     temporaryDirectories.push(outputDirectory);
     try {
-      const result = await runWithCoordinator({ config, launchBrowser: launcher.launcher, outputDirectory });
+      const result = await runWithCoordinator({ observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS, config, launchBrowser: launcher.launcher, outputDirectory });
 
       // robots.txt と sitemap.xml、Passive の2回、幅の走査、Interaction の候補の読み込みの、どれも文書の1件だけを受け取る。
       const received = server.getRequestObservations();

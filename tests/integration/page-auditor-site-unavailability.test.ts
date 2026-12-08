@@ -32,6 +32,7 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 読み込みの期限（ms）。実際に時間切れを起こすので、短くする。 */
@@ -234,6 +235,7 @@ async function auditSite(server: SiteServer, options: SiteAuditOptions = {}): Pr
   temporaryDirectories.push(screenshotRootDirectory);
   const pacer = createTestNavigationPacer(config);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger()),
     config,
     allocator,

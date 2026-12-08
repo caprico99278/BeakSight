@@ -35,6 +35,7 @@ import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { createRunLauncher, expectOnlyReadRequests, runWithCoordinator } from '../helpers/run-harness.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 許可 Origin の画像とスクリプト、2つ目の Origin の画像とスクリプトを読み、Interaction の候補を1つ持つページ。 */
@@ -147,6 +148,7 @@ async function auditPage(
   const screenshotRootDirectory = await mkdtemp(join(tmpdir(), 'beaksight-resource-delivery-'));
   temporaryDirectories.push(screenshotRootDirectory);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: cached.factory,
     config: cached.config,
     allocator,
@@ -381,7 +383,7 @@ describe('the Run cache through the Run Coordinator (L5b)', () => {
     const outputDirectory = await mkdtemp(join(tmpdir(), 'beaksight-resource-delivery-run-'));
     temporaryDirectories.push(outputDirectory);
     try {
-      const result = await runWithCoordinator({ config, launchBrowser: launcher.launcher, outputDirectory });
+      const result = await runWithCoordinator({ observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS, config, launchBrowser: launcher.launcher, outputDirectory });
 
       const { load } = result.run;
       expect(load.requests.servedFromCache).toBeGreaterThan(0);

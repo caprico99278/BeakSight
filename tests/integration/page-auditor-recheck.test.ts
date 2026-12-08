@@ -30,24 +30,26 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
-import { PRODUCTION_OBSERVATION_WINDOWS } from '../../src/core/observation-windows.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
+/** Page Auditor に差し込む観察の窓（テストの短い一式）。下の画面の遅れと間隔は、この一式の値から決める（窓との比は本番の窓のときと同じ）。 */
+const WINDOWS = TEST_SHORT_AUDIT_OBSERVATION_WINDOWS;
 /** 遅れて返すデータの待ち（ms。開いた要求を「届いた」とみなす長さより短い）。 */
 const DATA_DELAY_MS = 1_500;
 const HEADING_RULE_ID = 'A11Y_PAGE_HAS_HEADING_ONE';
 /** 回転する告知の画面で、落ち着きの待ちが終わるまでの長さの上限（テストの確かめの値。数秒。反応なしの長さ 3 分より十分に短い）。 */
 const ROTATING_SETTLE_LIMIT_MS = 5_000;
 /** EV-3: 読み込み中の表示を見出しへ入れ替えるまでの長さ（落ち着きの静まりの窓の数倍。前の判定では、入れ替えの前に axe を流した）。 */
-const BUSY_DELAY_MS = PRODUCTION_OBSERVATION_WINDOWS.pageSettle.stableWindowMs * 8;
+const BUSY_DELAY_MS = WINDOWS.pageSettle.stableWindowMs * 8;
 /** DEF-283: 送り続ける画面の送る間隔（観測の間隔の 2 倍。観測の間に新しい口の要求が始まって終わる）。 */
-const SEND_INTERVAL_MS = PRODUCTION_OBSERVATION_WINDOWS.pageSettle.pollIntervalMs * 2;
+const SEND_INTERVAL_MS = WINDOWS.pageSettle.pollIntervalMs * 2;
 /** DEF-283: 切れ目のない鎖の 1 つの読みの長さ（3 つで、開いた要求の静まりの長さを超える）。 */
-const CHAIN_STEP_MS = PRODUCTION_OBSERVATION_WINDOWS.pageSettle.openDataRequestQuietMs / 2;
+const CHAIN_STEP_MS = WINDOWS.pageSettle.openDataRequestQuietMs / 2;
 /** REV-WSO（DEF-283 の直しの後退）: 中身が変わらないまま続く長い鎖の 1 歩の長さと、表示を出し入れする鎖の 1 歩の長さ・歩の間。 */
-const LONG_CHAIN_STEP_MS = (PRODUCTION_OBSERVATION_WINDOWS.pageSettle.openDataRequestQuietMs * 2) / 5;
-const TOGGLE_STEP_MS = (PRODUCTION_OBSERVATION_WINDOWS.pageSettle.openDataRequestQuietMs * 3) / 10;
-const TOGGLE_GAP_MS = (PRODUCTION_OBSERVATION_WINDOWS.pageSettle.pollIntervalMs * 3) / 2;
+const LONG_CHAIN_STEP_MS = (WINDOWS.pageSettle.openDataRequestQuietMs * 2) / 5;
+const TOGGLE_STEP_MS = (WINDOWS.pageSettle.openDataRequestQuietMs * 3) / 10;
+const TOGGLE_GAP_MS = (WINDOWS.pageSettle.pollIntervalMs * 3) / 2;
 const SPINNER = '<div id="sp" role="progressbar" aria-label="読み込み中" style="width: 40px; height: 40px; background: #ccc"></div>';
 /** `steps` 歩の鎖（新しい口を 1 歩 `stepMs` で順に読む）の後に、見出しと本文を入れる。 */
 const chainPage = (steps: number, stepMs: number, spinner: boolean): string => `${head('chain')}<body>${spinner ? SPINNER : '<div id="sp"></div>'}<div id="app"></div><script>`
@@ -222,6 +224,7 @@ const audit = async (
     screenshotRootDirectory: root,
     navigationPacer: createTestNavigationPacer(config),
     safetyViolationRecorded: () => false,
+    observationWindows: WINDOWS,
     ...(progressWatchQuietLimitMs === undefined ? {} : { progressWatchQuietLimitMs }),
   });
   const outcome = await auditor.audit(normalized(`${origin}${path}`, config), allocator.allocatePageId());

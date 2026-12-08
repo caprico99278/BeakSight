@@ -34,6 +34,7 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { TEST_FACTORY_OPTIONS, createTestConfig } from '../helpers/test-config.js';
 import { LOOPBACK_TEST_CERTIFICATE, LOOPBACK_TEST_KEY, TEST_BROWSER_IGNORE_CERTIFICATE_ERRORS_ARGS } from '../helpers/tls-test-certificate.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 
@@ -287,6 +288,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-125: the egress proxy admits CONNECT
       const contextFactory = new BrowserContextFactory(browser, config, () => new SafetyLedger(), { ...TEST_FACTORY_OPTIONS, navigationPacer });
       factories.push(contextFactory);
       const auditor = new PageAuditor({
+        observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
         contextFactory,
         config,
         allocator,
