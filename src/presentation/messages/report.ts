@@ -43,6 +43,19 @@ export const samplingSummaryText = (places: readonly { readonly path: string; re
 };
 
 /**
+ * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 報告の要点の 1 文（見本で代表した画面の数）。代表した画面が
+ * なければ `null`（文を出さない）。数の書き方は、呼ぶ側の書き方（`count`）。
+ */
+export const templateSummaryText = (representedPages: number, count: (value: number) => string): string | null =>
+  (representedPages === 0 ? null : `同じ型の画面は 1 件だけ詳しく点検しました（${count(representedPages)} 件は型の確かめだけ）。`);
+
+/** 同じ型の画面は 1 件だけ詳しく点検する: 報告の要点の、型ごとの見本の一覧の文言。 */
+export const TEMPLATE_SAMPLES_TEXT = deepFreeze({
+  lead: '型ごとに、詳しく点検した見本の画面です。かっこの中は、同じ型なので型の確かめだけにした画面の数です。',
+  item: (representedPages: number, count: (value: number) => string): string => `（同じ型の画面 ${count(representedPages)} 件）`,
+});
+
+/**
  * DUP: 画面ごとの 1 文（`LIGHT` は同じ作りのしっかり点検した画面、`SAME` は同じ内容の点検した画面、DEF-403 の `FAMILY` は同じ家族のしっかり点検した画面。
  * `pageUrl` はその画面の URL）。
  */
@@ -54,6 +67,8 @@ export const samenessPageText = (depth: PageSamenessDepth, pageUrl: string): str
       return `「${pageUrl}」の画面と同じ内容なので、点検を省きました。`;
     case 'FAMILY':
       return `「${pageUrl}」の画面と同じ作りなので、画面の幅を変えた確かめと、フォーカスの確かめを省きました。`;
+    case 'TEMPLATE_REPRESENTED':
+      return `「${pageUrl}」の画面と同じ型なので、詳しい点検を省き、型の確かめだけをしました。`;
   }
 };
 

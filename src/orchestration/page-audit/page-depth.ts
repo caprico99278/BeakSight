@@ -5,7 +5,7 @@
 
 import type { PageId, ViewportProfile } from '../../core/contracts.js';
 import type { CollectedDomEvidence, LayoutEvidence } from '../../core/evidence-types.js';
-import { auditPageContentDigestOf, auditPageFamilyKeyOf, auditPageTemplateKeyOf } from '../audit-page-structure.js';
+import { auditPageContentDigestOf, auditPageFamilyKeyOf, auditPageTemplateKeyOf, auditPageTemplateMarkOf } from '../audit-page-structure.js';
 import {
   pageAuditDepthOf,
   pageAuditStagesOf,
@@ -19,17 +19,21 @@ import type { AttemptStage } from './stage-runner.js';
 /** DUP: しっかり点検する深さ（ページの初めの値）。 */
 const FULL_DEPTH: PageAuditDepthDecision = Object.freeze({ depth: 'FULL', sameAs: null });
 
-/** DUP: Desktop の DOM の後に作る、作りの鍵と、DEF-403 の家族の鍵（作れなければ `null`）。 */
+/**
+ * DUP: Desktop の DOM の後に作る、作りの鍵と、DEF-403 の家族の鍵と、型の印（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3。`TEMPLATE` の Run
+ * だけ。作れなければ `null`）。
+ */
 export interface PageStructureKeys {
   readonly templateKey: string | null;
   readonly familyKey: string | null;
+  readonly templateMark: string | null;
 }
 
-const NO_STRUCTURE_KEYS: PageStructureKeys = Object.freeze({ templateKey: null, familyKey: null });
+const NO_STRUCTURE_KEYS: PageStructureKeys = Object.freeze({ templateKey: null, familyKey: null, templateMark: null });
 
 /** 作りの鍵を作る段の入力（Desktop の Passive の page と、DOM を集めた結果）。 */
 export interface PageStructureTarget {
-  readonly view: Pick<AuditView, 'discoverInteractionCandidates' | 'readStyleSources'>;
+  readonly view: Pick<AuditView, 'discoverInteractionCandidates' | 'readStyleSources' | 'readPageFrame'>;
   readonly url: string;
   readonly attempt: AttemptStage;
   /** 候補を見つける段の、期限を置かない時刻。 */
@@ -43,6 +47,10 @@ export class PageAuditDepth {
   #decision: PageAuditDepthDecision = FULL_DEPTH;
   /** AUD-5: 今のページの Desktop の作りの鍵（作れなければ `null`。ページの結果の `templateKey` に残す）。 */
   #templateKey: string | null = null;
+  /** 今のページの型の印（`TEMPLATE` の Run で作れたときだけ。ページの結果の `templateMark` に残す）。 */
+  #templateMark: string | null = null;
+  /** 今のページの深さを決めたか（型の見本で代表したときは、DOM の後に決める）。 */
+  #decided = false;
 
   constructor(sameness: PageSamenessPort | undefined) {
     this.#sameness = sameness;
@@ -54,6 +62,10 @@ export class PageAuditDepth {
 
   get templateKey(): string | null {
     return this.#templateKey;
+  }
+
+  get templateMark(): string | null {
+    return this.#templateMark;
   }
 
   /** 次のページの深さ（同じ口。深さは、そのページの Desktop の layout の後に決める。決めるまでは、しっかり点検する）。 */
@@ -85,7 +97,27 @@ export class PageAuditDepth {
     this.#templateKey = templateKey;
     const styles = found.ok ? await attempt('interaction-discovery', () => view.readStyleSources()) : null;
     const familyKey = found.ok && styles !== null && styles.ok ? auditPageFamilyKeyOf(dom, url, found.value.candidates, styles.value) : null;
-    return { templateKey, familyKey };
+    // 設計書 2.3: 型の印は `TEMPLATE` の Run（口が型の見本を聞ける）だけで作る。骨組みと CSS・script の出どころが読めなければ作らない（詳しく点検する）。
+    const sources = styles?.ok === true ? styles.value : null;
+    const frame = this.#sameness?.templateSampleOf !== undefined && sources !== null
+      ? await attempt('interaction-discovery', () => view.readPageFrame())
+      : null;
+    const templateMark = sources !== null && frame?.ok === true && frame.value !== null ? auditPageTemplateMarkOf(frame.value, sources) : null;
+    this.#templateMark = templateMark;
+    return { templateKey, familyKey, templateMark };
+  }
+
+  /**
+   * 設計書 2.3: Desktop の DOM の後に、型の印の見本が記録済みなら、見本で代表する深さに決めて、口に知らせる（layout から後の段をしない）。代表しなければ何も
+   * しない（深さは layout の後に `decide` で決める）。
+   */
+  decideByTemplate(profile: ViewportProfile, pageId: PageId, keys: PageStructureKeys): void {
+    const sameness = this.#sameness;
+    const sample = this.decides(profile) && keys.templateMark !== null ? sameness?.templateSampleOf?.(keys.templateMark) ?? null : null;
+    if (sameness === undefined || sample === null) {
+      return;
+    }
+    this.#decide(sameness, { depth: 'TEMPLATE_REPRESENTED', sameAs: sample }, pageId, keys, null);
   }
 
   /** DUP: Desktop の layout の後に、ページの点検の深さを決めて、口に知らせる（Mobile は、決めた深さに従う）。 */
@@ -97,7 +129,7 @@ export class PageAuditDepth {
     layout: { readonly layout: LayoutEvidence | null } | null,
   ): void {
     const sameness = this.#sameness;
-    if (!this.decides(profile) || sameness === undefined) {
+    if (!this.decides(profile) || sameness === undefined || this.#decided) {
       return;
     }
     const { templateKey, familyKey } = keys;
@@ -106,7 +138,13 @@ export class PageAuditDepth {
       templateKey, contentDigest, familyKey,
       referenceOf: sameness.referenceOf, sameContentAs: sameness.sameContentAs, familyReferenceOf: sameness.familyReferenceOf,
     });
+    this.#decide(sameness, decision, pageId, keys, contentDigest);
+  }
+
+  #decide(sameness: PageSamenessPort, decision: PageAuditDepthDecision, pageId: PageId, keys: PageStructureKeys, contentDigest: string | null): void {
+    const { templateKey, familyKey, templateMark } = keys;
     this.#decision = decision;
-    sameness.decided(Object.freeze({ ...decision, pageId, templateKey, contentDigest, familyKey }));
+    this.#decided = true;
+    sameness.decided(Object.freeze({ ...decision, pageId, templateKey, contentDigest, familyKey, templateMark }));
   }
 }

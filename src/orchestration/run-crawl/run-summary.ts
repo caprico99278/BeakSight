@@ -13,6 +13,7 @@ import type {
   RunLoad,
   RunPageSamenessCounts,
   RunPagesRepresentedBySample,
+  RunTemplateSample,
   RunSafetySummary,
   RunStatus,
   RunSummary,
@@ -27,7 +28,7 @@ import {
   type AuditStageRunState,
 } from '../audit-stage-run.js';
 import { AUTH_SESSION_LOST_SKIP_REASON } from '../authenticated-run.js';
-import { SAFETY_VIOLATION_ABORT_REASON } from '../page-audit-plan.js';
+import { SAFETY_VIOLATION_ABORT_REASON, templateSampleAmong } from '../page-audit-plan.js';
 import {
   countPagesByIncompleteReason,
   countPagesBySameness,
@@ -204,6 +205,8 @@ export function runSummaryOf(input: {
     ...pageSamenessCountsPartOf(summaries),
     // 似た画面を見本だけ読む: 見本で代表した行き先（あるときだけ。ほかの Run の `run.json` は変えない）。
     ...pagesRepresentedBySamplePartOf(progress.frontier?.pagesRepresentedBySample() ?? []),
+    // 同じ型の画面は 1 件だけ詳しく点検する: 型ごとの見本と代表した数（`TEMPLATE` の Run で見本があるときだけ。ほかの Run の `run.json` は変えない）。
+    ...templateSamplesPartOf(summaries),
     load: runLoad(config, progress),
     // T35c（Task 35 の設計書 3.7）: スクリプトで送るログインの監査の Run だけ、監査の段の数を記録する（ほかの Run の `run.json` は変えない）。
     // DEF-138: この実行がセッションの切れで止まったら、その証拠も記録する（監査の段の数のない Run は、証拠だけ）。
@@ -245,7 +248,22 @@ function pageIncompleteReasonCountsPartOf(
   return counts.length === 0 ? {} : { pageIncompleteReasonCounts: counts };
 }
 
-/** DUP: `run.json` の `pageSamenessCounts`（軽い点検のページも、省いたページもなければ項目を持たない）。 */
+/**
+ * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: `run.json` の `templateSamples`。型の印ごとの見本
+ * （`templateSampleAmong`）と、代表したページが指す見本を、記録した順に並べ、見本ごとに代表したページを数える。見本がなければ項目を持たない。
+ */
+function templateSamplesPartOf(pages: readonly RunPageSummary[]): { readonly templateSamples?: readonly RunTemplateSample[] } {
+  const marks = new Set(pages.flatMap(({ templateMark }) => (templateMark === undefined ? [] : [templateMark])));
+  const represented = pages.flatMap(({ sameness }) => (sameness?.depth === 'TEMPLATE_REPRESENTED' ? [sameness.sameAs] : []));
+  const sampleIds = new Set([...[...marks].flatMap((mark) => templateSampleAmong(pages, mark) ?? []), ...represented]);
+  const samples = pages.filter(({ pageId }) => sampleIds.has(pageId)).map(({ pageId, pageUrl }) => ({
+    samplePageId: pageId,
+    sampleUrl: pageUrl,
+    representedPages: represented.filter((sameAs) => sameAs === pageId).length,
+  }));
+  return samples.length === 0 ? {} : { templateSamples: samples };
+}
+
 /** 見本で代表した行き先を、場所ごとにまとめる（場所は最初に見つけた順、URL は見つけた順）。なければ項目を持たない。 */
 function pagesRepresentedBySamplePartOf(
   represented: readonly RepresentedPage[],
@@ -257,6 +275,7 @@ function pagesRepresentedBySamplePartOf(
   return byPath.size === 0 ? {} : { pagesRepresentedBySample: [...byPath].map(([path, urls]) => ({ path, urls })) };
 }
 
+/** DUP: `run.json` の `pageSamenessCounts`（軽い点検のページも、省いたページもなければ項目を持たない）。 */
 function pageSamenessCountsPartOf(pages: readonly RunPageSummary[]): { readonly pageSamenessCounts?: RunPageSamenessCounts } {
   const counts = countPagesBySameness(pages);
   return counts === null ? {} : { pageSamenessCounts: counts };

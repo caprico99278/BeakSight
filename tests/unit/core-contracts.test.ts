@@ -439,6 +439,8 @@ describe('C8: incomplete reason codes', () => {
     'STAGE_NEVER_QUIET',
     // DUP: 表示の中身が点検した画面と同じなので、Mobile を始めなかった（途中で止まった理由ではない）。
     'SAME_CONTENT_AS_EARLIER_PAGE',
+    // 同じ型の画面は 1 件だけ詳しく点検する: 同じ型の見本を詳しく点検したので、Mobile を始めなかった（途中で止まった理由ではない）。
+    'SAME_TEMPLATE_AS_EARLIER_PAGE',
   ] as const;
 
   it('defines one frozen closed list that covers collector partial reasons and every Run Status input', () => {

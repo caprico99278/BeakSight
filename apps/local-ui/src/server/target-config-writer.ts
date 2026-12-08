@@ -238,6 +238,8 @@ const crawlLimitsOf = (crawl: Pick<AuditConfig['crawl'], TargetCrawlLimitField |
   ...(crawl.maxRuntimeMs === undefined ? {} : { maxRuntimeMs: crawl.maxRuntimeMs }),
   minNavigationIntervalMs: crawl.minNavigationIntervalMs,
   ...(crawl.sampling?.mode === 'PATHS' ? { sampling: { mode: 'PATHS', paths: [...crawl.sampling.paths] } } : {}),
+  // S3: 同じ型の画面は 1 件だけ詳しく点検する（場所は持たない）。
+  ...(crawl.sampling?.mode === 'TEMPLATE' ? { sampling: { mode: 'TEMPLATE' } } : {}),
 });
 
 /** 今の負荷の値を読んだ結果。 */
@@ -306,6 +308,10 @@ type SamplingEntry = { readonly ok: true; readonly sampling: TargetCrawlSampling
  * （`crawlSamplingProblemsOf`）を通す。誤りの `index` は、送った行の番号。
  */
 const samplingEntryOf = (entered: TargetCrawlSampling, startOrigin: string): SamplingEntry => {
+  // S3: 同じ型の画面は 1 件だけ詳しく点検する（場所の欄はないので、そろえるものも誤りもない）。
+  if (entered.mode === 'TEMPLATE') {
+    return { ok: true, sampling: { mode: 'TEMPLATE' } };
+  }
   const rows = entered.paths.map((row, index) => ({ row, index })).filter(({ row }) => row.trim().length > 0);
   const problems: TargetCrawlLimitProblem[] = [];
   const places: { readonly path: string; readonly index: number }[] = [];
@@ -334,7 +340,7 @@ const samplingEntryOf = (entered: TargetCrawlSampling, startOrigin: string): Sam
 
 /** 似た画面の読み方が同じか（ないときは「全部読む」）。 */
 const sameSampling = (left: TargetCrawlSampling | undefined, right: TargetCrawlSampling | undefined): boolean =>
-  JSON.stringify(left?.paths ?? null) === JSON.stringify(right?.paths ?? null);
+  JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 
 /**
  * 欄の値の確かめ（`validateConfig` と同じ範囲。間隔の下限は `floorMs`。LZ-3a: ページの上限の上限はない）。L14 の後の段: ページの上限と

@@ -78,15 +78,15 @@ export type TargetCrawlLimits = Readonly<
   }
 >;
 
-/** S1b: 画面で選べる似た画面の読み方（この順に出す。`TEMPLATE` は S2 の試作で採ると決めるまで出さない）。 */
-export const TARGET_CRAWL_SAMPLING_CHOICES = Object.freeze(['ALL', 'PATHS'] as const);
+/** S1b: 画面で選べる似た画面の読み方（この順に出す。S3: `TEMPLATE` は同じ型の画面は 1 件だけ詳しく点検する）。 */
+export const TARGET_CRAWL_SAMPLING_CHOICES = Object.freeze(['ALL', 'PATHS', 'TEMPLATE'] as const);
 export type TargetCrawlSamplingChoice = (typeof TARGET_CRAWL_SAMPLING_CHOICES)[number];
 
-/** S1b: 「指定した場所の下は 1 件だけ読む」の値（設定のファイルの `crawl.sampling` と同じ形）。 */
-export interface TargetCrawlSampling {
-  readonly mode: 'PATHS';
-  readonly paths: readonly string[];
-}
+/**
+ * S1b: 「指定した場所の下は 1 件だけ読む」の値と、S3: 「同じ型の画面は 1 件だけ詳しく点検する」の値（設定のファイルの `crawl.sampling` と同じ形。`TEMPLATE` は
+ * 場所を持たない）。
+ */
+export type TargetCrawlSampling = { readonly mode: 'PATHS'; readonly paths: readonly string[] } | { readonly mode: 'TEMPLATE' };
 
 /** S1b: 似た画面の読み方の場所の欄の誤り（閉じた一覧。欄に出す）。 */
 export const TARGET_CRAWL_SAMPLING_PROBLEMS = Object.freeze([

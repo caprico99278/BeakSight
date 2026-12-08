@@ -67,6 +67,8 @@ export {
   FINDING_HOLD_REASON_TEXT,
   samenessSummaryText,
   samplingSummaryText,
+  templateSummaryText,
+  TEMPLATE_SAMPLES_TEXT,
   samenessPageText,
   REPORT_COMPONENT_TEXT,
   ruleVersionText,

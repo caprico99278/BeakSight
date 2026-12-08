@@ -673,7 +673,8 @@ export class PageAuditor {
         continue;
       }
       if (skippedBySameness) {
-        outcomes.push(skippedViewportOutcome(url, pageId, profile, Object.freeze({ code: 'SAME_CONTENT_AS_EARLIER_PAGE', detail: depth.decision.sameAs })));
+        const code = depth.decision.depth === 'TEMPLATE_REPRESENTED' ? 'SAME_TEMPLATE_AS_EARLIER_PAGE' : 'SAME_CONTENT_AS_EARLIER_PAGE';
+        outcomes.push(skippedViewportOutcome(url, pageId, profile, Object.freeze({ code, detail: depth.decision.sameAs })));
         continue;
       }
       // DEF-236: このビューポートの後に読み込みが続くか（閉じる前に、前の画面を見せたまま待つかを決める）。Desktop の後は、幅の走査か Mobile。Mobile の後は、
@@ -721,6 +722,8 @@ export class PageAuditor {
       ...(pageDepth === 'FULL' || sameAs === null ? {} : { sameness: Object.freeze({ depth: pageDepth, sameAs }) }),
       // AUD-5（S-07）: 題名の重なりを同じ画面の別のデータと分けるために、作りの鍵を残す（作れたときだけ）。
       ...(depth.templateKey === null ? {} : { templateKey: depth.templateKey }),
+      // 設計書 2.3: 型の見本を決めるために、型の印を残す（`TEMPLATE` の Run で作れたときだけ）。
+      ...(depth.templateMark === null ? {} : { templateMark: depth.templateMark }),
     };
     // 違反の集計は、Context を閉じた後の snapshot で行う（閉じる処理の中で記録された違反も含めるため）。
     const safety = summarizePageSafety(outcomes.flatMap(({ safety: sources }) => [
@@ -1261,9 +1264,14 @@ export class PageAuditor {
       openEndedAtMs: () => this.#watch.openEndedAtMs(),
     });
 
+    // 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 型の見本が記録済みなら、DOM の後に深さを決める
+    // （layout から後の段は、段の表のとおりしない）。
+    this.#depth.decideByTemplate(profile, pageId, structureKeys);
     // AUD-4: layout の状態の印に、今の記録の隠した通知の枠の数を足す（状態の画像も同じ数を足す）。
-    const primary = await attempt('layout', async () =>
-      layoutResultWithHiddenFrameCount(await view.collectLayoutEvidence(viewportSize), hiddenFrameCountOf(state.notification.overlay)));
+    const primary = this.#depth.stagesOf(profile).layout
+      ? await attempt('layout', async () =>
+        layoutResultWithHiddenFrameCount(await view.collectLayoutEvidence(viewportSize), hiddenFrameCountOf(state.notification.overlay)))
+      : STAGE_NOT_COMPLETED;
     // AUD-2a: 主の形を測った段の、集めた状態と時刻（次の段で上書きされる前に控える）。
     const primaryCapture = state.currentCapture();
     // DUP: Desktop の layout の後に、ページの点検の深さを決めて、口に知らせる（Mobile は、決めた深さに従う）。

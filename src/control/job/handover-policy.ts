@@ -67,6 +67,7 @@ export const HANDOVER_REASON_CODE_DECISIONS: { readonly [Code in IncompleteReaso
   STAGE_UNRESPONSIVE: 'CONTINUE',
   STAGE_NEVER_QUIET: 'CONTINUE',
   SAME_CONTENT_AS_EARLIER_PAGE: 'CONTINUE',
+  SAME_TEMPLATE_AS_EARLIER_PAGE: 'CONTINUE',
 });
 
 /** 続けてよいか（引き継ぎで止めた Run は、残りの画面があるので必ず `PARTIAL`。表にない理由は止める）。 */

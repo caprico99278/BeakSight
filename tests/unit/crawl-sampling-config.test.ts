@@ -16,10 +16,16 @@ describe('crawl.sampling of the configuration file', () => {
     expect(validateConfig(createTestConfig(ORIGIN, '/')).ok).toBe(true);
     expect(validateConfig(configWith({ mode: 'ALL', paths: [] })).ok).toBe(true);
     expect(validateConfig(configWith({ mode: 'PATHS', paths: ['/articles/', '/news/2024/'] })).ok).toBe(true);
+    expect(validateConfig(configWith({ mode: 'TEMPLATE' })).ok).toBe(true);
   });
 
-  it('refuses TEMPLATE, no rows, the whole site, a path that is not a place, and overlapping places, row by row', () => {
-    expect(crawlSamplingProblemsOf({ mode: 'TEMPLATE', paths: [] })).toEqual([{ code: 'SAMPLING_MODE_UNSUPPORTED', index: null }]);
+  it('refuses TEMPLATE with paths (S3: TEMPLATE has only the mode)', () => {
+    expect(crawlSamplingProblemsOf({ mode: 'TEMPLATE', paths: [] })).toEqual([{ code: 'SAMPLING_SHAPE', index: null }]);
+    expect(validateConfig(configWith({ mode: 'TEMPLATE', paths: ['/articles/'] })).ok).toBe(false);
+  });
+
+  it('refuses an unknown mode, no rows, the whole site, a path that is not a place, and overlapping places, row by row', () => {
+    expect(crawlSamplingProblemsOf({ mode: 'SOME', paths: [] })).toEqual([{ code: 'SAMPLING_MODE_UNSUPPORTED', index: null }]);
     expect(crawlSamplingProblemsOf({ mode: 'PATHS', paths: [] })).toEqual([{ code: 'SAMPLING_PATHS_EMPTY', index: null }]);
     expect(crawlSamplingProblemsOf({ mode: 'PATHS', paths: ['/', 'https://example.com/articles/', '/articles', '/a/../b/', '/news/', '/news/'] })).toEqual([
       { code: 'SAMPLING_PATH_WHOLE_SITE', index: 0 },

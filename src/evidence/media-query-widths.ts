@@ -106,6 +106,48 @@ export const readStyleSources = async (page: Page): Promise<StyleSources | null>
 };
 
 /**
+ * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 型の印（`auditPageTemplateMarkOf`）の、文書の骨組みを読む
+ * （読むだけ。要求は出さない）。失敗したら `null`。
+ * - 本文の枠（直下の `<p>` がいちばん多い要素。2 つ以上のとき）は、中を読まずに 1 つの印にする（記事ごとの段落の数で型を分けない）。
+ * - 枠の要素（header・nav・main・article・section・aside・footer・div・form）は、要素の名前と class の並びで残す。class は数字を含む語を除き、
+ *   「前半-後半」の形は「前半-*」にそろえる。続く同じ形はまとめる。
+ * - 欄（input・select・textarea・button）は、名前と type と必須かで残す。ほかの要素は、子の形だけを残す。
+ */
+export const readPageFrame = async (page: Page): Promise<string | null> => {
+  try {
+    return await page.evaluate(() => {
+      const frames = new Set(['HEADER', 'NAV', 'MAIN', 'ARTICLE', 'SECTION', 'ASIDE', 'FOOTER', 'DIV', 'FORM']);
+      const fields = new Set(['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON']);
+      let bodyBox: Element | null = null;
+      let most = 1;
+      for (const element of Array.from(document.body.querySelectorAll('*'))) {
+        const count = Array.from(element.children).filter((child) => child.tagName === 'P').length;
+        if (count > most) {
+          most = count;
+          bodyBox = element;
+        }
+      }
+      const classOf = (element: Element): string => Array.from(element.classList).filter((token) => !/\d/u.test(token))
+        .map((token) => token.replace(/^([a-z][a-z0-9]*)-[a-z0-9-]+$/u, '$1-*')).sort().join('.');
+      const shapeOf = (element: Element): string[] => {
+        const children = Array.from(element.children).flatMap(shapeOf);
+        const collapsed = children.filter((shape, index) => index === 0 || children[index - 1] !== shape);
+        if (element === bodyBox) {
+          return [`${element.tagName}.${classOf(element)}[BODY]`];
+        }
+        if (fields.has(element.tagName)) {
+          return [`${element.tagName}:${element.getAttribute('type') ?? ''}:${String(element.hasAttribute('required'))}`];
+        }
+        return frames.has(element.tagName) ? [`${element.tagName}.${classOf(element)}(${collapsed.join(',')})`] : collapsed;
+      };
+      return shapeOf(document.body).join(',');
+    });
+  } catch {
+    return null;
+  }
+};
+
+/**
  * ページの CSS の media query の条件の文を集める（ブラウザの中で読むだけ）。読めない stylesheet は飛ばす。失敗したら空。
  */
 export const readMediaQueryConditionTexts = async (page: Page): Promise<readonly string[]> => {

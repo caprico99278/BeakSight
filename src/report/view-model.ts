@@ -136,6 +136,7 @@ import {
   samenessPageText,
   samenessSummaryText,
   samplingSummaryText,
+  templateSummaryText,
 } from '../presentation/messages.js';
 import {
   artifactReferenceDraftsOfPage,
@@ -459,6 +460,10 @@ export interface RunSummaryView {
    * なければ `null`）。
    */
   readonly samplingNote: string | null;
+  /** 同じ型の画面は 1 件だけ詳しく点検する: 見本で代表した画面の数の 1 文（`templateSummaryText`。代表した画面がなければ `null`）。 */
+  readonly templateNote: string | null;
+  /** 同じ型の画面は 1 件だけ詳しく点検する: 型ごとの見本の画面と、代表した画面の数（`RunSummary.templateSamples` の写し。`TEMPLATE` の Run でなければ空）。 */
+  readonly templateSamples: readonly { readonly sampleUrl: string; readonly representedPages: number }[];
 }
 
 /**
@@ -2408,6 +2413,8 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
         formatInteger,
       ),
       samplingNote: samplingSummaryText((run.pagesRepresentedBySample ?? []).map(({ path, urls }) => ({ path, count: urls.length })), formatInteger),
+      templateNote: templateSummaryText(pageDrafts.filter(({ sameness }) => sameness?.depth === 'TEMPLATE_REPRESENTED').length, formatInteger),
+      templateSamples: (run.templateSamples ?? []).map(({ sampleUrl, representedPages }) => ({ sampleUrl, representedPages })),
     },
     // PL-R: まとめの段（Rule ごとの要約と件数は、上で 1 回だけ作ったものを使う）。
     overview: overviewView(run, ruleDigests, findingCounts, facts, findings, findingGroups),

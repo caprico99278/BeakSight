@@ -231,7 +231,11 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
     + '同じ作りの画面の 2 つ目以降は、画面の崩れなど主な点（Desktop と Mobile の layout・画像、Desktop の axe）だけを確かめる軽い点検にし、'
     + '表示の中身も点検した画面と同じ画面は点検を省いています（Rule には安全・通信・console の記録だけを渡しています）。'
     + '`summary.json` の `samenessNote` がその数の 1 文、`pages.json` の各ページの `samenessNote` が、どの画面と同じかの 1 文です'
-    + '（点検を省いた画面の Mobile は `SAME_CONTENT_AS_EARLIER_PAGE` の理由で始めておらず、まだ見ていない数には入れていません）。',
+    + '（点検を省いた画面の Mobile は `SAME_CONTENT_AS_EARLIER_PAGE` の理由で始めておらず、まだ見ていない数には入れていません）。'
+    + '似た画面の読み方が「同じ型の画面は 1 件だけ詳しく点検する」の点検では、型（骨組みと、CSS と script の出どころ）が同じ画面の 2 件目からは、Desktop の DOM と'
+    + 'リンクまでを読み、指摘を作っていません（各ページの `sameness.depth` が `TEMPLATE_REPRESENTED`、`sameAs` が見本の画面。Mobile は'
+    + ' `SAME_TEMPLATE_AS_EARLIER_PAGE` の理由で始めていません）。`run.json` の `templateSamples` が型ごとの見本の画面と代表した数、`summary.json` の'
+    + ' `templateNote`・`templateSamples` がその 1 文と一覧です。',
   fixedOverlapNote:
     '画面に止まって動かない部品（固定要素）の重なりは、重なりの中の 5 点（中心と、内側に寄せた四隅）で、いちばん手前の要素を調べて区分しています。`FIXED_ELEMENT_OCCLUSION`・`OVERSIZED_FIXED_ELEMENT` の指摘の `verification.overlap.overlapClass` が区分です: `RENDER_AND_POINTER`（内容を隠し、押すこともできない）、`POINTER_ONLY`（透明だが、押しても下に届かない）、`RENDER_ONLY`（隠すが、押すことはできる）。`renderDetermined` が `false` の指摘は、半透明や文字だけの部品などで、隠れているとまでは言い切れないもので、候補群の確信度を 1 段下げています。`summary.json` の `fixedOverlapsNotCounted` は、指摘にしなかった重なりの数です（`GEOMETRY_ONLY`: 枠が重なるだけで、内容は見えて押せる。`MODAL`: 開いたモーダル。`SCROLL_REVEALABLE`: ページを動かせば見える）。点ごとの事実（いちばん手前の要素・`pointer-events`・不透明度・背景）は、page.json の layout の `hitTest` にあります。区分のない指摘は、点の事実を記録する前の版の記録です。',
   contrastUnmeasuredNote:

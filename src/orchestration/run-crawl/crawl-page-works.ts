@@ -13,6 +13,7 @@ import type {
 import { watchEventLoopDelay, type DebugTimingLog } from '../../core/debug-timing.js';
 import type { LinkDiscoveryEvidence, NormalizedHttpUrlEvidence, SessionLossEvidence } from '../../core/evidence-types.js';
 import { isLaneNavigationPacer, navigationPacerForLane, NavigationPacerHaltedError, type NavigationPacer } from '../../crawl/navigation-pacer.js';
+import { samplesByTemplate } from '../../core/crawl-sampling.js';
 import type { SafetyLedger } from '../../safety/safety-ledger.js';
 import { auditPageOutcomeOf, linkRecordEdgesOf } from '../audit-page-structure.js';
 import { serviceUnauthorizedSessionLostDetailFor, sessionKeyLostDetailOf } from '../audit-stage-run.js';
@@ -23,6 +24,7 @@ import {
   acceptsAsSamenessReference,
   pageReferenceRecordOf,
   samenessDecisionHolds,
+  templateSampleAmong,
   violationAbortedSamenessResultOf,
 } from '../page-audit-plan.js';
 import type { PageAuditorDependencies } from '../page-auditor.js';
@@ -359,7 +361,13 @@ export class CrawlPageWorks {
     this.#port = input.port;
     this.#resumed = input.resumed;
     const frontier = input.frontier;
-    this.#sameness = new PageWorkSamenessBoard(() => frontier.pageReferences());
+    // 設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3: 同じ型の画面は 1 件だけ詳しく点検する Run は、型の印の見本を、記録したページから決める（再開でも
+    // ページの記録から作り直す）。
+    const progress = input.progress;
+    this.#sameness = new PageWorkSamenessBoard(
+      () => frontier.pageReferences(),
+      samplesByTemplate(input.config.crawl) ? (mark) => templateSampleAmong(progress.pages.summaries(), mark) : null,
+    );
     this.#auditMemory = new RunAuditMemory({
       ownersOf: (structureKey) => frontier.openedStructureOwners(structureKey),
       rereadPending: (pageId) => this.#queue.rereadPending(pageId),
@@ -569,7 +577,8 @@ export class CrawlPageWorks {
       removeRetryRecordsOf(progress.retries, entry.url);
     }
     // DUP: 読み直しは前の深さのまま（軽い点検は軽い点検のまま）。PERF-03 の S10: 口の状態は作業ごとに作り、取った順に並べる。
-    const sameness = this.#sameness.claim(revisiting?.previousDepth ?? null);
+    // 設計書 2.3: 開始の URL（深さ 0）は、型の見本で代表しない。
+    const sameness = this.#sameness.claim(revisiting?.previousDepth ?? null, entry.depth > 0);
     // 確かめ直しの記録は、捨てたときに `AUDITING` に戻してある（`requeueForRecheck`）。
     if (revisiting !== null) {
       this.#frontier.reopenForRevisit(entry.url);

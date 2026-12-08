@@ -106,6 +106,8 @@ export const INCOMPLETE_REASON_DESCRIPTIONS = deepFreeze({
   STAGE_NEVER_QUIET: '画面の動きが止まらず作業が進まなくなったため、その作業をそこまでの記録で終えました。',
   // DUP: 表示の中身が点検した画面と同じなので、スマートフォンの幅を点検しなかった。
   SAME_CONTENT_AS_EARLIER_PAGE: '点検した画面と同じ内容なので、この幅の点検を省きました。',
+  // 同じ型の画面は 1 件だけ詳しく点検する: 同じ型の見本を詳しく点検したので、スマートフォンの幅を点検しなかった。
+  SAME_TEMPLATE_AS_EARLIER_PAGE: '同じ型の画面を詳しく点検したので、この幅の点検を省きました。',
 } as const satisfies Record<IncompleteReasonCode, string>);
 
 /**
@@ -243,6 +245,7 @@ export const INCOMPLETE_REASON_NEXT_STEPS = deepFreeze({
   STAGE_UNRESPONSIVE: retryThenManualOf('画面のプログラムが止まっていることがあります。'),
   STAGE_NEVER_QUIET: `動き続ける画面（時計や動きのある表示など）で起きます。要るときは、${MANUAL_PAGE_CHECK_TEXT}。`,
   SAME_CONTENT_AS_EARLIER_PAGE: 'することはありません。同じ内容の画面の点検の結果を見てください。',
+  SAME_TEMPLATE_AS_EARLIER_PAGE: 'することはありません。同じ型の画面の点検の結果を見てください。この型の画面を全部詳しく見たいときは、似た画面の読み方を「全部読む」にして点検してください。',
 } as const satisfies Record<IncompleteReasonCode, string>);
 
 /** T44c: 未完了の理由のコードの、次にできること（T44h の判断 (1) から、すべての理由にある）。 */

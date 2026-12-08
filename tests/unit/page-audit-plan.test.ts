@@ -224,7 +224,7 @@ describe('DUP: the first page of a template and the read again of a page', () =>
 
 describe('pageAuditStagesOf: the stages of each depth', () => {
   const ALL = {
-    afterLayout: true, accessibility: true, performance: true, stressSweep: true, interactions: true, focusCheck: true, dialogFocus: true, viewport: true,
+    layout: true, afterLayout: true, accessibility: true, performance: true, stressSweep: true, interactions: true, focusCheck: true, dialogFocus: true, viewport: true,
     ruleEvidenceTypes: null,
   };
   const NONE = {

@@ -70,11 +70,15 @@ const EMPTY_FIELD_PROBLEM: Readonly<Partial<Record<TargetCrawlLimitField, Target
 /** 値の書式（ないときは「指定なし」）。 */
 const valueTextOf = (field: TargetCrawlLimitField, limits: TargetCrawlLimits): string => specifiedLimitText(limits[field], VALUE_TEXT[field]);
 
-/** S1b: 似た画面の読み方（場所がなければ「全部読む」）。 */
-const samplingChoiceOf = (limits: TargetCrawlLimits): TargetCrawlSamplingChoice => (limits.sampling === undefined ? 'ALL' : 'PATHS');
+/** S1b: 似た画面の読み方（値がなければ「全部読む」）。 */
+const samplingChoiceOf = (limits: TargetCrawlLimits): TargetCrawlSamplingChoice => limits.sampling?.mode ?? 'ALL';
+/** S1b: 1 件だけ読む場所（`PATHS` のときだけ。ほかは空）。 */
+const samplingPathsOf = (limits: TargetCrawlLimits | null): readonly string[] => (limits?.sampling?.mode === 'PATHS' ? limits.sampling.paths : []);
 /** S1b: 1 件だけ読む場所の書式（ないときは「なし」）。 */
-const samplingPathsTextOf = (limits: TargetCrawlLimits): string =>
-  (limits.sampling === undefined ? text.sampling.noPaths : listText(limits.sampling.paths));
+const samplingPathsTextOf = (limits: TargetCrawlLimits): string => {
+  const paths = samplingPathsOf(limits);
+  return paths.length === 0 ? text.sampling.noPaths : listText(paths);
+};
 
 const isFailure = closedListRejection(TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS);
 
@@ -121,7 +125,7 @@ export function CrawlLimitsPanel({ view }: Readonly<{ view: CrawlLimitsPanelView
   const router = useRouter();
   const [values, setValues] = useState<FieldValues>(view.limits === null ? { maxPages: '', maxRuntimeMs: '', minNavigationIntervalMs: '' } : fieldValuesOf(view.limits));
   const [samplingChoice, setSamplingChoice] = useState<TargetCrawlSamplingChoice>(view.limits === null ? 'ALL' : samplingChoiceOf(view.limits));
-  const [samplingRows, setSamplingRows] = useState(textOfLines(view.limits?.sampling?.paths ?? []));
+  const [samplingRows, setSamplingRows] = useState(textOfLines(samplingPathsOf(view.limits)));
   const [problems, setProblems] = useState<FieldProblems>(NO_PROBLEMS);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [pending, setPending] = useState<Preview | null>(null);
@@ -146,7 +150,7 @@ export function CrawlLimitsPanel({ view }: Readonly<{ view: CrawlLimitsPanelView
             <>
               <dt>{text.sampling.label}</dt>
               <dd>{text.sampling.choices[samplingChoiceOf(limits)]}</dd>
-              {limits.sampling === undefined ? null : (
+              {limits.sampling?.mode !== 'PATHS' ? null : (
                 <>
                   <dt>{text.sampling.pathsItem}</dt>
                   <dd>{samplingPathsTextOf(limits)}</dd>
@@ -189,6 +193,7 @@ export function CrawlLimitsPanel({ view }: Readonly<{ view: CrawlLimitsPanelView
       ...optional('maxRuntimeMs'),
       minNavigationIntervalMs: Number(values.minNavigationIntervalMs.trim()),
       ...(samplingChoice === 'PATHS' ? { sampling: { mode: 'PATHS', paths: sentRows } } : {}),
+      ...(samplingChoice === 'TEMPLATE' ? { sampling: { mode: 'TEMPLATE' } } : {}),
     };
     setBusy(true);
     void settleServerFunction<Preview, { readonly reason: TargetCrawlLimitsChangeFailure }>(preview(request(entered)), isFailure)
@@ -269,6 +274,7 @@ export function CrawlLimitsPanel({ view }: Readonly<{ view: CrawlLimitsPanelView
             </label>
           ))}
         </fieldset>
+        {samplingChoice === 'TEMPLATE' ? <p className="muted" data-testid="crawl-limits-template-hint">{text.sampling.templateHint}</p> : null}
         {samplingChoice === 'PATHS' ? (
           <FieldFrame label={text.sampling.paths} hint={text.sampling.pathsHint} errors={problems.sampling}>
             {({ id, describedBy, invalid }) => (

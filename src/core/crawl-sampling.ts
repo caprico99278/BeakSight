@@ -6,21 +6,23 @@
  */
 import { isRecord, isStringArray } from './guards.js';
 
-/** 読み方の閉じた一覧（`ALL` は全部読む。`PATHS` は指定した場所の下は 1 件だけ読む。`TEMPLATE` は S2 の試作の後まで受け付けない）。 */
+/** 読み方の閉じた一覧（`ALL` は全部読む。`PATHS` は指定した場所の下は 1 件だけ読む。`TEMPLATE` は同じ型の画面は 1 件だけ詳しく点検する（設計書 2.3））。 */
 export const CRAWL_SAMPLING_MODES = Object.freeze(['ALL', 'PATHS', 'TEMPLATE'] as const);
 export type CrawlSamplingMode = (typeof CRAWL_SAMPLING_MODES)[number];
 
-/** 設定のファイルの `crawl.sampling`（書いていなければ `ALL`）。`paths` は `/` で始まり `/` で終わる path（`PATHS` のときだけ使う）。 */
-export interface CrawlSamplingSetting {
-  readonly mode: CrawlSamplingMode;
-  readonly paths: readonly string[];
-}
+/**
+ * 設定のファイルの `crawl.sampling`（書いていなければ `ALL`）。`paths` は `/` で始まり `/` で終わる path（`PATHS` のときだけ使う）。`TEMPLATE` は `paths` を
+ * 持たない（設計書 2.3）。
+ */
+export type CrawlSamplingSetting =
+  | { readonly mode: 'ALL' | 'PATHS'; readonly paths: readonly string[] }
+  | { readonly mode: 'TEMPLATE' };
 
 /** 確かめの誤りのコードの閉じた一覧。 */
 export const CRAWL_SAMPLING_PROBLEM_CODES = Object.freeze([
-  /** `{ mode, paths }` の形でない（`paths` が文字列の配列でないを含む）。 */
+  /** `{ mode, paths }` の形でない（`paths` が文字列の配列でないを含む）か、`TEMPLATE` なのに `paths` がある。 */
   'SAMPLING_SHAPE',
-  /** 一覧にない読み方か、まだ受け付けない `TEMPLATE`。 */
+  /** 一覧にない読み方。 */
   'SAMPLING_MODE_UNSUPPORTED',
   /** `PATHS` で行が 0。 */
   'SAMPLING_PATHS_EMPTY',
@@ -58,6 +60,10 @@ const isPlacePath = (path: string): boolean => {
 
 /** 設定の値 `value`（`crawl.sampling`）の確かめの誤り（誤りがなければ空）。`ALL` の `paths` は形だけを見る（使わない）。 */
 export const crawlSamplingProblemsOf = (value: unknown): readonly CrawlSamplingProblem[] => {
+  if (isRecord(value) && value.mode === 'TEMPLATE') {
+    // 設計書 2.3: `TEMPLATE` は `{ "mode": "TEMPLATE" }` だけ（場所は使わないので、書いてあれば誤り）。
+    return Object.keys(value).length === 1 ? [] : [{ code: 'SAMPLING_SHAPE', index: null }];
+  }
   if (!isRecord(value) || Object.keys(value).some((key) => key !== 'mode' && key !== 'paths') || !isStringArray(value.paths)) {
     return [{ code: 'SAMPLING_SHAPE', index: null }];
   }
@@ -86,9 +92,12 @@ export const crawlSamplingProblemsOf = (value: unknown): readonly CrawlSamplingP
   return problems;
 };
 
-/** 見本だけ読む場所（`PATHS` の `paths`。設定がないか `ALL` なら空）。設定は確かめ済みの値。 */
+/** 見本だけ読む場所（`PATHS` の `paths`。設定がないか `ALL`・`TEMPLATE` なら空）。設定は確かめ済みの値。 */
 export const samplingPathsOf = (crawl: { readonly sampling?: CrawlSamplingSetting }): readonly string[] =>
   crawl.sampling?.mode === 'PATHS' ? crawl.sampling.paths : [];
+
+/** 同じ型の画面は 1 件だけ詳しく点検するか（設計書 2.3。`TEMPLATE`）。設定は確かめ済みの値。 */
+export const samplesByTemplate = (crawl: { readonly sampling?: CrawlSamplingSetting }): boolean => crawl.sampling?.mode === 'TEMPLATE';
 
 /**
  * 画面の URL（正規化した URL）が当たる場所（`paths` のうち、URL の path がその場所で始まり、場所より深いもの）。場所そのもの（`/articles/`）と、query だけが違う

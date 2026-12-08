@@ -204,6 +204,18 @@ const PAGE_FAMILY_KEY_FORMAT = 'beaksight-audit-page-family/1';
 /** DEF-403: 家族にしない path の段の数（最上位の直下のページ。作りの違うページが並ぶ）。 */
 const TOP_LEVEL_SEGMENT_COUNT = 1;
 
+/** 型の印の入力の形の印（版つき）。 */
+const PAGE_TEMPLATE_MARK_FORMAT = 'beaksight-page-template-mark/1';
+
+/**
+ * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3。S2 の P2v）: 型の印（唯一の作り所）。文書の骨組み（本文の枠を
+ * 除き、class 付き。欄の形を含む。`readPageFrame`）と、読み込む CSS と script の出どころ（`styleSourceItemsOf`）から作る。作り直しで名前の変わるファイルや、
+ * 改修された骨組みは、別の印になる。
+ */
+export function auditPageTemplateMarkOf(frame: string, styleSources: StyleSources): string {
+  return createSha256Fingerprint(JSON.stringify([PAGE_TEMPLATE_MARK_FORMAT, frame, styleSourceItemsOf(styleSources)]));
+}
+
 /**
  * DEF-403（設計書 `2026-12-02-beaksight-def-403-same-family-pages-design.md` 1 章の 1 と変更履歴）: 家族の鍵。構造の鍵の部品（`stateStructureKeyOf`）で、path の
  * 親と段の数（`familyPathOf`）、query の名前、枠の種類の集合、入力欄の形、見出しの段の種類の集合、状態の語、操作の候補の形（`candidateShapeOf`）の種類の集合

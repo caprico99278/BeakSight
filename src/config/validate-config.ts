@@ -59,8 +59,8 @@ const timerDelayCrawlKeys: readonly string[] = ['navigationTimeoutMs', 'interact
 
 /** 似た画面の読み方（`crawl.sampling`）の誤りのコードごとの、設定のファイルの誤りの文（行の番号は後ろに付ける）。 */
 const SAMPLING_PROBLEM_ERRORS: Readonly<Record<CrawlSamplingProblemCode, string>> = Object.freeze({
-  SAMPLING_SHAPE: 'crawl.sampling must be an object with only mode and paths (a string array)',
-  SAMPLING_MODE_UNSUPPORTED: 'crawl.sampling.mode must be ALL or PATHS',
+  SAMPLING_SHAPE: 'crawl.sampling must be an object with only mode and paths (a string array), or only mode when crawl.sampling.mode is TEMPLATE',
+  SAMPLING_MODE_UNSUPPORTED: 'crawl.sampling.mode must be ALL, PATHS or TEMPLATE',
   SAMPLING_PATHS_EMPTY: 'crawl.sampling.paths must have one path or more when crawl.sampling.mode is PATHS',
   SAMPLING_PATH_FORM: 'must be a normalized path that starts and ends with "/" (no URL, query, or fragment)',
   SAMPLING_PATH_WHOLE_SITE: 'must not be "/" (the whole site)',

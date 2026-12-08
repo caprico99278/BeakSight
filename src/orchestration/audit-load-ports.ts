@@ -18,7 +18,7 @@ import { isRecord } from '../core/guards.js';
 import { ConsoleCollector } from '../evidence/console-collector.js';
 import { checkSequentialTab, type SequentialTabOptions } from '../evidence/focus-check-collector.js';
 import type { PassiveStressSessionFactory, StressLayoutOptions } from '../evidence/layout-collector.js';
-import { readMediaQueryConditionTexts, readStyleSources } from '../evidence/media-query-widths.js';
+import { readMediaQueryConditionTexts, readPageFrame, readStyleSources } from '../evidence/media-query-widths.js';
 import { DataActivityCollector, NetworkCollector } from '../evidence/network-collector.js';
 import { captureAsIs, checkScrollableRegions, revealAndCapture, type ScrollableRegionCheckOptions, type ScrollableRegionTarget } from '../evidence/reveal-and-capture.js';
 import { checkDialogFocus, type DialogFocusCheckOptions } from '../interaction/dialog-focus-check.js';
@@ -106,6 +106,7 @@ export function playwrightAuditLoadPortsOf(
       controlledScroll: bind(controlledScroll),
       readMediaQueryConditionTexts: bind(readMediaQueryConditionTexts),
       readStyleSources: bind(readStyleSources),
+      readPageFrame: bind(readPageFrame),
       attachDataActivity: bind(DataActivityCollector.attach),
       collectDomEvidence: bind(collectors.collectDomEvidence),
       collectLayoutEvidence: bind(collectors.collectLayoutEvidence),

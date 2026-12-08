@@ -247,6 +247,12 @@ export const INCOMPLETE_REASON_CODES = Object.freeze([
    * まだ見ていない数に入れず、時間切れの再開の読み直しの候補にもしない。判定は `isSameContentSkipReason`、`src/core/status.ts`）。
    */
   'SAME_CONTENT_AS_EARLIER_PAGE',
+  /**
+   * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 型が同じ見本を詳しく点検したので、そのビューポートを
+   * 始めなかった（Mobile の `SKIPPED` の理由。`detail` は見本のページの ID）。`SAME_CONTENT_AS_EARLIER_PAGE` と同じく、途中で止まった理由ではない（判定は
+   * `isSameContentSkipReason`）。
+   */
+  'SAME_TEMPLATE_AS_EARLIER_PAGE',
 ] as const);
 export type IncompleteReasonCode = (typeof INCOMPLETE_REASON_CODES)[number];
 
@@ -644,6 +650,11 @@ export interface PageAuditResult {
    */
   readonly templateKey?: string;
   /**
+   * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: Desktop の DOM から作った型の印（`TEMPLATE` の Run で、
+   * 作れたときだけ持つ。任意の項目）。型ごとの見本は、この印で決める（`templateSampleAmong`）。
+   */
+  readonly templateMark?: string;
+  /**
    * SWAP-3（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 3 章）: この結果を作った実行（`RunSummary.executions` の添字。0 から。任意の項目）。付けるのは
    * Run Coordinator の確定の 1 か所だけ（読み直しは採った方）。読んでいないページ（SKIPPED）と、前の書き手の page.json は持たない。
    */
@@ -653,8 +664,9 @@ export interface PageAuditResult {
 /**
  * DUP: しっかり点検しなかったページの深さの閉じた一覧（`LIGHT` は軽い点検、`SAME` は点検を省いた）。DEF-403（設計書
  * `2026-12-02-beaksight-def-403-same-family-pages-design.md`）: `FAMILY` は、同じ親の下の同じ作りの 1 件目に、幅の走査とフォーカスの確かめを任せた。
+ * 設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3: `TEMPLATE_REPRESENTED` は、同じ型の見本で代表した（型の確かめだけ）。
  */
-export const PAGE_SAMENESS_DEPTHS = Object.freeze(['LIGHT', 'SAME', 'FAMILY'] as const);
+export const PAGE_SAMENESS_DEPTHS = Object.freeze(['LIGHT', 'SAME', 'FAMILY', 'TEMPLATE_REPRESENTED'] as const);
 export type PageSamenessDepth = (typeof PAGE_SAMENESS_DEPTHS)[number];
 
 /** DUP: 同じ作りの表（巡回の保存の `pageReferences`）に入れる、点検を終えたページの深さの閉じた一覧（しっかり点検した・軽い点検）。 */
@@ -664,7 +676,10 @@ export type PageReferenceDepth = (typeof PAGE_REFERENCE_DEPTHS)[number];
 /** DUP: 軽い点検にしたか、点検を省いたページの記録。 */
 export interface PageSamenessRecord {
   readonly depth: PageSamenessDepth;
-  /** `LIGHT` は同じ作りの、`FAMILY` は同じ家族のしっかり点検したページ、`SAME` は表示の中身が同じ点検したページのページの ID。 */
+  /**
+   * `LIGHT` は同じ作りの、`FAMILY` は同じ家族のしっかり点検したページ、`SAME` は表示の中身が同じ点検したページ、`TEMPLATE_REPRESENTED` は同じ型の見本の
+   * ページの ID。
+   */
   readonly sameAs: PageId;
 }
 
@@ -675,6 +690,16 @@ export interface PageSamenessRecord {
 export interface RunPagesRepresentedBySample {
   readonly path: string;
   readonly urls: readonly string[];
+}
+
+/**
+ * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 型ごとの見本のページと、それで代表したページの数
+ * （`RunSummary.templateSamples`。見本を記録した順）。
+ */
+export interface RunTemplateSample {
+  readonly samplePageId: PageId;
+  readonly sampleUrl: string;
+  readonly representedPages: number;
 }
 
 /** DUP: 軽い点検にしたページと、点検を省いたページの数（`RunSummary.pageSamenessCounts`）。 */
@@ -1131,6 +1156,11 @@ export interface RunSummary {
    * （`discoveredPageCount`）とページの数には入らない。
    */
   readonly pagesRepresentedBySample?: readonly RunPagesRepresentedBySample[];
+  /**
+   * 同じ型の画面は 1 件だけ詳しく点検する: 型ごとの見本と、代表したページの数（任意の項目。`TEMPLATE` の Run で、見本が 1 件以上あるときだけ持つ）。代表した
+   * ページも開くので、進み具合の分母とページの数に入る。
+   */
+  readonly templateSamples?: readonly RunTemplateSample[];
   /** サイトへの負荷の記録（サイトへの負荷の制御の設計書 4.5）。PREFLIGHT の失敗などで早く終わった Run にも入れる。 */
   readonly load: RunLoad;
   /**

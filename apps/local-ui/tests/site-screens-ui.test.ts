@@ -1956,6 +1956,23 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
     await screenshot(page, 's1b-03-sampling-saved');
   });
 
+  // S3（設計書 2.3、受け入れ条件 14）: 同じ型の画面は 1 件だけ詳しく点検する（場所の欄は出さない）。
+  it('writes crawl.sampling as the TEMPLATE mode when the template choice is saved', async () => {
+    const page = await openPage(`/profiles/${PROFILE_ID}`);
+    const panel = await panelOf(page);
+    await panel.getByLabel(text.sampling.choices.TEMPLATE, { exact: true }).check();
+    expect(await panel.getByLabel(text.sampling.paths, { exact: true }).count()).toBe(0);
+    expect(await panel.getByText(text.sampling.templateHint).count()).toBe(1);
+    await tabTo(page, panel.getByRole('button', { name: text.review }));
+    await page.keyboard.press('Enter');
+    await page.getByRole('dialog', { name: text.dialog.title }).waitFor({ timeout: UI_TIMEOUT_MS });
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.getByTestId('crawl-limits-saved').waitFor({ timeout: UI_TIMEOUT_MS });
+    expect(targetFile()['crawl']?.['sampling']).toEqual({ mode: 'TEMPLATE' });
+    await screenshot(page, 's3-01-template-saved');
+  });
+
   it('does not change a target configuration outside local/targets from the screen', async () => {
     const page = await openPage(`/profiles/${FIXED_PROFILE_ID}`);
     const panel = await panelOf(page);
@@ -1998,7 +2015,7 @@ describe('crawl-limits-ui: T44d: the crawl limits on the profile screen', () => 
         { ...valid, expectedTargetConfigDigest: 'sha256:x' },
         { ...valid, limits: { maxPages: 1, maxRuntimeMs: 1 } },
         { ...valid, limits: { ...valid.limits, maxPages: '5' } },
-        // S1b: 同じ型の画面は 1 件だけ読む（`TEMPLATE`）は、まだ受け付けない。
+        // S3: 同じ型の画面は 1 件だけ詳しく点検する（`TEMPLATE`）は、場所を持たない。
         { ...valid, limits: { ...valid.limits, sampling: { mode: 'TEMPLATE', paths: [] } } },
         { ...valid, extra: 1 },
       ]) {

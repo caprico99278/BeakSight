@@ -19,7 +19,7 @@ import type { CollectorHandle } from '../../evidence/collector-handle.js';
 import type { collectDomEvidence } from '../../evidence/dom-collector.js';
 import type { collectLayoutEvidence, collectResizedStressLayout, collectStressLayout } from '../../evidence/layout-collector.js';
 import type { checkSequentialTab, collectFocusChecks } from '../../evidence/focus-check-collector.js';
-import type { readMediaQueryConditionTexts, readStyleSources } from '../../evidence/media-query-widths.js';
+import type { readMediaQueryConditionTexts, readPageFrame, readStyleSources } from '../../evidence/media-query-widths.js';
 import type { DataActivityCollector, NetworkCollectorHandle } from '../../evidence/network-collector.js';
 import type { PerformanceCollector } from '../../evidence/performance-collector.js';
 import type { captureAsIs, checkScrollableRegions, revealAndCapture } from '../../evidence/reveal-and-capture.js';
@@ -94,6 +94,8 @@ export interface AuditView {
   readonly readMediaQueryConditionTexts: PageBound<typeof readMediaQueryConditionTexts>;
   /** DEF-403: 家族の鍵に入れる、CSS と script の出どころ（読むだけ。読めなければ `null`）。 */
   readonly readStyleSources: PageBound<typeof readStyleSources>;
+  /** 同じ型の画面は 1 件だけ詳しく点検する: 型の印に入れる、文書の骨組み（読むだけ。読めなければ `null`）。 */
+  readonly readPageFrame: PageBound<typeof readPageFrame>;
   readonly attachDataActivity: PageBound<typeof DataActivityCollector.attach>;
   readonly collectDomEvidence: PageBound<typeof collectDomEvidence>;
   readonly collectLayoutEvidence: PageBound<typeof collectLayoutEvidence>;

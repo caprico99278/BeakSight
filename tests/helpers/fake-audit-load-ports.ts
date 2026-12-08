@@ -162,6 +162,7 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
       controlledScroll: async () => sample({ status: 'COMPLETE', restoration: { status: 'RESTORED' } }),
       readMediaQueryConditionTexts: async () => [],
       readStyleSources: async () => null,
+      readPageFrame: async () => null,
       attachDataActivity: () => sample({ dataRequestActivity: () => NO_DATA_ACTIVITY, detach: () => undefined }),
       collectDomEvidence: async () => sample({ headings: [] }),
       collectLayoutEvidence: async () => sample({ status: 'COMPLETE' }),

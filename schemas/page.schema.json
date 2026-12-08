@@ -37,17 +37,22 @@
       "items": { "$ref": "urn:beaksight:schema:run:1.0#/$defs/incompleteReason" }
     },
     "sameness": {
-      "description": "Optional (DUP; doc/design/2026-11-18-beaksight-same-structure-pages-design.md): a later page of the same template audited lightly (LIGHT; sameAs is the fully audited first page of the template) or not audited because its shown content was the same as an audited page (SAME; sameAs is that page). DEF-403 (doc/design/2026-12-02-beaksight-def-403-same-family-pages-design.md): a page of the same family (the same parent path) whose stress sweep and focus check were left to the fully audited first page of the family (FAMILY; sameAs is that page). Absent on a fully audited page and in the documents of the earlier writers (the version stays).",
+      "description": "Optional (DUP; doc/design/2026-11-18-beaksight-same-structure-pages-design.md): a later page of the same template audited lightly (LIGHT; sameAs is the fully audited first page of the template) or not audited because its shown content was the same as an audited page (SAME; sameAs is that page). DEF-403 (doc/design/2026-12-02-beaksight-def-403-same-family-pages-design.md): a page of the same family (the same parent path) whose stress sweep and focus check were left to the fully audited first page of the family (FAMILY; sameAs is that page). doc/design/2026-12-08-beaksight-sample-pages-design.md 2.3: a page represented by the sample of its template, audited only up to the Desktop DOM and links (TEMPLATE_REPRESENTED; sameAs is the sample page). Absent on a fully audited page and in the documents of the earlier writers (the version stays).",
       "type": "object",
       "additionalProperties": false,
       "required": ["depth", "sameAs"],
       "properties": {
-        "depth": { "enum": ["LIGHT", "SAME", "FAMILY"] },
+        "depth": { "enum": ["LIGHT", "SAME", "FAMILY", "TEMPLATE_REPRESENTED"] },
         "sameAs": { "type": "string", "pattern": "^PAGE-[0-9]{6,}$" }
       }
     },
     "templateKey": {
       "description": "Optional (AUD-5; doc/design/2026-11-19-beaksight-audit-result-review-fixes-design.md 8.2): the template key of the page made on Desktop (the DUP key without the data), read by the cross-page rule of the same titles. Absent when it could not be made and in the documents of the earlier writers (the version stays).",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "templateMark": {
+      "description": "Optional (doc/design/2026-12-08-beaksight-sample-pages-design.md 2.3): the template mark made from the Desktop DOM (the frame without the body box, the shape of the fields, and the CSS and script sources) in a run whose crawl.sampling.mode is TEMPLATE. The sample of each template is chosen by this mark. Absent in other runs, when it could not be made, and in the documents of the earlier writers (the version stays).",
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
     },

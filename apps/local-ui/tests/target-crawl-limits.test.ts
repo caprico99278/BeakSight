@@ -277,6 +277,18 @@ describe('S1b: the places where only one page is read', () => {
     });
   });
 
+  // S3（設計書 2.3、受け入れ条件 14）: 同じ型の画面は 1 件だけ詳しく点検する。
+  it('writes crawl.sampling as only the TEMPLATE mode, and reads it back', async () => {
+    const prepared = prepareTargetCrawlLimitsChange(contentOf(PUBLIC_ORIGIN), { ...LIMITS, sampling: { mode: 'TEMPLATE' } });
+    expect(prepared).toMatchObject({ ok: true, after: { sampling: { mode: 'TEMPLATE' } } });
+    if (!prepared.ok) {
+      return;
+    }
+    expect(JSON.parse(prepared.content).crawl.sampling).toEqual({ mode: 'TEMPLATE' });
+    expect(readTargetCrawlLimits(prepared.content)).toMatchObject({ ok: true, limits: { sampling: { mode: 'TEMPLATE' } } });
+    expect((await loadedCrawlOf(prepared.content))['sampling']).toEqual({ mode: 'TEMPLATE' });
+  });
+
   it('removes crawl.sampling from the file when the user goes back to reading all pages', async () => {
     const prepared = prepareTargetCrawlLimitsChange(contentOf(PUBLIC_ORIGIN, { ...LIMITS, sampling: { mode: 'PATHS', paths: ['/articles/'] } }), LIMITS);
     expect(prepared).toMatchObject({ ok: true, before: { sampling: { mode: 'PATHS', paths: ['/articles/'] } } });

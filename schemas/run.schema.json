@@ -161,14 +161,17 @@
             "maxInteractionsPerPage": { "type": "integer", "minimum": 1 },
             "allowedQueryParameters": { "type": "array", "items": { "type": "string" } },
             "sampling": {
-              "description": "Optional (doc/design/2026-12-08-beaksight-sample-pages-design.md 2.1): how to read similar pages. ALL reads every page; PATHS reads one page under each path. Absent means ALL (src/core/crawl-sampling.ts checks the paths).",
+              "description": "Optional (doc/design/2026-12-08-beaksight-sample-pages-design.md 2.1): how to read similar pages. ALL reads every page; PATHS reads one page under each path; TEMPLATE audits one page of each template in full and has no paths (2.3). Absent means ALL (src/core/crawl-sampling.ts checks the paths).",
               "type": "object",
               "additionalProperties": false,
-              "required": ["mode", "paths"],
+              "required": ["mode"],
               "properties": {
                 "mode": { "enum": ["ALL", "PATHS", "TEMPLATE"] },
                 "paths": { "type": "array", "items": { "type": "string" } }
-              }
+              },
+              "if": { "properties": { "mode": { "const": "TEMPLATE" } } },
+              "then": { "properties": { "paths": false } },
+              "else": { "required": ["paths"] }
             }
           }
         },
@@ -394,6 +397,21 @@
         }
       }
     },
+    "templateSamples": {
+      "description": "Optional (doc/design/2026-12-08-beaksight-sample-pages-design.md 2.3): in a run whose crawl.sampling.mode is TEMPLATE, the sample page of each template (in the order recorded) and the number of the pages represented by it (audited only up to the Desktop DOM and links; they are in discoveredPageCount). Absent in other runs and when there is no sample (the version stays 1.0).",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["samplePageId", "sampleUrl", "representedPages"],
+        "properties": {
+          "samplePageId": { "type": "string", "pattern": "^PAGE-[0-9]{6,}$" },
+          "sampleUrl": { "type": "string", "minLength": 1 },
+          "representedPages": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
     "pageSamenessCounts": {
       "description": "Optional (DUP; doc/design/2026-11-18-beaksight-same-structure-pages-design.md): the numbers of the pages audited lightly as later pages of the same template, and of the pages not audited because their shown content was the same as an audited page. Absent when both are 0, and in the documents of the earlier writers (the version stays 1.0).",
       "type": "object",
@@ -536,7 +554,8 @@
             "SERVICE_REQUEST_LIMIT_REACHED",
             "STAGE_UNRESPONSIVE",
             "STAGE_NEVER_QUIET",
-            "SAME_CONTENT_AS_EARLIER_PAGE"
+            "SAME_CONTENT_AS_EARLIER_PAGE",
+            "SAME_TEMPLATE_AS_EARLIER_PAGE"
           ]
         },
         "detail": { "type": ["string", "null"] }

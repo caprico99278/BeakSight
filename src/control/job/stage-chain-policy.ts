@@ -212,6 +212,8 @@ export const CHAIN_REASON_CODE_DECISIONS: { readonly [Code in IncompleteReasonCo
   STAGE_NEVER_QUIET: 'CONTINUE',
   // DUP: 表示の中身が点検した画面と同じなので、Mobile を始めなかった（途中で止まった理由ではない）。
   SAME_CONTENT_AS_EARLIER_PAGE: 'CONTINUE',
+  // 同じ型の画面は 1 件だけ詳しく点検する: 同じ型の見本を詳しく点検したので、Mobile を始めなかった（途中で止まった理由ではない）。
+  SAME_TEMPLATE_AS_EARLIER_PAGE: 'CONTINUE',
 });
 
 /** 理由のコードの止める理由（進むなら `null`。表にない値（型の外から来たもの）は、止める側に倒して段の失敗）。 */

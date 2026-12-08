@@ -77,6 +77,7 @@ import {
   PAGE_COVERAGE_ITEMS,
   REPORT_COMPONENT_TEXT,
   RUN_SUMMARY_TEXT,
+  TEMPLATE_SAMPLES_TEXT,
   cliCountText,
   describeBlockedRequestReason,
   earlierAttemptRecordText,
@@ -524,6 +525,13 @@ function renderSummary(summary: RunSummaryView, level: SectionHeadingLevel): rea
       ...(summary.samenessNote === null ? [] : [renderParagraph(summary.samenessNote)]),
       // 似た画面を見本だけ読む: 読んでいない画面の数の 1 文（表示用モデルの文のまま）。
       ...(summary.samplingNote === null ? [] : [renderParagraph(summary.samplingNote)]),
+      // 同じ型の画面は 1 件だけ詳しく点検する: 代表した画面の数の 1 文と、型ごとの見本の一覧（表示用モデルの値のまま）。
+      ...(summary.templateNote === null ? [] : [renderParagraph(summary.templateNote)]),
+      ...(summary.templateSamples.length === 0 ? [] : [
+        renderParagraph(TEMPLATE_SAMPLES_TEXT.lead),
+        renderReferenceList(summary.templateSamples.map(({ sampleUrl, representedPages }) =>
+          joinWithSpace([renderUrl(sampleUrl, summary.allowedOrigins), htmlText(TEMPLATE_SAMPLES_TEXT.item(representedPages, formatInteger))]))),
+      ]),
     ]),
     subsection(level, text.countsHeading, SUMMARY_ANCHORS.counts, [
       renderParagraph(text.countsNote),
