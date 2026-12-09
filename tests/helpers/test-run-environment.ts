@@ -16,10 +16,28 @@
 export const TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE = 'BEAKSIGHT_TEST_DEFAULT_CHROMIUM';
 /** `TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE` の、CLI の Chromium を選ぶ値。 */
 export const CLI_CHROMIUM_SELECTION = 'cli';
-/** CLI の回（`test:safety` と `test:full` の 2 回目）で、起動の部品が子のプロセスに渡す環境変数。 */
+/** CLI の回（`test:safety` の 2 回目など）で起動の部品が子のプロセスに渡し、`test:full` ではルートの回の CLI の project（`vitest.config.ts`）が持つ環境変数。 */
 export const CLI_CHROMIUM_RUN_ENVIRONMENT: Readonly<Record<string, string>> = Object.freeze({
   [TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE]: CLI_CHROMIUM_SELECTION,
 });
+
+/**
+ * T04: CLI の回を、ルートの回の結合と同じ組・同じ pool の project（`vitest.config.ts` の `CLI_PROJECT`）で流す環境変数（値が `CLI_PROJECT_SELECTION`
+ * のときだけ、ルートの設定に CLI の project を足す）。渡すのは `test:full` のルートの回だけ。ほかの回では、呼び出した側に値があっても外す
+ * （`safety`・`preship`・`related` の回のファイルを、CLI の Chromium で 2 回目に流さない）。
+ */
+export const CLI_PROJECT_ENVIRONMENT_VARIABLE = 'BEAKSIGHT_TEST_CLI_PROJECT';
+/** `CLI_PROJECT_ENVIRONMENT_VARIABLE` の、CLI の project を足す値。 */
+export const CLI_PROJECT_SELECTION = 'on';
+/** `test:full` のルートの回で、起動の部品が子のプロセスに渡す環境変数。 */
+export const CLI_PROJECT_RUN_ENVIRONMENT: Readonly<Record<string, string>> = Object.freeze({
+  [CLI_PROJECT_ENVIRONMENT_VARIABLE]: CLI_PROJECT_SELECTION,
+});
+
+/** ルートの設定に CLI の project を足すか（`CLI_PROJECT_ENVIRONMENT_VARIABLE` が `CLI_PROJECT_SELECTION`。唯一の判定）。 */
+export function isCliProjectSelected(environment: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  return environment[CLI_PROJECT_ENVIRONMENT_VARIABLE] === CLI_PROJECT_SELECTION;
+}
 
 /**
  * SLIM-B0: 2 つの Chromium の組（`tests/helpers/chromium.ts` の `chromiumRunsOf`・`BOTH_CHROMIUM_LAUNCHERS`）を、両方の Chromium に広げる環境変数

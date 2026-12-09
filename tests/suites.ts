@@ -7,18 +7,56 @@
  * （enum・namespace・引数のプロパティを使わない）。
  */
 
-/** 単体の系の project の名前（unit・component・architecture）。 */
+/** 単体の系の project の名前（unit・component・architecture）。T04: 1 つのワーカーで続けて流すファイルの間で、モジュールを共有する（`isolate: false`）。 */
 export const UNIT_PROJECT_NAME = 'unit';
+/** T04: 単体の系のうち、ファイルごとに別のプロセスで流す（isolate）project の名前（ファイルは `UNIT_ISOLATED_TEST_FILES`）。 */
+export const UNIT_ISOLATED_PROJECT_NAME = 'unit-isolated';
 /** 結合のうち、重い組でないものの project の名前。 */
 export const INTEGRATION_PROJECT_NAME = 'integration';
 /** 結合のうち、重い組の project の名前。 */
 export const HEAVY_PROJECT_NAME = 'heavy';
+/** T04: `test:full` のルートの回で、CLI の回の一覧（`CLI_CHROMIUM_TEST_FILES`）を CLI の Chromium で流す project の名前。 */
+export const CLI_PROJECT_NAME = 'cli';
 
 /** 単体の系の project が読むファイル。 */
 export const UNIT_PROJECT_INCLUDE: readonly string[] = Object.freeze([
   'tests/unit/**/*.test.ts',
   'tests/component/**/*.test.ts',
   'tests/architecture/**/*.test.ts',
+]);
+
+/**
+ * T04: 単体の系で、ファイルごとに別のプロセスで流すファイル（`unit-isolated` の project。ほかの単体の系は `unit` の project で、続けて流すファイルの間で
+ * モジュールを共有する）。条件は 2 つ（Architecture Gate が、この一覧と条件の両向きの一致を確かめる）:
+ * - `vi.mock`・`vi.doMock` でモジュールを差し替える。モジュールを共有すると、同じワーカーで先に読まれたモジュールには差し替えが効かない
+ *   （2026-12-09 の測り: 共有した回で、この形のファイルだけが流す順によって落ちた）。
+ * - テストの Chromium を起こす（`tests/helpers/chromium.ts` の起動の口）。
+ */
+export const UNIT_ISOLATED_TEST_FILES: readonly string[] = Object.freeze([
+  // vi.mock・vi.doMock
+  'tests/component/accessibility-collector.test.ts',
+  'tests/component/performance-collector.test.ts',
+  'tests/unit/accessibility-check-evidence.test.ts',
+  'tests/unit/audit-job-handover.test.ts',
+  'tests/unit/audit-press-phases.test.ts',
+  'tests/unit/build-versions.test.ts',
+  'tests/unit/control-profile-policy.test.ts',
+  'tests/unit/factory-auth-series.test.ts',
+  'tests/unit/interaction-roll-call.test.ts',
+  'tests/unit/output-start-lock.test.ts',
+  'tests/unit/run-coordinator.test.ts',
+  'tests/unit/tab-context-owner.test.ts',
+  'tests/unit/trail-replay.test.ts',
+  'tests/unit/view-model.test.ts',
+  'tests/unit/worker-run-session.test.ts',
+  // テストの Chromium を起こす（context-factory は vi.mock も使う）
+  'tests/component/browser-settings.test.ts',
+  'tests/component/context-factory.test.ts',
+  'tests/component/discover-links.test.ts',
+  'tests/component/dom-collector.test.ts',
+  'tests/component/page-frame.test.ts',
+  'tests/component/visibility.test.ts',
+  'tests/unit/schema-validator.test.ts',
 ]);
 
 /** 結合の project（重い組を含む）が読むファイル。RB-3: ずれの確かめ（`tests/contract/`）も、本物の Chromium を使う結合として読む。 */

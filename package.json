@@ -13,7 +13,7 @@
     "build": "node tools/build/build.mjs product",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:fast": "vitest run --project unit",
+    "test:fast": "vitest run --project unit --project unit-isolated",
     "test:integration": "vitest run --project integration",
     "test:heavy": "vitest run --project heavy",
     "test:safety": "node tests/run-suite.mjs safety",
