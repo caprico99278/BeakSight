@@ -430,6 +430,12 @@ interface JobDetail extends FlowJobDetail {
   } | null;
 }
 
+/** セッションの切れの後の待ちを見る値（D436: 待つ間のできたファイルの扱いと、終わりの処理の段）。 */
+interface LostSessionJobDetail extends JobDetail {
+  readonly artifactsPending: boolean;
+  readonly lastProgress: { readonly finishing?: { readonly bundleParts?: { readonly written: number; readonly total: number } } } | null;
+}
+
 /** 資格情報の画面の欄（ラベルは完全一致）。 */
 const field = (page: Page, label: string): Locator => page.getByLabel(label, { exact: true });
 
@@ -894,14 +900,18 @@ describe('T25f and T26f: no secret marker anywhere after the logins from the scr
     expect(await registerOnPage(AUTO_LOST_PROFILE, credential.username, credential.password)).toBeNull();
     const { page, jobId } = await startAuditOnPage(AUTO_LOST_PROFILE);
     // DEF-200: セッションが切れた Run の成果物ができた後、ジョブは自動ログインの間隔が明けるのを待つ（動いたまま。ログインし直しの POST はまだ送らない）。
+    // D436: 待つ間は同じ Run の続きを書くので、できたファイルは出さない（`artifactsPending`）。成果物ができたことは、まとめファイルの部を書き終えた知らせで見る。
     await recordDescendants();
     const waiting = await waitForJobViaServerFunctions(
-      (id) => valueOf<JobDetail | null>('getAuditJobFn', 'GET', { jobId: id }),
+      (id) => valueOf<LostSessionJobDetail | null>('getAuditJobFn', 'GET', { jobId: id }),
       jobId,
-      (job) => job.lastAuthState === 'SESSION_LOST' && job.artifacts.length > 0,
+      (job) => {
+        const parts = job.lastProgress?.finishing?.bundleParts;
+        return job.lastAuthState === 'SESSION_LOST' && parts !== undefined && parts.written === parts.total;
+      },
       { limitMs: JOB_TIMEOUT_MS, stepMs: POLL_MS },
     );
-    expect(waiting).toMatchObject({ active: true, autoLogin: { result: 'SUCCEEDED' } });
+    expect(waiting).toMatchObject({ active: true, artifacts: [], artifactsPending: true, autoLogin: { result: 'SUCCEEDED' } });
     const waitingPlaces = await expectNoMarkerAnywhere('session lost, waiting to sign in again');
     expect(waitingPlaces.some(({ place }) => place.startsWith(runPlacePrefix(AUTO_LOST_PROFILE)) && place.includes('/checkpoint/'))).toBe(true);
 
@@ -909,6 +919,7 @@ describe('T25f and T26f: no secret marker anywhere after the logins from the scr
     expect(await valueOf('stopAuditJobFn', 'POST', { jobId, force: false })).toMatchObject({ ok: true });
     const stopped = await waitForAutoJobEnd(jobId);
     expect(stopped.state).not.toBe('RUNNING');
+    expect(stopped.artifacts.length).toBeGreaterThan(0);
     await snapshotEndedJob(page, jobId);
     expect(site.successfulLogins).toBe(1);
     expect(nonReadRequestsOf(site.requests)).toEqual([`POST ${AUTH_SITE_PATHS.login}`]);
