@@ -204,8 +204,8 @@ const PAGE_FAMILY_KEY_FORMAT = 'beaksight-audit-page-family/1';
 /** DEF-403: 家族にしない path の段の数（最上位の直下のページ。作りの違うページが並ぶ）。 */
 const TOP_LEVEL_SEGMENT_COUNT = 1;
 
-/** 型の印の入力の形の印（版つき）。 */
-const PAGE_TEMPLATE_MARK_FORMAT = 'beaksight-page-template-mark/1';
+/** 型の印の入力の形の印（版つき。D437 で骨組みの作り方を改めて 2 にした。前の版の印の見本とは混ざらない）。 */
+const PAGE_TEMPLATE_MARK_FORMAT = 'beaksight-page-template-mark/2';
 
 /**
  * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3。S2 の P2v）: 型の印（唯一の作り所）。文書の骨組み（本文の枠を

@@ -2,6 +2,7 @@
 // Chromium。サーバは 127.0.0.1 だけ）。`crawl.sampling` が `TEMPLATE` の Run を Run Coordinator で実際に監査する。
 // - 型の同じ記事は 1 件目だけ詳しく点検し、残りは型の確かめだけ（Mobile なし、指摘なし）。型の違う画面の指摘は、全部読む Run と同じ。
 // - 骨組みが同じで script の出どころが違う記事（改修の前と後）は、別の型として見本を持つ。
+// - D437（受け入れ条件 13a）: 中身の段の数と並びが違う記事は同じ型。page.json に型の印の元の骨組みの文が残る（`ALL` の Run には残らない）。
 // - 報告の要点に代表した数の 1 文、`run.json` と報告に型ごとの見本の一覧が出る。代表したページも進み具合の分母に入る。
 // - 並列（P=2）でも、代表したページには必ず記録済みの見本がある。
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -31,8 +32,17 @@ const page = (title: string, script: string, main: string): string => '<!doctype
 const article = (name: string, paragraphs: number, script = '/app-1.js'): string => page(`記事 ${name}`, script,
   `<article class="post post-${name}"><h1>記事 ${name}</h1>${Array.from({ length: paragraphs }, (_, index) => `<p>${name} の本文 ${String(index)}</p>`).join('')}${WIDE}</article>`);
 
+/** D437: 段ごとの div に分かれた記事（本文の枠にならない）。`segments` は段の種類の並び（図の段だけが図の部品を持つ）。 */
+const segmented = (name: string, segments: readonly ('text' | 'figure')[]): string => page(`記事 ${name}`, '/app-1.js',
+  `<article class="post"><h1>記事 ${name}</h1>${segments.map((kind) => `<div class="segment-${kind}"><p>${name} の ${kind}</p>`
+    + `${kind === 'figure' ? '<div class="figure"><span>図</span></div>' : ''}</div>`).join('')}${WIDE}</article>`);
+
 const ARTICLES = ['/articles/a1', '/articles/a2', '/articles/a3', '/articles/a4'] as const;
 const REWORKED = ['/articles/r1', '/articles/r2'] as const;
+const SEGMENTED = new Map<string, readonly ('text' | 'figure')[]>([
+  ['/articles/s1', ['text', 'figure', 'text']],
+  ['/articles/s2', ['figure', 'text', 'text', 'text', 'figure', 'text']],
+]);
 const OTHER = '/about';
 
 const bodyOf = (path: string, articles: readonly string[]): string | null => {
@@ -46,6 +56,10 @@ const bodyOf = (path: string, articles: readonly string[]): string | null => {
   const reworked = REWORKED.indexOf(path as (typeof REWORKED)[number]);
   if (reworked >= 0) {
     return article(`r${String(reworked + 1)}`, reworked + 3, '/app-2.js');
+  }
+  const segments = SEGMENTED.get(path);
+  if (segments !== undefined) {
+    return segmented(path.slice(path.lastIndexOf('/') + 1), segments);
   }
   return path === OTHER
     ? page('案内', '/app-1.js', `<h1>案内</h1><form><label>名前 <input type="text" name="q"></label></form><section class="note">${WIDE}</section>`)
@@ -108,7 +122,7 @@ const pathOf = (origin: string, audited: PageAuditResult): string => audited.pag
 
 describe('template sampling: the audit run audits one page of each template in full', () => {
   it('represents the later pages of a template by its first page, keeps a reworked template apart, and audits another page as in an ALL run', async () => {
-    const origin = await startSite([...ARTICLES, ...REWORKED, OTHER]);
+    const origin = await startSite([...ARTICLES, ...REWORKED, ...SEGMENTED.keys(), OTHER]);
     const result = await runOf(origin, { mode: 'TEMPLATE' }, 1);
     const byPath = new Map(result.pages.map((audited) => [pathOf(origin, audited), audited]));
     const pageOf = (path: string): PageAuditResult => byPath.get(path) as PageAuditResult;
@@ -118,29 +132,36 @@ describe('template sampling: the audit run audits one page of each template in f
       return sameness?.depth === 'TEMPLATE_REPRESENTED' ? pathById.get(sameness.sameAs) ?? null : null;
     };
 
-    expect([...ARTICLES, ...REWORKED, OTHER, '/'].map((path) => [path, represented(path)])).toEqual([
+    expect([...ARTICLES, ...REWORKED, ...SEGMENTED.keys(), OTHER, '/'].map((path) => [path, represented(path)])).toEqual([
       ['/articles/a1', null], ['/articles/a2', '/articles/a1'], ['/articles/a3', '/articles/a1'], ['/articles/a4', '/articles/a1'],
       ['/articles/r1', null], ['/articles/r2', '/articles/r1'],
+      ['/articles/s1', null], ['/articles/s2', '/articles/s1'],
       [OTHER, null], ['/', null],
     ]);
-    for (const path of ['/articles/a2', '/articles/a3', '/articles/a4', '/articles/r2']) {
+    for (const audited of result.pages) {
+      expect(audited.templateFrame, audited.pageUrl).toEqual(expect.any(String));
+    }
+    expect(pageOf('/articles/s2').templateFrame).toBe(pageOf('/articles/s1').templateFrame);
+    for (const path of ['/articles/a2', '/articles/a3', '/articles/a4', '/articles/r2', '/articles/s2']) {
       expect(pageOf(path).viewports.mobile.status, path).toBe('SKIPPED');
       expect(pageOf(path).findings, path).toEqual([]);
       expect(pageOf(path).status, path).toBe('AUDITED');
     }
     expect(pageOf('/articles/a1').findings.length).toBeGreaterThan(0);
     // 代表したページも開くので、進み具合の分母に入る。
-    expect(result.run.discoveredPageCount).toBe(8);
-    expect(result.run.templateSamples?.map(({ samplePageId, representedPages }) => [pathById.get(samplePageId), representedPages])).toEqual([['/', 0], ['/articles/a1', 3], ['/articles/r1', 1], [OTHER, 0]]);
+    expect(result.run.discoveredPageCount).toBe(10);
+    expect(result.run.templateSamples?.map(({ samplePageId, representedPages }) => [pathById.get(samplePageId), representedPages]))
+      .toEqual([['/', 0], ['/articles/a1', 3], ['/articles/r1', 1], ['/articles/s1', 1], [OTHER, 0]]);
     const model = buildReportViewModel(result);
-    expect(model.summary.templateNote).toBe(templateSummaryText(4, String));
-    expect(model.summary.templateSamples.map(({ representedPages }) => representedPages)).toEqual([0, 3, 1, 0]);
+    expect(model.summary.templateNote).toBe(templateSummaryText(5, String));
+    expect(model.summary.templateSamples.map(({ representedPages }) => representedPages)).toEqual([0, 3, 1, 1, 0]);
     expect(renderHtmlReport(model)).toContain(TEMPLATE_SAMPLES_TEXT.item(3, String));
 
     const all = await runOf(origin, undefined, 1);
     const otherOf = (run: AuditRunResult): readonly string[] =>
       (run.pages.find((audited) => pathOf(origin, audited) === OTHER) as PageAuditResult).findings.map(({ ruleId }) => ruleId).sort();
     expect(otherOf(all).length).toBeGreaterThan(0);
+    expect(all.pages.filter(({ templateFrame }) => templateFrame !== undefined)).toEqual([]);
     expect(otherOf(result)).toEqual(otherOf(all));
   });
 

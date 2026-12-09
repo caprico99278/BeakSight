@@ -110,8 +110,10 @@ export const readStyleSources = async (page: Page): Promise<StyleSources | null>
  * （読むだけ。要求は出さない）。失敗したら `null`。
  * - 本文の枠（直下の `<p>` がいちばん多い要素。2 つ以上のとき）は、中を読まずに 1 つの印にする（記事ごとの段落の数で型を分けない）。
  * - 枠の要素（header・nav・main・article・section・aside・footer・div・form）は、要素の名前と class の並びで残す。class は数字を含む語を除き、
- *   「前半-後半」の形は「前半-*」にそろえる。続く同じ形はまとめる。
+ *   「前半-後半」の形は「前半-*」にそろえる。
  * - 欄（input・select・textarea・button）は、名前と type と必須かで残す。ほかの要素は、子の形だけを残す。
+ * - D437: 同じ親の下の同じ形は、続いていなくても最初に出た順で 1 つにまとめる。同じ名前と class の枠は、子を合わせてまとめ直す（中身の段の数と並びで
+ *   型を分けない。見本にない種類の段や部品があれば、別の骨組みになる）。
  */
 export const readPageFrame = async (page: Page): Promise<string | null> => {
   try {
@@ -129,18 +131,25 @@ export const readPageFrame = async (page: Page): Promise<string | null> => {
       }
       const classOf = (element: Element): string => Array.from(element.classList).filter((token) => !/\d/u.test(token))
         .map((token) => token.replace(/^([a-z][a-z0-9]*)-[a-z0-9-]+$/u, '$1-*')).sort().join('.');
-      const shapeOf = (element: Element): string[] => {
-        const children = Array.from(element.children).flatMap(shapeOf);
-        const collapsed = children.filter((shape, index) => index === 0 || children[index - 1] !== shape);
-        if (element === bodyBox) {
-          return [`${element.tagName}.${classOf(element)}[BODY]`];
-        }
-        if (fields.has(element.tagName)) {
-          return [`${element.tagName}:${element.getAttribute('type') ?? ''}:${String(element.hasAttribute('required'))}`];
-        }
-        return frames.has(element.tagName) ? [`${element.tagName}.${classOf(element)}(${collapsed.join(',')})`] : collapsed;
+      // 兄弟の形を、最初に出た順にまとめる（値が `null` の形は本文の枠か欄。配列は、同じ形の枠すべての子）。枠でない要素は、子を兄弟に並べる。
+      const shapesOf = (elements: readonly Element[]): string[] => {
+        const groups = new Map<string, Element[] | null>();
+        const visit = (element: Element): void => {
+          if (element === bodyBox) {
+            groups.set(`${element.tagName}.${classOf(element)}[BODY]`, null);
+          } else if (fields.has(element.tagName)) {
+            groups.set(`${element.tagName}:${element.getAttribute('type') ?? ''}:${String(element.hasAttribute('required'))}`, null);
+          } else if (frames.has(element.tagName)) {
+            const key = `${element.tagName}.${classOf(element)}`;
+            groups.set(key, [...groups.get(key) ?? [], ...Array.from(element.children)]);
+          } else {
+            Array.from(element.children).forEach(visit);
+          }
+        };
+        elements.forEach(visit);
+        return [...groups].map(([key, children]) => (children === null ? key : `${key}(${shapesOf(children).join(',')})`));
       };
-      return shapeOf(document.body).join(',');
+      return shapesOf([document.body]).join(',');
     });
   } catch {
     return null;

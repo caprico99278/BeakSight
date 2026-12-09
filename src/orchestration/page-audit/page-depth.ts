@@ -47,8 +47,10 @@ export class PageAuditDepth {
   #decision: PageAuditDepthDecision = FULL_DEPTH;
   /** AUD-5: 今のページの Desktop の作りの鍵（作れなければ `null`。ページの結果の `templateKey` に残す）。 */
   #templateKey: string | null = null;
-  /** 今のページの型の印（`TEMPLATE` の Run で作れたときだけ。ページの結果の `templateMark` に残す）。 */
-  #templateMark: string | null = null;
+  /**
+   * 今のページの型の印と、その元の骨組みの文（D437）。`TEMPLATE` の Run で作れたときだけ。ページの結果の `templateMark` と `templateFrame` に残す。
+   */
+  #template: { readonly mark: string; readonly frame: string } | null = null;
   /** 今のページの深さを決めたか（型の見本で代表したときは、DOM の後に決める）。 */
   #decided = false;
 
@@ -64,8 +66,8 @@ export class PageAuditDepth {
     return this.#templateKey;
   }
 
-  get templateMark(): string | null {
-    return this.#templateMark;
+  get template(): { readonly mark: string; readonly frame: string } | null {
+    return this.#template;
   }
 
   /** 次のページの深さ（同じ口。深さは、そのページの Desktop の layout の後に決める。決めるまでは、しっかり点検する）。 */
@@ -102,9 +104,9 @@ export class PageAuditDepth {
     const frame = this.#sameness?.templateSampleOf !== undefined && sources !== null
       ? await attempt('interaction-discovery', () => view.readPageFrame())
       : null;
-    const templateMark = sources !== null && frame?.ok === true && frame.value !== null ? auditPageTemplateMarkOf(frame.value, sources) : null;
-    this.#templateMark = templateMark;
-    return { templateKey, familyKey, templateMark };
+    const frameText = frame?.ok === true ? frame.value : null;
+    this.#template = sources !== null && frameText !== null ? { mark: auditPageTemplateMarkOf(frameText, sources), frame: frameText } : null;
+    return { templateKey, familyKey, templateMark: this.#template?.mark ?? null };
   }
 
   /**

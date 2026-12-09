@@ -723,7 +723,8 @@ export class PageAuditor {
       // AUD-5（S-07）: 題名の重なりを同じ画面の別のデータと分けるために、作りの鍵を残す（作れたときだけ）。
       ...(depth.templateKey === null ? {} : { templateKey: depth.templateKey }),
       // 設計書 2.3: 型の見本を決めるために、型の印を残す（`TEMPLATE` の Run で作れたときだけ）。
-      ...(depth.templateMark === null ? {} : { templateMark: depth.templateMark }),
+      // D437: 型の印の元の骨組みの文も残す（印が分かれた理由を記録から確かめるため）。
+      ...(depth.template === null ? {} : { templateMark: depth.template.mark, templateFrame: depth.template.frame }),
     };
     // 違反の集計は、Context を閉じた後の snapshot で行う（閉じる処理の中で記録された違反も含めるため）。
     const safety = summarizePageSafety(outcomes.flatMap(({ safety: sources }) => [

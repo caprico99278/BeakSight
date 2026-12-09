@@ -655,6 +655,11 @@ export interface PageAuditResult {
    */
   readonly templateMark?: string;
   /**
+   * D437（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 型の印の元の骨組みの文（`readPageFrame`。`templateMark` と同じときだけ持つ。任意の項目）。
+   * 印が分かれた理由を記録から確かめるため。ページの要約とバンドルには入れない。
+   */
+  readonly templateFrame?: string;
+  /**
    * SWAP-3（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 3 章）: この結果を作った実行（`RunSummary.executions` の添字。0 から。任意の項目）。付けるのは
    * Run Coordinator の確定の 1 か所だけ（読み直しは採った方）。読んでいないページ（SKIPPED）と、前の書き手の page.json は持たない。
    */
