@@ -5,7 +5,7 @@
 // - 調べるもの: 書く先の path（リポジトリの中の相対の path）と、書く文字列（Write は書く中身、Edit は new_string、
 //   MultiEdit は全部の new_string、NotebookEdit は new_source）。
 // - 判定は共通の部品（tools/secret-terms/scan.mjs）を import して使う（子 process を増やさない）。
-// - 一覧がないとき（クラウドやほかの PC の clone、作業用の写し）は止めずに、注意（systemMessage）を出す。
+// - 一覧の場所は共通の部品が決める（作業用の写しでは本体の作業ツリーの一覧を使う）。どこにもないとき（クラウドやほかの PC の clone）は止めずに、注意（systemMessage）を出す。
 // - 一覧が読めたが使えないとき（UTF-16、UTF-8 として正しくない、制御文字、語が 0 個、読み取りの失敗）は、書き込みを拒否する。
 // - 理由の文には、語そのものを出さない（path は語を含む区切りを伏せる）。
 // - `git check-ignore` は、知らせることがあるとき（注意・拒否）だけ流す（当たりのない書き込みでは子 process を起こさない）。

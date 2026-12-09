@@ -76,6 +76,7 @@ export const COMPONENT_TEST_LEDGER: readonly ComponentTests[] = Object.freeze([
       'tests/unit/secret-terms-scan-text.test.ts',
       'tests/unit/secret-terms-scan-staged.test.ts',
       'tests/unit/secret-terms-scan-push.test.ts',
+      'tests/unit/secret-terms-scan-worktree.test.ts',
       'tests/unit/secret-terms-claude-hook-edit.test.ts',
       'tests/unit/secret-terms-claude-hook-list.test.ts',
       'tests/unit/secret-terms-claude-hook-write.test.ts',

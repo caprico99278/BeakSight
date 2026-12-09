@@ -19,7 +19,7 @@ BeakSight を開発する人のための、npm のスクリプト、ローカル
 | `npm run test:full` | 全部の組（ルートの全部、CLI の回、画面のテスト）を順に実行します（`build` と `build:ui` の後）。 |
 | `npm run verify` | `typecheck`、`build`、`build:ui`、`typecheck:ui`、`test:full` を順に実行します（全部を確かめます）。 |
 | `npm run build:ui` | 管理画面を、同じ形でビルドします（`apps/local-ui/builds/<版>/`）。 |
-| `npm run typecheck:ui` | 管理画面のコードの型チェックを行います（`build:ui` の後）。 |
+| `npm run typecheck:ui` | 管理画面のコードの型チェックを行います。最初に、経路の型のファイル（`apps/local-ui/src/routeTree.gen.ts`。Git の外）だけを作ります（`tools/build/generate-route-tree.mjs`。Vite の設定を解決して TanStack Start の生成を動かします。`build:ui` と同じ中身で、画面のビルドはしません）。`npm ci` の直後でも単独で流せます。 |
 | `npm run test:ui` | 管理画面とそのサーバのテスト（`apps/local-ui/tests/`）を実行します（`build:ui` と `build` の後。どちらも、今の版を使います）。 |
 | `npm run verify:ui` | `build:ui`、`typecheck:ui`、`test:ui` を順に実行します。 |
 | `npm run verify:all` | `verify` と同じです（全部を確かめます）。 |
@@ -160,7 +160,8 @@ git config core.hooksPath .githooks
 ### 一覧の置き場所と形
 
 - 置き場所: `local/secret-terms.txt`（`local/` は Git の外です。この PC にだけ置きます）。
-- 別の場所の一覧を使うときは、環境変数 `BEAKSIGHT_SECRET_TERMS_FILE` にその path を書きます。同じ PC で作る作業用の写し（worktree や clone）には `local/` が入らないので、写しで作業するときはこの環境変数で一覧を渡します。
+- 作業用の写し（`git worktree add` で作った worktree）には `local/` が入りません。写しの `local/secret-terms.txt` がないときは、本体の作業ツリー（Git の `--git-common-dir` の親）の `local/secret-terms.txt` を使います。3 か所の検査は同じ決まり（`scan.mjs` の `secretTermsFilePath`）で一覧を探します。
+- 別の場所の一覧を使うときは、環境変数 `BEAKSIGHT_SECRET_TERMS_FILE` にその path を書きます（上の決まりより先に使います）。同じ PC で作った別の clone には本体の一覧が届かないので、この環境変数で一覧を渡します。
 - 1 行に 1 語を書きます。`#` で始まる行と空の行は飛ばします。前後の空白は取ります。
 - 大文字と小文字、全角と半角（Unicode の NFKC で揃えます）は区別しない、ただの部分一致です（正規表現ではありません）。日本語の語も書けます。
 - 文字コードは UTF-8（BOM があってもよい）、改行は CRLF でも LF でもかまいません。

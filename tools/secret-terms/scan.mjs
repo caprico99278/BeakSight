@@ -2,7 +2,8 @@
 // Git に載せない語（伏せる語の一覧）の検査の共通の部品。3 つの検査（Git の pre-commit・pre-push と、Claude Code の書く前のフック）が使う。
 // Node の標準だけを使う（依存を足さない）。
 //
-// 一覧: 既定は `<リポジトリ>/local/secret-terms.txt`（`local/` は Git の外）。環境変数 `BEAKSIGHT_SECRET_TERMS_FILE` で変えられる。
+// 一覧: 既定は `<リポジトリ>/local/secret-terms.txt`（`local/` は Git の外）。作業用の写し（`git worktree add`）でそこにないときは、
+//   本体の作業ツリーの `local/secret-terms.txt` を使う。環境変数 `BEAKSIGHT_SECRET_TERMS_FILE` で変えられる。
 //   1 行に 1 語。`#` で始まる行と空の行は飛ばす。前後の空白は取る。ただの部分一致（正規表現ではない）。
 //   大文字と小文字、全角と半角（NFKC で揃える）は区別しない。
 //   UTF-8（BOM があってもよい）、改行は CRLF か LF。
@@ -22,7 +23,7 @@
 
 import { isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -53,10 +54,34 @@ const MASKED_PATH = '<伏せた path>';
 /** 語に入っていてはいけない制御文字（UTF-16 の一覧の NUL など）。 */
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/;
 
-/** 一覧の path（環境変数があればそれ、なければ既定の場所）。 */
+/** リポジトリの中の、一覧の置き場（`local/` は Git の外）。 */
+function listPathIn(root) {
+  return resolve(root, 'local', 'secret-terms.txt');
+}
+
+/** 本体の作業ツリー（作業用の写しのときは、写しを作った元）の root。Git から求められなければ null。 */
+function mainWorktreeRoot() {
+  const result = spawnSync('git', ['rev-parse', '--git-common-dir'], { cwd: REPOSITORY_ROOT, encoding: 'utf8', windowsHide: true });
+  if (result.error || result.status !== 0) return null;
+  return dirname(resolve(REPOSITORY_ROOT, result.stdout.trim()));
+}
+
+/**
+ * 一覧の path。3 つの検査（pre-commit・pre-push・Claude Code のフック）が同じ決まりを使う。
+ * 1. 環境変数があれば、それ。
+ * 2. このリポジトリの `local/secret-terms.txt`。
+ * 3. 2 がなく、このリポジトリが作業用の写し（`git worktree add`）のときは、本体の作業ツリーの `local/secret-terms.txt`（あれば）。
+ * どれもなければ 2 を返す（読む側が「ない」として注意を出して通す）。
+ */
 export function secretTermsFilePath(env = process.env) {
   const fromEnv = env[SECRET_TERMS_FILE_ENV];
-  return typeof fromEnv === 'string' && fromEnv !== '' ? resolve(fromEnv) : resolve(REPOSITORY_ROOT, 'local', 'secret-terms.txt');
+  if (typeof fromEnv === 'string' && fromEnv !== '') return resolve(fromEnv);
+  const own = listPathIn(REPOSITORY_ROOT);
+  if (existsSync(own)) return own;
+  const mainRoot = mainWorktreeRoot();
+  if (mainRoot === null) return own;
+  const main = listPathIn(mainRoot);
+  return main !== own && existsSync(main) ? main : own;
 }
 
 /** 照合のために揃えた形（全角と半角・大文字と小文字を区別しない）。 */

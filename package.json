@@ -22,7 +22,7 @@
     "test:archive": "powershell -NoProfile -ExecutionPolicy Bypass -File tools/tests/archive_beaksight.tests.ps1",
     "verify": "npm run typecheck && npm run build && npm run build:ui && npm run typecheck:ui && npm run test:full",
     "build:ui": "node tools/build/build.mjs ui",
-    "typecheck:ui": "tsc -p apps/local-ui/tsconfig.json --noEmit && tsc -p apps/local-ui/tsconfig.config.json --noEmit",
+    "typecheck:ui": "node tools/build/generate-route-tree.mjs && tsc -p apps/local-ui/tsconfig.json --noEmit && tsc -p apps/local-ui/tsconfig.config.json --noEmit",
     "test:ui": "vitest run --config apps/local-ui/vitest.config.ts",
     "verify:ui": "npm run build:ui && npm run typecheck:ui && npm run test:ui",
     "verify:all": "npm run verify",
