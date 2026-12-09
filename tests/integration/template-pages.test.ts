@@ -2,7 +2,8 @@
 // Chromium。サーバは 127.0.0.1 だけ）。`crawl.sampling` が `TEMPLATE` の Run を Run Coordinator で実際に監査する。
 // - 型の同じ記事は 1 件目だけ詳しく点検し、残りは型の確かめだけ（Mobile なし、指摘なし）。型の違う画面の指摘は、全部読む Run と同じ。
 // - 骨組みが同じで script の出どころが違う記事（改修の前と後）は、別の型として見本を持つ。
-// - D437（受け入れ条件 13a）: 中身の段の数と並びが違う記事は同じ型。page.json に型の印の元の骨組みの文が残る（`ALL` の Run には残らない）。
+// - D437（受け入れ条件 13a）: `<main>` の中の段の数・並び・class・入れ物の深さが違う記事は同じ型。page.json に型の印の元の骨組みの文が残る（`ALL` の
+//   Run には残らない）。
 // - 報告の要点に代表した数の 1 文、`run.json` と報告に型ごとの見本の一覧が出る。代表したページも進み具合の分母に入る。
 // - 並列（P=2）でも、代表したページには必ず記録済みの見本がある。
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -32,16 +33,20 @@ const page = (title: string, script: string, main: string): string => '<!doctype
 const article = (name: string, paragraphs: number, script = '/app-1.js'): string => page(`記事 ${name}`, script,
   `<article class="post post-${name}"><h1>記事 ${name}</h1>${Array.from({ length: paragraphs }, (_, index) => `<p>${name} の本文 ${String(index)}</p>`).join('')}${WIDE}</article>`);
 
-/** D437: 段ごとの div に分かれた記事（本文の枠にならない）。`segments` は段の種類の並び（図の段だけが図の部品を持つ）。 */
-const segmented = (name: string, segments: readonly ('text' | 'figure')[]): string => page(`記事 ${name}`, '/app-1.js',
-  `<article class="post"><h1>記事 ${name}</h1>${segments.map((kind) => `<div class="segment-${kind}"><p>${name} の ${kind}</p>`
-    + `${kind === 'figure' ? '<div class="figure"><span>図</span></div>' : ''}</div>`).join('')}${WIDE}</article>`);
+/**
+ * D437: 段ごとの入れ物に分かれた記事。`segments` は段の種類の並び（図の段だけが図の部品を持つ）。`utility` は段に付く見た目の class で、空でなければ記事を
+ * 入れ物でもう 1 段包む。
+ */
+const segmented = (name: string, segments: readonly ('text' | 'figure')[], utility: string): string => page(`記事 ${name}`, '/app-1.js',
+  `${utility === '' ? '' : `<div class="${utility}">`}<article class="post"><h1>記事 ${name}</h1>${segments.map((kind) => `<div class="segment-${kind} ${utility}">`
+    + `<p>${name} の ${kind}</p>${kind === 'figure' ? '<div class="figure"><span>図</span></div>' : ''}</div>`).join('')}${WIDE}</article>`
+    + `${utility === '' ? '' : '</div>'}`);
 
 const ARTICLES = ['/articles/a1', '/articles/a2', '/articles/a3', '/articles/a4'] as const;
 const REWORKED = ['/articles/r1', '/articles/r2'] as const;
-const SEGMENTED = new Map<string, readonly ('text' | 'figure')[]>([
-  ['/articles/s1', ['text', 'figure', 'text']],
-  ['/articles/s2', ['figure', 'text', 'text', 'text', 'figure', 'text']],
+const SEGMENTED = new Map<string, { readonly segments: readonly ('text' | 'figure')[]; readonly utility: string }>([
+  ['/articles/s1', { segments: ['text', 'figure', 'text'], utility: '' }],
+  ['/articles/s2', { segments: ['figure', 'text', 'text', 'text', 'figure', 'text'], utility: 'mt-4 px-2 text-lg' }],
 ]);
 const OTHER = '/about';
 
@@ -57,9 +62,9 @@ const bodyOf = (path: string, articles: readonly string[]): string | null => {
   if (reworked >= 0) {
     return article(`r${String(reworked + 1)}`, reworked + 3, '/app-2.js');
   }
-  const segments = SEGMENTED.get(path);
-  if (segments !== undefined) {
-    return segmented(path.slice(path.lastIndexOf('/') + 1), segments);
+  const shape = SEGMENTED.get(path);
+  if (shape !== undefined) {
+    return segmented(path.slice(path.lastIndexOf('/') + 1), shape.segments, shape.utility);
   }
   return path === OTHER
     ? page('案内', '/app-1.js', `<h1>案内</h1><form><label>名前 <input type="text" name="q"></label></form><section class="note">${WIDE}</section>`)
@@ -135,14 +140,14 @@ describe('template sampling: the audit run audits one page of each template in f
     expect([...ARTICLES, ...REWORKED, ...SEGMENTED.keys(), OTHER, '/'].map((path) => [path, represented(path)])).toEqual([
       ['/articles/a1', null], ['/articles/a2', '/articles/a1'], ['/articles/a3', '/articles/a1'], ['/articles/a4', '/articles/a1'],
       ['/articles/r1', null], ['/articles/r2', '/articles/r1'],
-      ['/articles/s1', null], ['/articles/s2', '/articles/s1'],
+      ['/articles/s1', '/articles/a1'], ['/articles/s2', '/articles/a1'],
       [OTHER, null], ['/', null],
     ]);
     for (const audited of result.pages) {
       expect(audited.templateFrame, audited.pageUrl).toEqual(expect.any(String));
     }
     expect(pageOf('/articles/s2').templateFrame).toBe(pageOf('/articles/s1').templateFrame);
-    for (const path of ['/articles/a2', '/articles/a3', '/articles/a4', '/articles/r2', '/articles/s2']) {
+    for (const path of ['/articles/a2', '/articles/a3', '/articles/a4', '/articles/r2', '/articles/s1', '/articles/s2']) {
       expect(pageOf(path).viewports.mobile.status, path).toBe('SKIPPED');
       expect(pageOf(path).findings, path).toEqual([]);
       expect(pageOf(path).status, path).toBe('AUDITED');
@@ -151,11 +156,11 @@ describe('template sampling: the audit run audits one page of each template in f
     // 代表したページも開くので、進み具合の分母に入る。
     expect(result.run.discoveredPageCount).toBe(10);
     expect(result.run.templateSamples?.map(({ samplePageId, representedPages }) => [pathById.get(samplePageId), representedPages]))
-      .toEqual([['/', 0], ['/articles/a1', 3], ['/articles/r1', 1], ['/articles/s1', 1], [OTHER, 0]]);
+      .toEqual([['/', 0], ['/articles/a1', 5], ['/articles/r1', 1], [OTHER, 0]]);
     const model = buildReportViewModel(result);
-    expect(model.summary.templateNote).toBe(templateSummaryText(5, String));
-    expect(model.summary.templateSamples.map(({ representedPages }) => representedPages)).toEqual([0, 3, 1, 1, 0]);
-    expect(renderHtmlReport(model)).toContain(TEMPLATE_SAMPLES_TEXT.item(3, String));
+    expect(model.summary.templateNote).toBe(templateSummaryText(6, String));
+    expect(model.summary.templateSamples.map(({ representedPages }) => representedPages)).toEqual([0, 5, 1, 0]);
+    expect(renderHtmlReport(model)).toContain(TEMPLATE_SAMPLES_TEXT.item(5, String));
 
     const all = await runOf(origin, undefined, 1);
     const otherOf = (run: AuditRunResult): readonly string[] =>

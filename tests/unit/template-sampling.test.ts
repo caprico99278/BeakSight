@@ -21,10 +21,20 @@ const OTHER_MARK = 'sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 describe('the template mark (P2v)', () => {
   const styles: StyleSources = { stylesheetUrls: ['http://127.0.0.1/site.css'], scriptUrls: ['http://127.0.0.1/app-1.js'], inlineStyleTexts: [] };
 
+  const URL_A = 'http://127.0.0.1/articles/a';
+
   it('is the same for the same frame and sources, and differs when the script source changed (before and after a rework)', () => {
-    expect(auditPageTemplateMarkOf('BODY(MAIN)', styles)).toBe(auditPageTemplateMarkOf('BODY(MAIN)', { ...styles }));
-    expect(auditPageTemplateMarkOf('BODY(MAIN)', styles)).not.toBe(auditPageTemplateMarkOf('BODY(MAIN)', { ...styles, scriptUrls: ['http://127.0.0.1/app-2.js'] }));
-    expect(auditPageTemplateMarkOf('BODY(MAIN)', styles)).not.toBe(auditPageTemplateMarkOf('BODY(MAIN,ASIDE)', styles));
+    expect(auditPageTemplateMarkOf('BODY(MAIN)', URL_A, styles)).toBe(auditPageTemplateMarkOf('BODY(MAIN)', URL_A, { ...styles }));
+    expect(auditPageTemplateMarkOf('BODY(MAIN)', URL_A, styles))
+      .not.toBe(auditPageTemplateMarkOf('BODY(MAIN)', URL_A, { ...styles, scriptUrls: ['http://127.0.0.1/app-2.js'] }));
+    expect(auditPageTemplateMarkOf('BODY(MAIN)', URL_A, styles)).not.toBe(auditPageTemplateMarkOf('BODY(MAIN,ASIDE)', URL_A, styles));
+  });
+
+  it('is the same under one parent path, and differs for another parent and for another top-level path', () => {
+    const markOf = (url: string): string => auditPageTemplateMarkOf('BODY(MAIN)', url, styles);
+    expect(markOf('http://127.0.0.1/articles/b')).toBe(markOf(URL_A));
+    expect(markOf('http://127.0.0.1/notes/a')).not.toBe(markOf(URL_A));
+    expect(markOf('http://127.0.0.1/about')).not.toBe(markOf('http://127.0.0.1/contact'));
   });
 });
 

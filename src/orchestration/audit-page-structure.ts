@@ -204,16 +204,41 @@ const PAGE_FAMILY_KEY_FORMAT = 'beaksight-audit-page-family/1';
 /** DEF-403: 家族にしない path の段の数（最上位の直下のページ。作りの違うページが並ぶ）。 */
 const TOP_LEVEL_SEGMENT_COUNT = 1;
 
-/** 型の印の入力の形の印（版つき。D437 で骨組みの作り方を改めて 2 にした。前の版の印の見本とは混ざらない）。 */
-const PAGE_TEMPLATE_MARK_FORMAT = 'beaksight-page-template-mark/2';
+/** URL の path の段の数（空の段は数えない。解析できなければ `null`）。 */
+const pathSegmentCountOf = (url: string): number | null => {
+  try {
+    return new URL(url).pathname.split('/').filter((segment) => segment !== '').length;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * 型の印の入力の形の印（版つき。D437 で骨組みの作り方を改めて 2 にし、D437 の 2 回目で `<main>` の中の見方と URL の場所を改めて 3 にした。前の版の印の
+ * 見本とは混ざらない）。
+ */
+const PAGE_TEMPLATE_MARK_FORMAT = 'beaksight-page-template-mark/3';
+
+/**
+ * 型の印の URL の場所（D437 の 2 回目）。家族の鍵と同じ部品で、path の親と段の数（`familyPathOf`）と query の名前。最上位の直下のページ（path の段が 1 つ
+ * 以下）は、path そのもの（別の画面を 1 つの型にまとめない）。解析できなければ `null`。
+ */
+const templateLocationOf = (url: string): unknown => {
+  const location = pathAndQueryNamesOf(url, false, true);
+  if (location === null) {
+    return null;
+  }
+  const count = pathSegmentCountOf(url);
+  return [count !== null && count <= TOP_LEVEL_SEGMENT_COUNT ? new URL(url).pathname : location.path, location.queryNames];
+};
 
 /**
  * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3。S2 の P2v）: 型の印（唯一の作り所）。文書の骨組み（本文の枠を
- * 除き、class 付き。欄の形を含む。`readPageFrame`）と、読み込む CSS と script の出どころ（`styleSourceItemsOf`）から作る。作り直しで名前の変わるファイルや、
- * 改修された骨組みは、別の印になる。
+ * 除き、class 付き。`<main>` の中は欄の形だけ。`readPageFrame`）と、URL の場所（`templateLocationOf`）と、読み込む CSS と script の出どころ
+ * （`styleSourceItemsOf`）から作る。作り直しで名前の変わるファイルや、改修された骨組みは、別の印になる。
  */
-export function auditPageTemplateMarkOf(frame: string, styleSources: StyleSources): string {
-  return createSha256Fingerprint(JSON.stringify([PAGE_TEMPLATE_MARK_FORMAT, frame, styleSourceItemsOf(styleSources)]));
+export function auditPageTemplateMarkOf(frame: string, url: string, styleSources: StyleSources): string {
+  return createSha256Fingerprint(JSON.stringify([PAGE_TEMPLATE_MARK_FORMAT, frame, templateLocationOf(url), styleSourceItemsOf(styleSources)]));
 }
 
 /**
@@ -232,13 +257,8 @@ export function auditPageFamilyKeyOf(
   if (styleSources === null) {
     return null;
   }
-  let segmentCount: number;
-  try {
-    segmentCount = new URL(url).pathname.split('/').filter((segment) => segment !== '').length;
-  } catch {
-    return null;
-  }
-  if (segmentCount <= TOP_LEVEL_SEGMENT_COUNT) {
+  const segmentCount = pathSegmentCountOf(url);
+  if (segmentCount === null || segmentCount <= TOP_LEVEL_SEGMENT_COUNT) {
     return null;
   }
   return createSha256Fingerprint(JSON.stringify([

@@ -105,7 +105,7 @@ export class PageAuditDepth {
       ? await attempt('interaction-discovery', () => view.readPageFrame())
       : null;
     const frameText = frame?.ok === true ? frame.value : null;
-    this.#template = sources !== null && frameText !== null ? { mark: auditPageTemplateMarkOf(frameText, sources), frame: frameText } : null;
+    this.#template = sources !== null && frameText !== null ? { mark: auditPageTemplateMarkOf(frameText, url, sources), frame: frameText } : null;
     return { templateKey, familyKey, templateMark: this.#template?.mark ?? null };
   }
 

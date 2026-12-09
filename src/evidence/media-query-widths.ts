@@ -108,46 +108,62 @@ export const readStyleSources = async (page: Page): Promise<StyleSources | null>
 /**
  * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 型の印（`auditPageTemplateMarkOf`）の、文書の骨組みを読む
  * （読むだけ。要求は出さない）。失敗したら `null`。
- * - 本文の枠（直下の `<p>` がいちばん多い要素。2 つ以上のとき）は、中を読まずに 1 つの印にする（記事ごとの段落の数で型を分けない）。
  * - 枠の要素（header・nav・main・article・section・aside・footer・div・form）は、要素の名前と class の並びで残す。class は数字を含む語を除き、
  *   「前半-後半」の形は「前半-*」にそろえる。
  * - 欄（input・select・textarea・button）は、名前と type と必須かで残す。ほかの要素は、子の形だけを残す。
  * - D437: 同じ親の下の同じ形は、続いていなくても最初に出た順で 1 つにまとめる。同じ名前と class の枠は、子を合わせてまとめ直す（中身の段の数と並びで
- *   型を分けない。見本にない種類の段や部品があれば、別の骨組みになる）。
+ *   型を分けない）。
+ * - D437 の 2 回目: `<main>` の中は骨組みを見ず、中にある欄の形の集まり（重なりを除いて並べ替えたもの）だけを残す（段の class と入れ物の深さで型を分けない）。
+ *   本文の枠（直下の `<p>` がいちばん多い要素。2 つ以上のとき）は、`<main>` のないページだけで見分け、中を読まずに 1 つの印にする。
  */
 export const readPageFrame = async (page: Page): Promise<string | null> => {
   try {
     return await page.evaluate(() => {
       const frames = new Set(['HEADER', 'NAV', 'MAIN', 'ARTICLE', 'SECTION', 'ASIDE', 'FOOTER', 'DIV', 'FORM']);
       const fields = new Set(['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON']);
+      const fieldSelector = 'input, select, textarea, button';
       let bodyBox: Element | null = null;
-      let most = 1;
-      for (const element of Array.from(document.body.querySelectorAll('*'))) {
-        const count = Array.from(element.children).filter((child) => child.tagName === 'P').length;
-        if (count > most) {
-          most = count;
-          bodyBox = element;
+      if (document.body.querySelector('main') === null) {
+        let most = 1;
+        for (const element of Array.from(document.body.querySelectorAll('*'))) {
+          const count = Array.from(element.children).filter((child) => child.tagName === 'P').length;
+          if (count > most) {
+            most = count;
+            bodyBox = element;
+          }
         }
       }
       const classOf = (element: Element): string => Array.from(element.classList).filter((token) => !/\d/u.test(token))
         .map((token) => token.replace(/^([a-z][a-z0-9]*)-[a-z0-9-]+$/u, '$1-*')).sort().join('.');
-      // 兄弟の形を、最初に出た順にまとめる（値が `null` の形は本文の枠か欄。配列は、同じ形の枠すべての子）。枠でない要素は、子を兄弟に並べる。
+      const fieldOf = (element: Element): string => `${element.tagName}:${element.getAttribute('type') ?? ''}:${String(element.hasAttribute('required'))}`;
+      // 兄弟の形を、最初に出た順にまとめる（値が `null` の形は本文の枠か欄。配列は、同じ形の枠すべての子。集合は、同じ形の `<main>` の中の欄の形）。
+      // 枠でない要素は、子を兄弟に並べる。
       const shapesOf = (elements: readonly Element[]): string[] => {
-        const groups = new Map<string, Element[] | null>();
+        const groups = new Map<string, Element[] | Set<string> | null>();
         const visit = (element: Element): void => {
           if (element === bodyBox) {
             groups.set(`${element.tagName}.${classOf(element)}[BODY]`, null);
           } else if (fields.has(element.tagName)) {
-            groups.set(`${element.tagName}:${element.getAttribute('type') ?? ''}:${String(element.hasAttribute('required'))}`, null);
+            groups.set(fieldOf(element), null);
+          } else if (element.tagName === 'MAIN') {
+            const key = `${element.tagName}.${classOf(element)}`;
+            const found = groups.get(key);
+            groups.set(key, new Set([...found instanceof Set ? found : [], ...Array.from(element.querySelectorAll(fieldSelector), fieldOf)]));
           } else if (frames.has(element.tagName)) {
             const key = `${element.tagName}.${classOf(element)}`;
-            groups.set(key, [...groups.get(key) ?? [], ...Array.from(element.children)]);
+            const found = groups.get(key);
+            groups.set(key, [...Array.isArray(found) ? found : [], ...Array.from(element.children)]);
           } else {
             Array.from(element.children).forEach(visit);
           }
         };
         elements.forEach(visit);
-        return [...groups].map(([key, children]) => (children === null ? key : `${key}(${shapesOf(children).join(',')})`));
+        return [...groups].map(([key, inner]) => {
+          if (inner === null) {
+            return key;
+          }
+          return inner instanceof Set ? `${key}[${[...inner].sort().join(',')}]` : `${key}(${shapesOf(inner).join(',')})`;
+        });
       };
       return shapesOf([document.body]).join(',');
     });
