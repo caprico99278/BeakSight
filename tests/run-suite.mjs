@@ -8,7 +8,8 @@
  *   そのまま読む）。scripts に書き写さない。
  * - 環境変数は、この部品が子のプロセスに渡す（`cross-env` などの依存を足さず、Git Bash と PowerShell の両方で同じに動く）。既定の Chromium の回では、
  *   呼び出した側に CLI の回の環境変数があっても外す（SLIM-B0: 両方の Chromium に広げる環境変数も、呼び出した側の値を外し、広げる回だけ渡す）。TS-b: 全部の組（`full`）は、どの回にも全部の組の環境変数（`BEAKSIGHT_TEST_TIER=full`。回数を
- *   重ねるテストを今の回数で流す）を渡す。`safety` は渡さない（呼び出した側の値を、そのまま子に渡す）。
+ *   重ねるテストを今の回数で流す）を渡す。`safety` は渡さない（呼び出した側の値を、そのまま子に渡す）。T04: CLI の project を足す環境変数は、
+ *   `full` のルートの回だけに渡し、ほかの回では呼び出した側の値を外す（`full` の CLI の回は、ルートの回の結合と同じ pool で流す）。
  * - 回を順に流し、途中の回が失敗しても残りの回を流す。終わりに回ごとの終了コードを出し、どれかが失敗すれば 1 で終わる。中断（Ctrl+C）の後は、
  *   次の回を始めない。
  * - 後ろに付けた引数は、どの回の Vitest にも渡す。`--outputFile=<path>`（`--outputFile.<reporter>=<path>` と、値を次の引数に置く形を含む）は、
@@ -26,11 +27,17 @@ import {
   CONTRACT_PORT_TEST_FILES,
   SAFETY_TEST_FILES,
   SLOW_BUILT_PRODUCT_TEST_FILES,
+  UNIT_ISOLATED_PROJECT_NAME,
   UNIT_PROJECT_NAME,
 } from './suites.ts';
 import { batchesWithinCommandLine } from './related-selection.ts';
 import { changedFilesOf, selectRelatedTests } from './related-tests.mjs';
-import { BOTH_CHROMIUM_RUN_ENVIRONMENT, CLI_CHROMIUM_RUN_ENVIRONMENT, FULL_TEST_TIER_RUN_ENVIRONMENT } from './helpers/test-run-environment.ts';
+import {
+  BOTH_CHROMIUM_RUN_ENVIRONMENT,
+  CLI_CHROMIUM_RUN_ENVIRONMENT,
+  CLI_PROJECT_RUN_ENVIRONMENT,
+  FULL_TEST_TIER_RUN_ENVIRONMENT,
+} from './helpers/test-run-environment.ts';
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VITEST_ENTRY = join(dirname(createRequire(import.meta.url).resolve('vitest/package.json')), 'vitest.mjs');
@@ -66,14 +73,14 @@ const SUITES = {
   // 一時ビルドを作るので、先に `npm run build`・`build:ui` をしなくてよい。Chromium を起こす回は、本番の監査と同じ端末で流せるよう、ブラウザを同時に
   // 1 本にする。Q44: 安全の一覧（既定の Chromium）を、速い組の後、CLI の回の前に流す。
   preship: [
-    { id: 'unit', label: '速い組（unit の project）', args: ['--project', UNIT_PROJECT_NAME], environment: {} },
+    { id: 'unit', label: '速い組（unit・unit-isolated の project）', args: ['--project', UNIT_PROJECT_NAME, '--project', UNIT_ISOLATED_PROJECT_NAME], environment: {} },
     { ...SAFETY_DEFAULT_RUN, args: [...SAFETY_DEFAULT_RUN.args, ONE_BROWSER_AT_A_TIME] },
     { ...CLI_RUN, args: [...CLI_RUN.args, ONE_BROWSER_AT_A_TIME] },
     { id: 'built-product', label: '本番のビルドの回（既定の Chromium）', args: [...SLOW_BUILT_PRODUCT_TEST_FILES, ONE_BROWSER_AT_A_TIME], environment: {} },
   ],
   full: withEnvironment(FULL_TEST_TIER_RUN_ENVIRONMENT, [
-    { id: 'root', label: 'ルートの全部（unit・integration・heavy。既定の Chromium）', args: [], environment: {} },
-    CLI_RUN,
+    // T04: CLI の回の一覧は、ルートの回の cli の project（CLI の Chromium）で、結合と同じ pool で流す（前の別の回の CLI_RUN と同じファイル・環境変数）。
+    { id: 'root', label: 'ルートの全部（unit・integration・heavy は既定の Chromium、cli は CLI の Chromium）', args: [], environment: CLI_PROJECT_RUN_ENVIRONMENT },
     { id: 'ui', label: '画面のテスト', args: ['--config', UI_CONFIG], environment: {} },
   ]),
 };
@@ -107,7 +114,7 @@ function argumentsForStep(extra, stepId) {
 
 function environmentForStep(environment) {
   const merged = { ...process.env };
-  for (const name of [...Object.keys(CLI_CHROMIUM_RUN_ENVIRONMENT), ...Object.keys(BOTH_CHROMIUM_RUN_ENVIRONMENT)]) {
+  for (const name of [...Object.keys(CLI_CHROMIUM_RUN_ENVIRONMENT), ...Object.keys(BOTH_CHROMIUM_RUN_ENVIRONMENT), ...Object.keys(CLI_PROJECT_RUN_ENVIRONMENT)]) {
     delete merged[name];
   }
   return { ...merged, ...environment };

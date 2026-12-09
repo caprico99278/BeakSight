@@ -15,8 +15,8 @@ BeakSight を開発する人のための、npm のスクリプト、ローカル
 | `npm run test:integration` | 結合のテストのうち、重い組でないものを実行します。 |
 | `npm run test:heavy` | 結合のテストのうち、重い組を実行します。 |
 | `npm run test:safety` | 安全の一覧を既定の Chromium で実行し、続けて CLI の回の一覧を CLI の Chromium で実行します。 |
-| `npm run test:preship` | 出す前の組を実行します。速い組の全部（unit の project）、安全の一覧の回（`SAFETY_DEFAULT_RUN` を既定の Chromium で）、安全の CLI の回（`CLI_CHROMIUM_TEST_FILES` を CLI の Chromium で）、本番のビルドの 7 本（`SLOW_BUILT_PRODUCT_TEST_FILES`）を順に流します。Chromium を起こす 3 回は、ファイルを 1 本ずつ流します。先に `build`・`build:ui` をしなくてかまいません。 |
-| `npm run test:full` | 全部の組（ルートの全部、CLI の回、画面のテスト）を順に実行します（`build` と `build:ui` の後）。 |
+| `npm run test:preship` | 出す前の組を実行します。速い組の全部（unit・unit-isolated の project）、安全の一覧の回（`SAFETY_DEFAULT_RUN` を既定の Chromium で）、安全の CLI の回（`CLI_CHROMIUM_TEST_FILES` を CLI の Chromium で）、本番のビルドの 7 本（`SLOW_BUILT_PRODUCT_TEST_FILES`）を順に流します。Chromium を起こす 3 回は、ファイルを 1 本ずつ流します。先に `build`・`build:ui` をしなくてかまいません。 |
+| `npm run test:full` | 全部の組（ルートの全部と CLI の回、画面のテスト）を順に実行します（`build` と `build:ui` の後）。CLI の回は、ルートの回の中で結合と同じ並列の枠で流します。 |
 | `npm run verify` | `typecheck`、`build`、`build:ui`、`typecheck:ui`、`test:full` を順に実行します（全部を確かめます）。 |
 | `npm run build:ui` | 管理画面を、同じ形でビルドします（`apps/local-ui/builds/<版>/`）。 |
 | `npm run typecheck:ui` | 管理画面のコードの型チェックを行います。最初に、経路の型のファイル（`apps/local-ui/src/routeTree.gen.ts`。Git の外）だけを作ります（`tools/build/generate-route-tree.mjs`。Vite の設定を解決して TanStack Start の生成を動かします。`build:ui` と同じ中身で、画面のビルドはしません）。`npm ci` の直後でも単独で流せます。 |
@@ -70,17 +70,18 @@ fixture の全体の監査のテスト（このファイルの最初の場面）
 
 | 組 | 中身 | いつ流すか |
 | --- | --- | --- |
-| `test:fast` | 単体の系（unit の project: `tests/unit`、`tests/component`、`tests/architecture`） | いつも（変更のたび） |
+| `test:fast` | 単体の系（unit と unit-isolated の project: `tests/unit`、`tests/component`、`tests/architecture`） | いつも（変更のたび） |
 | `test:safety` | 安全の一覧（`SAFETY_TEST_FILES`。Guard・Context・中継・ブラウザ自身の通信の検査など 32 ファイル）を既定の Chromium で流し、続けて CLI の回の一覧（`CLI_CHROMIUM_TEST_FILES`）を CLI の Chromium で流します。2 つの Chromium の組は、両方の Chromium に広げます | 安全に関わる変更のとき |
 | `test:preship` | 速い組の全部、安全の一覧の回、安全の CLI の回、本番のビルドの 7 本を順に流します。Chromium を起こす 3 回は `--no-file-parallelism` でファイルを 1 本ずつ流します（約 25 分。2026-12-05 の測り。速い組 1 分 50 秒・安全の一覧 10 分・CLI の回 4 分・本番のビルド 9 分） | 版を作るたび（本番の監査と同じ端末で流せる） |
 | `test:integration` | 結合（`tests/integration`）のうち、重い組でないもの（integration の project） | 変えた所に関係するものを、ファイルを指定して流す |
 | `test:heavy` | 結合のうち、重い組（`HEAVY_TEST_FILES`。heavy の project） | 全部の組の中で |
 | `test:ui` | 画面とそのサーバのテスト（`apps/local-ui/tests/`。3 つのファイルを同時に流します） | 全部の組の中で。画面を変えたときは関係するファイルだけ |
-| `test:full` | ルートの全部（unit・integration・heavy の project を既定の Chromium で 1 回ずつ）、CLI の回、`test:ui` を順に流します。どの回も、回数を重ねるテストを全部の回数で流します（`BEAKSIGHT_TEST_TIER=full`）。2 つの Chromium の組は、CLI の起動の設定の 1 つだけです | Task の区切り（`verify`・`verify:all` から） |
+| `test:full` | ルートの全部（unit・integration・heavy の project を既定の Chromium で 1 回ずつ。CLI の回の一覧は、同じ回の `cli` の project で CLI の Chromium でも 1 回。結合と同じ並列の枠）、`test:ui` を順に流します。どの回も、回数を重ねるテストを全部の回数で流します（`BEAKSIGHT_TEST_TIER=full`）。2 つの Chromium の組は、CLI の起動の設定の 1 つだけです | Task の区切り（`verify`・`verify:all` から） |
 
 - 重い組の目安は、組み直しの前の測り（2026-10-24。15 並列の混雑の下）で、1 ファイルの時間（フックを含む）が 60 秒以上の結合のファイルです。安全の一覧のファイルは、重くても安全の組に入れます（重い組には入れません）。
 - CLI の回の一覧は、安全の一覧のうち、テストの既定の Chromium で流すテストを、同じファイルの中で CLI の Chromium でも流していないものだけです。ほかの安全のファイルは、ファイルの中で両方の Chromium を流しているか、環境変数を読みません。
-- ルートの Vitest は、unit の project を先に流し、そのあとに integration と heavy の project を一緒に流します（`sequence.groupOrder`）。単体の時間の検査と、ブラウザを使う結合が CPU を取り合わないようにするためです。結合の並列の数は `vitest.config.ts` の `INTEGRATION_MAX_WORKERS`（今は 6）です。
+- 単体の系は、続けて流すファイルの間でモジュールを共有します（unit の project。`isolate: false`）。`vi.mock`・`vi.doMock` でモジュールを差し替えるファイルと、テストの Chromium を起こすファイルだけは、ファイルごとに別のプロセスで流します（unit-isolated の project。一覧は `tests/suites.ts` の `UNIT_ISOLATED_TEST_FILES`。条件との一致は Architecture Gate が確かめます）。
+- ルートの Vitest は、unit と unit-isolated の project を先に流し、そのあとに integration と heavy の project を一緒に流します（`sequence.groupOrder`）。単体の時間の検査と、ブラウザを使う結合が CPU を取り合わないようにするためです。結合の並列の数は `vitest.config.ts` の `INTEGRATION_MAX_WORKERS`（今は 6）です。
 - 画面のテストは、`apps/local-ui/vitest.config.ts` の `UI_MAX_WORKERS`（今は 3）の数のファイルを同時に流します。どのファイルも、一時の root（管理データ、画面のサーバのロック、出力）をファイルごとに OS の一時のフォルダに作り、port は空きのもの（127.0.0.1 の 0 で得たもの）を使い、process の残りは自分が起動した画面のサーバの子孫だけを数えます。画面のテストを足すときも、この形にします（リポジトリの `local-data/`・`node_modules/.vite`・製品の既定の port 4317 を使いません）。
 - 1 つのファイルだけを流すときは、組を選ばずに `npx vitest run <ファイル>` を使います（`--project` を付けると、その project に入っていないファイルは流れません）。
 - `test:safety`・`test:full`・`test:preship` は、途中の回が失敗しても残りの回を流し、終わりに回ごとの結果を出します。どれかが失敗すれば、終了コードは 1 です。中断（Ctrl+C）の後は、次の回を始めません。
@@ -129,9 +130,11 @@ node tests/run-suite.mjs related src/core/deadline.ts   # 変えたファイル�
 
 | 環境変数 | 意味 |
 | --- | --- |
-| `BEAKSIGHT_TEST_DEFAULT_CHROMIUM` | `cli` のとき、テストの既定の Chromium（`tests/helpers/chromium.ts` の `launchHeadlessChromium`）を、CLI と同じ起動の設定に替えます（どちらも headless）。`test:safety` と `test:full` の CLI の回は、起動の部品がこの値を渡します。既定の Chromium の回では、呼び出した側に値があっても外します。ほかの値と省略は、テストの既定の headless shell です。 |
+| `BEAKSIGHT_TEST_DEFAULT_CHROMIUM` | `cli` のとき、テストの既定の Chromium（`tests/helpers/chromium.ts` の `launchHeadlessChromium`）を、CLI と同じ起動の設定に替えます（どちらも headless）。`test:safety` の CLI の回は起動の部品がこの値を渡し、`test:full` ではルートの回の `cli` の project がこの値を持ちます。既定の Chromium の回では、呼び出した側に値があっても外します。ほかの値と省略は、テストの既定の headless shell です。 |
 
 | `BEAKSIGHT_TEST_BOTH_CHROMIUM` | `both` のとき、2 つの Chromium の組（`tests/helpers/chromium.ts` の `chromiumRunsOf`）を、両方の Chromium に広げます。`test:safety` と `related --with-safety`・`--both-chromium` は、起動の部品がどの回にもこの値を渡します。ほかの回では、呼び出した側に値があっても外します。ほかの値と省略は、CLI の起動の設定の 1 つだけです（ファイルを 1 つだけ両方で流すときは、`BEAKSIGHT_TEST_BOTH_CHROMIUM=both` を付けます）。 |
+
+| `BEAKSIGHT_TEST_CLI_PROJECT` | `on` のとき、ルートの Vitest の設定に `cli` の project（CLI の回の一覧を CLI の Chromium で、結合と同じ組・並列の数で流す）を足します。`test:full` のルートの回だけに、起動の部品がこの値を渡します。ほかの回では、呼び出した側に値があっても外します。 |
 
 | `BEAKSIGHT_TEST_TIER` | `full` のとき、同じ場面を何回もくり返して確かめるテストを、全部の組の回数（`tests/helpers/test-rounds.ts` の `full`）で流します。`test:full` は、起動の部品がどの回にもこの値を渡します。ほかの値と省略は、ふだんの組の回数（`regular`）です。 |
 
