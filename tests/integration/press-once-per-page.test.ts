@@ -9,6 +9,7 @@ import type { PageAuditResult } from '../../src/core/contracts.js';
 import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { createAuditRunSafetyLedger } from '../../src/safety/safety-ledger.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
+import { oncePerKey } from '../helpers/once-per-key.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf } from '../helpers/run-meaning.js';
@@ -149,6 +150,9 @@ async function runOf(path: string, { parallelism = 1, name = 'now' }: { readonly
   };
 }
 
+/** T03: 同じ画面の今の P=1 の Run は 1 回だけ流し、その画面の場面と 2 本のレーンの比べで使い回す（同じサーバ・同じ設定。サーバは状態を持たない）。 */
+const serialOf = oncePerKey((path: string) => runOf(path));
+
 describe('DEF-390: a screen whose parts are rebuilt by each press', () => {
   it.each([
     // 開いた物自身の「閉じる」は、開いた状態ごとに確かめる（案 乙: 直前に押した要素は省かない）。
@@ -158,7 +162,7 @@ describe('DEF-390: a screen whose parts are rebuilt by each press', () => {
     { path: '/steps', reached: ['1 段一の操作', '2 段二の操作', '3 段三の操作'], once: [] },
   ])('checks each button once in a place, and keeps the findings on $path', async ({ path, reached, once }) => {
     const before = await runOf(path, { name: 'earlier' });
-    const now = await runOf(path);
+    const now = await serialOf(path);
     expect(now.documents).toBeLessThan(before.documents + (once.length === 0 ? 1 : 0));
     expect(now.findings).toEqual(before.findings);
     for (const line of reached) {
@@ -189,7 +193,7 @@ describe('DEF-390: a screen whose parts are rebuilt by each press', () => {
   });
 
   it.each(['/toggles', '/band'])('presses the same with two lanes on %s', async (path) => {
-    const serial = await runOf(path);
+    const serial = await serialOf(path);
     const parallel = await runOf(path, { parallelism: 2 });
     expect(compareRunMeanings(serial.meaning, parallel.meaning).differences).toEqual([]);
     expect(parallel.documents).toBe(serial.documents);

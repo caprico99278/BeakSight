@@ -7,6 +7,7 @@ import {
   UNIT_PROJECT_INCLUDE,
   UNIT_PROJECT_NAME,
 } from './tests/suites.js';
+import { SlowLongFirstSequencer } from './tests/helpers/slow-long-first-sequencer.js';
 import { maxLimitMsOf, TEST_TIME_LIMITS } from './tests/helpers/test-time-limits.js';
 
 /**
@@ -39,6 +40,8 @@ export default defineConfig({
     hookTimeout: 30_000,
     setupFiles: [TEST_TIME_LIMIT_SETUP],
     restoreMocks: true,
+    // T03: 結合の回で、長いファイル（`SLOW_LONG_TEST_FILES`）を先に始める（記録のない写しでも、回の終わりに長いファイルが残らない）。
+    sequence: { sequencer: SlowLongFirstSequencer },
     // 組の一覧は `tests/suites.ts` にだけ書く（ここにファイルの名前を書かない）。
     projects: [
       {

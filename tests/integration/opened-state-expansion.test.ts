@@ -9,6 +9,7 @@ import type { PageAuditResult } from '../../src/core/contracts.js';
 import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { createAuditRunSafetyLedger } from '../../src/safety/safety-ledger.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
+import { oncePerKey } from '../helpers/once-per-key.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf } from '../helpers/run-meaning.js';
@@ -126,10 +127,13 @@ async function runWith(name: string, path: '/' | '/band', parallelism = 1) {
   };
 }
 
+/** T03: 今の P=1 の Run（`/`）は 1 回だけ流し、前との比べと 2 本のレーンの比べで使い回す（同じ設定。サーバの切り替え `earlier.only` は Run の始めに決まる）。 */
+const serialOf = oncePerKey((path: '/') => runWith('now', path));
+
 describe('DEF-374: one page of independent components with the real factory, Guard, Page Auditor and Run Coordinator', () => {
   it('presses in the opened states only what the press changed, and loses no finding', async () => {
     const before = await runWith('earlier', '/');
-    const now = await runWith('now', '/');
+    const now = await serialOf('/');
     for (const [name, run] of [['before', before], ['now', now]] as const) {
       console.info(`[DEF-374] ${name}: documents ${String(run.documents)}, ${String(run.seconds)} s, opened ${String(run.structures.length)} ${JSON.stringify(run.trails)}, `
         + `reasons ${JSON.stringify(run.reasons)}, findings ${String(run.findings.length)}`);
@@ -147,7 +151,7 @@ describe('DEF-374: one page of independent components with the real factory, Gua
   });
 
   it('presses the same with two lanes', async () => {
-    const serial = await runWith('now', '/');
+    const serial = await serialOf('/');
     const parallel = await runWith('now', '/', 2);
     expect(compareRunMeanings(serial.meaning, parallel.meaning).differences).toEqual([]);
     expect(parallel.documents).toBe(serial.documents);

@@ -8,6 +8,7 @@ import type { PageAuditResult } from '../../src/core/contracts.js';
 import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
+import { oncePerKey } from '../helpers/once-per-key.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf } from '../helpers/run-meaning.js';
@@ -131,6 +132,9 @@ async function runOf(path: string, parallelism = 1) {
   };
 }
 
+/** T03: 同じ画面の P=1 の Run は 1 回だけ流し、その画面の場面と 2 本のレーンの比べで使い回す（同じサーバ・同じ設定。サーバは状態を持たない）。 */
+const serialOf = oncePerKey((path: string) => runOf(path));
+
 const VERIFIED = 'OBSERVABLE_STATE_CHANGED AUDITED';
 describe('REV-374: the states only a second press reaches', () => {
   it.each([
@@ -142,7 +146,7 @@ describe('REV-374: the states only a second press reaches', () => {
     ...['/radiogroup', '/clearchip', '/ticker'].map((path) => (
       { path, reached: [`2 この条件で見る ${VERIFIED}`, '3 結果の操作 条件甲 NO_OBSERVABLE_CHANGE', '3 結果の操作 条件乙 NO_OBSERVABLE_CHANGE'], images: true })),
   ])('keeps them on $path',async ({ path, reached, images }) => {
-    const run = await runOf(path);
+    const run = await serialOf(path);
     expect(run.lines).toEqual(expect.arrayContaining(reached));
     if (images) {
       expect(run.findings).toEqual(expect.arrayContaining(['A11Y_IMAGE_ALT', 'IMAGE_LOAD_FAILED']));
@@ -151,7 +155,7 @@ describe('REV-374: the states only a second press reaches', () => {
   });
 
   it('presses the same with two lanes', async () => {
-    const serial = await runOf('/wizard');
+    const serial = await serialOf('/wizard');
     const parallel = await runOf('/wizard', 2);
     expect(compareRunMeanings(serial.meaning, parallel.meaning).differences).toEqual([]);
     expect(parallel.documents).toBe(serial.documents);

@@ -9,6 +9,7 @@ import type { PageAuditResult } from '../../src/core/contracts.js';
 import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
+import { oncePerKey } from '../helpers/once-per-key.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf } from '../helpers/run-meaning.js';
@@ -155,6 +156,9 @@ async function runOf(path: string, { parallelism = 1, name = 'now' }: { readonly
   return { documents, nested, lost, changing, meaning: runMeaningOf({ result, pages }) };
 }
 
+/** T03: 同じ画面の今の P=1 の Run は 1 回だけ流し、その画面の場面と 2 本のレーンの比べで使い回す（同じ設定。読み込みの数で変わるのは /bands と /region-bands だけ）。 */
+const serialOf = oncePerKey((path: '/regions') => runOf(path));
+
 describe('DEF-379: the opened state of a screen with parts that appear in time', () => {
   it('reproduces every trail, also the ones that change only a class or a details element', async () => {
     const before = await runOf('/region-bands', { name: 'earlier' });
@@ -164,7 +168,7 @@ describe('DEF-379: the opened state of a screen with parts that appear in time',
     expect(now.nested.filter(({ reason }) => reason === 'TRAIL_NOT_REPRODUCED').map(({ candidateId }) => candidateId).filter((id) => !now.changing.includes(id))).toEqual([]);
     expect([...new Set(now.lost)]).toEqual(['TARGET_MISSING']);
     // 帯のない画面と同じ候補を、開いた状態の中で確かめ終える。
-    const plain = await runOf('/regions');
+    const plain = await serialOf('/regions');
     const checkedOf = (run: typeof now) => run.nested.filter(({ evidence }) => evidence.before?.accessibleName.startsWith('お知らせ') !== true)
       .map(({ pressTrail, evidence, reason }) => `${String(pressTrail?.length)} ${evidence.before?.accessibleName ?? ''} ${reason}`).sort();
     expect(plain.lost).toEqual([]);
@@ -177,7 +181,7 @@ describe('DEF-379: the opened state of a screen with parts that appear in time',
   });
 
   it('records the same with two lanes', async () => {
-    const serial = await runOf('/regions');
+    const serial = await serialOf('/regions');
     const parallel = await runOf('/regions', { parallelism: 2 });
     expect(compareRunMeanings(serial.meaning, parallel.meaning).differences).toEqual([]);
     expect(parallel.documents).toBe(serial.documents);

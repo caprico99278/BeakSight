@@ -299,6 +299,7 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
 /**
  * 遅い組: 同じ process の中だけで済むが、1 ファイルが 2 分を超えたテスト（構造の条件に当たらないもの）。数は、2026-11-15 の各組の報告のファイルの秒
  * （単独の流し）。細くして 2 分以内になったら、ここから外して速い組にする。E-11: 2 分以内でも、子の process で大きなヒープを測るテストはここに置く。
+ * T03: 結合の回（`vitest.config.ts`）は、この一覧のファイルを同じ group の中で先に始める（`tests/helpers/slow-long-first-sequencer.ts`）。
  */
 export const SLOW_LONG_TEST_FILES: readonly string[] = Object.freeze([
   'tests/integration/api-tenant-filter-update-run.test.ts', // 185 秒（T02 の測り 2026-12-08。1 ワーカー）
