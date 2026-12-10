@@ -166,10 +166,12 @@ export interface TestCredentialStore {
   remove(): Promise<void>;
 }
 
-/** 資格情報のファイルの部品を、一時のフォルダに作る（T26d-2: `protector` を渡すと、`store` はそれを使う）。 */
-export async function createTestCredentialStore(options: { readonly protector?: CredentialProtector } = {}): Promise<TestCredentialStore> {
-  const root = await mkdtemp(join(tmpdir(), TEMPORARY_ROOT_PREFIX));
-  const storeFor = (protector: CredentialProtector): CredentialStore => createCredentialStoreWith(root, {
+/**
+ * 資格情報のファイルの部品を、呼び手が持つフォルダ `root` に作る（偽の暗号化の部品と偽の子プロセス。フォルダの後片付けは呼び手）。
+ * D441b: 偽のワーカーのジョブの管理の既定（`createFakeWorkerJobManager`）が、テストの作業のフォルダに作るのに使う。
+ */
+export const createTestCredentialStoreAt = (root: string, protector: CredentialProtector = createTestCredentialProtector()): CredentialStore =>
+  createCredentialStoreWith(root, {
     protector,
     spawnProcess: createTestAclSpawner(),
     now: () => new Date(),
@@ -177,10 +179,14 @@ export async function createTestCredentialStore(options: { readonly protector?: 
     renameFile: rename,
     waitBeforeRetry: async () => undefined,
   });
+
+/** 資格情報のファイルの部品を、一時のフォルダに作る（T26d-2: `protector` を渡すと、`store` はそれを使う）。 */
+export async function createTestCredentialStore(options: { readonly protector?: CredentialProtector } = {}): Promise<TestCredentialStore> {
+  const root = await mkdtemp(join(tmpdir(), TEMPORARY_ROOT_PREFIX));
   return {
     root,
-    store: storeFor(options.protector ?? createTestCredentialProtector()),
-    storeWithOtherProtector: storeFor(createTestCredentialProtector()),
+    store: createTestCredentialStoreAt(root, options.protector),
+    storeWithOtherProtector: createTestCredentialStoreAt(root),
     remove: () => rm(root, { recursive: true, force: true }),
   };
 }

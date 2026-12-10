@@ -27,6 +27,7 @@ import type { ProfileValidationContext } from '../../src/control/profile-policy.
 import { WORKER_LOGIN_REGISTRATION_TIMEOUT_MS, WORKER_PROTOCOL_VERSION } from '../../src/control/worker-protocol.js';
 import { isProcessRunning } from '../../src/core/process-lock.js';
 import type { FakeWorker, FakeWorkerValues } from './fake-audit-worker.js';
+import { createTestCredentialStoreAt } from './test-credential-store.js';
 
 /** 偽のワーカーを使うジョブの管理のテストの時間の設定（ms）。 */
 export const CONTROL_JOB_TEST_TIMING: AuditJobTiming = Object.freeze({
@@ -89,10 +90,13 @@ export const ENOUGH_MACHINE_MEMORY = Object.freeze({ freeBytes: 1024 ** 4, total
 
 /**
  * 偽のワーカーでジョブの管理を作る（時間は `CONTROL_JOB_TEST_TIMING` に `timing` を重ねる。端末のメモリは、渡さなければ `ENOUGH_MACHINE_MEMORY`）。
+ * D441b: 資格情報の部品は、渡さなければテスト用の部品（偽の暗号化）を作業のフォルダに作る（本物は開始ごとに暗号化の確かめで PowerShell を 2 回
+ * 起こし、1 回の開始に 2.5 秒前後かかる）。根は本物の既定と同じ作業のフォルダなので、後片付けは作業のフォルダを消す呼び手の後片付けに含まれる。
  */
 export const createFakeWorkerJobManager = ({ workDirectory, worker, timing, ...options }: FakeWorkerJobManagerOptions): AuditJobManager =>
   createAuditJobManager({
     machineMemory: () => ENOUGH_MACHINE_MEMORY,
+    credentials: { root: workDirectory, store: createTestCredentialStoreAt(workDirectory) },
     ...options,
     repositoryRoot: workDirectory,
     workerPath: worker.path,
