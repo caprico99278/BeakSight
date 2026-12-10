@@ -189,6 +189,7 @@ import { getProfile, readProfileDisplaySettings, type ProfileDisplaySettings, ty
 import { ACTIVE_PROFILE_STATUS } from '../store/profile-records.js';
 import {
   AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS,
+  isWorkerChainWriteStageJobKind,
   MAX_WORKER_EXIT_CODE,
   WORKER_AUDIT_JOB_KIND,
   WORKER_DISCOVERY_JOB_KIND,
@@ -310,6 +311,7 @@ import {
   chainStagesOfMode,
   chainStartPointOf,
   chainWriteAdvanceDecisionOf,
+  chainWriteUnsentOf,
   nextChainWriteStepOf,
   type ChainWriteStep,
   type ChainWriteTarget,
@@ -327,7 +329,8 @@ import {
 } from './stage-chain-policy.js';
 import { chainAuditEffectiveConfigOf } from '../../core/effective-config-comparison.js';
 import {
-  chainAuditRunFactOf, chainDiscoveryCheckpointSafetyViolationOf, chainSearchCheckCountOf, chainStageEndReasonOf, chainStartJobFactOf,
+  chainAuditRunFactOf, chainCreatePageKeyValuesOf, chainDiscoveryCheckpointSafetyViolationOf, chainSearchCheckCountOf, chainStageEndReasonOf,
+  chainStartJobFactOf, chainWriteJobFactsOf,
 } from './manager/chain-resume.js';
 import { SYSTEM_CLOCK } from '../../core/clock.js';
 import {
@@ -1202,7 +1205,9 @@ class JobManager implements AuditJobManager {
     const stageIndex = continuation?.stageIndex ?? 0;
     // 監査の段は、開始の画面の指定（新しく始めるか）のまま。発見から始める連鎖は、いつも新しい Run。WSO: 範囲つきの点検も、いつも新しい Run。
     const startNew = stageIndex === 0 && stages[0] === WORKER_AUDIT_JOB_KIND && pageScope === null ? request.startNew : true;
-    const startKind = stages[stageIndex] ?? stages[0];
+    // RS4（D8）: 書き込みの段から続けるときは、ワーカーが書き込みの段の前にログインする最後の読み取りの段（READ の確かめ）を、確かめるものなしで始める
+    // （書き込みの段は、読み取りの段の後に同じワーカーで `NEXT_STAGE` で行う。読み取りの段はどれも済みなので、確かめ直さない）。
+    const startKind = stageIndex >= stages.length ? WORKER_READ_CHECK_JOB_KIND : stages[stageIndex] ?? stages[0];
     return this.#start(startKind, request.profileId, request.expectedRevision, startNew, stages, pageScope, checkMachineMemory, continuation);
   }
 
@@ -1236,6 +1241,10 @@ class JobManager implements AuditJobManager {
         lastJobEndReason: outputDirectory === null ? null : await chainStageEndReasonOf(outputDirectory, last),
         lastJobSafetyViolationDetected: outputDirectory !== null && await chainDiscoveryCheckpointSafetyViolationOf(outputDirectory, last),
         readCheck: last.jobKind === WORKER_READ_CHECK_JOB_KIND ? await this.#chainReadCheckFactsOf(stored, context, outputDirectory) : null,
+        // RS4（D8）: 最後の行が書き込みの段か READ の確かめなら、今の書き込みの段の対象（開始と同じ決め方）と、書き込みのジョブの記録。
+        write: outputDirectory === null || (last.jobKind !== WORKER_READ_CHECK_JOB_KIND && !isWorkerChainWriteStageJobKind(last.jobKind))
+          ? null
+          : { targets: (await this.#writeTargetsAtStart(stored, outputDirectory)).writeTargets, results: chainWriteJobFactsOf(this.#database, jobs) },
       },
     });
   }
@@ -1416,7 +1425,9 @@ class JobManager implements AuditJobManager {
     // T27e: READ の確かめの定義（取り消していない、人が作った定義）。RCA-6: 始められるかは、検索の確かめの組と合わせて、出力先を決めた後に確かめる。
     // RS3（D7）: 止まった READ の確かめの段の続きは、同じ連なりで確かめ終えた定義を除く（どれを除くかは `chainStartPointOf` が決めた）。
     const skippedReadCheckIds = new Set(continuation?.skippedReadCheckIds ?? []);
-    const readCheckDefinitions: readonly ReadCheckView[] = jobKind === WORKER_READ_CHECK_JOB_KIND
+    // RS4（D8）: 書き込みの段から続けるときの最後の読み取りの段は、ログインのためだけに始める（定義も検索の確かめの組も渡さない）。
+    const writeStageCarrier = continuation !== null && chainStages !== null && continuation.stageIndex >= chainStages.length;
+    const readCheckDefinitions: readonly ReadCheckView[] = jobKind === WORKER_READ_CHECK_JOB_KIND && !writeStageCarrier
       ? standaloneReadChecksOf(this.#database, profileId).filter(({ readCheckId }) => !skippedReadCheckIds.has(readCheckId))
       : [];
     // D-11: 始められない理由の順は `startBlockerOf`（開始の画面と同じ 1 つの関数）。読みながら事実を足して呼び、拒んだら後ろを読まない。
@@ -1470,12 +1481,17 @@ class JobManager implements AuditJobManager {
       : null;
     // RCA-6: 検索の確かめの組（最新の操作さがしの記録から、始める前に作る）。READ の確かめは、人の定義と組が合わせて 1 件以上のときだけ始める。
     // DEF-300: 行き先が読まない path に当たる組は、始める前に除く（M は除いた後の数）。
-    const searchChecks = jobKind === WORKER_READ_CHECK_JOB_KIND
-      ? await searchChecksOf(this.#database, profileId, outputDirectory, {
-        startUrl: context.targetConfig.site.startUrl, allowedOrigins: context.targetConfig.site.allowedOrigins, authentication,
-      })
-      : null;
-    facts = { ...facts, readCheckCount: readChecks === null || searchChecks === null ? null : readChecks.length + searchChecks.length };
+    const searchChecks = writeStageCarrier
+      ? []
+      : jobKind === WORKER_READ_CHECK_JOB_KIND
+        ? await searchChecksOf(this.#database, profileId, outputDirectory, {
+          startUrl: context.targetConfig.site.startUrl, allowedOrigins: context.targetConfig.site.allowedOrigins, authentication,
+        })
+        : null;
+    facts = {
+      ...facts,
+      readCheckCount: readChecks === null || searchChecks === null || writeStageCarrier ? null : readChecks.length + searchChecks.length,
+    };
     const readCheckBlocker = startBlockerOf(facts);
     if (readCheckBlocker !== null) {
       return startRejected(readCheckBlocker);
@@ -1579,7 +1595,8 @@ class JobManager implements AuditJobManager {
     // 4. ワーカーを起動する。
     this.#launchWorker({
       jobId, jobKind, profileId, outputDirectory, targetConfigPath, startNew, targetConfigSha256: digestBefore, authentication, readChecks, searchChecks,
-      chain, chainStageIndex: continuation?.stageIndex ?? 0, siteOrigins,
+      // RS4: 書き込みの段から続けるときの読み取りの段は、最後の段として数える。
+      chain, chainStageIndex: Math.min(continuation?.stageIndex ?? 0, (chainStages?.length ?? 1) - 1), siteOrigins,
       profileRevision: expectedRevision, runtimeLimited: context.targetConfig.crawl.maxRuntimeMs !== undefined, startSettings: null, handedOver: null,
       ...this.#workerVersions.next(),
     });
@@ -2900,6 +2917,8 @@ class JobManager implements AuditJobManager {
       chain.writeTargets = chainWriteTargets(
         this.#database, chain.profileId, getProfile(this.#database, chain.profileId)?.profile.mode ?? WRITE_AUDIT_MODE, chain.checkedApprovals,
       );
+      // RS4（D8）: 同じ連なりの前の開始で送ったか分からない画面は、送らずに残す（連鎖の見え方に載せる）。
+      chain.writeUnknownScenarioIds = chainWriteUnsentOf(chain.writeTargets, chain.writeResume);
     }
     // OP-F（安全のレビューの M-1）: 止める要求（画面の「やめる」）は、親が書き込みの段を準備している間にも届く。許可の発行の前と `NEXT_STAGE` の前に見直す。
     const stopRequested = (): boolean => job.stopRequested || chain.stopRequested;
@@ -2908,10 +2927,12 @@ class JobManager implements AuditJobManager {
         this.#stopChainAt(job, chain, 'USER_STOPPED');
         return;
       }
-      const step = nextChainWriteStepOf(chain.writeTargets, chain.lastWrite);
+      const step = nextChainWriteStepOf(chain.writeTargets, chain.lastWrite, chain.writeResume);
       if (step === null) {
-        // チェックした画面をすべて試した（行わなかった READ の確かめは「行わなかった」）。OP-F（M-1）: 試せなかった画面があれば、その理由で終える。
-        this.#endChainAt(job, chain, chain.writeNotTried ? 'WRITE_NOT_TRIED' : null, NOT_NEEDED_CHAIN_STAGE_STATE);
+        // チェックした画面をすべて試した（行わなかった READ の確かめは「行わなかった」）。OP-F（M-1）: 試せなかった画面があれば、その理由で終える。RS4（D8）:
+        // 送ったか分からないので送らずに残した画面があれば、結果が分からない理由で終える。
+        const reason = chain.writeUnknownScenarioIds.length > 0 ? 'WRITE_RESULT_UNKNOWN' : chain.writeNotTried ? 'WRITE_NOT_TRIED' : null;
+        this.#endChainAt(job, chain, reason, NOT_NEEDED_CHAIN_STAGE_STATE);
         return;
       }
       const target = chain.writeTargets[step.targetIndex];
@@ -2936,7 +2957,11 @@ class JobManager implements AuditJobManager {
       const nextJobId = randomUUID();
       const grantId = randomUUID();
       const issuedAt = this.#timestamp();
-      const targetRecordId = step.kind === 'UPDATE' ? chain.lastWrite?.createRecordId ?? null : null;
+      // RS4（D8）: 前の開始で照合まで済んだ登録の更新は、その登録の番号（管理データの書き込みの結果）とページが決める鍵の値（その登録の成果物）。
+      const targetRecordId = step.kind === 'UPDATE' ? step.resumedCreate?.recordId ?? chain.lastWrite?.createRecordId ?? null : null;
+      const resumedPageKeyValues = step.resumedCreate === undefined
+        ? null
+        : await chainCreatePageKeyValuesOf(job.outputDirectory, readJob(this.#database, step.resumedCreate.jobId)?.runDirectory ?? null, step.resumedCreate);
       const issued = scenario === null || facts === null || (step.kind === 'UPDATE' && targetRecordId === null)
         ? null
         : issueExecutionGrant(this.#database, {
@@ -2978,9 +3003,11 @@ class JobManager implements AuditJobManager {
       const prepared = grant === null ? 'WRITE_GRANT_REJECTED' : await this.#whilePreparing(nextJobId, async () => await this.#prepareWrite({
         jobId: nextJobId, stored, grant, outputDirectory: job.outputDirectory, startUrl: chain.startUrl ?? '',
         // DEF-198（設計書 5.9 の 3）: 更新は、同じ点検で照合まで済んだ登録（対象の番号の登録）のページが決めた値を渡す（メモリの中だけ）。
-        createPageKeyValues: step.kind === 'UPDATE' && targetRecordId !== null && chain.lastWrite?.createRecordId === targetRecordId
-          ? chain.lastWrite.createPageKeyValues ?? null
-          : null,
+        createPageKeyValues: step.resumedCreate !== undefined
+          ? resumedPageKeyValues
+          : step.kind === 'UPDATE' && targetRecordId !== null && chain.lastWrite?.createRecordId === targetRecordId
+            ? chain.lastWrite.createPageKeyValues ?? null
+            : null,
         startOf: (write) => ({
           protocol: WORKER_PROTOCOL_VERSION, type: 'START', jobId: nextJobId, jobKind, targetConfigPath: job.targetConfigPath, startNew: true,
           targetConfigSha256: job.targetConfigSha256, ...(authentication === null ? {} : { authentication }), write,
@@ -3412,6 +3439,7 @@ class JobManager implements AuditJobManager {
         jobId: chain.stageStates[index]?.jobId ?? null,
       })),
       writeStageJobIds: [...chain.writeStageJobIds],
+      writeUnknownScenarioIds: [...chain.writeUnknownScenarioIds],
       pageScope: chain.checkedScreenPages === null ? null : CHECKED_WRITE_SCREENS_SCOPE,
     });
   }

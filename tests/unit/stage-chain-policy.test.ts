@@ -15,11 +15,16 @@ import {
   chainReadCheckDecisionOf,
   chainStagesOfMode,
   chainStartPointOf,
+  NO_CHAIN_WRITE_RESUME,
   type ChainAdvanceInput,
+  type ChainWriteJobFact,
+  type ChainWriteResume,
   type ChainStartFacts,
   type ChainStartJobFact,
   type ChainStartLastEndReason,
   type ChainStartPoint,
+  chainWriteUnsentOf,
+  nextChainWriteStepOf,
 } from '../../src/control/job/stage-chain-policy.js';
 import type { WorkerChainStageSequence } from '../../src/control/worker-protocol.js';
 
@@ -163,20 +168,24 @@ describe('RS1: where the next start of the chained run begins', () => {
     lastJobEndReason: ChainStartLastEndReason | null = 'COMPLETED',
     lastJobSafetyViolationDetected = false,
     readCheck: NonNullable<ChainStartFacts['lastChain']>['readCheck'] = null,
-  ): NonNullable<ChainStartFacts['lastChain']> => ({ chainId: 'job-audit', jobs, auditRun, lastJobEndReason, lastJobSafetyViolationDetected, readCheck });
+    write: NonNullable<ChainStartFacts['lastChain']>['write'] = null,
+  ): NonNullable<ChainStartFacts['lastChain']> => ({ chainId: 'job-audit', jobs, auditRun, lastJobEndReason, lastJobSafetyViolationDetected, readCheck, write });
   const at = (
     stageIndex: number,
     discoveryResume: Extract<ChainStartPoint, { kind: 'CONTINUE' }>['discoveryResume'] = null,
     auditRunDirectory: string | null = stageIndex === 0 ? null : 'run-audit',
     skippedReadCheckIds: readonly string[] = [],
+    writeResume: ChainWriteResume = NO_CHAIN_WRITE_RESUME,
+    doneStageJobIds: readonly string[] = ['job-audit', 'job-discovery'].slice(0, stageIndex),
   ): ChainStartPoint => ({
     kind: 'CONTINUE',
     chainId: 'job-audit',
     stageIndex,
-    doneStageJobIds: ['job-audit', 'job-discovery'].slice(0, stageIndex),
+    doneStageJobIds,
     auditRunDirectory,
     discoveryResume,
     skippedReadCheckIds,
+    writeResume,
   });
   /** RS2: 止まった操作さがしの Run の続き。 */
   const RESUME_DISCOVERY = { runDirectory: 'run-discovery', previousJobIds: ['job-discovery'] } as const;
@@ -304,6 +313,89 @@ describe('RS1: where the next start of the chained run begins', () => {
       const violated = [job('AUDIT'), job('DISCOVERY'), job('READ_CHECK', { jobId: 'job-read-1', resultRunStatus: 'ABORTED_BY_SAFETY' })];
       expect(chainStartPointOf(facts(chain(violated, FINISHED_AUDIT, 'SAFETY_VIOLATION', false, { definitions: DEFINITIONS, results: [], searchCheckCount: 0 }))))
         .toEqual({ kind: 'NEW' });
+    });
+  });
+
+  // RS4（設計書 2 章の D8）: 書き込みの段の続き。同じ連なりの書き込みのジョブの記録（許可・予約・結果）から、対象（シナリオ）ごとに「済み」「分からない」
+  // 「まだ」を分ける。済みは飛ばし、分からないは送らない（新しい許可を出さない）。まだだけを送る。ほかの連なりの記録は使わない。
+  describe('RS4: the write stage continues with the screens without a result', () => {
+    const TARGETS = [
+      { createScenarioId: 'c1', updateScenarioId: 'u1' },
+      { createScenarioId: 'c2', updateScenarioId: null },
+      { createScenarioId: 'c3', updateScenarioId: null },
+    ] as const;
+    const READ_JOBS = [job('AUDIT'), job('DISCOVERY'), job('READ_CHECK')];
+    const writeJob = (jobId: string, jobKind: 'WRITE_CREATE' | 'WRITE_UPDATE', overrides: Partial<ChainStartJobFact> = {}): ChainStartJobFact =>
+      job(jobKind, { jobId, runDirectory: `run-${jobId}`, ...overrides });
+    const result = (jobId: string, scenarioId: string, overrides: Partial<ChainWriteJobFact> = {}): ChainWriteJobFact => ({
+      jobId, scenarioId, result: 'VERIFIED', submission: 'SENT', mayHaveSent: true, recordId: null, ...overrides,
+    });
+    const DONE_STAGES = ['job-audit', 'job-discovery', 'job-read_check'];
+    const writeAt = (writeResume: ChainWriteResume): ChainStartPoint => at(3, null, 'run-audit', [], writeResume, DONE_STAGES);
+    const stoppedInWrites = (jobs: readonly ChainStartJobFact[], results: readonly ChainWriteJobFact[], targets = TARGETS): ChainStartFacts =>
+      facts(chain([...READ_JOBS, ...jobs], FINISHED_AUDIT, null, false, null, { targets, results }));
+
+    it('skips the screens with a result, does not send the screens whose result is unknown, and sends the rest', () => {
+      const point = chainStartPointOf(stoppedInWrites(
+        [writeJob('w1', 'WRITE_CREATE'), writeJob('w2', 'WRITE_CREATE', { resultRunStatus: 'PARTIAL' })],
+        [result('w1', 'c1', { result: 'FAILED' }), result('w2', 'c2', { result: 'UNKNOWN' })],
+      ));
+      expect(point).toEqual(writeAt({ doneScenarioIds: ['c1'], unknownScenarioIds: ['c2'], verifiedCreates: [] }));
+      const resume = (point as Extract<ChainStartPoint, { kind: 'CONTINUE' }>).writeResume;
+      // 登録が失敗した画面の更新・結果の分からない画面は送らず、まだの画面だけを送る。
+      expect(nextChainWriteStepOf(TARGETS, null, resume)).toEqual({ targetIndex: 2, kind: 'CREATE' });
+      expect(nextChainWriteStepOf(TARGETS, { step: { targetIndex: 2, kind: 'CREATE' }, createRecordId: null }, resume)).toBeNull();
+      expect(chainWriteUnsentOf(TARGETS, resume)).toEqual(['c2']);
+    });
+
+    it('treats a write sent or reserved without a result as unknown, and a write surely not sent as not yet', () => {
+      const point = chainStartPointOf(stoppedInWrites(
+        [writeJob('w1', 'WRITE_CREATE', { state: 'INTERRUPTED', endKind: null, resultRunStatus: null }), writeJob('w2', 'WRITE_CREATE', { state: 'FAILED' })],
+        [
+          // 許可を消費して予約を返していない（送ったおそれがある）が、結果を締めていない。
+          result('w1', 'c1', { result: null, submission: null }),
+          // 送らずに止めた（`NOT_SENT`・`BLOCKED`）。
+          result('w2', 'c2', { result: 'BLOCKED', submission: 'NOT_SENT', mayHaveSent: false }),
+        ],
+      ));
+      expect(point).toEqual(writeAt({ doneScenarioIds: [], unknownScenarioIds: ['c1'], verifiedCreates: [] }));
+    });
+
+    it('sends only the update after a create verified in the earlier start, with the record id of that create', () => {
+      const point = chainStartPointOf(stoppedInWrites(
+        [writeJob('w1', 'WRITE_CREATE', { stopRequested: true })],
+        [result('w1', 'c1', { recordId: '1002' })],
+      ));
+      const resume = { doneScenarioIds: ['c1'], unknownScenarioIds: [], verifiedCreates: [{ scenarioId: 'c1', recordId: '1002', jobId: 'w1' }] };
+      expect(point).toEqual(writeAt(resume));
+      expect(nextChainWriteStepOf(TARGETS, null, resume))
+        .toEqual({ targetIndex: 0, kind: 'UPDATE', resumedCreate: { scenarioId: 'c1', recordId: '1002', jobId: 'w1' } });
+      expect(nextChainWriteStepOf(TARGETS, { step: { targetIndex: 0, kind: 'UPDATE' }, createRecordId: null }, resume)).toEqual({ targetIndex: 1, kind: 'CREATE' });
+    });
+
+    it('does not use the write records of another chain', () => {
+      expect(chainStartPointOf(stoppedInWrites(
+        [writeJob('w1', 'WRITE_CREATE', { stopRequested: true })],
+        [result('w1', 'c1', { result: 'FAILED' }), result('w-other-chain', 'c2', { result: 'UNKNOWN' })],
+      ))).toEqual(writeAt({ doneScenarioIds: ['c1'], unknownScenarioIds: [], verifiedCreates: [] }));
+    });
+
+    it('ends the chain when every screen has a result or an unknown result (nothing to send), and after a safety violation in a write', () => {
+      expect(chainStartPointOf(stoppedInWrites(
+        [writeJob('w1', 'WRITE_CREATE'), writeJob('w2', 'WRITE_CREATE'), writeJob('w3', 'WRITE_CREATE')],
+        [result('w1', 'c1', { result: 'PARTIAL' }), result('w2', 'c2'), result('w3', 'c3', { result: 'UNKNOWN' })],
+      ))).toEqual({ kind: 'NEW' });
+      expect(chainStartPointOf(stoppedInWrites([writeJob('w1', 'WRITE_CREATE', { resultRunStatus: 'ABORTED_BY_SAFETY' })], [result('w1', 'c1', { result: 'BLOCKED', submission: 'NOT_SENT', mayHaveSent: false })])))
+        .toEqual({ kind: 'NEW' });
+    });
+
+    it('continues at the write stage after the READ check stage stopped with nothing left, when a screen is checked', () => {
+      const readStopped = [job('AUDIT'), job('DISCOVERY'), job('READ_CHECK', { resultRunStatus: 'PARTIAL', stopRequested: true })];
+      const readCheck = { definitions: [], results: [], searchCheckCount: 0 };
+      expect(chainStartPointOf(facts(chain(readStopped, FINISHED_AUDIT, 'STOPPED', false, readCheck, { targets: TARGETS, results: [] }))))
+        .toEqual(writeAt(NO_CHAIN_WRITE_RESUME));
+      // チェックした画面がなければ、今のとおり新しい連なり。
+      expect(chainStartPointOf(facts(chain(readStopped, FINISHED_AUDIT, 'STOPPED', false, readCheck, { targets: [], results: [] })))).toEqual({ kind: 'NEW' });
     });
   });
 });

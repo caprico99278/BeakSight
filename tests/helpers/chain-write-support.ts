@@ -92,8 +92,10 @@ export async function runWriteChain(
   onStarted?: (chainId: string) => void,
   /** WSO: 点検の範囲（「チェックした画面だけ」）。省略はサイトの全部の画面。 */
   scope?: AuditPageScopeKind,
+  /** RS4: 「新しく始める」か（省略は真。偽なら、止まった連なりの続きから）。 */
+  startNew = true,
 ): Promise<WriteChainResult> {
-  const started = await manager.startStageChain({ profileId, expectedRevision, startNew: true, ...(scope === undefined ? {} : { scope }) });
+  const started = await manager.startStageChain({ profileId, expectedRevision, startNew, ...(scope === undefined ? {} : { scope }) });
   if (!started.ok) {
     throw new Error(`the inspection did not start: ${JSON.stringify(started)}`);
   }

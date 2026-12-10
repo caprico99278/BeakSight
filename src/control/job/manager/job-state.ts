@@ -23,7 +23,7 @@ import {
   type WorkerWriteSubmissionMessage,
 } from '../../worker-protocol.js';
 import type { AuditJobFailureReason, AuditJobKind, WriteReportCheck } from '../job-records.js';
-import type { ChainDiscoveryResume, ChainStageState, ChainState, ChainStopReason, ChainWriteStep, ChainWriteTarget } from '../stage-chain-policy.js';
+import type { ChainDiscoveryResume, ChainStageState, ChainState, ChainStopReason, ChainWriteResume, ChainWriteStep, ChainWriteTarget } from '../stage-chain-policy.js';
 import type { WorkerVersionLaunch } from '../worker-versions.js';
 /** ジョブの段（親から見たワーカーとのやりとり）。 */
 export type WorkerPhase = 'FORKED' | 'STARTED' | 'RUN' | 'DONE';
@@ -153,6 +153,10 @@ export interface ChainRun {
    * 空なら書き込みの段はない）。Q19b（D-02）: 一覧でチェックした行が持つ承認（`checkedApprovals`）の中だけから決める。
    */
   writeTargets: readonly ChainWriteTarget[];
+  /** RS4（D8）: 止まった連なりを続けるときの、同じ連なりの書き込みの記録（送らないシナリオと、照合まで済んだ登録。新しい連なりは何もない）。 */
+  readonly writeResume: ChainWriteResume;
+  /** RS4（D8）: 送ったか分からないので、この開始で送らずに残した書き込みの対象のシナリオ（書き込みの段の対象を決めた後に入れる）。 */
+  writeUnknownScenarioIds: readonly string[];
   /**
    * Q19b（D-02）: 連鎖を始めた時に、一覧でチェックした行が持っていた承認（`checkedApprovalsOf`）。最初の書き込みの段の前に、この点検で承認した更新を足す。
    * ほかの承認は、書き込みの段の対象にしない。

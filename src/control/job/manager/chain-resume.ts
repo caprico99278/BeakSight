@@ -2,21 +2,26 @@
 // 行と Run の成果物から読む口。判定はしない（判定の持ち主は `../stage-chain-policy.ts`）。成果物は、ジョブの結果と同じ読み方（`readRunArtifact`。リンクをたどらず、
 // スキーマで確かめる）で読み、読めなければ null にする（例外を投げない）。
 import {
-  checkpointArtifactRelativePath, DISCOVERY_ARTIFACT_FILE_NAME, DISCOVERY_CHECKPOINT_RELATIVE_PATH, READ_EVIDENCE_ARTIFACT_FILE_NAME,
+  ACTION_RUN_ARTIFACT_FILE_NAME, checkpointArtifactRelativePath, DISCOVERY_ARTIFACT_FILE_NAME, DISCOVERY_CHECKPOINT_RELATIVE_PATH, READ_EVIDENCE_ARTIFACT_FILE_NAME,
 } from '../../../core/artifact-layout.js';
 import { resumeConfigDifferences } from '../../../core/effective-config-comparison.js';
 import type { EffectiveAuditConfig } from '../../../core/evidence-types.js';
 import { isRecord } from '../../../core/guards.js';
 import type { ChainStageEndReason } from '../../../discovery/stage-end-reason-codes.js';
+import type { ActionRunDocument } from '../../actions/action-contracts.js';
+import { readWriteResult } from '../../actions/write-result-facts.js';
+import { readExecutionGrantOfJob } from '../../approval/scenario-store.js';
 import { validateAuthSetup } from '../../auth/auth-setup-policy.js';
 import { operationRequiresAuthSetup } from '../../execution-policy.js';
 import { validateSiteProfile, type ProfileValidationContext } from '../../profile-policy.js';
 import { CURRENT_AUTH_SETUP_FRESHNESS, getAuthSetup } from '../../store/auth-setup-store.js';
 import type { ControlDatabase } from '../../store/control-database.js';
 import type { StoredProfile } from '../../store/profile-store.js';
-import { WORKER_DISCOVERY_JOB_KIND, WORKER_READ_CHECK_JOB_KIND, WORKER_SESSION_LOST_STATE } from '../../worker-protocol.js';
+import {
+  isWorkerChainWriteStageJobKind, WORKER_DISCOVERY_JOB_KIND, WORKER_READ_CHECK_JOB_KIND, WORKER_SESSION_LOST_STATE,
+} from '../../worker-protocol.js';
 import type { AuditJobView } from '../job-store.js';
-import type { ChainStartAuditRunFact, ChainStartJobFact } from '../stage-chain-policy.js';
+import type { ChainStartAuditRunFact, ChainStartJobFact, ChainVerifiedCreate, ChainWriteJobFact } from '../stage-chain-policy.js';
 import { readRunArtifact } from './job-results.js';
 import { searchChecksOf } from './read-check-launch.js';
 import { searchCheckAuthenticationOf } from './start-checks.js';
@@ -109,3 +114,41 @@ export async function chainSearchCheckCountOf(
   return (await searchChecksOf(database, profileId, outputDirectory, { startUrl, allowedOrigins, authentication })).length;
 }
 
+
+/**
+ * RS4（設計書 D8）: 連なりの書き込みの段のジョブの記録（そのジョブの許可・予約・書き込みの結果）。許可のないジョブ（許可を出す前に止まった）は記録がない。
+ * 送ったおそれは、許可を消費し、予約を返していない（`RELEASED` でない）こと。どの記録を使うか（済み・分からない・まだ）は判定が決める。
+ */
+export const chainWriteJobFactsOf = (database: ControlDatabase, jobs: readonly Pick<AuditJobView, 'jobId' | 'jobKind'>[]): readonly ChainWriteJobFact[] =>
+  Object.freeze(jobs.flatMap(({ jobId, jobKind }) => {
+    const grant = isWorkerChainWriteStageJobKind(jobKind) ? readExecutionGrantOfJob(database, jobId) : null;
+    if (grant === null) {
+      return [];
+    }
+    const result = readWriteResult(database, jobId);
+    return [Object.freeze({
+      jobId,
+      scenarioId: grant.scenarioId,
+      result: result?.result ?? null,
+      submission: result?.submission ?? null,
+      mayHaveSent: grant.consumedAt !== null && grant.reservation.state !== 'RELEASED',
+      recordId: result?.recordId ?? null,
+    })];
+  }));
+
+/**
+ * RS4（D8。DEF-198 の設計書 5.9 の 3）: 前の開始で照合まで済んだ登録の、成果物（`action-run.json`）のページが決める鍵の値（同じ連なりの更新の照らす値）。登録の
+ * ジョブと番号が、成果物の値と同じときだけ（ほかは null。更新の値を作れなければ、その更新は送らない）。
+ */
+export async function chainCreatePageKeyValuesOf(
+  outputDirectory: string,
+  runDirectory: string | null,
+  create: ChainVerifiedCreate,
+): Promise<Readonly<Record<string, string | null>> | null> {
+  const document = runDirectory === null
+    ? null
+    : await readRunArtifact(outputDirectory, runDirectory, ACTION_RUN_ARTIFACT_FILE_NAME, 'action-run') as ActionRunDocument | null;
+  return document === null || document.jobId !== create.jobId || document.scenarioId !== create.scenarioId || document.recordId !== create.recordId
+    ? null
+    : document.api?.pageKeyValues ?? null;
+}

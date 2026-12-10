@@ -116,6 +116,7 @@ const chainOf = (state: 'RUNNING' | 'FINISHED' | 'STOPPED', stages: readonly (re
   })),
   // OP-2: 書き込みの段は行っていない。
   writeStageJobIds: [],
+  writeUnknownScenarioIds: [],
   pageScope: null,
 });
 

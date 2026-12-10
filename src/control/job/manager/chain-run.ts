@@ -38,7 +38,9 @@ import {
   STOPPED_CHAIN_STATE,
   type CheckedScreenPageFact,
   type ChainDiscoveryResume,
+  NO_CHAIN_WRITE_RESUME,
   type ChainStopReason,
+  type ChainWriteResume,
   type ChainWriteTarget,
 } from '../stage-chain-policy.js';
 import { readListPagePathForWriteOf } from '../write-job-start.js';
@@ -59,6 +61,8 @@ export interface ChainContinuation {
   readonly discoveryResume: ChainDiscoveryResume | null;
   /** RS3: READ の確かめの段から続けるときに飛ばす（同じ連なりで確かめ終えた）定義（ほかは空）。 */
   readonly skippedReadCheckIds: readonly string[];
+  /** RS4: 同じ連なりの書き込みの記録（書き込みの段で送らないシナリオと、照合まで済んだ登録）。 */
+  readonly writeResume: ChainWriteResume;
 }
 
 /** 連鎖を始めた時の値（ジョブの管理の開始が、ターゲット設定を読み直した後に決める）。 */
@@ -102,6 +106,8 @@ export const chainRunOf = ({
   stopReason: null,
   stopRequested: false,
   writeTargets,
+  writeResume: continuation?.writeResume ?? NO_CHAIN_WRITE_RESUME,
+  writeUnknownScenarioIds: [],
   checkedApprovals,
   checkedScreenPages,
   updatesPrepared: false,

@@ -1135,6 +1135,7 @@ const GRANT_COLUMNS = 'grant_id, profile_id, scenario_id, scenario_revision, app
   + 'target_record_id';
 const RESERVATION_COLUMNS = 'reservation_id, grant_id, profile_id, scenario_id, count, state, reserved_at, settled_at';
 const SELECT_GRANT_SQL = `SELECT ${GRANT_COLUMNS} FROM execution_grants WHERE grant_id = ?`;
+const SELECT_JOB_GRANT_SQL = `SELECT ${GRANT_COLUMNS} FROM execution_grants WHERE job_id = ?`;
 const SELECT_OPEN_GRANTS_SQL = `SELECT ${GRANT_COLUMNS} FROM execution_grants WHERE consumed_at IS NULL AND invalidated_at IS NULL ORDER BY grant_id`;
 const SELECT_SCENARIO_OPEN_GRANTS_SQL = `SELECT ${GRANT_COLUMNS} FROM execution_grants
   WHERE scenario_id = ? AND consumed_at IS NULL AND invalidated_at IS NULL ORDER BY grant_id`;
@@ -1686,6 +1687,13 @@ export const settleWriteReservation = (database: ControlDatabase, input: Reserva
 export const readExecutionGrant = (database: ControlDatabase, grantId: string): ExecutionGrantView | null =>
   withReadTransaction(database, (connection) => {
     const row = grantRowOf(connection, grantId);
+    return row === undefined ? null : grantViewOf(connection, row);
+  });
+
+/** RS4: ジョブに結んだ実行の許可 1 件と、その予約（なければ null。許可の `job_id` は一意）。 */
+export const readExecutionGrantOfJob = (database: ControlDatabase, jobId: string): ExecutionGrantView | null =>
+  withReadTransaction(database, (connection) => {
+    const row = connection.prepare(SELECT_JOB_GRANT_SQL).get(jobId) as GrantRow | undefined;
     return row === undefined ? null : grantViewOf(connection, row);
   });
 
