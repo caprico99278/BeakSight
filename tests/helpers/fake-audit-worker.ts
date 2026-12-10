@@ -318,7 +318,8 @@ const searchEvidenceOf = (combo) => ({
   state: 'EXECUTED', result: 'NO_ERROR', detail: 'OPENED', httpStatus: combo.kind === 'FORM' ? 200 : null, reads: [],
 });
 // RCA-6: ログインが切れた回（executedSearch に数）は、先頭のその数の組だけを確かめ、残りは確かめなかった（AUTH_SESSION_LOST）として書く。
-const writeReadEvidence = (jobId, readChecks, runId, searchChecks = [], executedSearch = undefined) => {
+// RS3: 止める要求で終えた段（stopped）は、Run の状態 PARTIAL・終わり方 STOPPED で書く（FINISHED の写しと合わせる）。
+const writeReadEvidence = (jobId, readChecks, runId, searchChecks = [], executedSearch = undefined, stopped = false) => {
   const readCheck = VALUES.readCheck;
   const evaluated = new Set(['MATCHED', 'NOT_MATCHED', 'UNDETERMINED']);
   const details = { READ_BLOCKED_BY_POLICY: 'REQUEST_POLICY', READ_CANDIDATE_DRIFTED: 'CANDIDATE_NOT_FOUND', READ_CANDIDATE_NOT_READ: 'CANDIDATE_NOT_READ' };
@@ -348,8 +349,8 @@ const writeReadEvidence = (jobId, readChecks, runId, searchChecks = [], executed
     runId,
     startedAt: '20261011000000',
     finishedAt: '20261011000100',
-    runStatus: 'COMPLETE',
-    endReason: 'COMPLETED',
+    runStatus: stopped ? 'PARTIAL' : 'COMPLETE',
+    endReason: stopped ? 'STOPPED' : 'COMPLETED',
     checks,
     searchChecks: (searchChecks ?? []).map((combo, index) => (executedSearch === undefined || index < executedSearch
       ? searchEvidenceOf(combo)
@@ -388,7 +389,7 @@ const chainFinish = (kind, jobId, readChecks, runId, runStatus, codes, searchChe
       written.documentText.split('__JOB_ID__').join(jobId).split('__RUN_ID__').join(runId), 'utf8');
     extra = { discovery: written.summary };
   } else if (kind === 'READ_CHECK') {
-    extra = { readCheck: writeReadEvidence(jobId, readChecks, runId, searchChecks) };
+    extra = { readCheck: writeReadEvidence(jobId, readChecks, runId, searchChecks, undefined, runStatus === 'PARTIAL' && codes.includes('RUN_INTERRUPTED')) };
   }
   const message = { protocol: P, type: 'FINISHED', outcome: { kind: 'RAN', exitCode, runId, runDirectory: runId, runStatus }, ...extra, incompleteReasonCodes: codes };
   // OP-2: 書き込みの段の印のある連鎖は、最後の読み取りの段の後も親の指定を待つ。
@@ -566,7 +567,8 @@ process.on('message', (message) => {
       if (registration === undefined) {
         chainRun(message.jobKind, message.jobId, message.readChecks, message.searchChecks);
       } else {
-        chainState.firstStage = { kind: message.jobKind, jobId: message.jobId };
+        // RS3: READ の確かめの段から続ける START は、定義と組を持ち越す。
+        chainState.firstStage = { kind: message.jobKind, jobId: message.jobId, readChecks: message.readChecks, searchChecks: message.searchChecks };
       }
       return;
     }
@@ -755,7 +757,7 @@ process.on('message', (message) => {
   if (message && MODE === 'chain' && (message.type === 'LOGIN_REGISTERED' || message.type === 'LOGIN_REGISTRATION_SKIPPED') && chainState.firstStage) {
     const first = chainState.firstStage;
     chainState.firstStage = null;
-    chainRun(first.kind, first.jobId, undefined);
+    chainRun(first.kind, first.jobId, first.readChecks, first.searchChecks);
     return;
   }
   if (message && MODE === 'chain' && message.type === 'NEXT_STAGE') {

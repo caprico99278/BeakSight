@@ -569,6 +569,15 @@ describe('FM2d: the chained run in the job management', () => {
   });
 });
 
+/** RS1: 点検の段の Run は最後まで終えた（保存は今の設定と同じ実効の設定）。 */
+const writeFinishedAuditCheckpoint = (): void => {
+  const context = withOutputDirectory(resolveTestContext, OUTPUT_DIRECTORY)(TEST_TARGET_PATH);
+  const current = chainAuditEffectiveConfigOf(context?.targetConfig as EffectiveAuditConfig, readProfileDisplaySettings(database, PROFILE_ID).auditSendPolicy);
+  const checkpointPath = join(workDirectory, OUTPUT_DIRECTORY, RUN_IDS[0] ?? '', 'checkpoint', 'state.json');
+  mkdirSync(dirname(checkpointPath), { recursive: true });
+  writeFileSync(checkpointPath, JSON.stringify({ ...sampleRunCheckpoint({ state: 'FINISHED' }), effectiveConfig: current }), 'utf8');
+};
+
 // RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1・D2）: 止まった連なりの後の開始は、最後まで終えた点検（設定が同じ）を飛ばして、止まった段から
 // 同じ連なりを続ける（点検のジョブを作らない）。画面のサーバの再起動の後（ジョブの管理を作り直した後）も、管理データの連なりの ID から決める。
 describe('RS1: the next start after the stopped chain', () => {
@@ -583,12 +592,7 @@ describe('RS1: the next start after the stopped chain', () => {
     expect(await waitForChainEnd(first, chainId)).toMatchObject({ state: 'STOPPED', stopReason: 'USER_STOPPED' });
     const stoppedDiscoveryRun = first.getAuditJob(discoveryJobId)?.runDirectory;
     await first.close();
-    // 点検の段の Run は最後まで終えた（保存は今の設定と同じ実効の設定）。
-    const context = withOutputDirectory(resolveTestContext, OUTPUT_DIRECTORY)(TEST_TARGET_PATH);
-    const current = chainAuditEffectiveConfigOf(context?.targetConfig as EffectiveAuditConfig, readProfileDisplaySettings(database, PROFILE_ID).auditSendPolicy);
-    const checkpointPath = join(workDirectory, OUTPUT_DIRECTORY, RUN_IDS[0] ?? '', 'checkpoint', 'state.json');
-    mkdirSync(dirname(checkpointPath), { recursive: true });
-    writeFileSync(checkpointPath, JSON.stringify({ ...sampleRunCheckpoint({ state: 'FINISHED' }), effectiveConfig: current }), 'utf8');
+    writeFinishedAuditCheckpoint();
 
     const worker = fakeWorker({ runIds: RUN_IDS });
     const second = managerWith(worker);
@@ -609,5 +613,56 @@ describe('RS1: the next start after the stopped chain', () => {
         discoveryResume: { runDirectory: stoppedDiscoveryRun, previousJobIds: [discoveryJobId] },
       },
     });
+  });
+});
+
+// RS3（設計書 2 章の D7）: 止まった READ の確かめの段の後の開始は、同じ連なりの READ のジョブが確かめ終えた定義を飛ばし、残りの定義だけをワーカーに渡す。
+// 段の結果は、前の回と今回の記録を合わせた全体。残りがなければ、段を済みにする（READ の段は最後の読み取りの段なので、最後まで終えた連なりと同じく新しく始める）。
+describe('RS3: the next start after the stopped READ check stage', () => {
+  /** 連なりを READ の確かめの段で止め（定義 `read-items` を確かめた記録が残る）、点検の Run の保存を置いて、READ のジョブの ID を返す。 */
+  const stopAtReadCheck = async (): Promise<{ readonly chainId: string; readonly readJobId: string }> => {
+    const first = managerWith(fakeWorker({ runIds: RUN_IDS, holdStage: 2 }));
+    const chainId = await startChain(first);
+    const readJobId = await waitFor(() => first.getStageChainOfJob(chainId)?.stages[2]?.jobId);
+    await waitFor(() => first.getAuditJob(readJobId)?.runId);
+    expect(first.stopAuditJob(readJobId).ok).toBe(true);
+    expect(await waitForChainEnd(first, chainId)).toMatchObject({ state: 'STOPPED', stopReason: 'USER_STOPPED' });
+    await first.close();
+    writeFinishedAuditCheckpoint();
+    return { chainId, readJobId };
+  };
+
+  it('gives the worker only the definitions the chain has not checked, and the results of both starts make the whole stage', async () => {
+    createAuthProfile();
+    createDefinition();
+    const { chainId, readJobId } = await stopAtReadCheck();
+    expect(createReadCheck(database, {
+      readCheckId: 'read-items-added', profileId: PROFILE_ID, definition: { targetIdentityDigest: SEARCH.identityDigest, parameters: { q: 'y' }, expectations: [{ kind: 'ROW_COUNT_AT_LEAST', count: 1 }] }, at: '20261022000100',
+    }).ok).toBe(true);
+
+    const worker = fakeWorker({ runIds: [RUN_IDS[0] ?? '', RUN_IDS[1] ?? '', 'RUN-20261022000300'] });
+    const second = managerWith(worker);
+    const startedJobId = await startChain(second);
+    const chain = await waitForChainEnd(second, startedJobId);
+
+    expect(chain).toMatchObject({ chainId, state: 'FINISHED', stopReason: null });
+    expect(second.getAuditJob(startedJobId)).toMatchObject({ jobKind: 'READ_CHECK', chainId });
+    const start = worker.received().find((message) => message['type'] === 'START');
+    expect((start?.['readChecks'] as readonly { readonly readCheckId: string }[]).map(({ readCheckId }) => readCheckId)).toEqual(['read-items-added']);
+    expect(readRecentReadCheckResults(database, PROFILE_ID).map(({ jobId, readCheckId }) => [readCheckId, jobId]).sort())
+      .toEqual([['read-items', readJobId], ['read-items-added', startedJobId]]);
+  });
+
+  it('starts a new chain from the audit when the stopped stage had checked every definition', async () => {
+    createAuthProfile();
+    createDefinition();
+    const { chainId } = await stopAtReadCheck();
+
+    const worker = fakeWorker({ runIds: RUN_IDS });
+    const second = managerWith(worker);
+    const startedJobId = await startChain(second);
+    expect(startedJobId).not.toBe(chainId);
+    expect(second.getAuditJob(startedJobId)).toMatchObject({ jobKind: 'AUDIT', chainId: startedJobId });
+    await waitForChainEnd(second, startedJobId);
   });
 });
