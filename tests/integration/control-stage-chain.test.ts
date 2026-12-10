@@ -43,6 +43,7 @@ import {
 import { computeCandidateDigests } from '../../src/discovery/fingerprint.js';
 import { writeFakeWorker, type FakeWorker, type FakeWorkerValues } from '../helpers/fake-audit-worker.js';
 import { createCountingFork } from '../helpers/worker-fork.js';
+import { createTestCredentialStore, type TestCredentialStore } from '../helpers/test-credential-store.js';
 import {
   awaitWorkersExit,
   createFakeWorkerJobManager,
@@ -133,6 +134,8 @@ const NO_SEARCH_DOCUMENT: DiscoveryDocument = { ...DISCOVERY_DOCUMENT, pages: []
 let workDirectory = '';
 let database: ControlDatabase;
 let manager: AuditJobManager | undefined;
+/** 資格情報のファイルの部品（偽の暗号化。本物は開始ごとに暗号化の確かめで PowerShell を 2 回起こし、1 回の開始に 2.5 秒前後かかる）。 */
+let credentials: TestCredentialStore;
 const forks = createCountingFork();
 const children = forks.children;
 
@@ -163,6 +166,7 @@ const managerWith = (worker: FakeWorker, forkWorker: AuditWorkerForker = forks.f
     worker,
     resolveContext: withOutputDirectory(resolveTestContext, OUTPUT_DIRECTORY),
     forkWorker,
+    credentials: { root: credentials.root, store: credentials.store },
   });
   return manager;
 };
@@ -216,8 +220,9 @@ const startChain = async (jobManager: AuditJobManager, expectedRevision = MIN_PR
   return started.job.jobId;
 };
 
-beforeEach(() => {
+beforeEach(async () => {
   workDirectory = mkdtempSync(join(tmpdir(), 'beaksight-control-stage-chain-'));
+  credentials = await createTestCredentialStore();
   writeTarget(PUBLIC_TARGET_PATH);
   writeTarget(TEST_TARGET_PATH);
   database = openControlDatabase(resolveControlDatabasePath(workDirectory));
@@ -230,6 +235,7 @@ afterEach(async () => {
   await awaitWorkersExit(children);
   closeControlDatabase(database);
   rmSync(workDirectory, { recursive: true, force: true });
+  await credentials.remove();
 });
 
 const createAuthProfile = (mode: 'AUTH' | 'WRITE' = 'AUTH'): void => {
@@ -544,6 +550,7 @@ describe('FM2d: the chained run in the job management', () => {
     const holdingFirst: AuditWorkerForker = (modulePath, args, options) => forks.fork(forks.count() === 0 ? holding.path : modulePath, args, options);
     manager = createFakeWorkerJobManager({
       database, workDirectory, worker: fakeWorker({ runIds: RUN_IDS }), resolveContext: withOutputDirectory(siteResolver, OUTPUT_DIRECTORY), forkWorker: holdingFirst,
+      credentials: { root: credentials.root, store: credentials.store },
     });
     const jobManager = manager;
     const other = await jobManager.startAuditJob({ profileId: OTHER_SITE_PROFILE_ID, expectedRevision: MIN_PROFILE_REVISION, startNew: true });
