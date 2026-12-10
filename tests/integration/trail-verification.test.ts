@@ -15,6 +15,7 @@ import { createRunLauncher } from '../helpers/run-harness.js';
 import { compareRunMeanings, runMeaningOf } from '../helpers/run-meaning.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { PRODUCTION_OBSERVATION_WINDOWS, type ObservationWindows } from '../../src/core/observation-windows.js';
 import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 真なら、押した後の事実を渡さない（今までの照合だけ）。 */
@@ -126,6 +127,12 @@ afterAll(async () => {
   expect(leftovers, 'Browsers left connected after the Runs').toBe(0);
 });
 
+/**
+ * T05: 時間で出る帯（読み込みの 900ms 後）の画面は、帯が押し直しの落ち着きの中に入る長さで作ってある（押した後の落ち着きが本番の静まり 500ms のとき）。
+ * この画面だけ、落ち着きの待ちを本番の値にする（ほかの短い窓はそのまま）。
+ */
+const BAND_WINDOWS: ObservationWindows = Object.freeze({ ...TEST_SHORT_AUDIT_OBSERVATION_WINDOWS, pageSettle: PRODUCTION_OBSERVATION_WINDOWS.pageSettle });
+
 async function runOf(path: string, { parallelism = 1, name = 'now' }: { readonly parallelism?: number; readonly name?: 'now' | 'earlier' } = {}) {
   requests = [];
   earlier.only = name === 'earlier';
@@ -136,7 +143,7 @@ async function runOf(path: string, { parallelism = 1, name = 'now' }: { readonly
     output: { directory: join(workDirectory, `${name}-${path.slice(1)}-${String(parallelism)}`) },
   });
   const result = await new RunCoordinator({
-    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
+    observationWindows: path === '/bands' || path === '/region-bands' ? BAND_WINDOWS : TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config, launchBrowser: launcher.launcher, createSafetyLedger: () => new SafetyLedger(), clock: SYSTEM_CLOCK, 
     outputDirectory: config.output.directory, pageWorkParallelism: parallelism,
   }).run();

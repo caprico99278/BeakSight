@@ -1191,6 +1191,8 @@ async function check(
       // RCA-7 の Blocker の判断: スクリプトの組があるときだけ、操作さがしと同じ押す口にする（凍結・守り 2〜8・押す時点の確かめ・削除の判定は操作さがしと同じ）。
       // 組がなければ、今の押さない口（`freezeOnlyForReading`）のまま。
       ...(scriptCombos.length === 0 ? {} : { submissionProbeRun: true as const }),
+      // RB-2: 差し込まれた観察の窓の一式（閉じる前の待ち）を factory にも渡す（なければ本番の値。Run Coordinator と同じ）。
+      ...(request.observationWindows === undefined ? {} : { observationWindows: request.observationWindows }),
     },
   }, pacer);
   if (session === null) {

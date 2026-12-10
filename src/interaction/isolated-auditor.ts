@@ -23,6 +23,7 @@ import {
 import type { ProgressSignals } from '../core/progress-watch.js';
 import { attachPageProgressSignals } from '../browser/page-progress-signals.js';
 import { waitForPageSettled } from '../browser/page-settling.js';
+import type { ObservationWindows } from '../core/observation-windows.js';
 import { DataActivityCollector } from '../evidence/network-collector.js';
 import { changedTargetsSince, readShownElements, type OpenedChanges, type PageValueHandle } from '../evidence/opened-changes.js';
 import type {
@@ -97,6 +98,9 @@ import { SYSTEM_CLOCK } from '../core/clock.js';
 
 export type InteractionAuditSession = InteractionGuardedSession;
 
+/** 押した後の落ち着きの待ち方（`waitForPageSettled` の間隔と静まり。ms）。 */
+export type SettlePacing = Readonly<Pick<ObservationWindows['pageSettle'], 'pollIntervalMs' | 'stableWindowMs'>>;
+
 export interface InteractionAuditInput {
   readonly sessionFactory: (viewport: Viewport) => Promise<InteractionAuditSession>;
   readonly targetUrl: string;
@@ -165,6 +169,8 @@ export interface InteractionAuditInput {
   readonly noteCover?: NoteCover | undefined;
   /** DEF-409: 読み込みの完了の待ちの要求を数える先（測りの記録が入のときだけ渡す。事象を受けるだけで、読み込み・結果は変えない）。 */
   readonly loadWait?: LoadWaitRequests | undefined;
+  /** RB-2: 押した後の落ち着きの待ち方（観察の窓の一式の `pageSettle` の間隔と静まり）。省略すると本番の値（`PAGE_SETTLING_PACING`）。 */
+  readonly settlePacing?: SettlePacing | undefined;
   /**
    * COV-4 の区切り 3（入れ子の開いた状態。設計者の判断 2026-11-10）: 対象の候補を押す前に、開いた状態まで押し直す押下の並び（候補の ID と、同じ ID の中の順番。
    * 読み込みの後、凍結してから順に押す）。渡すと、凍結の前の下準備（スクロール・hover）を凍結の後に行う（入れ子の対象だけ。送信を伴わない
@@ -1774,6 +1780,7 @@ async function replayPressTrail(
   session: InteractionAuditSession,
   trail: readonly InteractionPressStep[],
   deadlineAtMs: number,
+  settlePacing: SettlePacing,
   progress: ProgressSignals | undefined,
   loadedControls: Set<string>,
   trailFacts: readonly TrailPressFacts[] | undefined,
@@ -1854,7 +1861,7 @@ async function replayPressTrail(
         notePhase?.('REPLAY_SETTLE');
         await waitForPageSettled(session.page, {
           deadlineAtMs,
-          ...PAGE_SETTLING_PACING,
+          ...settlePacing,
           ...(progress === undefined ? {} : { progress }),
           dataActivity: () => network.dataRequestActivity(),
         });
@@ -2009,7 +2016,7 @@ async function executeInteraction(
     if (movedOutsideAuditScope(session, input)) {
       return notVerifiable('INITIAL_LOAD_AFTER_LOAD', emptyEvidence(given), OUTSIDE_AUDIT_SCOPE_DETAIL);
     }
-    const replayed = await replayPressTrail(session, input.pressTrail ?? [], effectiveDeadlineAtMs, input.progress, loadedControls, trailFacts, notePhase);
+    const replayed = await replayPressTrail(session, input.pressTrail ?? [], effectiveDeadlineAtMs, input.settlePacing ?? PAGE_SETTLING_PACING, input.progress, loadedControls, trailFacts, notePhase);
     if (hasFreezeEvent(session.ledger.snapshot())) {
       return outcome('BLOCKED_BY_SAFETY', 'SAFETY_FREEZE_BLOCKED', null, emptyEvidence(given));
     }
@@ -2174,7 +2181,7 @@ async function executeInteraction(
         notePhase?.('SETTLE');
         await waitForPageSettled(session.page, {
           deadlineAtMs: effectiveDeadlineAtMs,
-          ...PAGE_SETTLING_PACING,
+          ...(input.settlePacing ?? PAGE_SETTLING_PACING),
           ...(input.progress === undefined ? {} : { progress: input.progress }),
           dataActivity: () => network.dataRequestActivity(),
         });
