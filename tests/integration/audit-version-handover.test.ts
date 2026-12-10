@@ -40,7 +40,11 @@ const PROCESS_EXIT_LIMIT_MS = 15_000;
 const INTERVAL_MS = 500;
 /** 起動の案内のファイル（画面の移りに数えない）。 */
 const SITE_FILE_PATHS: ReadonlySet<string> = new Set(['/robots.txt', '/sitemap.xml']);
-const PAGE_COUNT = 6;
+/**
+ * 画面の数。引き継ぎは「この実行で 1 画面以上を確定し、待ち行列に画面が残る」区切りでだけ受ける（設計書 7 章）。P=2 では、実行の最初の確定の前に
+ * 最大 3 画面（先頭と、確定を待つ窓 W=2 の分）を取りうるので、入れ替えありの Run の 2 回の引き継ぎ（3 + 3 画面）の後に、なお 1 画面を残す数にする。
+ */
+const PAGE_COUNT = 7;
 const START_PATH = '/index.html';
 /** 一時の版の並列度を渡す環境変数（版の写しだけを書き換えて読ませる。製品に口は作らない）。 */
 const PARALLELISM_VARIABLE = 'BEAKSIGHT_TEST_VERSION_HANDOVER_LANES';
