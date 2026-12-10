@@ -98,6 +98,13 @@ const FRAME_FORMS = ['保存', '登録', '更新'].map((word, at) => `<form onsu
   + `<button type="button">${word}</button></form>`).join('');
 const READY_CHECK_WINDOWS = observationWindowsOf({ afterPress: { probeQuietWaitMs: SHORT_QUIET_WAIT_MS }, pageSettle: { openDataRequestQuietMs: READY_CHECK_MS } });
 
+/** DEF-444: 画面が一定の間隔で送る、読むだけの手続きの呼び出しの path と間隔（ms。押した後の最短の観察 `SHORT_QUIET_WAIT_MS` より短い）。 */
+const PERIODIC_CALL_PATH = '/api/rpc/state';
+const PERIODIC_CALL_INTERVAL_MS = 300;
+/** DEF-444: 許可していない別の Origin（127.0.0.1 の別のポート）の置き場所。サーバが答えるときに、その Origin に置き換える。 */
+const REPORT_ORIGIN_SLOT = '__REPORT_ORIGIN__';
+let reportOrigin = '';
+
 const PAGES: Readonly<Record<string, string>> = Object.freeze({
   // 読み取りの場面: テストが凍結の後にふさぐ（ページの作りは普通の登録の画面）。
   '/slow-read': htmlOf('read', `<main><h1>登録</h1><form method="post" action="/items"><label>名前 <input name="name"></label><button type="submit">登録</button></form></main>`),
@@ -224,6 +231,14 @@ setInterval(() => { document.getElementById('clock').textContent = String(Date.n
 call(); document.addEventListener('click', (event) => { if (event.target instanceof Element && event.target.closest('button')) { ${PLAIN_SAVE_FETCH} call(); } });</script>`),
   '/plain': htmlOf('plain', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label><button type="button" id="save">保存</button></main>
 <script>document.getElementById('save').addEventListener('click', () => { ${SAVE_FETCH} });</script>`),
+  // DEF-444: 画面が、最初の入力の後に、一定の間隔で読むだけの手続きの呼び出し（POST）を送り続ける（押下の窓の外ではまだ見えない）。保存は登録の POST を送る。追加は登録の POST と同時に、許可していない別の
+  // Origin へエラーの報告の POST（本文は文字。事前確認のない送り方）を送る。
+  '/unrelated-calls': htmlOf('unrelated', `<main><h1>登録</h1><form onsubmit="return false"><label>名前 <input name="a"></label><button type="button" id="save">保存</button></form>
+<form onsubmit="return false"><label>件名 <input name="b"></label><button type="button" id="add">追加</button></form></main>
+<script>let polling = false; document.addEventListener('input', () => { if (polling) return; polling = true;
+  setInterval(() => { fetch('${PERIODIC_CALL_PATH}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => {}); }, ${String(PERIODIC_CALL_INTERVAL_MS)}); });
+document.getElementById('save').addEventListener('click', () => { ${PLAIN_SAVE_FETCH} });
+document.getElementById('add').addEventListener('click', () => { ${PLAIN_SAVE_FETCH} fetch('${REPORT_ORIGIN_SLOT}/report', { method: 'POST', body: 'error' }).catch(() => {}); });</script>`),
   // REV-DQWF の Important-1: 確かめの hover で、保存の語が「削除」に替わり、押すと削除を送る。
   '/hover-relabel-danger': htmlOf('relabel', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label><button type="button" id="save" style="width:160px;height:48px">保存</button></main>
 <script>const save = document.getElementById('save'); let armed = false; save.addEventListener('mouseover', () => { armed = true; save.textContent = '削除'; });
@@ -329,7 +344,7 @@ const useDiscoveryRunSite = (launch: (typeof DEFAULT_CHROMIUM_LAUNCHERS)[number]
       }
       const page = PAGES[url.pathname];
       response.writeHead(page === undefined ? 404 : 200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      response.end(page ?? '');
+      response.end((page ?? '').replace(REPORT_ORIGIN_SLOT, reportOrigin));
     });
     directory = await mkdtemp(join(tmpdir(), 'beaksight-screen-watch-'));
   }, TEST_TIMEOUT_MS);
@@ -363,7 +378,7 @@ const useDiscoveryRunSite = (launch: (typeof DEFAULT_CHROMIUM_LAUNCHERS)[number]
   const nonReadsSince = async (since: number): Promise<readonly string[]> => {
     await wait(LATE_REQUEST_WAIT_MS);
     // QUIET-3: 枠の手続きの呼び出しは、読み込みの時（凍結の前）にページ自身が送る（監査の段の既定 PASS_EXCEPT_DELETE で通す送信）。その場面が数を確かめる。
-    return seen.slice(since).filter(({ method, path }) => !READ_METHODS.has(method) && path !== FRAME_CALL_PATH).map(({ method, path }) => `${method} ${path}`);
+    return seen.slice(since).filter(({ method, path }) => !READ_METHODS.has(method) && path !== FRAME_CALL_PATH && path !== PERIODIC_CALL_PATH).map(({ method, path }) => `${method} ${path}`);
   };
   return { seen, run, probeOf, nonReadsSince };
 };
@@ -629,5 +644,38 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-295: presses that used to wait for t
 
   it('no non-read request reached the server across all the runs (checked again after the named wait)', async () => {
     expect(await nonReadsSince(startedAt)).toEqual([]);
+  });
+});
+
+// DEF-444: 押下と関係のない要求（画面が一定の間隔で送る読むだけの手続きの呼び出し、許可していない別の Origin へのエラーの報告）に、押下の結果を決めさせない。
+describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-444: requests unrelated to the press do not decide the result of the press (%s)', (_label, launch) => {
+  const { run, probeOf, nonReadsSince, seen } = useDiscoveryRunSite(launch, 'PASS_EXCEPT_DELETE');
+  const reported: string[] = [];
+  let reportServer: LoopbackHttpServer;
+
+  beforeAll(async () => {
+    reportServer = await startLoopbackHttpServer((request: IncomingMessage, response: ServerResponse) => {
+      reported.push(request.method ?? '');
+      request.resume();
+      response.writeHead(204);
+      response.end();
+    });
+    reportOrigin = reportServer.origin;
+  }, TEST_TIMEOUT_MS);
+
+  afterAll(async () => {
+    reportOrigin = '';
+    await reportServer?.close();
+  }, TEST_TIMEOUT_MS);
+
+  it('records the save and the add as a create, beside the periodic procedure call and the error report to another Origin', async () => {
+    const since = seen.length;
+    const document = await run('/unrelated-calls', UNRESPONSIVE_QUIET_LIMIT_MS);
+    for (const word of ['保存', '追加']) {
+      expect(probeOf(document, word), word).toMatchObject({ result: 'API_CREATE', shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
+      expect(probeOf(document, word)?.unrelatedRequestCount, word).toBeGreaterThan(0);
+    }
+    expect(await nonReadsSince(since)).toEqual([]);
+    expect(reported).toEqual([]);
   });
 });

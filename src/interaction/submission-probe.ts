@@ -185,6 +185,8 @@ import {
   isSubmissionProbeTarget,
   notObservedSubmissionProbeOf,
   observedSubmissionProbeOf,
+  pressCausedObservationOf,
+  type SubmissionProbeObservation,
   submissionProbeMarkerOf,
   submissionProbeOpenerOf,
   submissionProbePressOrderOf,
@@ -2104,24 +2106,42 @@ function noteEndpointsInsidePress(observation: SubmissionObservation, dataActivi
   if (started !== undefined && state !== undefined) state.counted = started;
 }
 
-/**
- * QUIET-3: 押下の観察の形のうち、押下の窓の外でも出た口に当たるもの（突き合わせは `observedEndpointShapeKeyOf`・`apiShapeEndpointKeyOf` の 1 か所）を、押下の形の
- * 候補から外す（読み取りでない要求の数も外した数だけ減らす）。ほかに形がなければ、今どおり全部を残す（取りこぼさない側）。止めることは変えない。
- */
-function withoutOutsidePressShapes(observation: SubmissionObservation, result: SubmissionObservationResult): SubmissionObservationResult {
-  const outside = outsidePressEndpoints.get(observation)?.outside;
-  if (outside === undefined || outside.size === 0) return result;
-  const keys = new Set([...outside].flatMap((endpoint) => {
+/** QUIET-3: 押下の窓の外で出た口の、型と突き合わせる鍵（突き合わせは `observedEndpointShapeKeyOf`・`apiShapeEndpointKeyOf` の 1 か所）。 */
+function outsidePressShapeKeysOf(observation: SubmissionObservation): ReadonlySet<string> {
+  return new Set([...(outsidePressEndpoints.get(observation)?.outside ?? [])].flatMap((endpoint) => {
     const key = observedEndpointShapeKeyOf(observation, endpoint);
     return key === null ? [] : [key];
   }));
-  const kept = result.shapes.filter((shape) => !keys.has(apiShapeEndpointKeyOf(shape)));
-  if (kept.length === 0 || kept.length === result.shapes.length) return result;
-  return Object.freeze({
-    ...result,
-    shapes: Object.freeze(kept),
-    nonReadRequestCount: Math.max(kept.length, result.nonReadRequestCount - (result.shapes.length - kept.length)),
-  });
+}
+
+/** DEF-444: 押さずに待つ間に、送り先がまた出たかを確かめる回数。 */
+const REPEAT_CHECKS_PER_WAIT = 20;
+
+/**
+ * DEF-444: 押下の観察のうち、押下が起こした要求だけの観察（決まりは契約の `pressCausedObservationOf`。止めることは変えない）。押下の窓はページの時間のほとんどを
+ * 覆うので、一定の間隔で出る要求は、押下の窓の外で見えないまま押下の窓に入りうる。押下と関係のない型を除いた後も型が 2 つ以上の口に分かれたときだけ、押さずに、
+ * 押した後の最短の観察と同じ長さ（`afterPress.minimumMs`）まで待ち、その口のどれかへの要求がまた始まったら待つのをやめる。待った間に出た口は、押下の窓の外で
+ * 出た口に足す（QUIET-3 と同じ扱い。この画面の後の押下にも使う）。
+ */
+async function pressCausedObservationAfterWaitOf(
+  observation: SubmissionObservation,
+  result: SubmissionObservationResult,
+  afterPress: Pick<AfterPressWait, 'minimumMs' | 'dataActivity'>,
+): Promise<SubmissionProbeObservation> {
+  const decided = pressCausedObservationOf(result, outsidePressShapeKeysOf(observation));
+  const keys = new Set(decided.shapes.map(apiShapeEndpointKeyOf));
+  const { dataActivity } = afterPress;
+  if (keys.size < 2 || dataActivity === undefined) return decided;
+  const before = dataActivity().endpoints?.started ?? {};
+  const startedAgain = (): boolean => Object.entries(dataActivity().endpoints?.started ?? {})
+    .some(([endpoint, count]) => count > (before[endpoint] ?? 0) && keys.has(observedEndpointShapeKeyOf(observation, endpoint) ?? ''));
+  // 確かめは待つ長さの 1/20 ごと（本番は 100 ms ごと）。
+  const stepMs = Math.max(1, Math.ceil(afterPress.minimumMs / REPEAT_CHECKS_PER_WAIT));
+  for (let waitedMs = 0; waitedMs < afterPress.minimumMs && !startedAgain(); waitedMs += stepMs) {
+    await wait(stepMs);
+  }
+  noteEndpointsOutsidePress(observation, dataActivity);
+  return pressCausedObservationOf(result, outsidePressShapeKeysOf(observation));
 }
 
 /** T38a: 欄の `name`（ないか空、長すぎれば null）。 */
@@ -2483,11 +2503,13 @@ async function pressOne(
     // DEF-289（案 1）: 押していない。呼ぶ側（`pressTargetAgainIfVanished`）が読み直して、同じ鍵の新しい要素で押し直す。
     return { kind: 'NOT_OBSERVED', reason: TARGET_VANISHED_PROBE_REASON, fields, inputFields };
   }
-  return pressed
-    // DEF-186: 押した候補の送信ボタンの語を渡す（開き手の語だけの候補の登録の形は、開き手の側の要求にする。判定は契約の 1 か所）。
-    // LU-4: 開き手の後に押した対象は、開き手の事実を写す（分類に `openedFromRow` を渡す）。
-    ? { kind: 'OBSERVED', record: observedSubmissionProbeOf(withoutOutsidePressShapes(observation, result), fields, inputFields, target.submitterWords, opener) }
-    : { kind: 'NOT_OBSERVED', reason: 'PRESS_FAILED', fields, inputFields, ...(pressStopped ? { pressStopped: true as const } : {}) };
+  if (!pressed) {
+    return { kind: 'NOT_OBSERVED', reason: 'PRESS_FAILED', fields, inputFields, ...(pressStopped ? { pressStopped: true as const } : {}) };
+  }
+  // DEF-444: 押下と関係のない要求を除いた観察で分類する。DEF-186: 押した候補の送信ボタンの語を渡す（開き手の語だけの候補の登録の形は、開き手の側の要求にする。
+  // 判定は契約の 1 か所）。LU-4: 開き手の後に押した対象は、開き手の事実を写す（分類に `openedFromRow` を渡す）。
+  const caused = await pressCausedObservationAfterWaitOf(observation, result, afterPress);
+  return { kind: 'OBSERVED', record: observedSubmissionProbeOf(caused, fields, inputFields, target.submitterWords, opener) };
 }
 
 /**
