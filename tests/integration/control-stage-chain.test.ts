@@ -589,8 +589,11 @@ describe('RS1: the next start after the stopped chain', () => {
 
     const worker = fakeWorker({ runIds: RUN_IDS });
     const second = managerWith(worker);
+    // RS5（D10）: 開始の画面は、止まった連なりの後だけ始め方の選択を出す（判定は開始と同じ）。
+    expect(await second.stageChainContinuableOf(PROFILE_ID)).toBe(true);
     const startedJobId = await startChain(second);
     const chain = await waitForChainEnd(second, startedJobId);
+    expect(await second.stageChainContinuableOf(PROFILE_ID)).toBe(false);
 
     expect(chain).toMatchObject({ chainId, state: 'FINISHED', stopReason: null });
     expect(chain.stages.map(({ kind, state, jobId }) => [kind, state, jobId === discoveryJobId])).toEqual([['AUDIT', 'DONE', false], ['DISCOVERY', 'DONE', false], ['READ_CHECK', 'NOT_NEEDED', false]]);

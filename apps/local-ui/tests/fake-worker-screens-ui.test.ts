@@ -2000,11 +2000,11 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       await setUpProfile(scopeProfileId);
       await discover(scopeProfileId, createOnlyDocumentOf(CREATE));
       await check(scopeProfileId, CREATE_ROW_KEY, true);
-      // REV-WSO の M-2: 前の点検が最後まで終わらなかった形（終わり方の記録のない監査のジョブ）。
+      // REV-WSO の M-2: 前の点検が最後まで終わらなかった形（終わり方の記録のない監査のジョブ。RS5: まとめて実行の連なりの最初の段）。
       withControlData((database) => {
         const jobId = 'wso-unfinished-audit';
         expect(createStartingJob(database, {
-          jobId, jobKind: WORKER_AUDIT_JOB_KIND, profileId: scopeProfileId, profileRevision: FIRST_REVISION, startNew: true, createdAt: AUDIT_CREATED_AT,
+          jobId, jobKind: WORKER_AUDIT_JOB_KIND, profileId: scopeProfileId, profileRevision: FIRST_REVISION, startNew: true, createdAt: AUDIT_CREATED_AT, chainId: jobId,
         }, () => null)).toEqual({ ok: true });
         expect(recordRunStarted(database, jobId, { runId: AUDIT_RUN_ID as RunId, runDirectory: AUDIT_RUN_ID, startedAt: AUDIT_CREATED_AT })).toBe(true);
         expect(recordFinished(database, jobId, { kind: 'RAN', exitCode: 0, runId: AUDIT_RUN_ID as RunId, runDirectory: AUDIT_RUN_ID, runStatus: 'PARTIAL' },

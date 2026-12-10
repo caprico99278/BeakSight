@@ -637,6 +637,11 @@ export interface AuditJobManager {
    */
   checkedWriteScreenCountOf(profileId: string): Promise<number>;
   /**
+   * RS5（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D10）: 次のまとめて実行（サイトの全部の画面）が、止まった連なりの続きから始まるか
+   * （判定は開始と同じ `chainStartPointOf`。読むだけ）。連鎖しないモードと、ないプロファイルは偽。開始の画面が、始め方の選択を出すかに使う。
+   */
+  stageChainContinuableOf(profileId: string): Promise<boolean>;
+  /**
    * PAR-c: 開始の画面の押す前の確かめ（読むだけ。開始を受けるかは開始の直前の確かめが決める）。そのプロファイル（許可 Origin は `siteOrigins`）を今始めると、
    * 同じサイトのほかの設定のジョブが動いている（`SITE_ALREADY_ACTIVE`）か、端末の空きメモリが足りない（`MACHINE_MEMORY_LOW`）で拒むか。どちらでもなければ
    * `null`（同じプロファイルのジョブが動いているときも `null`。画面は今どおり）。
@@ -3399,6 +3404,12 @@ class JobManager implements AuditJobManager {
     return context === undefined
       ? 0
       : (await this.#writeTargetsAtStart(stored, resolve(this.#repositoryRoot, context.targetConfig.output.directory))).writeTargets.length;
+  }
+
+  async stageChainContinuableOf(profileId: string): Promise<boolean> {
+    const stored = getProfile(this.#database, profileId);
+    const stages = stored === null ? null : chainStagesOfMode(stored.profile.mode);
+    return stored !== null && stages !== null && (await this.#chainStartPointOf(stored, stages, false)).kind === 'CONTINUE';
   }
 
   /**

@@ -162,12 +162,16 @@ export const AUDIT_JOB_STOP_TARGET_NAMES = deepFreeze({
   ENTRY_CHECK: 'サイトの下調べ',
 } as const);
 
-/** T44d: 監査のほかの種類のジョブの止め方の本文の、再開しない旨（`target` は `AUDIT_JOB_STOP_TARGET_NAMES` の値）。 */
+/**
+ * T44d: 監査のほかの種類のジョブの止め方の本文の、再開しない旨（`target` は `AUDIT_JOB_STOP_TARGET_NAMES` の値）。RS5: 1 つだけ始めた作業の文（まとめて実行の
+ * ステップの作業は、点検の本文 `AUDIT` を出す。画面の `stopKind`）。
+ */
 const stopWithoutResumeText = (target: string): string => `止めた${target}は再開しません。もう一度行うときは、最初から始め直してください。`;
 
 /**
  * T44d（Task 44 の設計書 P2-3。DEF-146 の残り）: 止める確認のダイアログ（`LOCAL_UI_AUDIT_TEXT.stopDialog`・`forceStopDialog`）の本文。ジョブの種類
- * （`AUDIT_JOB_KINDS`）ごとに、止めたときに何が起きるかを書く（`stop` はふつうの止め方、`force` は強制の止め方）。続きから再開できるのは監査だけ。
+ * （`AUDIT_JOB_KINDS`）ごとに、止めたときに何が起きるかを書く（`stop` はふつうの止め方、`force` は強制の止め方）。続きから再開できるのは、監査と、まとめて実行
+ * （RS5。どのステップの作業も点検の本文 `AUDIT` を出す）。1 つだけ始めたほかの種類の作業は再開しない。
  * 書き込みは、送る直前の確かめ直しの後に止めると送る（`doc/spec/approved-create.md` の「確かめ直しの後の撤回」）。強制の止め方では、ワーカーの終わり方に
  * よって、送ったか分からない（`UNKNOWN`）で締めることがある。網羅は画面の側の `apps/local-ui/src/display/catalog-coverage.ts` で型で確かめる。
  */
@@ -673,11 +677,11 @@ export const LOCAL_UI_AUDIT_TEXT = deepFreeze({
       checkedOnly: 'チェックした画面だけ（早く終わります）',
     },
     /**
-     * PL-3（4 章の 4）: 前回の点検が最後まで終わらなかったときだけ出す一文（始め方の選択は詳しい内容。`foldedHeading` はたたんだ区画の見出し
-     * `LOCAL_UI_TEXT.advancedSettings.summary`）。
+     * PL-3（4 章の 4）: 前回が最後まで終わらなかったときだけ出す一文（始め方の選択は詳しい内容。`foldedHeading` はたたんだ区画の見出し
+     * `LOCAL_UI_TEXT.advancedSettings.summary`）。RS5（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` の D10）: 続きは、止まったステップから。
      */
     resumeNote: (foldedHeading: string): string =>
-      `前回の点検は、最後まで終わっていません。続きがあれば、続きから点検します。最初から点検するときは、「${foldedHeading}」の「始め方」で選んでください。`,
+      `前回の点検は、最後まで終わっていません。止まったところの続きから進めます。最初からやり直すときは、「${foldedHeading}」の「始め方」で選んでください。`,
     // PL-3: 詳しい内容の、まとめて実行のステップの並びの見出し。
     stagesLabel: '行うステップ（この順）',
     // MI-3 の D（MI-5 の報告による設計者の判断）: 書き込みのモードのプロファイルで監査を始めるときだけ出す一文（監査は読み取りだけ）。
@@ -691,9 +695,10 @@ export const LOCAL_UI_AUDIT_TEXT = deepFreeze({
     minNavigationInterval: 'ページの読み込みの間隔',
     modeLegend: '始め方',
     resume: '前回の続きから再開する',
-    resumeHint: '途中で止まった点検があれば、その続きから始めます。なければ、新しく始めます。',
+    // RS5（D10）: 2 択のまま、続きの意味を「止まったステップの続きから」に広げた。
+    resumeHint: '止まったところの続きから進めます。終わったところは、やり直しません。',
     startNew: '新しく始める',
-    startNewHint: '途中で止まった点検があっても、続きからではなく最初から始めます。',
+    startNewHint: '止まったところがあっても、続きからではなく、最初から始めます。',
     submit: '点検を始める',
     submitting: '開始しています…',
     cannotStartHeading: 'このサイトでは、点検を始められません',
@@ -1013,14 +1018,14 @@ export const JOB_SAFETY_VIOLATION_STAGE_LABELS = deepFreeze({
 /** FM2d: まとめて実行の、各段のジョブの画面で次にできることを確かめる案内（止めた理由の多くに共通）。 */
 const STAGE_CHAIN_SEE_STAGE_TEXT = '止まったステップの作業の様子を開き、その画面の「次にできること」を確かめてください。';
 
-/**
- * FM2d: まとめて実行は再開しない旨（止まった監査の段は、監査として再開できる）。PL-3（設計書 `2026-10-26-beaksight-plain-ui-design.md` 2 章の判断 3）: 開始の画面の
- * 「点検を始める」が、まとめて実行を始める（点検のステップは、続きがあれば続きから。始め方の既定）。
- */
-const STAGE_CHAIN_NO_RESUME_TEXT = `止まったステップの続きからは進めません。もう一度「${LOCAL_UI_AUDIT_TEXT.start.submit}」を押すと、点検のステップから始め直します（点検は、前回の続きがあれば続きから読みます）。`;
-
 /** PL-3: まとめて実行を始め直す操作の文（開始の画面の主のボタン「点検を始める」）。 */
 const STAGE_CHAIN_RESTART_TEXT = `もう一度「${LOCAL_UI_AUDIT_TEXT.start.submit}」を押してください。`;
+
+/**
+ * RS5（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` の D10）: もう一度始めると、止まったステップの続きから進む旨（判定は `chainStartPointOf`。
+ * 安全の違反と、途中でサイトの設定が変わったときは続けない）。
+ */
+const STAGE_CHAIN_CONTINUE_TEXT = `${STAGE_CHAIN_RESTART_TEXT}止まったステップの続きから進みます。`;
 
 /**
  * FM2d（設計書 `2026-10-19-beaksight-fewer-manual-steps-design.md` 3A.1）: まとめて実行の画面の文言。ジョブの詳細の連鎖の欄（`detail`）、
@@ -1044,21 +1049,23 @@ export const LOCAL_UI_STAGE_CHAIN_TEXT = deepFreeze({
   },
   // FM2R の Minor 3: 連鎖の状態・段の状態・止めた理由のラベルと色は、表示カタログ（`STAGE_CHAIN_STATE_CATALOG` など。`catalog.ts`）。ここは次にできることの文。
   stopReasons: {
-    USER_STOPPED: { nextStep: STAGE_CHAIN_NO_RESUME_TEXT },
+    USER_STOPPED: { nextStep: STAGE_CHAIN_CONTINUE_TEXT },
     SAFETY_VIOLATION: { nextStep: SAFETY_STOP_NEXT_STEP_TEXT },
-    SESSION_LOST: { nextStep: `${STAGE_CHAIN_SEE_STAGE_TEXT}ログインの欄の案内に従ってから、${STAGE_CHAIN_RESTART_TEXT}` },
-    SITE_UNAVAILABLE: { nextStep: `サイトが応答するようになったことを確かめてから、${STAGE_CHAIN_RESTART_TEXT}` },
+    SESSION_LOST: { nextStep: `${STAGE_CHAIN_SEE_STAGE_TEXT}ログインの欄の案内に従ってから、${STAGE_CHAIN_CONTINUE_TEXT}` },
+    SITE_UNAVAILABLE: { nextStep: `サイトが応答するようになったことを確かめてから、${STAGE_CHAIN_CONTINUE_TEXT}` },
     SERVICE_REQUEST_LIMIT_REACHED: { nextStep: serviceLimitNextStepOf(LOCAL_UI_AUDIT_TEXT.start.submit) },
-    STAGE_FAILED: { nextStep: `${STAGE_CHAIN_SEE_STAGE_TEXT}直してから、${STAGE_CHAIN_RESTART_TEXT}` },
+    STAGE_FAILED: { nextStep: `${STAGE_CHAIN_SEE_STAGE_TEXT}直してから、${STAGE_CHAIN_CONTINUE_TEXT}` },
+    // RS5: 設定が変わった後は、続けずに点検のステップから始める（`chainStartPointOf` の改訂の比べ）。
     PROFILE_REVISION_CHANGED: {
-      nextStep: `まとめて実行は、始めたときのサイトの設定に結びついています。変更を確かめてから、${STAGE_CHAIN_RESTART_TEXT}`,
+      nextStep: `まとめて実行は、始めたときのサイトの設定に結びついています。変更を確かめてから、${STAGE_CHAIN_RESTART_TEXT}設定が変わったので、点検のステップから始め直します。`,
     },
     NEXT_STAGE_REJECTED: {
-      nextStep: `画面のサーバが終わる途中か、使用中の印を失った可能性があります。画面のサーバを確かめてから、${STAGE_CHAIN_RESTART_TEXT}`,
+      nextStep: `画面のサーバが終わる途中か、使用中の印を失った可能性があります。画面のサーバを確かめてから、${STAGE_CHAIN_CONTINUE_TEXT}`,
     },
-    // OP-2: 結果が分からない画面の後は、残りの登録・更新をしない（作ったデータが残っているかもしれない）。
+    // OP-2: 結果が分からない画面の後は、残りの登録・更新をしない（作ったデータが残っているかもしれない）。RS5（D8）: 同じ連なりの続きでは、その画面に送らず、
+    // 残りの画面を続ける。どの画面かは、サイトの画面の一覧の行に出る（`LOCAL_UI_WRITE_SCREENS_TEXT.lastResult` の送ったか分からない 1 行）。
     WRITE_RESULT_UNKNOWN: {
-      nextStep: 'テスト環境の画面で、データが作られたかを確かめてください。残りの画面の登録・更新はしていません。',
+      nextStep: `送ったかどうか分からない画面があります。サイトの画面の「${WRITE_SCREENS_HEADING_TEXT}」の一覧でその画面を見て、テスト用のサイトにデータがあるか確かめてください。この点検の続きでは、その画面に送りません。`,
     },
     // OP-F: 試せなかった画面には、何も送っていない。行の様子は、サイトの画面の一覧に出る。
     WRITE_NOT_TRIED: {

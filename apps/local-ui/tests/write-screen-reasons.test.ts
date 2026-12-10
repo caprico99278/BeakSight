@@ -236,6 +236,13 @@ describe('OP-H: the result lines of a row, in order and each ending with a full 
     }).map(({ kind }) => kind)).toEqual(['LAST_NOT_TRIED', 'LAST_RESULT', 'UPDATE_STATE']);
   });
 
+  // RS5（D8）: 送ったかどうか分からない画面は、まとめて実行の続きで送らない。止まった理由の文が、どの画面かをこの一覧の行で見るよう言う。
+  it('tells the row whose last write may have been sent from the row that was not verified', () => {
+    expect(writeScreenLastResultLinesOf({ create: tried('UNKNOWN'), update: null }, true).confirmed).toBe('登録を送ったかどうか分かりません。テスト用のサイトで確かめてください。');
+    expect(writeScreenLastResultLinesOf({ create: tried('VERIFIED'), update: tried('UNKNOWN') }, false).confirmed)
+      .toBe('登録しました。更新を送ったかどうか分かりません。テスト用のサイトで確かめてください。');
+  });
+
   it('ends every result line with a full stop', () => {
     const results = ['VERIFIED', 'UNKNOWN'] as const;
     for (const create of results) {

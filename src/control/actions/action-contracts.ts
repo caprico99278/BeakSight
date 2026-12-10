@@ -62,7 +62,9 @@ export type ActionRunSchemaVersion = (typeof ACTION_RUN_READABLE_SCHEMA_VERSIONS
  */
 /** 照合まで済んだ結果（`ACTION_RESULTS` の値の名前つきの定数。PRE42-CC 組 1b の N4-8d: ほかのファイルは、ここから読む）。 */
 export const VERIFIED_ACTION_RESULT = 'VERIFIED';
-export const ACTION_RESULTS = Object.freeze([VERIFIED_ACTION_RESULT, 'PARTIAL', 'BLOCKED', 'UNKNOWN', 'FAILED'] as const);
+/** 送ったが結果が分からない結果（RS5: 一覧の行で、ほかの確かめられなかった結果と分けて出す）。 */
+export const UNKNOWN_ACTION_RESULT = 'UNKNOWN';
+export const ACTION_RESULTS = Object.freeze([VERIFIED_ACTION_RESULT, 'PARTIAL', 'BLOCKED', UNKNOWN_ACTION_RESULT, 'FAILED'] as const);
 export type ActionResult = (typeof ACTION_RESULTS)[number];
 
 /**

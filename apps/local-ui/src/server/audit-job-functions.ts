@@ -531,9 +531,11 @@ export interface AuditStartSummaryView {
    */
   readonly primaryStart: AuditPrimaryStartView;
   /**
-   * PL-3（4 章の 4）: 始め方（前回の続きから・新しく）を選ばせるか。このサイトの最後の点検（監査のジョブ。まとめて実行の最初の段を含む）が、最後まで終わら
-   * なかったとき（終わり方の記録が読めない、または最後の実行が `COMPLETED` でない）だけ真（続きを選べる見込みがある。続きから再開できるかの判定は、今どおり
-   * ワーカーが開始の時に行う）。画面は、真のときだけ選択を詳しい内容に出す（既定は続きから）。
+   * PL-3（4 章の 4）: 始め方（前回の続きから・新しく）を選ばせるか。画面は、真のときだけ選択を詳しい内容に出す（既定は続きから）。
+   * - RS5（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D10）: まとめて実行のモードは、最後の連なりが最後まで終わっておらず、次の開始が
+   *   その続きから始まるとき（ジョブの管理の `stageChainContinuableOf`。判定は開始と同じ `chainStartPointOf` で、ここで決め直さない）。
+   * - 点検だけのモードは、最後の点検が最後まで終わらなかったとき（終わり方の記録が読めない、または最後の実行が `COMPLETED` でない。続きから再開できるかの
+   *   判定は、今どおりワーカーが開始の時に行う）。
    */
   readonly resumeChoiceOffered: boolean;
 }
@@ -811,6 +813,12 @@ const runEndOf = async (job: AuditJobView): Promise<AuditJobRunEndView | null> =
  * `read-evidence.json`（終わったものだけ）と、プロファイルの最新の操作さがしの `discovery.json`（押下・選択・入力の 5xx）から作る。どちらでもない作業は `null`。
  */
 const searchCheckOfJob = async (job: AuditJobView): Promise<SearchCheckOutcome | null> => {
+  const ownChain = job.jobKind === WORKER_READ_CHECK_JOB_KIND ? localUiAuditJobs().getStageChainOfJob(job.jobId) : null;
+  // RS5（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` の D8）: 書き込みの段から続けたときの READ のジョブ（ログインのためだけ。ステップの一覧に
+  // 載らない）は、何も確かめないので、ためした検索の 0 件を出さない。
+  if (ownChain !== null && !ownChain.stages.some(({ jobId }) => jobId === job.jobId)) {
+    return null;
+  }
   const chain = job.jobKind === WORKER_READ_CHECK_JOB_KIND ? null : localUiAuditJobs().getStageChainOfJob(job.jobId);
   const stageJobId = chain?.stages.find(({ kind }) => kind === WORKER_READ_CHECK_JOB_KIND)?.jobId ?? null;
   const readJob = job.jobKind === WORKER_READ_CHECK_JOB_KIND ? job : stageJobId === null ? null : localUiAuditJobs().getAuditJob(stageJobId);
@@ -1428,12 +1436,12 @@ export const auditStartSummaryFn = createServerFn({ method: 'GET' })
       primaryStart: chain === null
         ? { kind: 'AUDIT_ONLY', blocker: check.blocker, errorCodes: check.errorCodes, authSetupErrors: check.authSetupErrors, nextAllowedAt: check.nextAllowedAt }
         : { kind: 'STAGE_CHAIN', blocker: chain.blocker, errorCodes: chain.errorCodes, authSetupErrors: chain.authSetupErrors, nextAllowedAt: chain.nextAllowedAt },
-      resumeChoiceOffered: await resumeChoiceOfferedOf(profile.profileId),
+      resumeChoiceOffered: chain === null ? await resumeChoiceOfferedOf(profile.profileId) : await localUiAuditJobs().stageChainContinuableOf(profile.profileId),
     };
   });
 
 /**
- * PL-3（4 章の 4）: 始め方を選ばせるか（`AuditStartSummaryView.resumeChoiceOffered`）。このサイトの、終わった最後の監査のジョブの終わり方（`run.json`）を読む。
+ * PL-3（4 章の 4）: 点検だけのモードで、始め方を選ばせるか（`AuditStartSummaryView.resumeChoiceOffered`）。このサイトの、終わった最後の監査のジョブの終わり方（`run.json`）を読む。
  * 監査のジョブがなければ偽。終わり方の記録が読めない（Run を書く前に終わった・中断した）か、最後の実行が最後まで終えていなければ真。
  */
 const resumeChoiceOfferedOf = async (profileId: string): Promise<boolean> => {

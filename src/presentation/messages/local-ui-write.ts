@@ -824,8 +824,14 @@ export const LOCAL_UI_WRITE_SCREENS_TEXT = deepFreeze({
     /** OP-2 の修正の 2 回目（R1）: 更新の書き込みの手順がまだない行の、登録だけの 1 行。 */
     createdOnly: '登録しました。',
     createNotVerified: '登録は確かめられませんでした。',
+    /**
+     * RS5（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` の D8）: 送ったかどうか分からない（`UNKNOWN`）回（まとめて実行の続きは、この画面に送らない。
+     * 止まった理由の次にできることが、この一覧の行を見るよう言う）。
+     */
+    createUnknown: '登録を送ったかどうか分かりません。テスト用のサイトで確かめてください。',
     updated: '更新しました',
     updateNotVerified: '更新は確かめられませんでした',
+    updateUnknown: '更新を送ったかどうか分かりません。テスト用のサイトで確かめてください',
     updateNotTried: '更新は試せませんでした',
     /** 登録の文と更新の文をつないだ 1 行（OP-H: どちらの文も句点で終わる）。 */
     line: (createText: string, updateText: string): string => `${createText}。${updateText}。`,

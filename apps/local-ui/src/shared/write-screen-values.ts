@@ -3,6 +3,7 @@
  * 一覧と、試せない理由のコードの振り分け（ブラウザ側からも読める値だけ。サーバの値はチェックの保存の `server/write-screen-functions.ts` が求める）。
  */
 import {
+  UNKNOWN_ACTION_RESULT,
   VERIFIED_ACTION_RESULT,
   type ActionBlockReason,
   type ActionResult,
@@ -259,12 +260,14 @@ export const writeScreenLastResultLinesOf = (
     return { notTried, confirmed: null };
   }
   if (created !== VERIFIED_ACTION_RESULT) {
-    return { notTried, confirmed: text.createNotVerified };
+    return { notTried, confirmed: created === UNKNOWN_ACTION_RESULT ? text.createUnknown : text.createNotVerified };
   }
   if (updated === null && updatePending) {
     return { notTried, confirmed: text.createdOnly };
   }
-  const update = updated === null ? text.updateNotTried : updated === VERIFIED_ACTION_RESULT ? text.updated : text.updateNotVerified;
+  const update = updated === null
+    ? text.updateNotTried
+    : updated === VERIFIED_ACTION_RESULT ? text.updated : updated === UNKNOWN_ACTION_RESULT ? text.updateUnknown : text.updateNotVerified;
   return { notTried, confirmed: text.line(text.created, update) };
 };
 
