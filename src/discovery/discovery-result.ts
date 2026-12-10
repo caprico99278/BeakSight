@@ -242,13 +242,15 @@ const screenNameTextOf = (value: unknown): string | null => {
 export const discoveryScreenNameOf = (heading: unknown, title: unknown): DiscoveryScreenName =>
   Object.freeze({ heading: screenNameTextOf(heading), title: screenNameTextOf(title) });
 
-/** 一覧の行の名前: 発見の文書で、その path を読んだ画面の見出し → 題（どちらもなければ・読んだ画面がなければ null）。 */
+/**
+ * 一覧の行の名前: 発見の文書で、その path を読んだ画面の記録を全部見て、見出しの取れた最初の記録の見出し → 題の取れた最初の記録の題（どちらもなければ・
+ * 読んだ画面がなければ null）。同じ画面を何度も読むので、表示の途中で記録した 1 回目に名前がなくても、後の記録の名前を使う（DEF-443）。
+ */
 export const discoveryPageScreenNameOf = (document: DiscoveryDocument | null, pagePath: string): string | null => {
-  const page = document?.pages.find((entry) => entry.state === 'READ' && entry.record.location?.path === pagePath);
-  if (page === undefined || page.state !== 'READ') {
-    return null;
-  }
-  return page.record.screenName?.heading ?? page.record.screenName?.title ?? null;
+  const names = (document?.pages ?? []).flatMap((entry) =>
+    entry.state === 'READ' && entry.record.location?.path === pagePath && entry.record.screenName !== undefined ? [entry.record.screenName] : [],
+  );
+  return names.find((name) => name.heading !== null)?.heading ?? names.find((name) => name.title !== null)?.title ?? null;
 };
 
 /**
