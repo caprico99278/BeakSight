@@ -65,6 +65,10 @@ export interface ChainContinuation {
   readonly writeResume: ChainWriteResume;
 }
 
+/** RS4（D8）: 書き込みの段から続けるか（読み取りの段の全部が済んだ続き。最後の読み取りの段は、ログインのためだけに始める）。 */
+export const resumesAtWriteStage = (continuation: ChainContinuation | null, stages: WorkerChainStageSequence | null): boolean =>
+  continuation !== null && stages !== null && continuation.stageIndex >= stages.length;
+
 /** 連鎖を始めた時の値（ジョブの管理の開始が、ターゲット設定を読み直した後に決める）。 */
 export interface ChainRunStart {
   /** この起動で最初に始める段のジョブの ID（新しい連鎖なら連鎖の ID）。 */
@@ -87,6 +91,7 @@ export const chainRunOf = ({
 }: ChainRunStart): ChainRun => ({
   chainId: continuation?.chainId ?? jobId,
   launchJobId: jobId,
+  loginOnlyJobId: resumesAtWriteStage(continuation, stages) ? jobId : null,
   finishedAuditRunDirectory: continuation?.auditRunDirectory ?? null,
   discoveryResume: continuation?.discoveryResume ?? null,
   profileId,

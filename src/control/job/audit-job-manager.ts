@@ -383,6 +383,7 @@ import {
   hasApprovedScenario,
   closeChain,
   closeChainAtExit,
+  resumesAtWriteStage,
   type ChainContinuation,
 } from './manager/chain-run.js';
 import {
@@ -1431,7 +1432,7 @@ class JobManager implements AuditJobManager {
     // RS3（D7）: 止まった READ の確かめの段の続きは、同じ連なりで確かめ終えた定義を除く（どれを除くかは `chainStartPointOf` が決めた）。
     const skippedReadCheckIds = new Set(continuation?.skippedReadCheckIds ?? []);
     // RS4（D8）: 書き込みの段から続けるときの最後の読み取りの段は、ログインのためだけに始める（定義も検索の確かめの組も渡さない）。
-    const writeStageCarrier = continuation !== null && chainStages !== null && continuation.stageIndex >= chainStages.length;
+    const writeStageCarrier = resumesAtWriteStage(continuation, chainStages);
     const readCheckDefinitions: readonly ReadCheckView[] = jobKind === WORKER_READ_CHECK_JOB_KIND && !writeStageCarrier
       ? standaloneReadChecksOf(this.#database, profileId).filter(({ readCheckId }) => !skippedReadCheckIds.has(readCheckId))
       : [];
@@ -3451,6 +3452,7 @@ class JobManager implements AuditJobManager {
       })),
       writeStageJobIds: [...chain.writeStageJobIds],
       writeUnknownScenarioIds: [...chain.writeUnknownScenarioIds],
+      loginOnlyJobId: chain.loginOnlyJobId,
       pageScope: chain.checkedScreenPages === null ? null : CHECKED_WRITE_SCREENS_SCOPE,
     });
   }

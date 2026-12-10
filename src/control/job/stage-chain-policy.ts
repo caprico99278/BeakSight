@@ -421,6 +421,8 @@ export interface StageChainView {
   readonly writeStageJobIds: readonly string[];
   /** RS4（D8）: 送ったか分からないので、この開始で送らずに残した書き込みの対象のシナリオ（なければ空）。利用者に確かめてもらう。 */
   readonly writeUnknownScenarioIds: readonly string[];
+  /** RS6: 書き込みの段から続けたときに、ログインのためだけに始めた読み取りの段のジョブ（ほかは null）。作業の画面は、書き込みの段が始まったらその画面へ移す。 */
+  readonly loginOnlyJobId: string | null;
   /** WSO: 点検の範囲（「チェックした画面だけ」なら `CHECKED_WRITE_SCREENS`。サイトの全部の画面なら null）。作業の画面の 1 行に使う。 */
   readonly pageScope: AuditPageScopeKind | null;
 }

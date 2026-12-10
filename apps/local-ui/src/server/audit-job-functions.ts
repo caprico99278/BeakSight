@@ -1214,6 +1214,11 @@ const advanceOf = (detail: JobDetailFacts, result: JobSummaryResult, awaitingReg
     }
     return followUp.state === 'STARTED' ? { kind: 'JOB', jobId: followUp.jobId } : { kind: 'SITE' };
   }
+  // RS6: 書き込みの段から続けたときの、ログインのためだけの読み取りの段の作業は、書き込みの段が始まったら、その作業の画面へ移す。
+  const firstWriteJobId = detail.stageChain?.loginOnlyJobId === detail.jobId ? detail.stageChain.writeStageJobIds[0] : undefined;
+  if (firstWriteJobId !== undefined) {
+    return { kind: 'JOB', jobId: firstWriteJobId };
+  }
   // OP-2 の修正の 1 回目（指示書の 8）: 書き込みの段を含む点検の後は、どの段の作業からもサイトの画面へ（書き込みの手順の詳細へは移さない）。
   const writeChain = chainWithWriteStagesOf(detail);
   if (writeChain !== null) {

@@ -117,6 +117,7 @@ const chainOf = (state: 'RUNNING' | 'FINISHED' | 'STOPPED', stages: readonly (re
   // OP-2: 書き込みの段は行っていない。
   writeStageJobIds: [],
   writeUnknownScenarioIds: [],
+  loginOnlyJobId: null,
   pageScope: null,
 });
 
@@ -587,6 +588,14 @@ describe('OP-2 fix round 1: the inspection with the write stages', () => {
     expect(summaryOf({ ...readStage, stageChain: withWrites('RUNNING') }).advance).toBeNull();
     expect(summaryOf({ ...writeStage, stageChain: withWrites('STOPPED', 'SAFETY_VIOLATION') }).advance).toBeNull();
     expect(summaryOf({ ...writeStage, stopRequestedAt: '2026-10-27T00:00:00Z', stageChain: withWrites('STOPPED', 'USER_STOPPED') }).advance).toBeNull();
+  });
+
+  // RS6: 書き込みの段から続けたときの、ログインのためだけの読み取りの段の作業は、書き込みの段が始まったら、その作業の画面へ移す。
+  it('moves the login-only read stage of a resumed chain to the first write stage once it started', () => {
+    const resumed = (writeStageJobIds: readonly string[]): NonNullable<Facts['stageChain']> =>
+      ({ ...withWrites('RUNNING'), loginOnlyJobId: readStage.jobId, writeStageJobIds });
+    expect(summaryOf({ ...readStage, stageChain: resumed([]) }).advance).toBeNull();
+    expect(summaryOf({ ...readStage, stageChain: resumed(['job-op2-create']) }).advance).toEqual({ kind: 'JOB', jobId: 'job-op2-create' });
   });
 
   it('shows no guidance to the discovery, the read checks or the write procedures', () => {

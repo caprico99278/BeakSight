@@ -144,10 +144,13 @@ describe('RS4: the next start after the chain stopped in the write stage', () =>
 
     // 画面のサーバの再起動の後（ジョブの管理を作り直す）に、「続きから」で始める。
     const second = await managerWith('second');
-    const resumed = await runWriteChain(second.jobs, GRANT_PROFILE_ID, MIN_PROFILE_REVISION, undefined, undefined, false);
+    let launchJobId = '';
+    const resumed = await runWriteChain(second.jobs, GRANT_PROFILE_ID, MIN_PROFILE_REVISION, (jobId) => { launchJobId = jobId; }, undefined, false);
 
     // 同じ連なりの書き込みの段から（読み取りの段は済み。点検・操作さがし・READ の確かめをやり直さない）。
-    expect(resumed.chain).toMatchObject({ chainId: stopped.chain.chainId, writeUnknownScenarioIds: [unknownScenarioId] });
+    // RS6: 起動した読み取りの段はログインのためだけ（作業の画面は書き込みの段へ移す）。新しく始めた連なりにはない。
+    expect(stopped.chain.loginOnlyJobId).toBeNull();
+    expect(resumed.chain).toMatchObject({ chainId: stopped.chain.chainId, writeUnknownScenarioIds: [unknownScenarioId], loginOnlyJobId: launchJobId });
     expect(resumed.chain.stages.map(({ state }) => state)).toEqual(['DONE', 'DONE', 'DONE']);
     const start = second.received().find((message) => message['type'] === 'START');
     expect(start).toMatchObject({ jobKind: 'READ_CHECK', readChecks: [], searchChecks: [] });

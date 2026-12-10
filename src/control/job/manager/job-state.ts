@@ -124,6 +124,8 @@ export interface ChainRun {
   readonly chainId: string;
   /** RS1: この起動で最初に始めた段のジョブ（ログインの段を行ったジョブ。新しい連なりなら `chainId` と同じ）。 */
   readonly launchJobId: string;
+  /** RS6: 書き込みの段から続けたときに、ログインのためだけに始めた読み取りの段のジョブ（`launchJobId`。ほかは null）。 */
+  readonly loginOnlyJobId: string | null;
   /** RS1: 点検の段を飛ばして続けたときの、その点検の段の Run のディレクトリ（出力先からの相対。`START` の `chain.finishedAuditRunDirectory`。ほかは null）。 */
   readonly finishedAuditRunDirectory: string | null;
   /** RS2: 止まった操作さがしの段を続けるときの、その Run と前のジョブ（`START` の `chain.discoveryResume`。ほかは null）。 */
