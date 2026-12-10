@@ -3,6 +3,7 @@
 // 置かないことは `tests/architecture/observation-windows-owner.test.ts`。
 import { describe, expect, it } from 'vitest';
 import { PRODUCTION_OBSERVATION_WINDOWS, observationWindowsOf } from '../../src/core/observation-windows.js';
+import { interactionSettlePacingOf } from '../../src/orchestration/page-audit/interaction-candidate.js';
 
 /** 本番の値の表（ms）。値を変えるときは、設計者の判断と、この表の書き換えが要る。 */
 const PRODUCTION_TABLE = {
@@ -23,6 +24,12 @@ describe('RB-2: the production values of the observation windows', () => {
     expect(PRODUCTION_OBSERVATION_WINDOWS).toStrictEqual(PRODUCTION_TABLE);
     expect(Object.isFrozen(PRODUCTION_OBSERVATION_WINDOWS.afterPress)).toBe(true);
     expect(observationWindowsOf(undefined)).toBe(PRODUCTION_OBSERVATION_WINDOWS);
+  });
+
+  // T05: 押した後の落ち着き（Interaction の対象の押下と押し直し）は、一式の pageSettle で待つ。何も差し込まなければ本番の値。
+  it('waits after a press with the production pageSettle when nothing is injected, and with the injected one in a test', () => {
+    expect(interactionSettlePacingOf(observationWindowsOf(undefined))).toStrictEqual({ pollIntervalMs: 100, stableWindowMs: 500 });
+    expect(interactionSettlePacingOf(observationWindowsOf({ pageSettle: { stableWindowMs: 200 } }))).toStrictEqual({ pollIntervalMs: 100, stableWindowMs: 200 });
   });
 
   it('replaces only the injected windows and rejects a value or a name that is not a window', () => {

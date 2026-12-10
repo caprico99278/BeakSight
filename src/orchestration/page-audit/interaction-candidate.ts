@@ -15,7 +15,7 @@ import { progressWatchEndReason, watchProgress, type ProgressSignals, type Progr
 import { OPEN_ENDED_STAGE_MS } from '../../core/stage-deadline.js';
 import { NAVIGATED_SAME_SITE_CHANGED_FIELD } from '../../evidence/interaction-collector.js';
 import type { PressChangeNote } from '../../interaction/discover-candidates.js';
-import type { InteractionPressStep, OpenedPressFacts } from '../../interaction/isolated-auditor.js';
+import type { InteractionPressStep, OpenedPressFacts, SettlePacing } from '../../interaction/isolated-auditor.js';
 import type { CoverFacts } from '../../interaction/submission-probe.js';
 import type { InteractionCandidate } from '../../safety/interaction-policy.js';
 import type { ResolvedPassiveSessionDeadlines } from '../passive-session-open.js';
@@ -78,6 +78,10 @@ export interface InteractionTimeouts {
   readonly timeoutMs: number;
   readonly cleanupTimeoutMs: number;
 }
+
+/** RB-2: 押した後の落ち着きの待ち方（観察の窓の一式の `pageSettle` から。本番の入口は一式を渡さないので本番の値）。 */
+export const interactionSettlePacingOf = (windows: ObservationWindows): SettlePacing =>
+  Object.freeze({ pollIntervalMs: windows.pageSettle.pollIntervalMs, stableWindowMs: windows.pageSettle.stableWindowMs });
 
 /**
  * Interaction の部品に渡す期限（読み込み・操作・後片付け）。L5（INV-LIMITS の表 A の T11・T21）: 利用者が `crawl.interactionTimeoutMs` を指定していないときは、
@@ -147,6 +151,7 @@ export async function auditInteractionCandidate(
     timeoutMs,
     cleanupTimeoutMs,
     deadlineAtMs,
+    settlePacing: interactionSettlePacingOf(context.windows),
     // session の作成と、凍結の失敗の後の無効化を、期限付きで待つ（DEF-008。Task 18 の前の整理の設計書 4.4）。凍結を待つ処理は、
     // Context を閉じる処理を待つので、その期限（`contextCloseTimeoutMs`）を使う。L5（T21）: 利用者が期限を指定していなければ、凍結の待ちは見張りに任せる
     // （凍結できないまま見張りが終えたら session を閉じる。fail-closed は変わらない）。

@@ -889,6 +889,8 @@ async function crawl(
     contextFactoryOptions: {
       ...factoryOptions, ...auditSendOptionsOf(config, authentication.approvedTestOrigins), navigationPacer: pacer, ...(loadMeter === undefined ? {} : { loadMeter }),
       submissionProbeRun: true,
+      // RB-2: 差し込まれた観察の窓の一式（閉じる前の待ち）を factory にも渡す（なければ本番の値。Run Coordinator と同じ）。
+      ...(request.observationWindows === undefined ? {} : { observationWindows: request.observationWindows }),
     },
   }, pacer);
   if (session === null) {

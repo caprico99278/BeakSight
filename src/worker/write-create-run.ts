@@ -2982,6 +2982,8 @@ async function performWrite(
       // LU-SFIX5（LU-SREV4 の Important-1）: 書き込みのジョブの factory の印（ジョブの中のどの Context の後も、ページが書ける状態をジョブの始まりの世代に固定する）。
       writeJob: true,
       navigationPacer: pacer,
+      // RB-2: 差し込まれた観察の窓の一式（閉じる前の待ち）を factory にも渡す（なければ本番の値。Run Coordinator と同じ）。
+      ...(request.observationWindows === undefined ? {} : { observationWindows: request.observationWindows }),
       ...(request.writeSubmissionCertificates === undefined ? {} : { writeSubmissionCertificates: request.writeSubmissionCertificates }),
     },
   }, pacer);
