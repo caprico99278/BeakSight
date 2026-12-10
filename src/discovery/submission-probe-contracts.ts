@@ -22,6 +22,8 @@ import { PRODUCTION_OBSERVATION_WINDOWS } from '../core/observation-windows.js';
 import {
   API_FILTER_OPERATORS,
   apiArrayElementPathOf,
+  apiShapeEndpointKeyOf,
+  isApprovedApiShapeOrigin,
   type ApiJsonValueType,
   type ApiRequestShape,
 } from '../core/api-request-shape.js';
@@ -400,6 +402,11 @@ export interface SubmissionProbeRecord extends SubmissionProbeObservationCounts,
    * 含むきっかけを除く。ほかの記録と、AIW の前の成果物は持たない。
    */
   readonly aiAction?: true;
+  /**
+   * DEF-444: 押下の窓に出たが、押下と関係がないとして結果を決める型から除いた、読み取りでない要求の数（`pressCausedObservationOf`。`nonReadRequestCount` には
+   * 入れない）。1 つ以上のときだけ持つ。DEF-444 の前の成果物は持たない。
+   */
+  readonly unrelatedRequestCount?: number;
 }
 
 /** COV-2c: 押下の鎖を閉じた理由の閉じた一覧（同じ作りの部品が増えただけ）。 */
@@ -475,7 +482,34 @@ export interface SubmissionProbeOpener {
 /** 観察の結果（観察の口の結果のうち、分類と数に使うもの。`src/safety/submission-observation.ts` の `SubmissionObservationResult` と同じ形）。 */
 export interface SubmissionProbeObservation extends SubmissionProbeObservationCounts {
   readonly shapes: readonly ApiRequestShape[];
+  /** DEF-444: 結果を決める型から除いた、読み取りでない要求の数（`pressCausedObservationOf` だけが付ける）。 */
+  readonly unrelatedRequestCount?: number;
 }
+
+/**
+ * DEF-444: 押下の観察から、押下と関係のない要求の型を除いた観察（分類と記録の数に使う唯一の決まり。純粋）。除くのは次の 2 つ（除いた数は
+ * `unrelatedRequestCount`。読み取りでない要求の数は、除いた数だけ減らし、型の数より少なくしない）。
+ * 1. QUIET-3: 押さずにいた間にも出た口（`unrelatedEndpointKeys`。`apiShapeEndpointKeyOf` の鍵）への型。除くと型が 1 つも残らないときは除かない（押下が送ったのが
+ *    その口と同じ口だけなら、区別できないので、その型で決める）。
+ * 2. 承認した宛先（`isApprovedApiShapeOrigin`）への型が 1 つ以上あるとき、サイトの Origin でも承認した宛先でもない宛先（区分 `OTHER`）への型（外部のエラーを
+ *    集めるサービスへの報告など）。その宛先への型だけのときは除かない（今どおり `UNAPPROVED_ORIGIN`）。
+ */
+export const pressCausedObservationOf = (
+  observation: SubmissionProbeObservation,
+  unrelatedEndpointKeys: ReadonlySet<string>,
+): SubmissionProbeObservation => {
+  const notRepeated = observation.shapes.filter((shape) => !unrelatedEndpointKeys.has(apiShapeEndpointKeyOf(shape)));
+  const pressed = notRepeated.length === 0 ? observation.shapes : notRepeated;
+  const kept = pressed.some(({ origin }) => isApprovedApiShapeOrigin(origin)) ? pressed.filter(({ origin }) => origin.kind !== 'OTHER') : pressed;
+  const excluded = observation.shapes.length - kept.length;
+  if (excluded === 0) return observation;
+  return Object.freeze({
+    ...observation,
+    shapes: Object.freeze(kept),
+    nonReadRequestCount: Math.max(kept.length, observation.nonReadRequestCount - excluded),
+    unrelatedRequestCount: (observation.unrelatedRequestCount ?? 0) + excluded,
+  });
+};
 
 const NO_FIELDS: SubmissionProbeFieldCounts = Object.freeze({ filledFieldCount: 0, skippedFieldCount: 0 });
 
@@ -533,6 +567,7 @@ export const observedSubmissionProbeOf = (
     skippedFieldCount: fields.skippedFieldCount,
     inputFields: frozenInputFieldsOf(inputFields),
     ...openerEntryOf(opener),
+    ...(observation.unrelatedRequestCount === undefined ? {} : { unrelatedRequestCount: observation.unrelatedRequestCount }),
   });
 };
 

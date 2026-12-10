@@ -4,7 +4,7 @@
 // - 目印の作り方: 型ごと（email・url・数字・日付・text 系）、欄ごとに違う（ほかの目印を含まず、含まれない）、32 まで。
 // - 結果の組み立て: 観察の結果を T37b の分類（`classifyApiShapeObservation`）で結果に写す。観察しなかった理由。候補への付け方（識別の digest を変えない）。
 import { describe, expect, it } from 'vitest';
-import { apiRequestShapeOf, type ApiRequestShape } from '../../src/core/api-request-shape.js';
+import { apiRequestShapeOf, apiShapeEndpointKeyOf, type ApiRequestShape } from '../../src/core/api-request-shape.js';
 import { API_SHAPE_NOT_EXECUTABLE_REASONS, apiShapeDigestOf } from '../../src/discovery/api-shape-classification.js';
 import type { CandidateFieldType, DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import {
@@ -35,6 +35,7 @@ import {
   isSubmissionProbeTarget,
   notObservedSubmissionProbeOf,
   observedSubmissionProbeOf,
+  pressCausedObservationOf,
   submissionProbeFieldActionOf,
   submissionProbeKeyFieldsOf,
   submissionProbeMarkerOf,
@@ -603,5 +604,34 @@ describe('SLIM: the input checks of a group of same-shaped fields', () => {
     expect(walk(['a', 'a', 'a'], () => true, new Set([0]))).toEqual({
       checked: ['1:REPRESENTATIVE:2'], asked: [0, 1, 2], counts: { checked: 1, skippedEarlier: 1, skippedSibling: 1 },
     });
+  });
+});
+
+// DEF-444: 押下と関係のない要求（押さずにいた間にも出た口、許可した宛先への書き込みの横の別の Origin への報告）に、押下の結果を決めさせない。
+describe('DEF-444: the requests unrelated to the press do not decide the result of the press', () => {
+  const FIELDS = { filledFieldCount: 1, skippedFieldCount: 0 };
+  const otherShapeOf = (url: string, origin: ApiRequestShape['origin']): ApiRequestShape => apiRequestShapeOf({
+    method: 'POST', resourceType: 'fetch', url, origin, headers: { 'content-type': 'application/json' }, body: { kind: 'TEXT', text: '{}' },
+  }, { pagePath: '/admin/members/new', markers: [] });
+  const callShape = otherShapeOf(`${API}/rest/v1/rpc/state`, { kind: 'APPROVED_API', index: 0 });
+  const reportShape = otherShapeOf('https://report.example.test/report', { kind: 'OTHER' });
+  const CALL_KEY = new Set([apiShapeEndpointKeyOf(callShape)]);
+  const recordOf = (shapes: readonly ApiRequestShape[], unrelated: ReadonlySet<string> = new Set()) => observedSubmissionProbeOf(
+    pressCausedObservationOf({ shapes, nonReadRequestCount: shapes.length, readRequestCount: 0, unrecordedShapeCount: 0 }, unrelated), FIELDS);
+
+  it('decides by the create beside a call also sent without a press, and keeps the left-out count apart', () => {
+    expect(recordOf([callShape, createShape()], CALL_KEY)).toMatchObject({ result: 'API_CREATE', nonReadRequestCount: 1, unrelatedRequestCount: 1 });
+    expect(recordOf([callShape, createShape()])).toMatchObject({ result: 'NOT_EXECUTABLE', reason: 'PROCEDURE_CALL_PATH' });
+  });
+
+  it('decides by the create beside a report to an Origin that is neither the site nor approved', () => {
+    expect(recordOf([createShape(), reportShape])).toMatchObject({ result: 'API_CREATE', nonReadRequestCount: 1, unrelatedRequestCount: 1 });
+  });
+
+  it('keeps PROCEDURE_CALL_PATH and UNAPPROVED_ORIGIN when the press sent only such a request (never left out down to no request)', () => {
+    expect(recordOf([callShape])).toMatchObject({ result: 'NOT_EXECUTABLE', reason: 'PROCEDURE_CALL_PATH' });
+    expect(recordOf([callShape], CALL_KEY)).toMatchObject({ result: 'NOT_EXECUTABLE', reason: 'PROCEDURE_CALL_PATH', nonReadRequestCount: 1 });
+    expect(recordOf([reportShape])).toMatchObject({ result: 'NOT_EXECUTABLE', reason: 'UNAPPROVED_ORIGIN' });
+    expect('unrelatedRequestCount' in recordOf([reportShape])).toBe(false);
   });
 });
