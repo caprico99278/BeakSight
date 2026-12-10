@@ -57,6 +57,8 @@ export interface ChainContinuation {
   readonly auditRunDirectory: string | null;
   /** RS2: 止まった操作さがしの段を続けるときの、その Run と前のジョブ（ほかは null）。 */
   readonly discoveryResume: ChainDiscoveryResume | null;
+  /** RS3: READ の確かめの段から続けるときに飛ばす（同じ連なりで確かめ終えた）定義（ほかは空）。 */
+  readonly skippedReadCheckIds: readonly string[];
 }
 
 /** 連鎖を始めた時の値（ジョブの管理の開始が、ターゲット設定を読み直した後に決める）。 */

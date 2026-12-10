@@ -162,11 +162,13 @@ describe('RS1: where the next start of the chained run begins', () => {
     auditRun: NonNullable<ChainStartFacts['lastChain']>['auditRun'] = FINISHED_AUDIT,
     lastJobEndReason: ChainStartLastEndReason | null = 'COMPLETED',
     lastJobSafetyViolationDetected = false,
-  ): NonNullable<ChainStartFacts['lastChain']> => ({ chainId: 'job-audit', jobs, auditRun, lastJobEndReason, lastJobSafetyViolationDetected });
+    readCheck: NonNullable<ChainStartFacts['lastChain']>['readCheck'] = null,
+  ): NonNullable<ChainStartFacts['lastChain']> => ({ chainId: 'job-audit', jobs, auditRun, lastJobEndReason, lastJobSafetyViolationDetected, readCheck });
   const at = (
     stageIndex: number,
     discoveryResume: Extract<ChainStartPoint, { kind: 'CONTINUE' }>['discoveryResume'] = null,
     auditRunDirectory: string | null = stageIndex === 0 ? null : 'run-audit',
+    skippedReadCheckIds: readonly string[] = [],
   ): ChainStartPoint => ({
     kind: 'CONTINUE',
     chainId: 'job-audit',
@@ -174,6 +176,7 @@ describe('RS1: where the next start of the chained run begins', () => {
     doneStageJobIds: ['job-audit', 'job-discovery'].slice(0, stageIndex),
     auditRunDirectory,
     discoveryResume,
+    skippedReadCheckIds,
   });
   /** RS2: 止まった操作さがしの Run の続き。 */
   const RESUME_DISCOVERY = { runDirectory: 'run-discovery', previousJobIds: ['job-discovery'] } as const;
@@ -244,5 +247,63 @@ describe('RS1: where the next start of the chained run begins', () => {
 
   it('starts a new chain when the profile revision changed after the chain', () => {
     expect(chainStartPointOf(facts(chain([job('AUDIT', { profileRevision: REVISION - 1 })])))).toEqual({ kind: 'NEW' });
+  });
+
+  // RS3（D7）: 止まった READ の確かめの段は、同じ連なりの READ のジョブが確かめ終えた（記録のある）定義を飛ばし、残りから。定義の版が変わった定義、
+  // ほかの連なりの結果は使わない。記録が残らなかった定義（ワーカーの異常終了）は、もう一度確かめる。残りが 0 件なら、段を済みにする。
+  describe('RS3: the stopped READ check stage continues with the remaining definitions', () => {
+    const READ_STOPPED = [job('AUDIT'), job('DISCOVERY'), job('READ_CHECK', { jobId: 'job-read-1', resultRunStatus: 'PARTIAL', stopRequested: true })];
+    const DEFINITIONS = [{ readCheckId: 'a', revision: 1 }, { readCheckId: 'b', revision: 2 }, { readCheckId: 'c', revision: 1 }];
+    const readStopped = (
+      readCheck: NonNullable<ChainStartFacts['lastChain']>['readCheck'],
+      jobs: readonly ChainStartJobFact[] = READ_STOPPED,
+    ): ChainStartFacts => facts(chain(jobs, FINISHED_AUDIT, 'STOPPED', false, readCheck));
+
+    it('skips the definitions the READ jobs of the same chain checked at the current revision', () => {
+      expect(chainStartPointOf(readStopped({
+        definitions: DEFINITIONS,
+        results: [
+          { jobId: 'job-read-1', readCheckId: 'a', readCheckRevision: 1 },
+          // 定義の版が変わった（前の版で確かめた）: 確かめ直す。
+          { jobId: 'job-read-1', readCheckId: 'b', readCheckRevision: 1 },
+          // ほかの連なり（単独の READ・前の連なり）の結果: 使わない。
+          { jobId: 'job-other-chain', readCheckId: 'c', readCheckRevision: 1 },
+        ],
+        searchCheckCount: 0,
+      }))).toEqual(at(2, null, 'run-audit', ['a']));
+    });
+
+    it('checks again the definitions without a record (the worker ended without the evidence)', () => {
+      const crashed = [job('AUDIT'), job('DISCOVERY'), job('READ_CHECK', { jobId: 'job-read-1', state: 'INTERRUPTED', endKind: null, resultRunStatus: null })];
+      expect(chainStartPointOf(facts(chain(crashed, FINISHED_AUDIT, null, false, { definitions: DEFINITIONS, results: [], searchCheckCount: 0 }))))
+        .toEqual(at(2));
+    });
+
+    it('uses the records of every READ job of the chain (a relogin in the stage made another job)', () => {
+      const jobs = [...READ_STOPPED.slice(0, 2), job('READ_CHECK', { jobId: 'job-read-0', sessionLost: true }), ...READ_STOPPED.slice(2)];
+      expect(chainStartPointOf(readStopped({
+        definitions: DEFINITIONS,
+        results: [{ jobId: 'job-read-0', readCheckId: 'a', readCheckRevision: 1 }, { jobId: 'job-read-1', readCheckId: 'c', readCheckRevision: 1 }],
+        searchCheckCount: 0,
+      }, jobs))).toEqual(at(2, null, 'run-audit', ['a', 'c']));
+    });
+
+    it('treats the stage as done when nothing remains, the same as a READ check stage that went on', () => {
+      const allChecked = DEFINITIONS.map(({ readCheckId, revision }) => ({ jobId: 'job-read-1', readCheckId, readCheckRevision: revision }));
+      const wentOn = chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY'), job('READ_CHECK')])));
+      expect(chainStartPointOf(readStopped({ definitions: DEFINITIONS, results: allChecked, searchCheckCount: 0 }))).toEqual(wentOn);
+      expect(chainStartPointOf(readStopped({ definitions: [], results: [], searchCheckCount: 0 }))).toEqual(wentOn);
+      // 検索の確かめの組が残る・組の数が分からないときは、段を続ける（人の定義は全部飛ばす）。
+      expect(chainStartPointOf(readStopped({ definitions: DEFINITIONS, results: allChecked, searchCheckCount: 1 })))
+        .toEqual(at(2, null, 'run-audit', ['a', 'b', 'c']));
+      expect(chainStartPointOf(readStopped({ definitions: DEFINITIONS, results: allChecked, searchCheckCount: null })))
+        .toEqual(at(2, null, 'run-audit', ['a', 'b', 'c']));
+    });
+
+    it('does not continue the READ check stage stopped by a safety violation', () => {
+      const violated = [job('AUDIT'), job('DISCOVERY'), job('READ_CHECK', { jobId: 'job-read-1', resultRunStatus: 'ABORTED_BY_SAFETY' })];
+      expect(chainStartPointOf(facts(chain(violated, FINISHED_AUDIT, 'SAFETY_VIOLATION', false, { definitions: DEFINITIONS, results: [], searchCheckCount: 0 }))))
+        .toEqual({ kind: 'NEW' });
+    });
   });
 });

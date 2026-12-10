@@ -8,10 +8,18 @@ import { resumeConfigDifferences } from '../../../core/effective-config-comparis
 import type { EffectiveAuditConfig } from '../../../core/evidence-types.js';
 import { isRecord } from '../../../core/guards.js';
 import type { ChainStageEndReason } from '../../../discovery/stage-end-reason-codes.js';
+import { validateAuthSetup } from '../../auth/auth-setup-policy.js';
+import { operationRequiresAuthSetup } from '../../execution-policy.js';
+import { validateSiteProfile, type ProfileValidationContext } from '../../profile-policy.js';
+import { CURRENT_AUTH_SETUP_FRESHNESS, getAuthSetup } from '../../store/auth-setup-store.js';
+import type { ControlDatabase } from '../../store/control-database.js';
+import type { StoredProfile } from '../../store/profile-store.js';
 import { WORKER_DISCOVERY_JOB_KIND, WORKER_READ_CHECK_JOB_KIND, WORKER_SESSION_LOST_STATE } from '../../worker-protocol.js';
 import type { AuditJobView } from '../job-store.js';
 import type { ChainStartAuditRunFact, ChainStartJobFact } from '../stage-chain-policy.js';
 import { readRunArtifact } from './job-results.js';
+import { searchChecksOf } from './read-check-launch.js';
+import { searchCheckAuthenticationOf } from './start-checks.js';
 
 /** 段のジョブの行から、判定に使う事実。 */
 export const chainStartJobFactOf = (job: AuditJobView): ChainStartJobFact => Object.freeze({
@@ -71,3 +79,33 @@ export async function chainDiscoveryCheckpointSafetyViolationOf(
   const document = await readRunArtifact(outputDirectory, job.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH, 'discovery-checkpoint');
   return isRecord(document) && document['safetyViolationDetected'] === true;
 }
+
+/**
+ * RS3（設計書 D7）: 続ける READ の確かめの段の、今の検索の確かめの組の数。開始と同じ決め方（`searchChecksOf`。行き先の確かめに渡す認証の指定は、開始の画面と
+ * 同じ `searchCheckAuthenticationOf`）。プロファイル・認証の設定が検証を通らない、認証の設定が要るのに今の改訂のものがないときは null（数えない。開始が今の理由で拒む）。
+ */
+export async function chainSearchCheckCountOf(
+  database: ControlDatabase,
+  stored: StoredProfile,
+  context: ProfileValidationContext,
+  outputDirectory: string,
+): Promise<number | null> {
+  const { profileId, mode, auth } = stored.profile;
+  const validation = validateSiteProfile(stored.profile, context);
+  if (!validation.ok) {
+    return null;
+  }
+  const setupRequired = operationRequiresAuthSetup(WORKER_READ_CHECK_JOB_KIND, mode, auth);
+  const storedSetup = setupRequired ? getAuthSetup(database, profileId) : null;
+  if (setupRequired && storedSetup?.freshness !== CURRENT_AUTH_SETUP_FRESHNESS) {
+    return null;
+  }
+  const checked = storedSetup === null ? null : validateAuthSetup(storedSetup.setup, validation.profile, context);
+  if (checked !== null && !checked.ok) {
+    return null;
+  }
+  const authentication = searchCheckAuthenticationOf(checked?.setup ?? null, validation.profile, WORKER_READ_CHECK_JOB_KIND);
+  const { startUrl, allowedOrigins } = context.targetConfig.site;
+  return (await searchChecksOf(database, profileId, outputDirectory, { startUrl, allowedOrigins, authentication })).length;
+}
+

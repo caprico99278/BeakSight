@@ -411,6 +411,28 @@ export interface ChainStartAuditRunFact {
   readonly sameConfig: boolean;
 }
 
+/** RS3（設計書 2 章の D7）: READ の確かめの定義 1 件の今の版（段で読む定義だけ）。 */
+export interface ChainReadCheckDefinitionFact {
+  readonly readCheckId: string;
+  readonly revision: number;
+}
+
+/** RS3: 記録した READ の確かめの結果 1 件（`read_check_results` の行。記録するのは確かめた（`EXECUTED`）定義だけ）。 */
+export interface ChainReadCheckResultFact {
+  readonly jobId: string;
+  readonly readCheckId: string;
+  readonly readCheckRevision: number;
+}
+
+/** RS3: 止まった READ の確かめの段を続けるかの事実。 */
+export interface ChainStartReadCheckFacts {
+  readonly definitions: readonly ChainReadCheckDefinitionFact[];
+  /** そのプロファイルの記録した結果（ほかの連なりのものを含んでよい。使うのは連なりの READ のジョブの結果だけ）。 */
+  readonly results: readonly ChainReadCheckResultFact[];
+  /** 今の検索の確かめの組の数（開始と同じ決め方。分からなければ null）。 */
+  readonly searchCheckCount: number | null;
+}
+
 /** 次の開始の判定の入力。 */
 export interface ChainStartFacts {
   /** 今のモードの段の並び。 */
@@ -429,6 +451,8 @@ export interface ChainStartFacts {
     readonly lastJobEndReason: ChainStartLastEndReason | null;
     /** RS2b: 最後の行が操作さがしのとき、その Run の続きのための保存に安全の違反の印がある（成果物を書く前に落ちた Run の違反も分かる）。 */
     readonly lastJobSafetyViolationDetected: boolean;
+    /** RS3: 最後の行が READ の確かめのときの、定義と記録した結果（ほかの段・読めなければ null）。 */
+    readonly readCheck: ChainStartReadCheckFacts | null;
   } | null;
 }
 
@@ -443,8 +467,9 @@ export interface ChainDiscoveryResume {
 
 /**
  * 次の開始の始め方。`NEW` は新しい連なりを点検から（今のまま）。`CONTINUE` は同じ連なり（`chainId`）を段 `stageIndex` から（操作さがしは `discoveryResume` の
- * Run の続きから、ほかの段と `discoveryResume` が null の操作さがしは最初から。READ・書き込みの続きは RS3・RS4）。`doneStageJobIds` は、それより前の段の最後の
- * ジョブ。`auditRunDirectory` は、点検を飛ばすときの点検の段の Run のディレクトリ（点検から続けるときは null）。
+ * Run の続きから、READ の確かめは `skippedReadCheckIds` を除いて、ほかの段と `discoveryResume` が null の操作さがしは最初から。書き込みの続きは RS4）。`doneStageJobIds` は、それより前の段の最後の
+ * ジョブ。`auditRunDirectory` は、点検を飛ばすときの点検の段の Run のディレクトリ（点検から続けるときは null）。RS3: `skippedReadCheckIds` は、READ の確かめの段
+ * から続けるときに飛ばす（同じ連なりで確かめ終えた）定義（ほかは空）。
  */
 export type ChainStartPoint =
   | { readonly kind: 'NEW' }
@@ -455,12 +480,26 @@ export type ChainStartPoint =
     readonly doneStageJobIds: readonly string[];
     readonly auditRunDirectory: string | null;
     readonly discoveryResume: ChainDiscoveryResume | null;
+    readonly skippedReadCheckIds: readonly string[];
   };
 
 const NEW_CHAIN: ChainStartPoint = Object.freeze({ kind: 'NEW' });
 
 /** 最後の行の段の終わり方（進んだ＝次の段へ進む終わり方、止まった、安全の違反）。 */
 type LastStageEnd = 'WENT_ON' | 'STOPPED' | 'SAFETY_VIOLATION';
+
+/**
+ * RS3（D7）: 続ける READ の確かめの段で飛ばす定義（連なりの READ のジョブが、今の版で確かめた記録のある定義）。記録が残らなかった定義（ワーカーの異常終了）は
+ * 飛ばさない。
+ */
+const skippedReadCheckIdsOf = (jobs: readonly ChainStartJobFact[], readCheck: ChainStartReadCheckFacts | null): readonly string[] => {
+  if (readCheck === null) {
+    return [];
+  }
+  const readJobIds = new Set(jobs.flatMap(({ jobId, jobKind }) => (jobKind === WORKER_READ_CHECK_JOB_KIND ? [jobId] : [])));
+  return readCheck.definitions.flatMap(({ readCheckId, revision }) => (readCheck.results.some((result) =>
+    readJobIds.has(result.jobId) && result.readCheckId === readCheckId && result.readCheckRevision === revision) ? [readCheckId] : []));
+};
 
 const lastStageEndOf = (
   last: ChainStartJobFact,
@@ -503,6 +542,8 @@ const lastStageEndOf = (
  * - RS2（D4）: 止まった操作さがしの段は、その Run の続き（`discoveryResume`）。Run を始めていない・最後まで読んだ（`COMPLETED`）Run は続けず、段を最初から。
  *   終わり方が読めない（成果物を書く前に終わった）Run は続きにし、保存が使えるかはワーカーが確かめる（使えなければ新しい Run）。RS2b: 保存に安全の違反の印が
  *   あれば、成果物がなくても安全の違反で止まった段とみなす（新しい連なり）。
+ * - RS3（D7）: 止まった READ の確かめの段は、同じ連なりの READ のジョブが今の版で確かめた定義を飛ばす（`skippedReadCheckIds`）。確かめる定義も検索の確かめの組も
+ *   残らなければ、段を済みにする（READ の確かめは最後の読み取りの段なので、最後まで終えた連なりと同じく新しい連なり。書き込みの段の続きは RS4）。
  */
 export const chainStartPointOf = ({ stages, profileRevision, startNew, lastChain }: ChainStartFacts): ChainStartPoint => {
   const last = lastChain?.jobs.at(-1);
@@ -518,7 +559,11 @@ export const chainStartPointOf = ({ stages, profileRevision, startNew, lastChain
     return NEW_CHAIN;
   }
   const lastIndex = stageKinds.indexOf(last.jobKind);
-  const stageIndex = end === 'WENT_ON' ? lastIndex + 1 : lastIndex;
+  const skippedReadCheckIds = last.jobKind === WORKER_READ_CHECK_JOB_KIND ? skippedReadCheckIdsOf(lastChain.jobs, lastChain.readCheck) : [];
+  // RS3: 止まった READ の確かめの段に、確かめる定義も検索の確かめの組も残らなければ、段を済みにする（進んだ段と同じ）。
+  const readCheckDone = end === 'STOPPED' && lastChain.readCheck !== null && lastChain.readCheck.searchCheckCount !== null
+    && chainReadCheckDecisionOf(lastChain.readCheck.definitions.length - skippedReadCheckIds.length + lastChain.readCheck.searchCheckCount) === 'NOT_NEEDED';
+  const stageIndex = end === 'WENT_ON' || readCheckDone ? lastIndex + 1 : lastIndex;
   const nextKind = stages[stageIndex];
   if (nextKind === undefined || (stageIndex > lastIndex && nextKind === WORKER_READ_CHECK_JOB_KIND)) {
     return NEW_CHAIN;
@@ -541,5 +586,6 @@ export const chainStartPointOf = ({ stages, profileRevision, startNew, lastChain
       runDirectory: resumeRunDirectory,
       previousJobIds: Object.freeze(lastChain.jobs.filter(({ jobKind }) => jobKind === WORKER_DISCOVERY_JOB_KIND).map(({ jobId }) => jobId)),
     }),
+    skippedReadCheckIds: Object.freeze(stageIndex === lastIndex ? skippedReadCheckIds : []),
   });
 };

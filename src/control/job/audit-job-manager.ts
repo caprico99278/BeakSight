@@ -302,7 +302,7 @@ import {
   type AuditJobView,
   type UnownedActiveJob,
 } from './job-store.js';
-import { listReadChecks, type ReadCheckView } from './read-check-store.js';
+import { listReadChecks, readRecentReadCheckResults, type ReadCheckView } from './read-check-store.js';
 import {
   chainAdvanceDecisionOf,
   chainReadCheckDecisionOf,
@@ -321,11 +321,14 @@ import {
   RUNNING_CHAIN_STATE,
   type ChainAdvanceDecision,
   type ChainStartPoint,
+  type ChainStartReadCheckFacts,
   type ChainStopReason,
   type StageChainView,
 } from './stage-chain-policy.js';
 import { chainAuditEffectiveConfigOf } from '../../core/effective-config-comparison.js';
-import { chainAuditRunFactOf, chainDiscoveryCheckpointSafetyViolationOf, chainStageEndReasonOf, chainStartJobFactOf } from './manager/chain-resume.js';
+import {
+  chainAuditRunFactOf, chainDiscoveryCheckpointSafetyViolationOf, chainSearchCheckCountOf, chainStageEndReasonOf, chainStartJobFactOf,
+} from './manager/chain-resume.js';
 import { SYSTEM_CLOCK } from '../../core/clock.js';
 import {
   WRITE_REPORT_RESULT_INVALID,
@@ -1232,8 +1235,24 @@ class JobManager implements AuditJobManager {
         auditRun,
         lastJobEndReason: outputDirectory === null ? null : await chainStageEndReasonOf(outputDirectory, last),
         lastJobSafetyViolationDetected: outputDirectory !== null && await chainDiscoveryCheckpointSafetyViolationOf(outputDirectory, last),
+        readCheck: last.jobKind === WORKER_READ_CHECK_JOB_KIND ? await this.#chainReadCheckFactsOf(stored, context, outputDirectory) : null,
       },
     });
+  }
+
+  /**
+   * RS3（D7）: 止まった READ の確かめの段を続けるかの事実。段で読む定義（`standaloneReadChecksOf`）と、そのプロファイルの記録した結果（`read_check_results`。
+   * どの結果を使うかは判定が連なりの READ のジョブで決める）と、今の検索の確かめの組の数（`chainSearchCheckCountOf`）。
+   */
+  async #chainReadCheckFactsOf(stored: StoredProfile, context: ProfileValidationContext | undefined, outputDirectory: string | null): Promise<ChainStartReadCheckFacts> {
+    const { profileId } = stored.profile;
+    return {
+      definitions: standaloneReadChecksOf(this.#database, profileId).map(({ readCheckId, revision }) => ({ readCheckId, revision })),
+      results: readRecentReadCheckResults(this.#database, profileId),
+      searchCheckCount: context === undefined || outputDirectory === null
+        ? null
+        : await chainSearchCheckCountOf(this.#database, stored, context, outputDirectory),
+    };
   }
 
   async startReadCheck(request: ReadCheckStartRequest): Promise<AuditJobStartResult> {
@@ -1395,7 +1414,11 @@ class JobManager implements AuditJobManager {
     }
     const { stored } = profileCheck;
     // T27e: READ の確かめの定義（取り消していない、人が作った定義）。RCA-6: 始められるかは、検索の確かめの組と合わせて、出力先を決めた後に確かめる。
-    const readCheckDefinitions: readonly ReadCheckView[] = jobKind === WORKER_READ_CHECK_JOB_KIND ? standaloneReadChecksOf(this.#database, profileId) : [];
+    // RS3（D7）: 止まった READ の確かめの段の続きは、同じ連なりで確かめ終えた定義を除く（どれを除くかは `chainStartPointOf` が決めた）。
+    const skippedReadCheckIds = new Set(continuation?.skippedReadCheckIds ?? []);
+    const readCheckDefinitions: readonly ReadCheckView[] = jobKind === WORKER_READ_CHECK_JOB_KIND
+      ? standaloneReadChecksOf(this.#database, profileId).filter(({ readCheckId }) => !skippedReadCheckIds.has(readCheckId))
+      : [];
     // D-11: 始められない理由の順は `startBlockerOf`（開始の画面と同じ 1 つの関数）。読みながら事実を足して呼び、拒んだら後ろを読まない。
     let facts: StartBlockerFacts = { status: stored.status, operationRejection: null };
     // T25d: 認証つきの監査は、保存した認証の設定が、今のプロファイルの改訂に結びつくとき（`CURRENT`）だけ始める（ターゲット設定を読む前に
