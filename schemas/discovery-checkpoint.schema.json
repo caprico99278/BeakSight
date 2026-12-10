@@ -111,6 +111,10 @@
       "minItems": 1,
       "uniqueItems": true,
       "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+    },
+    "safetyViolationDetected": {
+      "description": "Optional (RS2b; doc/design/2026-12-10-beaksight-resume-all-stages-design.md D4): the job found an event against the safety rules (the same name and meaning as progress.safetyViolationDetected of the audit checkpoint). Written at the first save after the violation is found, before the other saves of that page. A marked file is not continued (the start decision and the worker both refuse it). Absent when there is none.",
+      "const": true
     }
   },
   "$defs": {

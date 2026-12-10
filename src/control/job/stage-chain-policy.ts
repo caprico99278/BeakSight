@@ -427,6 +427,8 @@ export interface ChainStartFacts {
     readonly auditRun: ChainStartAuditRunFact | null;
     /** 最後の行が操作さがし・READ の確かめのとき、その Run の成果物の終わり方（読めなければ null）。 */
     readonly lastJobEndReason: ChainStartLastEndReason | null;
+    /** RS2b: 最後の行が操作さがしのとき、その Run の続きのための保存に安全の違反の印がある（成果物を書く前に落ちた Run の違反も分かる）。 */
+    readonly lastJobSafetyViolationDetected: boolean;
   } | null;
 }
 
@@ -462,9 +464,9 @@ type LastStageEnd = 'WENT_ON' | 'STOPPED' | 'SAFETY_VIOLATION';
 
 const lastStageEndOf = (
   last: ChainStartJobFact,
-  { auditRun, lastJobEndReason }: NonNullable<ChainStartFacts['lastChain']>,
+  { auditRun, lastJobEndReason, lastJobSafetyViolationDetected }: NonNullable<ChainStartFacts['lastChain']>,
 ): LastStageEnd => {
-  if (last.resultRunStatus === 'ABORTED_BY_SAFETY') {
+  if (last.resultRunStatus === 'ABORTED_BY_SAFETY' || lastJobSafetyViolationDetected) {
     return 'SAFETY_VIOLATION';
   }
   if (last.jobKind === WORKER_AUDIT_JOB_KIND) {
@@ -499,7 +501,8 @@ const lastStageEndOf = (
  * - 点検より後の段から始めるのは、点検の Run の保存の実効の設定が今と同じときだけ（D2。違えば新しい連なり）。点検の段から続けるときも、保存が読めて設定が
  *   違えば新しい連なり（読めなければ、続きの判断は点検の段の今の決まり）。
  * - RS2（D4）: 止まった操作さがしの段は、その Run の続き（`discoveryResume`）。Run を始めていない・最後まで読んだ（`COMPLETED`）Run は続けず、段を最初から。
- *   終わり方が読めない（成果物を書く前に終わった）Run は続きにし、保存が使えるかはワーカーが確かめる（使えなければ新しい Run）。
+ *   終わり方が読めない（成果物を書く前に終わった）Run は続きにし、保存が使えるかはワーカーが確かめる（使えなければ新しい Run）。RS2b: 保存に安全の違反の印が
+ *   あれば、成果物がなくても安全の違反で止まった段とみなす（新しい連なり）。
  */
 export const chainStartPointOf = ({ stages, profileRevision, startNew, lastChain }: ChainStartFacts): ChainStartPoint => {
   const last = lastChain?.jobs.at(-1);

@@ -437,6 +437,11 @@ export interface DiscoveryCrawlCheckpoint {
   readonly sharedLayoutDigests?: readonly string[];
   /** DSEED2: 連鎖の操作さがしだけ。最初に点検の段から引き継いだ画面の数（続きで持ち越す。連鎖でないときは持たない）。 */
   readonly pagesFromAuditStage?: number;
+  /**
+   * RS2b（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` の D4）: 安全の決まりに反する事象を検出した（点検の保存の `progress.safetyViolationDetected` と
+   * 同じ名前・意味。ないときは持たない）。印のある保存は続きにしない（次の開始の判定とワーカーの照合の両方が拒む）。
+   */
+  readonly safetyViolationDetected?: true;
 }
 
 /** DEF-200: 続きにしてよいかを確かめる値（状態の保存に、毎回そのまま書く）。 */
@@ -1021,6 +1026,8 @@ async function crawl(
       unreadRecords.set(stateId, record);
       return record;
     };
+    /** RS2b: 安全の違反を検出したか（保存に印を書く。印のある保存は続きにしないので、続きの元の保存は印を持たない）。 */
+    let safetyViolationDetected = false;
     const persist = async (): Promise<void> => {
       // SLIM（設計書 `2026-11-25-beaksight-discovery-input-check-slim-design.md` 2.3 (a)）: 測りの記録を画面 1 枚ごとに書き出す（読んだ画面も読まなかった
       // 画面もここを通る。切なら何もしない。途中で止まった Run でも、終えた画面の行が残る）。
@@ -1040,6 +1047,7 @@ async function crawl(
           crawledPages,
           ...(sharedLayoutDigests.length === 0 ? {} : { sharedLayoutDigests: [...sharedLayoutDigests] }),
           ...(pagesFromAuditStage === null ? {} : { pagesFromAuditStage }),
+          ...(safetyViolationDetected ? { safetyViolationDetected: true } : {}),
         });
       } catch {
         // 保存できなくても、発見は続ける。
@@ -1545,6 +1553,11 @@ async function crawl(
       workHalt.settled();
       // PERF-06 の D6: この作業が違反を持つか（持つ作業は、止めの中でも確定して違反の中身を残す）。
       const workViolated = result.kind === 'VISITED' && (result.visit.violation || result.replayStop?.violation === true);
+      // RS2b: 違反を見つけたら、確定のほかの処理と保存より先に、印を付けた保存を書く（この後に落ちても、印のある保存は続きにしない）。
+      if (workViolated && !safetyViolationDetected) {
+        safetyViolationDetected = true;
+        await persist();
+      }
       // 違反・セッションの切れ・不調で止まった後に確定を待っていた画面は、予約を外して捨てる（読んでいる途中のまま、続きで読み直す）。PERF-06 の D6: 利用者の停止と
       // 上限の後は、実行中だった作業を確定する。
       if (haltingEnd(endReason) && !workViolated) {
@@ -2438,7 +2451,7 @@ export async function reprobeRemaining(
 
 /**
  * DEF-200: 状態の保存が、続きにしてよいものか（Run の ID が Run のディレクトリの名前と同じ、前のジョブの ID（RS2: 前のジョブのどれか）、認証の設定と
- * ターゲット設定の SHA-256 が同じ）。
+ * ターゲット設定の SHA-256 が同じ。RS2b: 安全の違反の印がない。続けるかの判定の持ち主は親の `chainStartPointOf` で、ここは使えない保存を拒むだけ）。
  * 形は読む口（`readDiscoveryCheckpoint`）がスキーマで確かめた。合わなければ `null`（壊れた・別の Run の保存を使わない。SFIX-1104 の M-2: 呼ぶ側は止める）。
  */
 const usableDiscoveryCheckpointOf = (
@@ -2452,7 +2465,8 @@ const usableDiscoveryCheckpointOf = (
   }
   const document = value as DiscoveryCheckpointDocument;
   if (
-    document.runId !== basename(runDirectory)
+    document.safetyViolationDetected === true
+    || document.runId !== basename(runDirectory)
     || !options.resume.previousJobIds.includes(document.jobId)
     || document.authenticationSha256 !== options.identity.authenticationSha256
     || document.targetConfigSha256 !== options.identity.targetConfigSha256

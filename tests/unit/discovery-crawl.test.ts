@@ -9,9 +9,10 @@
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
+import { chainDiscoveryCheckpointSafetyViolationOf } from '../../src/control/job/manager/chain-resume.js';
 import { DISCOVERY_ARTIFACT_FILE_NAME, DISCOVERY_CHECKPOINT_RELATIVE_PATH, artifactFilePath } from '../../src/core/artifact-layout.js';
 import type { RunProgressReport } from '../../src/core/contracts.js';
 import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
@@ -883,6 +884,23 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     });
     expect(other.outcome.kind === 'RAN' && other.outcome.runDirectory !== first.outcome.runDirectory).toBe(true);
     expect(fresh.calls.map(({ path }) => path)).toEqual(expect.arrayContaining([...firstPaths]));
+  });
+
+  // RS2b: 違反を見つけたら、続きのための保存に印を書く（点検の `safetyViolationDetected` と同じ名前）。成果物を書く前に落ちても、親の判定とワーカーの照合の
+  // どちらも、印のある保存を続きにしない。
+  it('marks the checkpoint at a safety violation, and neither the parent nor the worker continues a Run from a marked checkpoint (RS2b)', async () => {
+    const output = join(directory, 'violation-mark');
+    const violated = await run(fakePorts((call) => readVisit(url(call.path), { links: (SITE[call.path as keyof typeof SITE] ?? []).map(url), violation: call.path === '/admin/list' })).ports,
+      { checkpoint: { identity: IDENTITY }, jobId: 'job-v', output });
+    if (violated.outcome.kind !== 'RAN') throw new Error('the crawl did not run');
+    const { runDirectory } = violated.outcome;
+    expect((await readDiscoveryCheckpointDocument(runDirectory)).safetyViolationDetected).toBe(true);
+    expect(await chainDiscoveryCheckpointSafetyViolationOf(output, { jobKind: 'DISCOVERY', runDirectory: relative(output, runDirectory) })).toBe(true);
+
+    const resume = { runDirectory, previousJobIds: ['job-v'] };
+    expect((await run(fakePorts(byLinks(SITE)).ports, { checkpoint: { identity: IDENTITY, resume }, jobId: 'job-w', output })).outcome.kind).toBe('RESUME_UNAVAILABLE');
+    const fresh = await run(fakePorts(byLinks(SITE)).ports, { checkpoint: { identity: IDENTITY, resume: { ...resume, newRunWhenUnusable: true } }, jobId: 'job-x', output: join(directory, 'violation-mark-new') });
+    expect(fresh.outcome.kind === 'RAN' && fresh.outcome.runDirectory !== runDirectory).toBe(true);
   });
 
   it('reloads the page for the candidates left behind and records that it reloaded (COV-2)', async () => {

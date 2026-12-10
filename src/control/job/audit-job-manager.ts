@@ -325,7 +325,7 @@ import {
   type StageChainView,
 } from './stage-chain-policy.js';
 import { chainAuditEffectiveConfigOf } from '../../core/effective-config-comparison.js';
-import { chainAuditRunFactOf, chainStageEndReasonOf, chainStartJobFactOf } from './manager/chain-resume.js';
+import { chainAuditRunFactOf, chainDiscoveryCheckpointSafetyViolationOf, chainStageEndReasonOf, chainStartJobFactOf } from './manager/chain-resume.js';
 import { SYSTEM_CLOCK } from '../../core/clock.js';
 import {
   WRITE_REPORT_RESULT_INVALID,
@@ -1231,6 +1231,7 @@ class JobManager implements AuditJobManager {
         jobs: jobs.map(chainStartJobFactOf),
         auditRun,
         lastJobEndReason: outputDirectory === null ? null : await chainStageEndReasonOf(outputDirectory, last),
+        lastJobSafetyViolationDetected: outputDirectory !== null && await chainDiscoveryCheckpointSafetyViolationOf(outputDirectory, last),
       },
     });
   }

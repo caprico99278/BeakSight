@@ -1,7 +1,9 @@
 // RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1・D2・D3・D9）: 止まった連なりの続きの判定（`chainStartPointOf`）に渡す事実を、管理データの
 // 行と Run の成果物から読む口。判定はしない（判定の持ち主は `../stage-chain-policy.ts`）。成果物は、ジョブの結果と同じ読み方（`readRunArtifact`。リンクをたどらず、
 // スキーマで確かめる）で読み、読めなければ null にする（例外を投げない）。
-import { checkpointArtifactRelativePath, DISCOVERY_ARTIFACT_FILE_NAME, READ_EVIDENCE_ARTIFACT_FILE_NAME } from '../../../core/artifact-layout.js';
+import {
+  checkpointArtifactRelativePath, DISCOVERY_ARTIFACT_FILE_NAME, DISCOVERY_CHECKPOINT_RELATIVE_PATH, READ_EVIDENCE_ARTIFACT_FILE_NAME,
+} from '../../../core/artifact-layout.js';
 import { resumeConfigDifferences } from '../../../core/effective-config-comparison.js';
 import type { EffectiveAuditConfig } from '../../../core/evidence-types.js';
 import { isRecord } from '../../../core/guards.js';
@@ -53,4 +55,19 @@ export async function chainStageEndReasonOf(outputDirectory: string, job: Pick<A
   }
   const document = await readRunArtifact(outputDirectory, job.runDirectory, fileName, job.jobKind === WORKER_DISCOVERY_JOB_KIND ? 'discovery' : 'read-evidence');
   return isRecord(document) && typeof document['endReason'] === 'string' ? document['endReason'] as ChainStageEndReason : null;
+}
+
+/**
+ * RS2b（設計書 D4）: 操作さがしの段の Run の続きのための保存（`checkpoint/discovery-state.json`）に、安全の違反の印があるか（ほかの段・Run がない・読めなければ偽。成果物を書く前に
+ * 落ちた Run も、印で違反が分かる）。
+ */
+export async function chainDiscoveryCheckpointSafetyViolationOf(
+  outputDirectory: string,
+  job: Pick<AuditJobView, 'jobKind' | 'runDirectory'>,
+): Promise<boolean> {
+  if (job.jobKind !== WORKER_DISCOVERY_JOB_KIND || job.runDirectory === null) {
+    return false;
+  }
+  const document = await readRunArtifact(outputDirectory, job.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH, 'discovery-checkpoint');
+  return isRecord(document) && document['safetyViolationDetected'] === true;
 }

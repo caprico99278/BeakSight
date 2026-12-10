@@ -161,7 +161,8 @@ describe('RS1: where the next start of the chained run begins', () => {
     jobs: readonly ChainStartJobFact[],
     auditRun: NonNullable<ChainStartFacts['lastChain']>['auditRun'] = FINISHED_AUDIT,
     lastJobEndReason: ChainStartLastEndReason | null = 'COMPLETED',
-  ): NonNullable<ChainStartFacts['lastChain']> => ({ chainId: 'job-audit', jobs, auditRun, lastJobEndReason });
+    lastJobSafetyViolationDetected = false,
+  ): NonNullable<ChainStartFacts['lastChain']> => ({ chainId: 'job-audit', jobs, auditRun, lastJobEndReason, lastJobSafetyViolationDetected });
   const at = (
     stageIndex: number,
     discoveryResume: Extract<ChainStartPoint, { kind: 'CONTINUE' }>['discoveryResume'] = null,
@@ -218,6 +219,9 @@ describe('RS1: where the next start of the chained run begins', () => {
     expect(chainStartPointOf(facts(chain([job('AUDIT', { resultRunStatus: 'ABORTED_BY_SAFETY' })], { finished: true, safetyViolation: true, sameConfig: true }))))
       .toEqual({ kind: 'NEW' });
     expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { resultRunStatus: 'ABORTED_BY_SAFETY' })], FINISHED_AUDIT, 'SAFETY_VIOLATION'))))
+      .toEqual({ kind: 'NEW' });
+    // RS2b: 違反を見つけた後、成果物を書く前に終わった操作さがし（続きのための保存に違反の印がある）も続けない。
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { state: 'INTERRUPTED', endKind: null, resultRunStatus: null })], FINISHED_AUDIT, null, true))))
       .toEqual({ kind: 'NEW' });
   });
 
