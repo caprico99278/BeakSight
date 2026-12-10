@@ -173,7 +173,7 @@ import {
   type JobRunNotice,
   type JobSiteVisit,
 } from './job-site-availability.js';
-import { authSeriesOperationsOf, playwrightStagePortsOf, type StageAuthSeries, type StagePorts, type StageSession } from './stage-ports.js';
+import { authSeriesOperationsOf, playwrightStagePortsOf, stageLaneLimitOperationOf, type StageAuthSeries, type StageLaneLimit, type StagePorts, type StageSession } from './stage-ports.js';
 import { endWorkerRun, startWorkerRun, visitGuardedPage, type GuardedPageVisit, type GuardedPageVisitOptions } from './worker-run-session.js';
 
 /**
@@ -313,7 +313,7 @@ export type ReadVerificationOperations = Pick<ReadCheckSession, 'readTargetCandi
 export type ReadCheckPorts = StagePorts<ReadCheckStageSession>;
 
 /** PERF-07 の R5: READ の確かめの段の口（読み込みの操作と、持ち越した 2 系列の認証の系列の口。書き込みの段の口は系列の口を持たない）。 */
-export interface ReadCheckStageSession extends ReadCheckSession, StageAuthSeries {}
+export interface ReadCheckStageSession extends ReadCheckSession, StageAuthSeries, StageLaneLimit {}
 
 /** 観測の口（ワーカーの流れが IPC に写す）。 */
 export interface ReadCheckRunObserver {
@@ -1078,6 +1078,7 @@ const PLAYWRIGHT_READ_CHECK_PORTS: ReadCheckPorts = playwrightStagePortsOf<ReadC
   ...readCheckOperationsOf(factory, pacer),
   // PERF-07 の R5: 持ち越した 2 系列を入れる口と、切れた系列の口（操作のさがしと共通の口）。
   ...authSeriesOperationsOf(factory),
+  ...stageLaneLimitOperationOf(factory),
 }));
 
 /** RCA-7: GET のフォームの組の、内部の定義（ID は人の定義と重ならない形 `#search-<順>`。期待は照らさない仮の 1 件。結果は状態の番号だけで判定する）。 */
@@ -1293,6 +1294,8 @@ async function check(
     }
     // PERF-09 G4: governor があれば、上限は適格の結果と製品の天井の小さい方。
     const parallelism = runLaneLimitOf(parallelismWith(laneSeriesCarried), request.runLaneGovernor);
+    // DEF-440: 表示ありの窓は、この段の並びの上限で置く（1 なら作業領域の全部）。
+    session.useStageLaneLimit(parallelism);
     /**
      * PERF-07 の R5: 作業のレーンと認証の系列の持ち主（操作のさがしと共通の部品 `DiscoveryLaneSeries`。持ち越した段はレーン 0 が系列 1、レーン 1 が系列 2。片方が切れたら
      * 生き残りの系列で 1 つずつ。持ち越していない段は系列 0）。

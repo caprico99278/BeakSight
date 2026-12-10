@@ -380,6 +380,7 @@ function fakeContextFactory(world: FakeWorld, ledgerSettled: (ledger: SafetyLedg
   let issuing: ContextWorkAttribution | null = null;
   return {
     safetyLedgerSettled: ledgerSettled,
+    useStageLaneLimit: () => undefined,
     attributeToWork: <T>(attribution: ContextWorkAttribution, create: () => Promise<T>): Promise<T> => {
       issuing = attribution;
       try {
@@ -1675,6 +1676,7 @@ function hangingEnvironmentContextCloseFactory(): { readonly factory: BrowserCon
   const ledgers = new Map<unknown, SafetyLedger>();
   let sequence = 0;
   const factory = {
+    useStageLaneLimit: () => undefined,
     createPassiveContext: async () => {
       sequence += 1;
       const context = { name: `environment-context-${String(sequence)}` } as unknown as BrowserContext;

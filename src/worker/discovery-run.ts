@@ -195,7 +195,7 @@ import { SafetyLedger } from '../safety/safety-ledger.js';
 import {
   JOB_SITE_UNAVAILABLE_RECHECK_DELAY_MS, createJobSiteRecheck, pageLoadVerdictOf, type JobRunNotice, type JobSiteVisit, type PageLoadVerdict,
 } from './job-site-availability.js';
-import { authSeriesOperationsOf, playwrightStagePortsOf, type StageAuthSeries, type StagePorts, type StageSession } from './stage-ports.js';
+import { authSeriesOperationsOf, playwrightStagePortsOf, stageLaneLimitOperationOf, type StageAuthSeries, type StageLaneLimit, type StagePorts, type StageSession } from './stage-ports.js';
 import { LANE_LOGIN_AUTH_SERIES, type LaneLoginSeed } from './chain-stage.js';
 import { DiscoveryLaneSeries } from './discovery-lane-series.js';
 import { endWorkerRun, startWorkerRun, visitGuardedPage, type GuardedPageView, type WorkerRunStart } from './worker-run-session.js';
@@ -397,7 +397,7 @@ export type DiscoveryVisitOptions = Parameters<typeof visitPage>[3];
 export type DiscoveryCrawlPorts = StagePorts<DiscoveryCrawlSession>;
 
 /** RB-8: 開いた巡回の口（Run の前の確認・持ち越し・片付けは、段の口の共通の形 `StageSession`。RB-11）。 */
-export interface DiscoveryCrawlSession extends StageSession, StageAuthSeries {
+export interface DiscoveryCrawlSession extends StageSession, StageAuthSeries, StageLaneLimit {
   /** 1 画面を読む（例外を投げない。読み込みの間隔は `open` に渡した pacer が守る）。 */
   readonly visit: (url: NormalizedHttpUrlEvidence, options: DiscoveryVisitOptions) => Promise<DiscoveryPageVisit>;
 }
@@ -406,6 +406,7 @@ export interface DiscoveryCrawlSession extends StageSession, StageAuthSeries {
 const PLAYWRIGHT_DISCOVERY_CRAWL_PORTS: DiscoveryCrawlPorts = playwrightStagePortsOf<DiscoveryCrawlSession>((factory, pacer) => ({
   visit: (url: NormalizedHttpUrlEvidence, options: DiscoveryVisitOptions) => visitPage(factory, pacer, url, options),
   ...authSeriesOperationsOf(factory),
+  ...stageLaneLimitOperationOf(factory),
 }));
 
 /** PERF-06 の D3: 1 画面の、根を凍結の外で読み込む予約（取ったときに予約できたら真。最初の凍結の外の読み込みの後は偽）。 */
@@ -1225,6 +1226,8 @@ async function crawl(
       laneLogin: seeded,
       limited: maxPages !== undefined || maxRuntimeMs !== undefined,
     }), request.runLaneGovernor);
+    // DEF-440: 表示ありの窓は、この段の並びの上限で置く（1 なら作業領域の全部）。
+    session.useStageLaneLimit(parallelism);
     /** PERF-06 L5: 作業のレーンと認証の系列（確かめ・片方の切れの生き残り・判断）の唯一の持ち主。 */
     const laneSeries = new DiscoveryLaneSeries({ seed: laneLoginSeed, seeded, parallel: parallelism >= 2, onChecked: observer.onFirstLaneChecked });
     /**

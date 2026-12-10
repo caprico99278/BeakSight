@@ -1473,6 +1473,8 @@ export class BrowserContextFactory {
   #tabOwnerContext: BrowserContext | 'CREATING' | null = null;
   /** PERF-AUTH T5: 自分のタブ（`openOwnTab`）の作業の帰属（そのタブの承認したサービスの Origin からの 401 を、その作業に足す）。 */
   readonly #tabAttributions = new WeakMap<Page, ContextWorkAttribution>();
+  /** DEF-440: いま動いている段の並びの上限（`useStageLaneLimit`。表示ありの窓の置き場所だけに使う）。段の外は 1。 */
+  #stageLaneLimit = 1;
   /** T37b: Context ごとの送らずに観察する probe の口（PRIMARY の Passive の Context だけ。`submissionObservationOf`）。 */
   readonly #submissionObservations = new WeakMap<BrowserContext, SubmissionObservation>();
   /**
@@ -1986,22 +1988,30 @@ export class BrowserContextFactory {
     } catch (error) {
       throw this.#constructionFailure(context, error);
     }
-    // DEF-396: 持ち主の Context のタブは、どのレーンも 1 つの窓を分ける（並びのない窓）ので、レーン 0 の区画に置く（表示の大きさを決めた後。Playwright が窓の大きさを
+    // DEF-396: 持ち主の Context のタブは、どのレーンも 1 つの窓を分ける（並びのない窓）ので、レーン 0 の場所に置く（表示の大きさを決めた後。Playwright が窓の大きさを
     // 表示の大きさに合わせ直すため）。
     this.#placeHeadedWindow(context, page, 0);
     return Object.freeze({ page, ledger });
   }
 
   /**
-   * DEF-396: 表示ありの Browser（起動の部品が作業領域を覚えた Browser）なら、`page` の窓をレーン `lane` の区画に置く（CDP だけ。待たない。失敗は封じ込める）。
-   * 表示なしの Browser は何もしない。Guard・凍結・要求・Ledger に関わらない。
+   * DEF-396: 表示ありの Browser（起動の部品が作業領域を覚えた Browser）なら、`page` の窓を、レーン `lane` と段の並びの上限（DEF-440。`useStageLaneLimit`）で決まる
+   * 場所に置く（CDP だけ。待たない。失敗は封じ込める）。表示なしの Browser は何もしない。Guard・凍結・要求・Ledger に関わらない。
    */
   #placeHeadedWindow(context: BrowserContext, page: Page, lane: number): void {
     const area = headedWorkAreaOf(this.#browser);
     if (area === undefined) {
       return;
     }
-    void placeLaneWindow(() => context.newCDPSession(page), area, lane);
+    void placeLaneWindow(() => context.newCDPSession(page), area, lane, this.#stageLaneLimit);
+  }
+
+  /**
+   * DEF-440: いま動いている段の並びの上限（段が決めた上限。governor が今下げている枠ではない）を知らせる。この後に開く表示ありの窓は、上限が 2 以上なら
+   * レーンの区画、ほかは作業領域の全部に置く。段の終わりに 1 を知らせる（知らせる前の既定も 1）。表示の置き場所だけに使う。
+   */
+  useStageLaneLimit(laneLimit: number): void {
+    this.#stageLaneLimit = laneLimit;
   }
 
   /**
@@ -2815,7 +2825,7 @@ export class BrowserContextFactory {
       throw this.#constructionFailure(context, error);
     }
     const page = await context.newPage();
-    // DEF-396: 表示ありなら、窓をこの Context の作業のレーン（作業の包みの外は 0）の区画に置く。
+    // DEF-396: 表示ありなら、窓をこの Context の作業のレーン（作業の包みの外は 0）の場所に置く。
     const ledger = this.#contextLedgers.get(context);
     this.#placeHeadedWindow(context, page, (ledger === undefined ? undefined : this.#ledgerAttributions.get(ledger))?.lane ?? 0);
     try {

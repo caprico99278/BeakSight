@@ -105,6 +105,7 @@ const fakePorts = (
         },
         seedAuthSeries: (series) => { seeds.push(series); },
         markAuthSeriesLost: (series) => { lostSeries.push(series); },
+        useStageLaneLimit: () => undefined,
         // PERF-07 の R5: 系列ごとの最新の状態（切れた系列は `null`）。
         carry: { latestAuthenticatedState: () => null, latestAuthenticatedStateOf: (series) => (lostSeries.includes(series) ? null : seriesStateOf(series)) },
         close: async () => undefined,

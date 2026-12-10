@@ -505,25 +505,36 @@ const centerInside = (window: HeadedWindowBounds, quadrant: HeadedWindowBounds):
 };
 
 describe('DEF-396: the headed window of a lane is placed in its quadrant', () => {
-  it('places the window of lane 2 in the top right quadrant of the work area and keeps the audit viewport (headed)', async () => {
+  it('places the window of lane 2 of a parallel stage in the top right quadrant, a window of a single lane stage on the whole work area, and keeps the audit viewport (headed)', async () => {
     const options = chromiumLaunchOptions({ headless: false });
     const browser = await launchChromiumWith({ ...options, args: [...withTestOnlyNoInternetArgs(options.args ?? [])] });
     const factory = new BrowserContextFactory(browser, createTestConfig('http://127.0.0.1:9', '/'), () => new SafetyLedger(), TEST_FACTORY_OPTIONS);
     try {
       const area = headedWorkAreaOf(browser);
       expect(area).toBeDefined();
-      const quadrant = laneWindowBounds(area!, 1);
-      const context = await new WorkContextFactory(factory, 1).createPassiveContext(viewport);
-      const page = await factory.createPassivePage(context);
-      const session = await context.newCDPSession(page);
-      const windowBounds = async (): Promise<HeadedWindowBounds> => {
-        const { bounds } = await session.send('Browser.getWindowForTarget');
-        return { left: bounds.left ?? 0, top: bounds.top ?? 0, width: bounds.width ?? 0, height: bounds.height ?? 0 };
+      const windowOf = async (laneLimit: number): Promise<{ readonly page: Page; readonly bounds: () => Promise<HeadedWindowBounds> }> => {
+        factory.useStageLaneLimit(laneLimit);
+        const context = await new WorkContextFactory(factory, 1).createPassiveContext(viewport);
+        const page = await factory.createPassivePage(context);
+        const session = await context.newCDPSession(page);
+        return {
+          page,
+          bounds: async () => {
+            const { bounds } = await session.send('Browser.getWindowForTarget');
+            return { left: bounds.left ?? 0, top: bounds.top ?? 0, width: bounds.width ?? 0, height: bounds.height ?? 0 };
+          },
+        };
       };
-      await expect.poll(async () => centerInside(await windowBounds(), quadrant)).toBe(true);
-      await session.detach();
-      expect(page.viewportSize()).toEqual(viewport);
-      await expect(page.evaluate(() => [window.innerWidth, window.innerHeight])).resolves.toEqual([viewport.width, viewport.height]);
+      const parallel = await windowOf(4);
+      await expect.poll(async () => centerInside(await parallel.bounds(), laneWindowBounds(area!, 1, 4))).toBe(true);
+      expect(parallel.page.viewportSize()).toEqual(viewport);
+      await expect(parallel.page.evaluate(() => [window.innerWidth, window.innerHeight])).resolves.toEqual([viewport.width, viewport.height]);
+      // DEF-440: 並びの上限が 1 の段の窓は、作業領域の全部（区画より大きい。OS が少し丸めるので、区画の 1.5 倍を超えるかで見る）。
+      const single = await windowOf(1);
+      await expect.poll(async () => {
+        const { width, height } = await single.bounds();
+        return width > area!.width * 0.75 && height > area!.height * 0.75;
+      }).toBe(true);
     } finally {
       await factory.close();
       await browser.close();

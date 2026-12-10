@@ -1316,6 +1316,8 @@ export class RunCoordinator {
       });
       // PERF-AUTH T8（設計書 1 章）: 段の持ち主は段の始めに開き、段の終わりに閉じる（halt で閉じていれば何もしない）。
       try {
+        // DEF-440: 表示ありの窓は、この段の並びの上限で置く（1 なら作業領域の全部）。段の終わりに 1 へ戻す。
+        factory.useStageLaneLimit(parallelism);
         const opening = works.openTabStage();
         if (opening !== null) {
           await opening;
@@ -1333,6 +1335,7 @@ export class RunCoordinator {
         ));
       } finally {
         await measureRunFinish(this.#debugTimingLog, 'TAB_STAGE_CLOSE', () => works.closeTabStage());
+        factory.useStageLaneLimit(1);
       }
       // 実行時間の上限を超えたかを、事実として記録する。最後のページで超え、監査していない URL が残らない場合も含む
       // （その場合、SKIPPED の URL がないので、Run の理由は付かない）。

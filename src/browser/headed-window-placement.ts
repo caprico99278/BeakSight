@@ -2,6 +2,8 @@
  * DEF-396: 表示ありのブラウザで、BeakSight が開く窓を、その作業の並び（レーン）で決まる位置に置く（Chromium のずらし置きで窓が右下へずれていかないように）。
  * - 作業領域（画面のタスクバーなどを除いた所）を 4 つに分け、レーン 0（並び 1）は左上、1 は右上、2 は左下、3 は右下（4 以上は 4 で割った余り）。並びのない作業は
  *   レーン 0。窓の大きさは区画に合わせる（監査の表示の大きさ（viewport）は Playwright のエミュレーションで決まり、窓の大きさに依らない）。
+ * - DEF-440: 区画に分けるのは、いま動いている段の並びの上限（governor が今下げている枠ではない）が 2 以上のときだけ。上限が 1（段の外を含む）なら、同時に開く窓は 1 つ
+ *   なので、作業領域の全部に置く。
  * - 作業領域は、表示ありの起動のときに 1 回、CDP（`Emulation.getScreenInfos`。ページの JS を動かさない）で読み、Browser ごとに覚える（`rememberHeadedWorkArea`）。
  *   表示なしの起動は覚えないので、何もしない。読めなければ覚えない（置かない＝今のまま）。
  * - 置くのは CDP（`Browser.getWindowForTarget`・`Browser.setWindowBounds`）だけ。失敗はすべて封じ込める（Guard・凍結・要求・Ledger に関わらない）。
@@ -75,8 +77,13 @@ export async function readHeadedWorkArea(session: Pick<WindowCdpSession, 'send'>
   }
 }
 
-/** レーン `lane`（0 以上の整数。ほかは 0）の区画（並び 1 は左上、2 は右上、3 は左下、4 は右下）。 */
-export function laneWindowBounds(area: HeadedWorkArea, lane: number): HeadedWindowBounds {
+/**
+ * レーン `lane`（0 以上の整数。ほかは 0）の窓の置き場所。段の並びの上限 `laneLimit` が 2 以上なら区画（並び 1 は左上、2 は右上、3 は左下、4 は右下）、ほかは作業領域の全部。
+ */
+export function laneWindowBounds(area: HeadedWorkArea, lane: number, laneLimit: number): HeadedWindowBounds {
+  if (!(laneLimit >= 2)) {
+    return Object.freeze({ left: Math.round(area.left), top: Math.round(area.top), width: Math.floor(area.width), height: Math.floor(area.height) });
+  }
   const quadrant = Number.isSafeInteger(lane) && lane >= 0 ? lane % (QUADRANT_COLUMNS * QUADRANT_ROWS) : 0;
   const width = Math.floor(area.width / QUADRANT_COLUMNS);
   const height = Math.floor(area.height / QUADRANT_ROWS);
@@ -89,10 +96,15 @@ export function laneWindowBounds(area: HeadedWorkArea, lane: number): HeadedWind
 }
 
 /**
- * 開いた窓（`openSession` が CDP の session を作るページの窓）を、レーン `lane` の区画に置く。失敗はすべて封じ込める（返す Promise は拒まない）。
+ * 開いた窓（`openSession` が CDP の session を作るページの窓）を、レーン `lane` と段の並びの上限 `laneLimit` で決まる場所（`laneWindowBounds`）に置く。失敗はすべて封じ込める（返す Promise は拒まない）。
  * session は終わりに切る。
  */
-export async function placeLaneWindow(openSession: () => Promise<WindowCdpSession>, area: HeadedWorkArea, lane: number): Promise<void> {
+export async function placeLaneWindow(
+  openSession: () => Promise<WindowCdpSession>,
+  area: HeadedWorkArea,
+  lane: number,
+  laneLimit: number,
+): Promise<void> {
   let session: WindowCdpSession;
   try {
     session = await openSession();
@@ -101,7 +113,7 @@ export async function placeLaneWindow(openSession: () => Promise<WindowCdpSessio
   }
   try {
     const { windowId } = await session.send('Browser.getWindowForTarget');
-    await session.send('Browser.setWindowBounds', { windowId, bounds: laneWindowBounds(area, lane) });
+    await session.send('Browser.setWindowBounds', { windowId, bounds: laneWindowBounds(area, lane, laneLimit) });
   } catch {
     // 置けなければ何もしない（今のまま）。
   } finally {

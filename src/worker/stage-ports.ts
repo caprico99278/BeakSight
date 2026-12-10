@@ -34,6 +34,16 @@ export const authSeriesOperationsOf = (factory: BrowserContextFactory): StageAut
   markAuthSeriesLost: (series) => factory.markAuthSeriesLost(series),
 });
 
+/** DEF-440: 段の並びの上限を、表示ありの窓の置き場所のために factory へ知らせる口（本物は `useStageLaneLimit`）。 */
+export interface StageLaneLimit {
+  readonly useStageLaneLimit: (laneLimit: number) => void;
+}
+
+/** 本物の段の並びの上限の口（factory の口）。 */
+export const stageLaneLimitOperationOf = (factory: BrowserContextFactory): StageLaneLimit => ({
+  useStageLaneLimit: (laneLimit) => factory.useStageLaneLimit(laneLimit),
+});
+
 /** 段の口: Run の前の確認をして、段の口を開く。確認に失敗したら `null`（呼ぶ側は `PREFLIGHT_FAILED`）。 */
 export interface StagePorts<Session extends StageSession> {
   readonly open: (preflight: PreflightOptions, pacer: NavigationPacer) => Promise<Session | null>;

@@ -134,6 +134,7 @@ const fakePorts = (answers: FakeAnswers = {}): {
     // PERF-07 の R5: 持ち越した 2 系列を入れる口と、切れた系列の口。
     seedAuthSeries: (series) => { seeds.push(series); },
     markAuthSeriesLost: (series) => { lostSeries.push(series); },
+    useStageLaneLimit: () => undefined,
     carry: { latestAuthenticatedState: () => null },
     close: async () => {
       closed.push(closed.length);

@@ -29,13 +29,18 @@ function fakeSession(answers: { screenInfos?: unknown; fails?: string } = {}): {
 
 describe('DEF-396: each lane has its own quadrant of the work area', () => {
   it('puts lane 1 top left, 2 top right, 3 bottom left, 4 bottom right, sized to the quadrant, and wraps beyond 4', () => {
-    expect([0, 1, 2, 3].map((lane) => laneWindowBounds(AREA, lane))).toEqual([
+    expect([0, 1, 2, 3].map((lane) => laneWindowBounds(AREA, lane, 4))).toEqual([
       { left: 0, top: 40, width: 850, height: 480 },
       { left: 850, top: 40, width: 850, height: 480 },
       { left: 0, top: 520, width: 850, height: 480 },
       { left: 850, top: 520, width: 850, height: 480 },
     ]);
-    expect(laneWindowBounds(AREA, 5)).toEqual(laneWindowBounds(AREA, 1));
+    expect(laneWindowBounds(AREA, 5, 4)).toEqual(laneWindowBounds(AREA, 1, 4));
+    expect(laneWindowBounds(AREA, 1, 2)).toEqual(laneWindowBounds(AREA, 1, 4));
+  });
+
+  it('DEF-440: gives the whole work area to the window of a stage whose lane limit is 1', () => {
+    expect(laneWindowBounds(AREA, 0, 1)).toEqual(AREA);
   });
 
   it('reads the available area of the primary screen, and nothing when the answer has no usable screen', async () => {
@@ -52,7 +57,7 @@ describe('DEF-396: each lane has its own quadrant of the work area', () => {
 
   it('places the window of the page through CDP and detaches, and swallows every failure', async () => {
     const placed = fakeSession();
-    await placeLaneWindow(async () => placed.session, AREA, 1);
+    await placeLaneWindow(async () => placed.session, AREA, 1, 4);
     expect(placed.calls).toEqual([
       'Browser.getWindowForTarget',
       ['Browser.setWindowBounds', { windowId: 3, bounds: { left: 850, top: 40, width: 850, height: 480 } }],
@@ -60,8 +65,8 @@ describe('DEF-396: each lane has its own quadrant of the work area', () => {
     ]);
 
     const failing = fakeSession({ fails: 'Browser.setWindowBounds' });
-    await expect(placeLaneWindow(async () => failing.session, AREA, 0)).resolves.toBeUndefined();
+    await expect(placeLaneWindow(async () => failing.session, AREA, 0, 4)).resolves.toBeUndefined();
     expect(failing.calls.at(-1)).toBe('detach');
-    await expect(placeLaneWindow(async () => Promise.reject(new Error('closed')), AREA, 0)).resolves.toBeUndefined();
+    await expect(placeLaneWindow(async () => Promise.reject(new Error('closed')), AREA, 0, 4)).resolves.toBeUndefined();
   });
 });
