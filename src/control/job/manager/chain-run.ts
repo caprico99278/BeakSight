@@ -45,10 +45,23 @@ import type { ChainRun, JobEnding } from './job-state.js';
 import { readCheckLaunchesOf } from './read-check-launch.js';
 import { workerAwaitsRelogin, type ReloginJob } from './relogin.js';
 
+/** RS1: 止まった連なりを続けるときの値（`chainStartPointOf` の `CONTINUE`）。 */
+export interface ChainContinuation {
+  readonly chainId: string;
+  /** 始める段の位置。 */
+  readonly stageIndex: number;
+  /** それより前の段の最後のジョブ。 */
+  readonly doneStageJobIds: readonly string[];
+  /** 点検の段を飛ばすときの、その Run のディレクトリ（点検から続けるときは null）。 */
+  readonly auditRunDirectory: string | null;
+}
+
 /** 連鎖を始めた時の値（ジョブの管理の開始が、ターゲット設定を読み直した後に決める）。 */
 export interface ChainRunStart {
-  /** 最初の段のジョブの ID（連鎖の ID）。 */
+  /** この起動で最初に始める段のジョブの ID（新しい連鎖なら連鎖の ID）。 */
   readonly jobId: string;
+  /** RS1: 止まった連なりの続き（新しい連鎖なら null）。 */
+  readonly continuation: ChainContinuation | null;
   readonly profileId: string;
   readonly profileRevision: number;
   readonly stages: WorkerChainStageSequence;
@@ -60,16 +73,25 @@ export interface ChainRunStart {
 }
 
 /** FM2d: まとめて実行の親の側の状態（メモリの中だけ）。最初の段は今始めるジョブ。 */
-export const chainRunOf = ({ jobId, profileId, profileRevision, stages, startUrl, crawlLimited, writeTargets, checkedApprovals, checkedScreenPages }: ChainRunStart): ChainRun => ({
-  chainId: jobId,
+export const chainRunOf = ({
+  jobId, continuation, profileId, profileRevision, stages, startUrl, crawlLimited, writeTargets, checkedApprovals, checkedScreenPages,
+}: ChainRunStart): ChainRun => ({
+  chainId: continuation?.chainId ?? jobId,
+  launchJobId: jobId,
+  finishedAuditRunDirectory: continuation?.auditRunDirectory ?? null,
   profileId,
   profileRevision,
   stages,
   startUrl,
   crawlLimited,
-  stageStates: stages.map((_kind, index) => (index === 0
-    ? { state: RUNNING_CHAIN_STAGE_STATE, jobId }
-    : { state: PENDING_CHAIN_STAGE_STATE, jobId: null })),
+  // RS1: 続けた連なりの前の段は、前の起動で済んだ段（そのジョブ）。
+  stageStates: stages.map((_kind, index) => {
+    const startIndex = continuation?.stageIndex ?? 0;
+    if (index < startIndex) {
+      return { state: DONE_CHAIN_STAGE_STATE, jobId: continuation?.doneStageJobIds[index] ?? null };
+    }
+    return index === startIndex ? { state: RUNNING_CHAIN_STAGE_STATE, jobId } : { state: PENDING_CHAIN_STAGE_STATE, jobId: null };
+  }),
   state: RUNNING_CHAIN_STATE,
   stopReason: null,
   stopRequested: false,

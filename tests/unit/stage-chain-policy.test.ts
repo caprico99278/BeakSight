@@ -14,8 +14,14 @@ import {
   chainAdvanceDecisionOf,
   chainReadCheckDecisionOf,
   chainStagesOfMode,
+  chainStartPointOf,
   type ChainAdvanceInput,
+  type ChainStartFacts,
+  type ChainStartJobFact,
+  type ChainStartLastEndReason,
+  type ChainStartPoint,
 } from '../../src/control/job/stage-chain-policy.js';
+import type { WorkerChainStageSequence } from '../../src/control/worker-protocol.js';
 
 const ran = (overrides: Partial<ChainAdvanceInput> = {}): ChainAdvanceInput => ({
   stopRequested: false,
@@ -128,5 +134,87 @@ describe('FM2d: the READ check stage needs a definition', () => {
   it('runs the READ check with one or more definitions, and does not run it (not a failure) with none', () => {
     expect(chainReadCheckDecisionOf(1)).toBe('RUN');
     expect(chainReadCheckDecisionOf(0)).toBe('NOT_NEEDED');
+  });
+});
+
+// RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1・D2・D3・D9）: 次の開始をどの段から始めるか。最後の連なりの段のジョブの行と、
+// 点検の Run の保存・最後の段の成果物の終わり方から決める。
+describe('RS1: where the next start of the chained run begins', () => {
+  const STAGES = chainStagesOfMode('TEST_AUTH_PASSIVE') as WorkerChainStageSequence;
+  const REVISION = 3;
+  const job = (jobKind: ChainStartJobFact['jobKind'], overrides: Partial<ChainStartJobFact> = {}): ChainStartJobFact => ({
+    jobId: `job-${jobKind.toLowerCase()}`,
+    jobKind,
+    profileRevision: REVISION,
+    state: 'FINISHED',
+    endKind: 'RAN',
+    resultRunStatus: 'COMPLETE',
+    runDirectory: `run-${jobKind.toLowerCase()}`,
+    stopRequested: false,
+    sessionLost: false,
+    ...overrides,
+  });
+  const FINISHED_AUDIT = { finished: true, safetyViolation: false, sameConfig: true } as const;
+  const facts = (lastChain: ChainStartFacts['lastChain'], startNew = false): ChainStartFacts =>
+    ({ stages: STAGES, profileRevision: REVISION, startNew, lastChain });
+  const chain = (
+    jobs: readonly ChainStartJobFact[],
+    auditRun: NonNullable<ChainStartFacts['lastChain']>['auditRun'] = FINISHED_AUDIT,
+    lastJobEndReason: ChainStartLastEndReason | null = 'COMPLETED',
+  ): NonNullable<ChainStartFacts['lastChain']> => ({ chainId: 'job-audit', jobs, auditRun, lastJobEndReason });
+  const at = (stageIndex: number, auditRunDirectory: string | null = stageIndex === 0 ? null : 'run-audit'): ChainStartPoint => ({
+    kind: 'CONTINUE',
+    chainId: 'job-audit',
+    stageIndex,
+    doneStageJobIds: ['job-audit', 'job-discovery'].slice(0, stageIndex),
+    auditRunDirectory,
+  });
+
+  it('starts a new chain from the audit without a chain, after a chain that went to the end, and when the user chose to start new', () => {
+    expect(chainStartPointOf(facts(null))).toEqual({ kind: 'NEW' });
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY'), job('READ_CHECK')])))).toEqual({ kind: 'NEW' });
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { stopRequested: true })], FINISHED_AUDIT, 'STOPPED'), true)))
+      .toEqual({ kind: 'NEW' });
+  });
+
+  it('continues the chain at the audit stage while the audit is not finished', () => {
+    const unfinished = { finished: false, safetyViolation: false, sameConfig: true };
+    expect(chainStartPointOf(facts(chain([job('AUDIT', { resultRunStatus: 'PARTIAL', stopRequested: true })], unfinished)))).toEqual(at(0));
+    // ワーカーが Run を始める前に終わった（保存がない）。続きの判断は点検の段の今の決まりに任せる。
+    expect(chainStartPointOf(facts(chain([job('AUDIT', { state: 'INTERRUPTED', endKind: null, resultRunStatus: null, runDirectory: null })], null))))
+      .toEqual(at(0));
+  });
+
+  it('skips the finished audit with the same settings, and starts the chain again from the audit when the settings differ', () => {
+    expect(chainStartPointOf(facts(chain([job('AUDIT')])))).toEqual(at(1));
+    expect(chainStartPointOf(facts(chain([job('AUDIT')], { ...FINISHED_AUDIT, sameConfig: false })))).toEqual({ kind: 'NEW' });
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { stopRequested: true })], { ...FINISHED_AUDIT, sameConfig: false }, 'STOPPED'))))
+      .toEqual({ kind: 'NEW' });
+  });
+
+  it('starts at the stage where the chain stopped after the earlier stages went on', () => {
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { resultRunStatus: 'PARTIAL', stopRequested: true })], FINISHED_AUDIT, 'STOPPED'))))
+      .toEqual(at(1));
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { resultRunStatus: 'PARTIAL' })], FINISHED_AUDIT, 'SITE_UNAVAILABLE'))))
+      .toEqual(at(1));
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY'), job('READ_CHECK', { state: 'INTERRUPTED', endKind: null, resultRunStatus: null })], FINISHED_AUDIT, null))))
+      .toEqual(at(2));
+  });
+
+  it('treats a stage stopped by the time limit as gone on (D9): the audit stopped by the time limit is skipped once the chain went past it', () => {
+    const timeLimited = { finished: false, safetyViolation: false, sameConfig: true };
+    expect(chainStartPointOf(facts(chain([job('AUDIT', { resultRunStatus: 'PARTIAL' }), job('DISCOVERY', { stopRequested: true })], timeLimited, 'STOPPED'))))
+      .toEqual(at(1));
+  });
+
+  it('does not continue a chain stopped by a safety violation', () => {
+    expect(chainStartPointOf(facts(chain([job('AUDIT', { resultRunStatus: 'ABORTED_BY_SAFETY' })], { finished: true, safetyViolation: true, sameConfig: true }))))
+      .toEqual({ kind: 'NEW' });
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { resultRunStatus: 'ABORTED_BY_SAFETY' })], FINISHED_AUDIT, 'SAFETY_VIOLATION'))))
+      .toEqual({ kind: 'NEW' });
+  });
+
+  it('starts a new chain when the profile revision changed after the chain', () => {
+    expect(chainStartPointOf(facts(chain([job('AUDIT', { profileRevision: REVISION - 1 })])))).toEqual({ kind: 'NEW' });
   });
 });

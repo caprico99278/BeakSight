@@ -60,6 +60,7 @@ import {
 } from '../safety/request-policy.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';
 import type { RunCheckpointAuthentication } from './run-checkpoint.js';
+import { authenticatedRunConfig } from '../core/effective-config-comparison.js';
 
 /**
  * 認証つきの Run の指定（`RunCoordinatorDependencies.authentication`）。呼び出し側（ワーカー。T25d）が、ログインの段の後に作る。
@@ -294,14 +295,8 @@ export function pageWorkParallelismOf(facts: PageWorkParallelismFacts): PageWork
   return eligible ? Object.freeze({ parallelism: requested, tabOwner: true }) : SERIAL_PAGE_WORKS;
 }
 
-/**
- * 認証つきの Run の有効な設定（Task 25 の設計書 4.7 と、変更履歴の 2026-10-10 の Blocker の行の (1)）。Interaction（クリックによる操作の
- * 確かめ）を行わないことを、`audit.interactions: false` で記録する（`run.json` の `effectiveConfig`。ページの結果を PARTIAL にしない）。
- * ほかの項目（速さの上限を含む）は変えない。入力は変えない。
- */
-export function authenticatedRunConfig(config: AuditConfig): AuditConfig {
-  return { ...config, audit: { ...config.audit, interactions: false } };
-}
+// RS1: 認証つきの Run の有効な設定（`authenticatedRunConfig`）は、ジョブの管理も使うので `src/core/effective-config-comparison.ts` に移した（同じ名前で公開し直す）。
+export { authenticatedRunConfig };
 
 /**
  * Run の有効な設定を決める唯一の口（A-08）。認証つきの Run（`authentication` あり）は `authenticatedRunConfig`、公開監査は設定のまま。Run Coordinator が保存する

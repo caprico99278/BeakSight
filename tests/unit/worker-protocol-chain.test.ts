@@ -90,6 +90,20 @@ describe('FM2d: the IPC contract of the chained run', () => {
     expect(validateParentToWorkerMessage(start('AUDIT', undefined)).ok).toBe(true);
   });
 
+  // RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D2）: 点検の段を飛ばして止まった連なりを続ける `START` は、ジョブの種類が並びの後の段で、
+  // 最後まで終えた点検の段の Run のディレクトリ（出力先からの相対）を必ず持つ。
+  it('accepts the START at a later stage only with the Run directory of the finished audit stage (RS1)', () => {
+    const stages = ['AUDIT', 'DISCOVERY', 'READ_CHECK'];
+    const finishedAuditRunDirectory = 'RUN-20261210000000';
+    expect(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory })).ok).toBe(true);
+    expect(errorsOf(validateParentToWorkerMessage(start('AUDIT', { stages, finishedAuditRunDirectory }))))
+      .toEqual(['/chain/finishedAuditRunDirectory is allowed only when the job kind is a later stage of the sequence']);
+    expect(errorsOf(validateParentToWorkerMessage(start('DISCOVERY', { stages: ['AUDIT'], finishedAuditRunDirectory, writeStages: true, writeScreenCount: 1, checkedScreenPages: [{ origin: ORIGIN, path: '/a' }] }))))
+      .toContain('/chain/finishedAuditRunDirectory is allowed only when the job kind is a later stage of the sequence');
+    expect(errorsOf(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory: '../outside' }))))
+      .toEqual(['/chain/finishedAuditRunDirectory must be a portable relative path in the output directory']);
+  });
+
   it('accepts NEXT_STAGE with the job id and the kind, and the definitions only for the READ check', () => {
     const next = (jobKind: string, readChecks?: unknown): Record<string, unknown> => ({
       protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-2', jobKind, ...(readChecks === undefined ? {} : { readChecks }),

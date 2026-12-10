@@ -161,8 +161,7 @@ import {
   type WorkerLoginRegistrationSkippedMessage,
 } from '../control/worker-protocol.js';
 import type { IncompleteReasonCode } from '../core/contracts.js';
-import type { DiscoveryEndReason } from '../discovery/discovery-result.js';
-import type { ReadCheckEndReason } from '../discovery/read-check-evaluation.js';
+import { CHAIN_STAGE_END_REASON_CODES } from '../discovery/stage-end-reason-codes.js';
 import { nextStageNavigationPacerOf, type LaneSeriesStates, type RunStageCarried, type RunStageCarry } from '../orchestration/audit-stage-run.js';
 import { AUDIT_SEND_READ_ONLY } from '../core/audit-send-policy.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../core/default-excluded-url-words.js';
@@ -475,21 +474,6 @@ const FAILURE_REASON: { readonly [Kind in CliFailureKind]: Kind & WorkerFailureR
   UNEXPECTED_FAILURE: 'UNEXPECTED_FAILURE',
 });
 
-/**
- * FM2d: 発見と READ の確かめの終わり方（ジョブの終わり方の語彙 `JOB_END_REASONS` から選んだもの）から、まとめて実行の `FINISHED` に載せる未完了の理由のコード
- * への対応（A-06: 2 つのジョブで 1 つの表。成果物の一覧に値が増え、ここにないと型のエラーになる）。止める理由の判定は親の決まり（`stage-chain-policy.ts`）。
- */
-const JOB_END_REASON_CODES: { readonly [Reason in DiscoveryEndReason | ReadCheckEndReason]: readonly IncompleteReasonCode[] } = Object.freeze({
-  COMPLETED: [],
-  MAX_PAGES_REACHED: ['MAX_PAGES_REACHED'],
-  MAX_RUNTIME_REACHED: ['MAX_RUNTIME_REACHED'],
-  STOPPED: ['RUN_INTERRUPTED'],
-  AUTH_SESSION_LOST: ['AUTH_SESSION_LOST'],
-  SERVICE_REQUEST_LIMIT_REACHED: ['SERVICE_REQUEST_LIMIT_REACHED'],
-  SITE_UNAVAILABLE: ['SITE_UNAVAILABLE'],
-  SAFETY_VIOLATION: ['SAFETY_INVARIANT_VIOLATION'],
-  PREFLIGHT_FAILED: ['PREFLIGHT_FAILED'],
-});
 
 /**
  * FM2d: まとめて実行の段の `FINISHED` に載せる、重なりのない理由のコード（連鎖でない・Run を実行しなかった（`codesOf` が `null`）なら載せない）。コードは
@@ -1443,7 +1427,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         type: 'FINISHED',
         ...toDiscoveryFinished(outcome, outputDirectory),
         // FM2d: まとめて実行の段は、未完了の理由のコードを載せる（Run を実行した結果だけ）。
-        ...chainReasonCodesPart(stageCarry !== undefined, () => (outcome.kind === 'RAN' ? JOB_END_REASON_CODES[outcome.endReason] : null)),
+        ...chainReasonCodesPart(stageCarry !== undefined, () => (outcome.kind === 'RAN' ? CHAIN_STAGE_END_REASON_CODES[outcome.endReason] : null)),
       });
     }
     return outcome.exitCode;
@@ -1510,7 +1494,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         protocol: WORKER_PROTOCOL_VERSION,
         type: 'FINISHED',
         ...toReadCheckFinished(outcome, outputDirectory),
-        ...chainReasonCodesPart(stageCarry !== undefined, () => (outcome.kind === 'RAN' ? JOB_END_REASON_CODES[outcome.endReason] : null)),
+        ...chainReasonCodesPart(stageCarry !== undefined, () => (outcome.kind === 'RAN' ? CHAIN_STAGE_END_REASON_CODES[outcome.endReason] : null)),
       });
     }
     return outcome.exitCode;
@@ -1632,19 +1616,23 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     let authentication = firstAuthentication;
     // 段の読み込みの間隔の部品（最初の段は、ログインの段と同じもの。次の段からは、前の段の持ち越しから作る。FM2R の C-1）。
     let stagePacer = navigationPacer;
-    let current: ChainStage = { kind: stages[0], jobId: start.jobId, readChecks: undefined, write: undefined };
+    // RS1: 点検を飛ばして続ける `START`（`finishedAuditRunDirectory` つき）は、ジョブの種類の段から始める（契約が、並びの後の段であることを確かめてある）。
+    const finishedAuditRunDirectory = start.chain?.finishedAuditRunDirectory;
+    let index = finishedAuditRunDirectory === undefined ? 0 : (stages as readonly string[]).indexOf(start.jobKind);
+    let current: ChainStage = { kind: stages[index] ?? stages[0], jobId: start.jobId, readChecks: undefined, write: undefined };
     // OP-2（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.2 の案 C）: 書き込みの段の印があれば、読み取りの段の後（と、READ の確かめを行わないときの
     // 発見の段の後）に、書き込みの段の `NEXT_STAGE` を待つ。書き込みの段に入った後は、書き込みの段だけ。
     const writeStages = start.chain?.writeStages === true;
-    // OP-J（J1）: 直前の段が点検の段なら、その Run のディレクトリ（次の操作さがしの段に渡す。メモリの中だけ）。
-    let previousAuditRunDirectory: string | undefined;
+    // OP-J（J1）: 直前の段が点検の段なら、その Run のディレクトリ（次の操作さがしの段に渡す。メモリの中だけ）。RS1: 飛ばした点検の段の Run も同じ。
+    let previousAuditRunDirectory: string | undefined = finishedAuditRunDirectory === undefined
+      ? undefined
+      : resolve(config.output.directory, finishedAuditRunDirectory);
     // DEF-200: 直前に Run を実行した操作さがしの段（ログインし直した続きが、その Run の状態の保存を読む。メモリの中だけ）。
     const lastDiscovery: { value: { readonly jobId: string; readonly runDirectory: string } | null } = { value: null };
     // PERF-06 L3: 今の段の始めの 2 本目のログインの結果（`laneLogin` の印のあった操作のさがしの段だけ。DEF-200 でし直した後の段の残りは持たない＝P=1）。
     let laneLogin: LaneLoginSeed | undefined;
     // PERF-07 の R5: 今の READ の段に渡す 2 系列の状態（親の `laneSeries` の印があり、前の段が 2 系列を持ち越したときだけ。ログインし直した段は持たない＝1 系列）。
     let laneSeries: LaneSeriesStates | undefined;
-    let index = 0;
     for (;;) {
       const chainedAuditRunDirectory = previousAuditRunDirectory;
       previousAuditRunDirectory = undefined;

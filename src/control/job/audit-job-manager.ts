@@ -288,6 +288,7 @@ import {
   interruptActiveJobs,
   readAllJobs,
   readJob,
+  readLastChainJobs,
   recordEnded,
   recordFinished,
   recordHeartbeat,
@@ -307,6 +308,7 @@ import {
   chainReadCheckDecisionOf,
   chainStagesOf,
   chainStagesOfMode,
+  chainStartPointOf,
   chainWriteAdvanceDecisionOf,
   nextChainWriteStepOf,
   type ChainWriteStep,
@@ -318,9 +320,12 @@ import {
   RUNNING_CHAIN_STAGE_STATE,
   RUNNING_CHAIN_STATE,
   type ChainAdvanceDecision,
+  type ChainStartPoint,
   type ChainStopReason,
   type StageChainView,
 } from './stage-chain-policy.js';
+import { chainAuditEffectiveConfigOf } from '../../core/effective-config-comparison.js';
+import { chainAuditRunFactOf, chainStageEndReasonOf, chainStartJobFactOf } from './manager/chain-resume.js';
 import { SYSTEM_CLOCK } from '../../core/clock.js';
 import {
   WRITE_REPORT_RESULT_INVALID,
@@ -372,6 +377,7 @@ import {
   hasApprovedScenario,
   closeChain,
   closeChainAtExit,
+  type ChainContinuation,
 } from './manager/chain-run.js';
 import {
   pagesBeforeReloginOf,
@@ -1187,9 +1193,46 @@ class JobManager implements AuditJobManager {
     if (stages === null) {
       return startRejected('MODE_NOT_EXECUTABLE');
     }
+    // RS1: サイトの全部の画面のまとめて実行は、止まった連なりがあれば、その続きの段から始める（判定は `chainStartPointOf`）。WSO の範囲つきの点検は、いつも新しい連鎖。
+    const point: ChainStartPoint = pageScope === null ? await this.#chainStartPointOf(stored, stages, request.startNew) : { kind: 'NEW' };
+    const continuation: ChainContinuation | null = point.kind === 'CONTINUE' ? point : null;
+    const stageIndex = continuation?.stageIndex ?? 0;
     // 監査の段は、開始の画面の指定（新しく始めるか）のまま。発見から始める連鎖は、いつも新しい Run。WSO: 範囲つきの点検も、いつも新しい Run。
-    const startNew = stages[0] === WORKER_AUDIT_JOB_KIND && pageScope === null ? request.startNew : true;
-    return this.#start(stages[0], request.profileId, request.expectedRevision, startNew, stages, pageScope, checkMachineMemory);
+    const startNew = stageIndex === 0 && stages[0] === WORKER_AUDIT_JOB_KIND && pageScope === null ? request.startNew : true;
+    const startKind = stages[stageIndex] ?? stages[0];
+    return this.#start(startKind, request.profileId, request.expectedRevision, startNew, stages, pageScope, checkMachineMemory, continuation);
+  }
+
+  /**
+   * RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1・D2・D3・D9）: 次の開始の始め方。そのプロファイルの最後の連なりの段のジョブの行と、点検の段の
+   * Run の保存・最後の段の成果物の終わり方を読み、判定（`chainStartPointOf`）に渡す。今の設定は、ターゲット設定を読み、プロファイルの送信の扱いを当てた実効の設定
+   * （`chainAuditEffectiveConfigOf`）。読めないものは null で渡す（判定が新しい連鎖か、点検の段の今の決まりに倒す）。
+   */
+  async #chainStartPointOf(stored: StoredProfile, stages: WorkerChainStageSequence, startNew: boolean): Promise<ChainStartPoint> {
+    const { profileId, revision, targetConfigPath } = stored.profile;
+    const jobs = startNew ? [] : readLastChainJobs(this.#database, profileId);
+    const last = jobs.at(-1);
+    if (last?.chainId === null || last === undefined) {
+      return chainStartPointOf({ stages, profileRevision: revision, startNew, lastChain: null });
+    }
+    const context = await validationContextOf(this.#resolveContext, targetConfigPath);
+    const outputDirectory = context === undefined ? null : resolve(this.#repositoryRoot, context.targetConfig.output.directory);
+    const auditRunDirectory = jobs.findLast(({ jobKind }) => jobKind === WORKER_AUDIT_JOB_KIND)?.runDirectory ?? null;
+    const auditRun = context === undefined || outputDirectory === null || auditRunDirectory === null
+      ? null
+      : await chainAuditRunFactOf(outputDirectory, auditRunDirectory,
+        chainAuditEffectiveConfigOf(context.targetConfig, readProfileDisplaySettings(this.#database, profileId).auditSendPolicy));
+    return chainStartPointOf({
+      stages,
+      profileRevision: revision,
+      startNew,
+      lastChain: {
+        chainId: last.chainId,
+        jobs: jobs.map(chainStartJobFactOf),
+        auditRun,
+        lastJobEndReason: outputDirectory === null ? null : await chainStageEndReasonOf(outputDirectory, last),
+      },
+    });
   }
 
   async startReadCheck(request: ReadCheckStartRequest): Promise<AuditJobStartResult> {
@@ -1337,6 +1380,8 @@ class JobManager implements AuditJobManager {
     pageScope: AuditPageScopeKind | null = null,
     /** REV-PAR の m-4: 端末の空きメモリを確かめるか（下調べの後に続けて始める点検だけ偽）。 */
     checkMachineMemory = true,
+    /** RS1: 止まった連なりの続き（まとめて実行だけ。新しい連鎖と単独のジョブは null）。 */
+    continuation: ChainContinuation | null = null,
   ): Promise<AuditJobStartResult> {
     if (this.#instanceLockLost) {
       return startRejected('CONTROL_INSTANCE_LOCK_LOST');
@@ -1451,6 +1496,8 @@ class JobManager implements AuditJobManager {
       profileRevision: expectedRevision,
       startNew,
       createdAt: this.#timestamp(),
+      // RS1: まとめて実行の段のジョブは、連なりの ID を書く（新しい連鎖は、このジョブの ID）。
+      ...(chainStages === null ? {} : { chainId: continuation?.chainId ?? jobId }),
       // T26d-2: 自動ログインのジョブは、同じトランザクションで試し始めた記録を書く（資格情報の改訂の番号だけ。値は書かない）。
       ...(automatedLogin === null ? {} : { autoLoginAttempt: { credentialRevision: automatedLogin.credentialRevision } }),
     }, (connection) => {
@@ -1491,6 +1538,7 @@ class JobManager implements AuditJobManager {
       ? null
       : chainRunOf({
         jobId,
+        continuation,
         profileId,
         profileRevision: expectedRevision,
         stages: chainStages,
@@ -1507,7 +1555,7 @@ class JobManager implements AuditJobManager {
     // 4. ワーカーを起動する。
     this.#launchWorker({
       jobId, jobKind, profileId, outputDirectory, targetConfigPath, startNew, targetConfigSha256: digestBefore, authentication, readChecks, searchChecks,
-      chain, chainStageIndex: 0, siteOrigins,
+      chain, chainStageIndex: continuation?.stageIndex ?? 0, siteOrigins,
       profileRevision: expectedRevision, runtimeLimited: context.targetConfig.crawl.maxRuntimeMs !== undefined, startSettings: null, handedOver: null,
       ...this.#workerVersions.next(),
     });
@@ -2048,12 +2096,13 @@ class JobManager implements AuditJobManager {
     // T25d: 認証つきのジョブだけが送る。セッションの切れ（`SESSION_LOST`）は Run の途中（`RUN_STARTED` の後）だけ、ほかの状態は
     // ログインの段（`START` の後、`RUN_STARTED` の前）だけ。違えば信用しない。値は持たない（止まったページの URL だけ）。
     const sessionLost = message.state === WORKER_SESSION_LOST_STATE;
-    // FM2d: まとめて実行の 2 つ目からの段は、ログインの段を持たない（セッションの切れだけを受ける）。
+    // FM2d: まとめて実行の 2 つ目からの段は、ログインの段を持たない（セッションの切れだけを受ける）。RS1: 最初の段は、この起動で最初に始めた段（点検を飛ばした続きなら
+    // 操作さがしなど）。
     // DEF-200: ログインし直して始めたジョブ（段の途中でも）は、ログインの段の結果を 1 回受ける。
     // NL-2: ログインなし（`setup` が null）のジョブは、ログインの段もセッションの切れの判定も持たないので、受けたら信用しない。
     // PERF-06 L3: 2 本目のログインの印を付けた操作のさがしの段も、その結果を 1 回受ける。
     if (job.authentication === null || job.authentication.setup === null || job.phase !== (sessionLost ? 'RUN' : 'STARTED')
-      || (job.chainStageIndex > 0 && !sessionLost && job.relogin === null && job.laneLogin === null)) {
+      || (job.chain !== null && job.jobId !== job.chain.launchJobId && !sessionLost && job.relogin === null && job.laneLogin === null)) {
       this.#violate(job);
       return;
     }
@@ -2463,7 +2512,7 @@ class JobManager implements AuditJobManager {
     // 認証の設定を自動で登録する（終わり方によらない。背後で行い、誤りは背後の誤りの受け手に渡す）。FM2d: まとめて実行では、連鎖の最後に 1 回だけ（記録は
     // ログインの段を行った最初の段のジョブ）。
     if (job.manualLoginRecords !== null) {
-      const registration = registerManualLogin(this.#loginRegistrationContext(), job, job.manualLoginRecords, job.chain?.chainId ?? job.jobId)
+      const registration = registerManualLogin(this.#loginRegistrationContext(), job, job.manualLoginRecords, job.chain?.launchJobId ?? job.jobId)
         .catch((error: unknown) => this.#onBackgroundError(error));
       this.#inBackground(registration);
     }
@@ -2887,7 +2936,7 @@ class JobManager implements AuditJobManager {
         job.rowRecorded = true;
       }
       const created = createStartingJob<AuditJobStartRejectionReason>(this.#database, {
-        jobId: nextJobId, jobKind, profileId: chain.profileId, profileRevision: chain.profileRevision, startNew: true, createdAt: issuedAt,
+        jobId: nextJobId, jobKind, profileId: chain.profileId, profileRevision: chain.profileRevision, startNew: true, createdAt: issuedAt, chainId: chain.chainId,
       }, (connection) => {
         if (!this.#holdsInstanceLock(connection)) {
           return 'CONTROL_INSTANCE_LOCK_LOST';
@@ -3232,6 +3281,7 @@ class JobManager implements AuditJobManager {
   ): ReturnType<typeof createStartingJob<AuditJobStartRejectionReason>> {
     return createStartingJob<AuditJobStartRejectionReason>(this.#database, {
       ...row,
+      chainId: chain.chainId,
       profileId: chain.profileId,
       profileRevision: chain.profileRevision,
       ...(attempt === null ? {} : { autoLoginAttempt: attempt }),

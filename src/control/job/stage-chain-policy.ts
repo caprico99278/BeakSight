@@ -9,13 +9,24 @@
  *   結果を読めない）、プロファイルの改訂の変化。`NEXT_STAGE_REJECTED` は、進むと決めた後に次の段のジョブの行を作れなかったとき（ジョブの管理が付ける）。
  * - READ の確かめ（`chainReadCheckDecisionOf`）: 定義が 1 件以上なら行い、0 件なら「行わなかった」（`NOT_NEEDED`。失敗にしない）。
  * - 連鎖の表示（`StageChainView`）: メモリの中だけ（管理データに書かない。画面のサーバが止まれば消える）。状態と理由の表示は、画面のカタログが持つ。
+ * - RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1・D2・D3・D9）: 次の開始をどの段から始めるか（`chainStartPointOf`）。連なりの ID は
+ *   管理データの `jobs.chain_id`（読み書きの持ち主は `job-store.ts`）。判定の持ち主はここだけ。
  */
 import type { AuditMode } from '../contracts.js';
 import type { AuditPageScopeKind } from '../../core/audit-page-scope.js';
 import type { CandidateLocation } from '../../discovery/candidate-contracts.js';
 import { isOriginInAllowedOrigins } from '../../core/normalize-url.js';
-import { WORKER_CHAIN_STAGE_SEQUENCES, type WorkerChainStageKind, type WorkerChainStageSequence } from '../worker-protocol.js';
+import {
+  WORKER_AUDIT_JOB_KIND,
+  WORKER_CHAIN_STAGE_SEQUENCES,
+  WORKER_READ_CHECK_JOB_KIND,
+  type WorkerChainStageKind,
+  type WorkerChainStageSequence,
+  type WorkerOutcomeKind,
+} from '../worker-protocol.js';
 import type { IncompleteReasonCode, RunStatus } from '../../core/contracts.js';
+import { CHAIN_STAGE_END_REASON_CODES, type ChainStageEndReason } from '../../discovery/stage-end-reason-codes.js';
+import type { AuditJobKind, AuditJobState } from './job-records.js';
 import {
   CHAIN_STAGE_STATES,
   CHAIN_STATES,
@@ -365,3 +376,146 @@ export interface StageChainView {
   /** WSO: 点検の範囲（「チェックした画面だけ」なら `CHECKED_WRITE_SCREENS`。サイトの全部の画面なら null）。作業の画面の 1 行に使う。 */
   readonly pageScope: AuditPageScopeKind | null;
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1・D2・D3・D9）: 次の開始をどの段から始めるか
+// ---------------------------------------------------------------------------------------------------------------
+
+/** 最後の連なりの段のジョブ 1 行の事実（`jobs` の行から。作った順に並べて渡す）。 */
+export interface ChainStartJobFact {
+  readonly jobId: string;
+  readonly jobKind: AuditJobKind;
+  readonly profileRevision: number;
+  readonly state: AuditJobState;
+  readonly endKind: WorkerOutcomeKind | null;
+  readonly resultRunStatus: RunStatus | null;
+  /** 出力先の中の Run のディレクトリ（Run を始めていなければ null）。 */
+  readonly runDirectory: string | null;
+  /** 利用者が止めた（止める要求の記録がある）。 */
+  readonly stopRequested: boolean;
+  /** 最後の認証の状態がセッションの切れ。 */
+  readonly sessionLost: boolean;
+}
+
+/** 最後の行の段（操作さがし・READ の確かめ）の Run の成果物の終わり方。 */
+export type ChainStartLastEndReason = ChainStageEndReason;
+
+/** 連なりの最後の点検の段の Run の保存（`checkpoint/state.json`）から分かること。 */
+export interface ChainStartAuditRunFact {
+  /** 保存が `FINISHED`（最後まで終えた）。 */
+  readonly finished: boolean;
+  /** 安全の決まりに反する事象を検出した。 */
+  readonly safetyViolation: boolean;
+  /** 保存の実効の設定が今の設定と同じ（比べない項目を除く。`resumeConfigDifferences` が空）。 */
+  readonly sameConfig: boolean;
+}
+
+/** 次の開始の判定の入力。 */
+export interface ChainStartFacts {
+  /** 今のモードの段の並び。 */
+  readonly stages: WorkerChainStageSequence;
+  /** 今のプロファイルの改訂。 */
+  readonly profileRevision: number;
+  /** 利用者が「新しく始める」を選んだ。 */
+  readonly startNew: boolean;
+  /** そのプロファイルの最後の連なり（なければ null）。 */
+  readonly lastChain: {
+    readonly chainId: string;
+    readonly jobs: readonly ChainStartJobFact[];
+    /** 連なりの最後の点検の段の Run の保存（点検の行がない・Run がない・読めなければ null）。 */
+    readonly auditRun: ChainStartAuditRunFact | null;
+    /** 最後の行が操作さがし・READ の確かめのとき、その Run の成果物の終わり方（読めなければ null）。 */
+    readonly lastJobEndReason: ChainStartLastEndReason | null;
+  } | null;
+}
+
+/**
+ * 次の開始の始め方。`NEW` は新しい連なりを点検から（今のまま）。`CONTINUE` は同じ連なり（`chainId`）を段 `stageIndex` から（その段は最初から。続きの中身は
+ * RS2〜RS4）。`doneStageJobIds` は、それより前の段の最後のジョブ。`auditRunDirectory` は、点検を飛ばすときの点検の段の Run のディレクトリ（点検から続けるときは null）。
+ */
+export type ChainStartPoint =
+  | { readonly kind: 'NEW' }
+  | {
+    readonly kind: 'CONTINUE';
+    readonly chainId: string;
+    readonly stageIndex: number;
+    readonly doneStageJobIds: readonly string[];
+    readonly auditRunDirectory: string | null;
+  };
+
+const NEW_CHAIN: ChainStartPoint = Object.freeze({ kind: 'NEW' });
+
+/** 最後の行の段の終わり方（進んだ＝次の段へ進む終わり方、止まった、安全の違反）。 */
+type LastStageEnd = 'WENT_ON' | 'STOPPED' | 'SAFETY_VIOLATION';
+
+const lastStageEndOf = (
+  last: ChainStartJobFact,
+  { auditRun, lastJobEndReason }: NonNullable<ChainStartFacts['lastChain']>,
+): LastStageEnd => {
+  if (last.resultRunStatus === 'ABORTED_BY_SAFETY') {
+    return 'SAFETY_VIOLATION';
+  }
+  if (last.jobKind === WORKER_AUDIT_JOB_KIND) {
+    // 点検は Run の保存で決める（保存がなければ、続きの判断は点検の段の今の決まりに任せる）。時間の上限で止まった点検は、連なりが先へ進んだときだけ進んだ扱い（D9）。
+    if (auditRun?.safetyViolation === true) {
+      return 'SAFETY_VIOLATION';
+    }
+    return auditRun?.finished === true ? 'WENT_ON' : 'STOPPED';
+  }
+  // 操作さがし・READ の確かめは、段の後に進むかの判定（`chainAdvanceDecisionOf`）と同じ決まりで決める（成果物を読めなければ段の失敗）。
+  const decision = chainAdvanceDecisionOf({
+    stopRequested: last.stopRequested,
+    outcomeRan: last.state === 'FINISHED' && last.endKind === 'RAN',
+    stageResultValid: lastJobEndReason !== null,
+    stageRunStatus: last.resultRunStatus,
+    incompleteReasonCodes: lastJobEndReason === null ? [] : CHAIN_STAGE_END_REASON_CODES[lastJobEndReason],
+    sessionLost: last.sessionLost,
+    profileRevisionUnchanged: true,
+  });
+  if (decision.kind === 'CONTINUE') {
+    return 'WENT_ON';
+  }
+  return decision.reason === 'SAFETY_VIOLATION' ? 'SAFETY_VIOLATION' : 'STOPPED';
+};
+
+/**
+ * 次の開始をどの段から始めるか（RS1。判定の持ち主はここだけ）。
+ * - 「新しく始める」の選択、連なりがない、最後の連なりの後に改訂が変わった、書き込みの段に入った連なり（続きは RS4）→ 新しい連なり。
+ * - 最後の行の段が安全の違反で止まった → 新しい連なり（今の点検の決まりと同じ）。
+ * - 最後の行の段が進む終わり方なら次の段から、止まったならその段から。読み取りの段を最後まで終えた（D3）、または READ の確かめの行がないまま操作さがしを
+ *   終えた（READ を行わなかったのか、行う前に止まったのかを行から分けられない）→ 新しい連なり。
+ * - 点検より後の段から始めるのは、点検の Run の保存の実効の設定が今と同じときだけ（D2。違えば新しい連なり）。点検の段から続けるときも、保存が読めて設定が
+ *   違えば新しい連なり（読めなければ、続きの判断は点検の段の今の決まり）。
+ */
+export const chainStartPointOf = ({ stages, profileRevision, startNew, lastChain }: ChainStartFacts): ChainStartPoint => {
+  const last = lastChain?.jobs.at(-1);
+  if (startNew || lastChain === null || last === undefined || last.profileRevision !== profileRevision) {
+    return NEW_CHAIN;
+  }
+  const stageKinds: readonly string[] = stages;
+  if (lastChain.jobs.some(({ jobKind }) => !stageKinds.includes(jobKind))) {
+    return NEW_CHAIN;
+  }
+  const end = lastStageEndOf(last, lastChain);
+  if (end === 'SAFETY_VIOLATION') {
+    return NEW_CHAIN;
+  }
+  const lastIndex = stageKinds.indexOf(last.jobKind);
+  const stageIndex = end === 'WENT_ON' ? lastIndex + 1 : lastIndex;
+  const nextKind = stages[stageIndex];
+  if (nextKind === undefined || (stageIndex > lastIndex && nextKind === WORKER_READ_CHECK_JOB_KIND)) {
+    return NEW_CHAIN;
+  }
+  const { auditRun } = lastChain;
+  if (stageIndex > 0 ? auditRun?.sameConfig !== true : auditRun?.sameConfig === false) {
+    return NEW_CHAIN;
+  }
+  const lastJobOf = (kind: string): ChainStartJobFact | undefined => lastChain.jobs.findLast(({ jobKind }) => jobKind === kind);
+  return Object.freeze({
+    kind: 'CONTINUE',
+    chainId: lastChain.chainId,
+    stageIndex,
+    doneStageJobIds: Object.freeze(stages.slice(0, stageIndex).map((kind) => lastJobOf(kind)?.jobId ?? '')),
+    auditRunDirectory: stageIndex > 0 ? (lastJobOf(WORKER_AUDIT_JOB_KIND)?.runDirectory ?? null) : null,
+  });
+};

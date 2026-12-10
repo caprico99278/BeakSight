@@ -120,7 +120,12 @@ export interface WorkerLaunch extends WorkerVersionLaunch {
  * `chainId` は最初の段のジョブの ID。
  */
 export interface ChainRun {
+  /** RS1: 連なりの ID（管理データの `jobs.chain_id`。連なりの最初の段のジョブの ID。止まった連なりを続けるときは、前の起動の連なりの ID）。 */
   readonly chainId: string;
+  /** RS1: この起動で最初に始めた段のジョブ（ログインの段を行ったジョブ。新しい連なりなら `chainId` と同じ）。 */
+  readonly launchJobId: string;
+  /** RS1: 点検の段を飛ばして続けたときの、その点検の段の Run のディレクトリ（出力先からの相対。`START` の `chain.finishedAuditRunDirectory`。ほかは null）。 */
+  readonly finishedAuditRunDirectory: string | null;
   readonly profileId: string;
   /**
    * 連鎖を始めた時のプロファイルの改訂（連鎖はこの改訂に結ぶ）。OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 1）: ログインの直後の登録で

@@ -28,7 +28,7 @@
     { "$ref": "#/$defs/laneChecked" }
   ],
   "$defs": {
-    "protocol": { "const": "beaksight-worker-message/12" },
+    "protocol": { "const": "beaksight-worker-message/13" },
     "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
     "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
     "runId": { "type": "string", "pattern": "^RUN-[0-9]{6,}$" },
@@ -75,7 +75,7 @@
           "maxLength": 256
         },
         "chain": {
-          "description": "FM2d: the stage sequence of the chained run (one login, then the stages in one worker). The closed list of the sequences and the first stage being the job kind are checked by worker-protocol.ts. Only with the authentication.",
+          "description": "FM2d: the stage sequence of the chained run (one login, then the stages in one worker). The closed list of the sequences and the first stage being the job kind (or, with finishedAuditRunDirectory, a later stage) are checked by worker-protocol.ts. Only with the authentication.",
           "type": "object",
           "additionalProperties": false,
           "required": ["stages"],
@@ -90,6 +90,12 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991
+            },
+            "finishedAuditRunDirectory": {
+              "description": "RS1 (version 13): the Run directory (relative to the output directory, separated by /) of the finished audit stage when the stopped chain goes on after it. Only when the job kind is a later stage of the sequence (checked by worker-protocol.ts). The worker starts at that stage and gives the Run to the next discovery stage as the audit stage before it.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
             },
             "checkedScreenPages": {
               "description": "WSO (version 9): the screens that the audit stage reads in the inspection of the checked screens only (origin and path; no query). Required together with the audit stage only sequence and writeStages, and allowed only with them (checked by worker-protocol.ts). The worker reads only these screens and does not follow links to other screens.",

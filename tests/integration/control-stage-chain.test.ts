@@ -27,7 +27,10 @@ import type { StageChainView } from '../../src/control/job/stage-chain-policy.js
 import { saveAuthSetup } from '../../src/control/store/auth-setup-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';
-import { createProfile, getProfile, updateProfile } from '../../src/control/store/profile-store.js';
+import { createProfile, getProfile, readProfileDisplaySettings, updateProfile } from '../../src/control/store/profile-store.js';
+import { chainAuditEffectiveConfigOf } from '../../src/core/effective-config-comparison.js';
+import type { EffectiveAuditConfig } from '../../src/core/evidence-types.js';
+import { sampleRunCheckpoint } from '../helpers/run-checkpoint-samples.js';
 import type { DiscoveredCandidate, DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import { classifyCandidate } from '../../src/discovery/classify.js';
 import {
@@ -556,5 +559,40 @@ describe('FM2d: the chained run in the job management', () => {
     expect(chain).toMatchObject({ state: 'FINISHED', stopReason: null });
     expect(chain.stages.map(({ kind, state }) => [kind, state])).toEqual([['AUDIT', 'DONE'], ['DISCOVERY', 'DONE'], ['READ_CHECK', 'DONE']]);
     expect(jobManager.getAuditJob(otherJobId)).toMatchObject({ state: 'RUNNING', finishedAt: null });
+  });
+});
+
+// RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1・D2）: 止まった連なりの後の開始は、最後まで終えた点検（設定が同じ）を飛ばして、止まった段から
+// 同じ連なりを続ける（点検のジョブを作らない）。画面のサーバの再起動の後（ジョブの管理を作り直した後）も、管理データの連なりの ID から決める。
+describe('RS1: the next start after the stopped chain', () => {
+  it('skips the finished audit with the same settings, and starts the discovery stage of the same chain without an audit job', async () => {
+    createAuthProfile();
+    const first = managerWith(fakeWorker({ runIds: RUN_IDS, holdStage: 1 }));
+    const chainId = await startChain(first);
+    const discoveryJobId = await waitFor(() => first.getStageChainOfJob(chainId)?.stages[1]?.jobId);
+    await waitFor(() => first.getAuditJob(discoveryJobId)?.runId);
+    expect(first.stopAuditJob(discoveryJobId).ok).toBe(true);
+    expect(await waitForChainEnd(first, chainId)).toMatchObject({ state: 'STOPPED', stopReason: 'USER_STOPPED' });
+    await first.close();
+    // 点検の段の Run は最後まで終えた（保存は今の設定と同じ実効の設定）。
+    const context = withOutputDirectory(resolveTestContext, OUTPUT_DIRECTORY)(TEST_TARGET_PATH);
+    const current = chainAuditEffectiveConfigOf(context?.targetConfig as EffectiveAuditConfig, readProfileDisplaySettings(database, PROFILE_ID).auditSendPolicy);
+    const checkpointPath = join(workDirectory, OUTPUT_DIRECTORY, RUN_IDS[0] ?? '', 'checkpoint', 'state.json');
+    mkdirSync(dirname(checkpointPath), { recursive: true });
+    writeFileSync(checkpointPath, JSON.stringify({ ...sampleRunCheckpoint({ state: 'FINISHED' }), effectiveConfig: current }), 'utf8');
+
+    const worker = fakeWorker({ runIds: RUN_IDS });
+    const second = managerWith(worker);
+    const startedJobId = await startChain(second);
+    const chain = await waitForChainEnd(second, startedJobId);
+
+    expect(chain).toMatchObject({ chainId, state: 'FINISHED', stopReason: null });
+    expect(chain.stages.map(({ kind, state, jobId }) => [kind, state, jobId === discoveryJobId])).toEqual([['AUDIT', 'DONE', false], ['DISCOVERY', 'DONE', false], ['READ_CHECK', 'NOT_NEEDED', false]]);
+    expect(chain.stages[0]?.jobId).toBe(chainId);
+    expect(second.getAuditJob(startedJobId)).toMatchObject({ jobKind: 'DISCOVERY', chainId, state: 'FINISHED' });
+    expect(second.listAuditJobs().filter(({ jobKind }) => jobKind === 'AUDIT').map(({ jobId }) => jobId)).toEqual([chainId]);
+    expect(worker.received().find((message) => message['type'] === 'START')).toMatchObject({
+      jobKind: 'DISCOVERY', chain: { stages: ['AUDIT', 'DISCOVERY', 'READ_CHECK'], finishedAuditRunDirectory: RUN_IDS[0] },
+    });
   });
 });

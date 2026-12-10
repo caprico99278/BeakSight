@@ -552,6 +552,8 @@ process.on('message', (message) => {
       // FM2d: まとめて実行の最初の段（ログインの段の知らせは 1 回だけ）。
       chainState.stages = message.chain.stages;
       chainState.writeStages = message.chain.writeStages === true;
+      // RS1: 点検を飛ばして続ける START は、ジョブの種類の段から始める。
+      chainState.index = message.chain.finishedAuditRunDirectory === undefined ? 0 : message.chain.stages.indexOf(message.jobKind);
       // OP-1: ログインの直後の登録を待つときは、値のない受け取りのメタデータも載せ、親の返事を待ってから最初の段を始める。
       const registration = message.authentication?.loginRegistration;
       const carriedBy = registration?.credentialRoot ? (VALUES.chain.capture?.carriedBy ?? null) : null;
@@ -562,9 +564,9 @@ process.on('message', (message) => {
         ...(message.authentication?.automatedLogin === undefined ? {} : { automatedLogin: succeeded }),
       });
       if (registration === undefined) {
-        chainRun(message.chain.stages[0], message.jobId, undefined);
+        chainRun(message.jobKind, message.jobId, message.readChecks, message.searchChecks);
       } else {
-        chainState.firstStage = { kind: message.chain.stages[0], jobId: message.jobId };
+        chainState.firstStage = { kind: message.jobKind, jobId: message.jobId };
       }
       return;
     }

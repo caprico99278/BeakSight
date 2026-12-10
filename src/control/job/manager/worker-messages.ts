@@ -62,6 +62,8 @@ export const workerStartMessageOf = (
       ...(job.chain.writeTargets.length > 0 ? { writeStages: true as const, writeScreenCount: job.chain.writeTargets.length } : {}),
       // WSO: 「チェックした画面だけ」の点検は、点検の段が読む画面を渡す。
       ...(job.chain.checkedScreenPages === null ? {} : { checkedScreenPages: job.chain.checkedScreenPages }),
+      // RS1: 点検の段を飛ばして続けるときは、その Run のディレクトリ（ワーカーはジョブの種類の段から始める）。
+      ...(job.chain.finishedAuditRunDirectory === null ? {} : { finishedAuditRunDirectory: job.chain.finishedAuditRunDirectory }),
     },
   }),
   ...(previousNavigationAtMs === null ? {} : { previousNavigationAtMs }),

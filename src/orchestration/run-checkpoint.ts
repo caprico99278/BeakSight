@@ -19,12 +19,12 @@ import {
 import type { AuditPageScopeKind, RunPageScopeRecord } from '../core/audit-page-scope.js';
 import { safeErrorMessage } from '../core/errors.js';
 import type { EffectiveAuditConfig, NormalizedHttpUrlEvidence } from '../core/evidence-types.js';
-import { isRecord } from '../core/guards.js';
 import type { CheckpointJournalLine, CheckpointJournalPosition } from '../core/checkpoint-journal.js';
 import { deepFreeze } from '../core/immutable.js';
 import { REDACTED } from '../core/redaction.js';
 import type { ArtifactValidationResult } from '../core/schema-validator.js';
 import { compareCodeUnits } from '../core/text.js';
+import { resumeConfigDifferences } from '../core/effective-config-comparison.js';
 import type { NavigationPacerSnapshot } from '../crawl/navigation-pacer.js';
 import type { SiteMetadataResult } from './site-metadata.js';
 import type { SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
@@ -874,76 +874,9 @@ export function decideRunCheckpointConclusion(facts: RunCheckpointConclusionFact
   return STOPPING_EXECUTION_END_REASONS.has(decideRunExecutionEndReason(facts)) ? STOPPED_FROM_CRAWL_END : FINISHED_FROM_CRAWL_END;
 }
 
-/** JSON の値としての項目の一覧（値が `undefined` の項目は、JSON にないものとして除く）。 */
-const jsonKeys = (value: Readonly<Record<string, unknown>>): string[] =>
-  Object.keys(value).filter((key) => value[key] !== undefined);
-
-/** 2つの値が、JSON の値として同じか（配列は順を含めて比べる）。 */
-const sameJsonValue = (left: unknown, right: unknown): boolean => {
-  if (Array.isArray(left) || Array.isArray(right)) {
-    return Array.isArray(left) && Array.isArray(right) && left.length === right.length
-      && left.every((item, index) => sameJsonValue(item, right[index]));
-  }
-  if (isRecord(left) || isRecord(right)) {
-    if (!isRecord(left) || !isRecord(right)) {
-      return false;
-    }
-    const leftKeys = jsonKeys(left);
-    const rightKeys = new Set(jsonKeys(right));
-    return leftKeys.length === rightKeys.size
-      && leftKeys.every((key) => rightKeys.has(key) && sameJsonValue(left[key], right[key]));
-  }
-  return left === right;
-};
-
-/** `saved` と `current` の違う項目のパス（`.` でつなぐ）を `differences` に加える。オブジェクトの中だけを項目ごとにたどる。 */
-const collectJsonDifferences = (saved: unknown, current: unknown, path: string, differences: string[]): void => {
-  if (!isRecord(saved) || !isRecord(current)) {
-    if (!sameJsonValue(saved, current)) {
-      differences.push(path);
-    }
-    return;
-  }
-  const savedKeys = jsonKeys(saved);
-  const currentKeys = jsonKeys(current);
-  const keys = [...savedKeys, ...currentKeys.filter((key) => !savedKeys.includes(key))];
-  for (const key of keys) {
-    const childPath = path === '' ? key : `${path}.${key}`;
-    if (!savedKeys.includes(key) || !currentKeys.includes(key)) {
-      differences.push(childPath);
-    } else {
-      collectJsonDifferences(saved[key], current[key], childPath, differences);
-    }
-  }
-};
-
-/**
- * 保存した実効の設定と、今回の実効の設定が、完全に同じかを確かめる（設計書 4.7）。違う項目のパス（例: `crawl.maxPages`）を返し、
- * 同じなら空の配列を返す。比べ方は、JSON の値としての深い比較である（配列は順を含めて比べ、違えば配列の項目のパスを返す）。
- * パスは、保存した設定の項目の順に並べ、今回の設定にだけある項目を最後に加える。
- * AS-b（設計書 `2026-10-19-beaksight-audit-send-policy-design.md` 2.1）: 監査の段の送信の扱い（`audit.sendPolicy`）も比べる（比べない項目にしない）。
- * LG-4（テストの組の設計書 3.7.3、3.7.5）: 項目を持たない設定（AS-b の前の保存）を `READ_ONLY` と読み替えずに比べる（項目のない保存は「設定が違う」になり、
- * 黙って前の方針で再開しない）。
- */
-export function effectiveConfigDifferences(saved: EffectiveAuditConfig, current: EffectiveAuditConfig): readonly string[] {
-  const differences: string[] = [];
-  collectJsonDifferences(saved, current, '', differences);
-  return Object.freeze(differences);
-}
-
-/**
- * 再開する Run を選ぶときに比べない、実効の設定の項目のパスの閉じた一覧（設計書 4.7。R5-fix-round-1）。パスの書き方は、
- * `effectiveConfigDifferences` が返すパスと同じ。`selectRunToResume` は、違う項目から、これらのパスを除いてから、設定が違うかを決める。
- * - `output.directory`（`--output` の上書きを含む）: 出力先は、途中の Run を探す場所そのものである。書き方が違っても（例: 相対のパスと、
- *   同じ場所の絶対のパス）、同じ出力先の途中の Run を再開できるようにする（R5b の報告）。
- * - `browser.headed`（画面の表示の設定と、`--headed`・`--headless` の上書きを含む）: 表示は、承認に結ばれるプロファイルの改訂の外にある
- *   （FM-2 fix round 1。設計書 `2026-10-19-beaksight-fewer-manual-steps-design.md` 2.2）。表示を切り替えただけで、中断した Run が再開できなく
- *   ならないようにする。Guard・Context・上限は表示で変わらない。
- * 並びは、`effectiveConfigDifferences` が返す順（保存の実効の設定の項目の順）である。
- */
-export const RESUME_CONFIG_IGNORED_PATHS = Object.freeze(['browser.headed', 'output.directory'] as const);
-
-const RESUME_CONFIG_IGNORED_PATH_SET: ReadonlySet<string> = new Set(RESUME_CONFIG_IGNORED_PATHS);
+// RS1: 実効の設定の比べ（`effectiveConfigDifferences`・`RESUME_CONFIG_IGNORED_PATHS`・`resumeConfigDifferences`）は、ジョブの管理（`src/control/`。orchestration を
+// 読み込めない）も使うので、`src/core/effective-config-comparison.ts` に移した。ここは同じ名前で公開し直す。
+export { effectiveConfigDifferences, RESUME_CONFIG_IGNORED_PATHS } from '../core/effective-config-comparison.js';
 
 /**
  * 再開のときに、保存したものと同じでなければならない版の項目の閉じた一覧（設計書 4.7、4.7.1。この順に比べる）。
@@ -1072,7 +1005,7 @@ export function selectRunToResume(
   const savedKind = latest.checkpoint.authentication?.settingsDigest ?? null;
   const currentKind = currentAuthentication?.settingsDigest ?? null;
   const differences = Object.freeze([
-    ...effectiveConfigDifferences(latest.checkpoint.effectiveConfig, current).filter((path) => !RESUME_CONFIG_IGNORED_PATH_SET.has(path)),
+    ...resumeConfigDifferences(latest.checkpoint.effectiveConfig, current),
     ...(savedKind === currentKind ? [] : [RUN_KIND_DIFFERENCE_PATH]),
   ]);
   return differences.length > 0

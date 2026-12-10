@@ -98,6 +98,8 @@ const PURE_DISCOVERY_FILES: readonly string[] = [
   'src/discovery/page-time-breakdown.ts',
   // PERF-06 の D2（設計書 `2026-11-26-beaksight-perf-06-discovery-parallel-design.md` 4 章）: 操作のさがしの Run で 1 つの共有の覚え（純粋。ページを操作しない）。
   'src/discovery/discovery-run-memory.ts',
+  // RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D9）: まとめて実行の段の終わり方と未完了の理由のコードの表（純粋。ワーカーとジョブの管理の続きの判定から使う）。
+  'src/discovery/stage-end-reason-codes.ts',
 ];
 
 /** (v): 発見のブラウザの部品（T27b）。純粋な部品の一覧には含めない。 */

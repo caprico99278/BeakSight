@@ -159,8 +159,10 @@ import { isAcceptedTargetConfigPath } from './profile-policy.js';
  * 定義の一覧を空にできるようにし、DEF-235 の番号 `recordIds` を外し、件数の要約に組の数と誤りの数を足したため）。
  * PERF-06 L6 で 11 に上げた（L4 の `NEXT_STAGE.laneLogin` と L3 の子 → 親の `LANE_CHECKED` を足したため。設計者の判断で L5・L6 の後に 1 回だけ）。
  * SWAP-2 B2（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）で 12 に上げた（親 → 子の `HANDOVER`、`START.resumeRunId`、`FINISHED.handedOver` を足したため）。
+ * RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D2）で 13 に上げた（`START.chain.finishedAuditRunDirectory` を足し、そのときは並びの後の段から
+ * 始められるようにしたため）。
  */
-export const WORKER_PROTOCOL_VERSION = 'beaksight-worker-message/12';
+export const WORKER_PROTOCOL_VERSION = 'beaksight-worker-message/13';
 
 /**
  * OP-1: ログインの段の後に、ワーカーが親の登録の返事（`CREDENTIAL_SAVE_ALLOWED`・`LOGIN_REGISTERED`・`LOGIN_REGISTRATION_SKIPPED`）を待つ上限（ms。1 分）。
@@ -822,6 +824,12 @@ export interface WorkerStartChain {
    * 印と必ず一緒（ほかの並びは持てない）。ワーカーは、この画面だけを読み、リンク先へ広げない（読まないパス・危険な語・許可 Origin の外は、今どおり読まない）。
    */
   readonly checkedScreenPages?: readonly CandidateLocation[];
+  /**
+   * RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D2）: 止まった連なりを、最後まで終えた点検の段を飛ばして続けるときの、その点検の段の
+   * Run のディレクトリ（出力先からの相対。区切りは `/`）。あるときだけ、ジョブの種類は並びの後の段（`stages` の 2 番目から）で、ワーカーはその段から始め、
+   * 直前の点検の段の Run として次の操作さがしに渡す。省略は今のまま（最初の段から）。
+   */
+  readonly finishedAuditRunDirectory?: string;
 }
 
 /**
@@ -1917,8 +1925,16 @@ const chainRuleErrors = (message: WorkerStartMessage, chain: WorkerStartChain): 
   const { stages } = chain;
   if (!isChainStageSequence(stages)) {
     errors.push('/chain/stages must be one of the stage sequences of the chained run');
+  } else if (chain.finishedAuditRunDirectory !== undefined) {
+    // RS1: 点検を飛ばす続きは、並びの後の段から始める。
+    if (!(stages as readonly string[]).slice(1).includes(message.jobKind)) {
+      errors.push('/chain/finishedAuditRunDirectory is allowed only when the job kind is a later stage of the sequence');
+    }
   } else if (stages[0] !== message.jobKind) {
     errors.push('/chain/stages must start with the job kind');
+  }
+  if (chain.finishedAuditRunDirectory !== undefined && !isPortableRelativeArtifactPath(chain.finishedAuditRunDirectory)) {
+    errors.push('/chain/finishedAuditRunDirectory must be a portable relative path in the output directory');
   }
   if (message.authentication === undefined) {
     errors.push('/authentication is required for the chained run');

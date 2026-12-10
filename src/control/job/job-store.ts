@@ -83,6 +83,11 @@ export interface AuditJobView {
   readonly jobId: string;
   /** ジョブの種類（T26d-2）。 */
   readonly jobKind: AuditJobKind;
+  /**
+   * RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1。管理データの版 24 の `jobs.chain_id`）: まとめて実行の連なりの ID（連なりの最初の段の
+   * ジョブの ID）。まとめて実行の段のジョブだけが持ち、単独のジョブと前の版の行は `null`。
+   */
+  readonly chainId: string | null;
   readonly profileId: string;
   readonly profileRevision: number;
   readonly state: AuditJobState;
@@ -283,6 +288,8 @@ export interface NewAuditJob {
   readonly profileRevision: number;
   readonly startNew: boolean;
   readonly createdAt: string;
+  /** RS1: まとめて実行の段のジョブの連なりの ID（連なりの最初の段のジョブの ID）。単独のジョブは省く。 */
+  readonly chainId?: string;
   /**
    * 自動ログインの試し始めた記録（T26c。Task 26 の設計書 4.5）。あれば、ジョブの行と同じトランザクションで `auto_login_attempts` に
    * 書く（試し始めた時刻はジョブを作った時刻）。開始の前の確かめを通った自動ログインのジョブだけが渡す。
@@ -334,6 +341,8 @@ interface JobRow {
   readonly login_stage_summary: string | null;
   /** DEF-138: セッションの切れの証拠（版 16）。 */
   readonly session_loss: string | null;
+  /** RS1: 連なりの ID（版 24）。 */
+  readonly chain_id: string | null;
   /** そのジョブの自動ログインの試しの行の ID（試しがなければ `null`。T26d-2）。 */
   readonly attempt_id: number | null;
   readonly attempt_result: string | null;
@@ -353,7 +362,7 @@ const ONE_ROW = 1;
 const JOB_COLUMNS = [
   'job_id', 'profile_id', 'profile_revision', 'state', 'start_new', 'run_id', 'run_directory', 'exit_code', 'run_status', 'end_kind',
   'last_progress', 'last_notice', 'created_at', 'started_at', 'finished_at', 'last_heartbeat_at', 'stop_requested_at', 'failure_reason',
-  'last_auth_state', 'session_lost_url', 'job_kind', 'write_report_check', 'login_stage_summary', 'session_loss',
+  'last_auth_state', 'session_lost_url', 'job_kind', 'write_report_check', 'login_stage_summary', 'session_loss', 'chain_id',
 ].map((column) => `jobs.${column}`).join(', ');
 /** そのジョブの自動ログインの試しの列（T26d-2。1 つのジョブで試しは 1 つまで。`job_id` は一意）。 */
 const ATTEMPT_COLUMNS = [
@@ -377,7 +386,13 @@ const COUNT_ACTIVE_PROFILE_JOBS_SQL =
 /** 終わっていないジョブの ID とプロファイル（PAR-b。ジョブの管理の開始の確かめ）。 */
 const SELECT_ACTIVE_JOBS_SQL = 'SELECT job_id, profile_id FROM jobs WHERE state IN (SELECT value FROM json_each(?)) ORDER BY job_id';
 const INSERT_JOB_SQL =
-  'INSERT INTO jobs (job_id, profile_id, profile_revision, state, start_new, created_at, job_kind) VALUES (?, ?, ?, ?, ?, ?, ?)';
+  'INSERT INTO jobs (job_id, profile_id, profile_revision, state, start_new, created_at, job_kind, chain_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)';
+/**
+ * RS1: プロファイルの最後の連なりの段のジョブ（作った順）。最後の連なりは、連なりの ID を持つ行のうち、最も新しく作った行の連なり（順は `SELECT_ALL_JOBS_SQL` と同じ
+ * 並びの逆）。
+ */
+const SELECT_LAST_CHAIN_JOBS_SQL = `${SELECT_JOBS_FROM} WHERE jobs.profile_id = ?1 AND jobs.chain_id = (SELECT last.chain_id FROM jobs AS last
+  WHERE last.profile_id = ?1 AND last.chain_id IS NOT NULL ORDER BY last.created_at DESC, last.job_id DESC LIMIT 1) ORDER BY jobs.created_at, jobs.job_id`;
 /** 自動ログインの試し始めた記録（T26c。結果は未確定の `null`）。 */
 const INSERT_AUTO_LOGIN_ATTEMPT_SQL =
   'INSERT INTO auto_login_attempts (profile_id, job_id, started_at, credential_revision) VALUES (?, ?, ?, ?)';
@@ -642,6 +657,9 @@ const viewOf = (row: JobRow, reading: StoredValueReading): AuditJobView => {
   if (row.run_id !== null && !isRunId(row.run_id)) {
     throw integrityError(jobId, 'run_id is not a run id');
   }
+  if (row.chain_id !== null && !WORKER_JOB_ID_PATTERN.test(row.chain_id)) {
+    throw integrityError(jobId, 'chain_id is not a job id');
+  }
   if (row.run_directory !== null && !isPortableRelativeArtifactPath(row.run_directory)) {
     throw integrityError(jobId, 'run_directory is not a portable relative path');
   }
@@ -664,6 +682,7 @@ const viewOf = (row: JobRow, reading: StoredValueReading): AuditJobView => {
   return deepFreeze({
     jobId,
     jobKind: row.job_kind,
+    chainId: row.chain_id,
     profileId: row.profile_id,
     profileRevision: row.profile_revision,
     state: row.state,
@@ -741,6 +760,7 @@ export const createStartingJob = <Reason extends string>(
       }
       connection.prepare(INSERT_JOB_SQL).run(
         job.jobId, job.profileId, job.profileRevision, ACTIVE_AUDIT_JOB_STATES[0], job.startNew ? SQL_TRUE : SQL_FALSE, job.createdAt, job.jobKind,
+        job.chainId ?? null,
       );
       if (job.autoLoginAttempt !== undefined) {
         connection.prepare(INSERT_AUTO_LOGIN_ATTEMPT_SQL).run(job.profileId, job.jobId, job.createdAt, job.autoLoginAttempt.credentialRevision);
@@ -982,6 +1002,14 @@ export const readProfileJobs = (database: ControlDatabase, query: ProfileJobQuer
  */
 export const readLastFinishedEntryCheckJob = (database: ControlDatabase, profileId: string): AuditJobView | null =>
   readProfileJobs(database, { profileId, jobKind: WORKER_ENTRY_CHECK_JOB_KIND, state: FINISHED_AUDIT_JOB_STATE, limit: 1 })[0] ?? null;
+
+/**
+ * RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1）: プロファイルの最後の連なりの段のジョブ（作った順。連なりがなければ空）。値の読み方は
+ * 一覧の読み取り（`readProfileJobs`）と同じ。
+ */
+export const readLastChainJobs = (database: ControlDatabase, profileId: string): readonly AuditJobView[] =>
+  withReadTransaction(database, (connection) =>
+    Object.freeze((connection.prepare(SELECT_LAST_CHAIN_JOBS_SQL).all(profileId) as unknown as JobRow[]).map((row) => viewOf(row, 'MARK_UNREADABLE'))));
 
 /**
  * すべてのジョブ（新しい順）。Q07: 前の版が書いた行で、今の版の IPC の確かめに合わない値は、行を捨てずに `null` にし、その項目の名前を

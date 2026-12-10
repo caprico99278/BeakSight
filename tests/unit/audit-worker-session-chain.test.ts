@@ -192,6 +192,8 @@ async function runWorker(options: {
   readonly digestOverride?: string;
   /** PERF-09 G5: Run の依存の並列度と governor（省略は渡さない）。 */
   readonly runLanes?: AuditRunDependencies['runLanes'];
+  /** RS1: 最後まで終えた点検の段を飛ばして、操作さがしの段から始める `START`。 */
+  readonly afterFinishedAudit?: boolean;
 }): Promise<Run> {
   const sent: WorkerToParentMessage[] = [];
   const waits: { discovery: number | null; read: number | null } = { discovery: null, read: null };
@@ -300,7 +302,16 @@ async function runWorker(options: {
     ...(options.nextStageTimeoutMs === undefined ? {} : { nextStageTimeoutMs: options.nextStageTimeoutMs }),
   });
   workers.push(worker);
-  const start = chainStart(options.writeStages === true, options.noLogin === true, options.chained !== false);
+  const chained = chainStart(options.writeStages === true, options.noLogin === true, options.chained !== false);
+  const start = options.afterFinishedAudit === true
+    ? {
+      ...chained,
+      jobId: 'job-discovery',
+      jobKind: 'DISCOVERY',
+      authentication: { ...startAuthenticationOf(false), authenticationSha256: workerAuthenticationDigestOf(SETUP, [ORIGIN], { jobKind: 'DISCOVERY', automatedLogin: null }) },
+      chain: { ...(chained['chain'] as Record<string, unknown>), finishedAuditRunDirectory: AUDIT_RUN },
+    }
+    : chained;
   emit(options.digestOverride === undefined
     ? start
     : { ...start, authentication: { ...(start['authentication'] as Record<string, unknown>), authenticationSha256: options.digestOverride } });
@@ -377,6 +388,19 @@ describe('audit worker session (FM2d): the chained run', () => {
     const [discovery] = run.discoveryRequests;
     expect(discovery?.chainedAuditRunDirectory).toBe(resolve(OUTPUT_DIRECTORY, AUDIT_RUN));
     expect(JSON.stringify(run.sent)).not.toContain('chainedAuditRunDirectory');
+  });
+
+  // RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D2）: 点検を飛ばして続ける `START` は、ジョブの種類の段から始め、最後まで終えた点検の段の
+  // Run を、直前の点検の段として操作さがしに渡す。
+  it('starts at the stage of the job kind and gives the finished audit stage to the discovery stage (RS1)', async () => {
+    const run = await runWorker({ reply: (count) => (count === 1 ? NEXT_READ : null), afterFinishedAudit: true });
+    expect(run.calls).toEqual({ login: 1, audit: 0, discovery: 1, read: 1, write: 0 });
+    const [discovery] = run.discoveryRequests;
+    expect(discovery?.jobId).toBe('job-discovery');
+    expect(discovery?.chainedAuditRunDirectory).toBe(resolve(OUTPUT_DIRECTORY, AUDIT_RUN));
+    expect(meaningful(run).map((message) => (message.type === 'RUN_STARTED' ? `RUN_STARTED:${message.runId}` : message.type)))
+      .toEqual(['AUTH_STATE', `RUN_STARTED:${DISCOVERY_RUN}`, 'FINISHED', `RUN_STARTED:${READ_RUN}`, 'FINISHED']);
+    expect(run.exitCode).toBe(EXIT_CODES.COMPLETE);
   });
 
   it('does not start the next stage on CHAIN_END, and exits with the exit code of the finished stage', async () => {
