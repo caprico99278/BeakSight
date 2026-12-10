@@ -407,7 +407,29 @@ export interface SubmissionProbeRecord extends SubmissionProbeObservationCounts,
    * 入れない）。1 つ以上のときだけ持つ。DEF-444 の前の成果物は持たない。
    */
   readonly unrelatedRequestCount?: number;
+  /** DEF-445: 押す前の hit-test で覆われていた（`COVERED_BY_OTHER`）対象の、覆いの種類（`SubmissionProbeCover`）。読めたときだけ持つ。DEF-445 の前の成果物は持たない。 */
+  readonly cover?: SubmissionProbeCover;
 }
+
+/** DEF-445: 覆った物の役割の閉じた一覧（最前面の要素か祖先の、最初に当たったもの。上から順に見る）。 */
+export const SUBMISSION_PROBE_COVER_ROLES = Object.freeze(['TOP_LAYER_DIALOG', 'ARIA_MODAL', 'DIALOG', 'ARIA_BUSY', 'PROGRESSBAR', 'NONE'] as const);
+export type SubmissionProbeCoverRole = (typeof SUBMISSION_PROBE_COVER_ROLES)[number];
+
+/**
+ * DEF-445: 覆いの種類（値・文字・名前は持たない）。`position` は覆った要素か祖先の fixed・sticky、`fullScreen` はその要素が画面を覆いきるか、`role` は役割、
+ * `front` は最前面の要素が対象の祖先か body（か html）か、`beforeFirstPress` はこの文書の最初の押下の前の hit-test（その時に押す対象でなかったら `UNKNOWN`）。
+ */
+export interface SubmissionProbeCover {
+  readonly position: 'FIXED' | 'STICKY' | 'OTHER';
+  readonly fullScreen: boolean;
+  readonly role: SubmissionProbeCoverRole;
+  readonly front: 'TARGET_ANCESTOR' | 'BODY' | 'OTHER';
+  readonly beforeFirstPress: 'REACHABLE' | 'COVERED' | 'UNKNOWN';
+}
+
+/** DEF-445: 覆いの種類を付けた写し（純粋）。 */
+export const withSubmissionProbeCover = (record: SubmissionProbeRecord, cover: SubmissionProbeCover): SubmissionProbeRecord =>
+  Object.freeze({ ...record, cover: Object.freeze({ ...cover }) });
 
 /** COV-2c: 押下の鎖を閉じた理由の閉じた一覧（同じ作りの部品が増えただけ）。 */
 export const SUBMISSION_PROBE_CHAIN_ENDS = Object.freeze(['NO_NEW_STRUCTURE'] as const);

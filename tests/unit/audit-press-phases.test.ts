@@ -359,7 +359,7 @@ describe('DEF-398: the cover of a covered press', () => {
       candidates: (name) => (name === 'desktop' ? [CANDIDATE] : []),
       interaction: async (input): Promise<AuditInteractionOutcome> => {
         given.push('noteCover' in input);
-        if (cover !== null) input.noteCover?.(cover);
+        if (cover !== null) input.noteCover?.({ ...cover, role: 'NONE', front: 'OTHER' });
         return { kind: 'AUDITED', result: { ...verifiedInteraction('a'), status: 'NOT_VERIFIABLE', reason: 'TARGET_COVERED_BY_OTHER', notVerifiableKind: 'OBSERVED_NO_CHANGE' } as never };
       },
     });

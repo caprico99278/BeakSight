@@ -180,7 +180,7 @@ const audit = async (screen: Screen, press: Press, options: {
         if (!same) return unfinished('TRAIL_NOT_REPRODUCED');
       }
       if (options.failing?.(target, trail) === true) {
-        input.noteCover?.({ position: options.coverPosition ?? 'FIXED', fullScreen: false, mark: COVER_MARK });
+        input.noteCover?.({ position: options.coverPosition ?? 'FIXED', fullScreen: false, role: 'NONE', front: 'OTHER', mark: COVER_MARK });
         return unfinished('TARGET_COVERED_BY_OTHER');
       }
       const after = press(now, target);

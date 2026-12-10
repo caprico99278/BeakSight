@@ -172,7 +172,11 @@ import {
   stateFieldsOf,
   submissionProbeStrengthOf,
   withSubmissionProbeChainEnd,
+  withSubmissionProbeCover,
   withSubmissionProbeStage,
+  SUBMISSION_PROBE_COVER_ROLES,
+  type SubmissionProbeCover,
+  type SubmissionProbeCoverRole,
   type SubmissionProbePressStep,
   submissionProbeWordsKeyOf,
   SUBMISSION_PROBE_FILL_FIELD_TYPES,
@@ -987,6 +991,9 @@ async function readHitRect(page: Page, targetId: number): Promise<Readonly<Recor
 export interface CoverFacts {
   readonly position: 'FIXED' | 'STICKY' | 'OTHER';
   readonly fullScreen: boolean;
+  /** DEF-445: 覆った物の役割と、最前面が対象の祖先か body か（`SubmissionProbeCover` の同じ名前の項目）。 */
+  readonly role: SubmissionProbeCoverRole;
+  readonly front: SubmissionProbeCover['front'];
   /** DEF-408: 覆った要素の印と、覆いに当たったときの位置（読めなければ、ない）。 */
   readonly mark?: CoverMark;
 }
@@ -1047,14 +1054,44 @@ const readCoverFactsInPage = composeInPage((R: StandardReaders, input: Submitter
     // DEF-408: 覆った要素の印（名前と画面の矩形）、当たった点、scroll、対象のページの座標の矩形（px に丸める）。
     const { scrollX, scrollY } = window;
     const box = Element.prototype.getBoundingClientRect.call(target);
+    const localName = R.standardGetter<string>(Element.prototype, 'localName');
     const mark = [
-      R.standardGetter<string>(Element.prototype, 'localName')(owner),
+      localName(owner),
       [Math.round(left), Math.round(upper), Math.round(width), Math.round(height)],
       [Math.round(x), Math.round(y)],
       [Math.round(scrollX), Math.round(scrollY)],
       [Math.round(box.left + scrollX), Math.round(box.top + scrollY), Math.round(box.width), Math.round(box.height)],
     ];
-    return { value: [position, left <= 0 && upper <= 0 && right >= window.innerWidth && bottom >= window.innerHeight, mark], elements: [] };
+    // DEF-445: 覆った物の役割（最前面の要素から祖先へ、最初に当たったもの。閉じた一覧の語だけを返す）と、最前面が対象の祖先か body か。
+    const attribute = (node: Element, name: string): string | null => Element.prototype.getAttribute.call(node, name);
+    const roleOf = (node: Element): string | null => {
+      const role = attribute(node, 'role')?.trim().toLowerCase() ?? '';
+      let modal = false;
+      try {
+        modal = localName(node) === 'dialog' && Element.prototype.matches.call(node, ':modal');
+      } catch {
+        // `:modal` を解釈できない版は、top layer の dialog と見分けない。
+      }
+      if (modal) return 'TOP_LAYER_DIALOG';
+      if (attribute(node, 'aria-modal') === 'true') return 'ARIA_MODAL';
+      if (localName(node) === 'dialog' || role === 'dialog' || role === 'alertdialog') return 'DIALOG';
+      if (attribute(node, 'aria-busy') === 'true') return 'ARIA_BUSY';
+      return role === 'progressbar' ? 'PROGRESSBAR' : null;
+    };
+    let role = 'NONE';
+    for (let node: Node | null = top; node !== null;) {
+      const found = node instanceof Element ? roleOf(node) : null;
+      if (found !== null) {
+        role = found;
+        break;
+      }
+      const parent: Node | null = parentNode(node);
+      node = parent instanceof ShadowRoot ? parent.host : parent;
+    }
+    const body = R.standardGetter<HTMLElement | null>(Document.prototype, 'body')(document);
+    const root = R.standardGetter<HTMLElement>(Document.prototype, 'documentElement')(document);
+    const front = top === body || top === root ? 'BODY' : Node.prototype.contains.call(top, target) ? 'TARGET_ANCESTOR' : 'OTHER';
+    return { value: [position, left <= 0 && upper <= 0 && right >= window.innerWidth && bottom >= window.innerHeight, mark, role, front], elements: [] };
   }
   return { value: null, elements: [] };
 });
@@ -1103,7 +1140,8 @@ export async function sameCoverAt(page: Page, targetId: number, mark: CoverMark)
 }
 
 /**
- * DEF-398: 対象を覆った要素の事実（押す前の hit-test と同じ点で読む。測りの記録が入のときだけ呼ぶ。操作さがしは呼ばない）。読めない・覆いがなければ null。
+ * DEF-398: 対象を覆った要素の事実（押す前の hit-test と同じ点で読む。見るだけの点検は測りの記録が入のときだけ呼ぶ。DEF-445: 操作さがしは、覆われた対象の記録に
+ * 付けるために呼ぶ）。読めない・覆いがなければ null。
  */
 export async function coverFactsOf(page: Page, targetId: number): Promise<CoverFacts | null> {
   const rect = await readHitRect(page, targetId);
@@ -1114,9 +1152,13 @@ export async function coverFactsOf(page: Page, targetId: number): Promise<CoverF
   const read = await readElementsInIsolatedWorld(page, readCoverFactsInPage, { points: points.map(([x, y]) => [x, y] as const) } satisfies SubmitterHitPointsInput,
     openReadDeadline(), { argumentElements: [targetId] });
   const value: unknown = read.status === 'READ' ? read.value : null;
-  if (!Array.isArray(value) || !['FIXED', 'STICKY', 'OTHER'].includes(value[0] as string) || typeof value[1] !== 'boolean') return null;
+  if (!Array.isArray(value) || !['FIXED', 'STICKY', 'OTHER'].includes(value[0] as string) || typeof value[1] !== 'boolean'
+    || !SUBMISSION_PROBE_COVER_ROLES.includes(value[3] as SubmissionProbeCoverRole) || !['TARGET_ANCESTOR', 'BODY', 'OTHER'].includes(value[4] as string)) return null;
   const mark = coverMarkOf(value[2]);
-  return Object.freeze({ position: value[0] as CoverFacts['position'], fullScreen: value[1], ...(mark === undefined ? {} : { mark }) });
+  return Object.freeze({
+    position: value[0] as CoverFacts['position'], fullScreen: value[1], role: value[3] as SubmissionProbeCoverRole, front: value[4] as CoverFacts['front'],
+    ...(mark === undefined ? {} : { mark }),
+  });
 }
 
 /**
@@ -1462,6 +1504,17 @@ const elementVisibleOf = async (page: Page, elementId: number | undefined): Prom
   const flags: unknown = outcome.status === 'READ' ? outcome.value : null;
   return Array.isArray(flags) && typeof flags[0] === 'boolean' ? flags[0] : null;
 };
+
+/** DEF-445: 押さずに読んだ hit-test で、押しにかかれば届く見込みがあるか（届く、か中心が画面の外で置き直せば判定できる）。 */
+const mayReachHit = (hit: SubmitterHit | undefined): boolean => hit?.kind === 'REACHABLE' || (hit?.kind === 'UNKNOWN' && hit.cause === 'OFFSCREEN');
+
+/** DEF-445: 覆われた対象の記録に、覆いの種類を付ける（覆いを読めなければ、そのまま）。`before` はこの文書の最初の押下の前の hit-test。 */
+const withCoverOf = (record: SubmissionProbeRecord, cover: CoverFacts | undefined, before: SubmitterHit | undefined): SubmissionProbeRecord => (cover === undefined
+  ? record
+  : withSubmissionProbeCover(record, {
+    position: cover.position, fullScreen: cover.fullScreen, role: cover.role, front: cover.front,
+    beforeFirstPress: before?.kind === 'REACHABLE' ? 'REACHABLE' : before?.kind === 'COVERED' ? 'COVERED' : 'UNKNOWN',
+  } satisfies SubmissionProbeCover));
 
 /** DEF-295: 操作さがしの、押す前の覆いの確かめと置き直し（共通の部品 `reachTargetOf`）。 */
 const reachProbeTargetOf = (page: Page, elementId: number): Promise<SubmitterHit | null | 'DEADLINE'> => reachTargetOf(probeReachPortOf(page, elementId));
@@ -1995,7 +2048,15 @@ export type PressOutcome =
      * 入れない（ほかの理由の `PRESS_FAILED` は、押したかが分からないので押した組に入れる）。
      */
     readonly pressStopped?: true;
+    /** DEF-445: 覆われていた（`COVERED_BY_OTHER`）ときの、覆った要素の事実（`coverFactsOf`。読めなければない）。 */
+    readonly cover?: CoverFacts;
   };
+
+/** DEF-445: 覆われていた対象の、覆った要素の事実（読めなければ空。`PressOutcome` に広げる）。 */
+const coverEntryOf = async (page: Page, targetId: number | undefined): Promise<{ readonly cover?: CoverFacts }> => {
+  const cover = targetId === undefined ? null : await coverFactsOf(page, targetId);
+  return cover === null ? {} : { cover };
+};
 
 /**
  * CC-135: 観察しなかった押下が、押していない（押す回数を使っていない）ものか。理由は契約の閉じた一覧（`isSubmissionProbeNotPressedReason`）で決め、押す時点の
@@ -2200,7 +2261,7 @@ async function pressOne(
   if (hit.kind === 'COVERED') {
     return {
       kind: 'NOT_OBSERVED', reason: COVERED_BY_OTHER_PROBE_REASON, fields: { filledFieldCount: 0, skippedFieldCount: scope.skipped + scope.fields.length },
-      inputFields: [],
+      inputFields: [], ...await coverEntryOf(page, hitSubmitterId),
     };
   }
   // COV-2c fix round 2（設計者の判断の案 1）: 開き手の語だけの対象（`isOpenerOnlySubmitter`。判定はこの 1 か所）は、次の画面や form を出すために押すので、欄に
@@ -2497,6 +2558,7 @@ async function pressOne(
     return {
       kind: 'NOT_OBSERVED', reason: notReady, ...(notReadyHovered ? { readinessFailed: true as const } : {}),
       fields: { filledFieldCount: notReadyFilled, skippedFieldCount: skipped + operations.length - notReadyFilled }, inputFields: inputFields.slice(0, notReadyFilled),
+      ...(notReady === COVERED_BY_OTHER_PROBE_REASON ? await coverEntryOf(page, hitSubmitterId) : {}),
     };
   }
   if (vanished) {
@@ -4475,6 +4537,10 @@ export interface SubmissionProbeLoopPort {
     filledOriginals: FilledFieldOriginals,
     keptSelects: ReadonlySet<string>,
   ) => Promise<ReplayedPress | null>;
+  /**
+   * DEF-445: 押さずに、対象ごとの今の hit-test を読む（`submitterHitOf`。置き直さない。要素の番号がない・読めない対象は入れない。省略は読まない）。
+   */
+  readonly hitsNow?: (targets: readonly PressTarget[]) => Promise<ReadonlyMap<number, SubmitterHit>>;
   /** 1 つの対象に入れて押し、観察の結果を返す（`pressOne`）。 */
   readonly pressTarget: (
     location: CandidateLocation,
@@ -4534,6 +4600,13 @@ const submissionProbeLoopPortOf = (page: Page, observation: SubmissionObservatio
     timedOnScreen(page, 'INPUT_CHECKS', () => typeIntoLoneFields(page, observation, location, markers, afterPress, filledOriginals, shouldStop, isFirstTyping)),
   replayStep: (location, step, markers, afterPress, onPress, startDocument, filledOriginals, keptSelects) => pointOnScreen(page, 'STATE_REBUILD',
     () => replayStep(page, observation, location, step, markers, afterPress, onPress, startDocument, filledOriginals, keptSelects)),
+  hitsNow: async (targets) => {
+    const hits = new Map<number, SubmitterHit>();
+    for (const { index, nodeId } of targets) {
+      if (nodeId !== undefined) hits.set(index, await submitterHitOf(page, nodeId));
+    }
+    return hits;
+  },
   pressTarget: (location, target, markers, afterPress, onPress, opener, filledOriginals) => pointOnScreen(page, 'PRESS', () => pressTargetAgainIfVanished(
     () => pressOne(page, observation, location, location.path, target, markers, afterPress, onPress, opener, true, filledOriginals))),
 });
@@ -4893,6 +4966,14 @@ export async function probeDiscoveredSubmissionsWith(
     let hoverResidue = false;
     /** PREADY（設計書 2.2）: この文書で、準備の確かめが済まなかった対象（記録の候補の位置）。 */
     const readinessFailedTargets = new Set<number>();
+    /** DEF-445: この文書の最初の押下の前の hit-test（その時の待ち行列の対象だけ。最初の押しにかかる前に 1 回読む）。 */
+    let hitsBeforeFirstPress: ReadonlyMap<number, SubmitterHit> | null = null;
+    /**
+     * DEF-445: この文書の押下の後に覆われた（`COVERED_BY_OTHER`）対象のうち、最初の押下の前は覆われていなかったもの（押した覆いの名残の見込み）。待ち行列が空に
+     * なったら、押さずに 1 回だけ hit-test で確かめ直し（`rechecked`）、届けば押す。終わりにまだ覆われていれば、読み込み直した文書で押す（`leftBehind`）。
+     */
+    const coveredAfterPress = new Map<number, { readonly target: PressTarget; readonly trail: readonly SubmissionProbeReplayStep[] }>();
+    const rechecked = new Set<number>();
     /** COV-1: この画面で押しにかかった（構造の鍵・候補の識別・同じ識別の中の順番）。同じ組は押し直さない。 */
     const processed = new Set<string>();
     /**
@@ -5124,6 +5205,13 @@ export async function probeDiscoveredSubmissionsWith(
           if (await surveyOptions(due)) stopped = true;
         }
       }
+      // DEF-445（案 B）: 待ち行列が空になったら、押下の後に覆われて終えた対象を、押さずに 1 回だけ確かめ直し、届くようになった対象を押す（読み込みを増やさない）。
+      if (queue.length === 0 && !stopped) {
+        const due = [...coveredAfterPress].filter(([index]) => !rechecked.has(index) && probes.get(index)?.reason === COVERED_BY_OTHER_PROBE_REASON);
+        for (const [index] of due) rechecked.add(index);
+        const hits = due.length === 0 ? new Map<number, SubmitterHit>() : await port.hitsNow?.(due.map(([, { target }]) => target)) ?? new Map<number, SubmitterHit>();
+        queue.push(...due.flatMap(([index, { target }]) => (mayReachHit(hits.get(index)) ? [target] : [])));
+      }
       return queue.shift();
     };
     /** COV-2c（I-1 の 3）: 利用者の停止か Run の時間の上限で、押す輪を途中で終えたか。 */
@@ -5197,6 +5285,8 @@ export async function probeDiscoveredSubmissionsWith(
         continue;
       }
       const pressed = target;
+      // DEF-445: この文書で最初に押しにかかる前に、待ち行列の対象の hit-test を 1 回読む（押下の後の覆いが押下の名残かを見分ける）。
+      hitsBeforeFirstPress ??= await port.hitsNow?.([target, ...queue]) ?? new Map<number, SubmitterHit>();
       const onPress = options.onPress === undefined ? undefined : (): void => options.onPress?.(pressed.index, current.candidates[pressed.index]);
       // DEF-190: 開き手の語だけの対象の押下の間に main frame が始めた移動の URL（移りを止めた画面に替わったときに、移ろうとした先を知るため）。
       const navigationWatch = options.onOpenerPageChanged !== undefined && opensRow
@@ -5259,6 +5349,13 @@ export async function probeDiscoveredSubmissionsWith(
       if (outcome.kind === 'NOT_OBSERVED' && outcome.readinessFailed === true) {
         hoverResidue = true;
         readinessFailedTargets.add(target.index);
+      }
+      // DEF-445（案 A）: この文書で押した後に覆われた対象で、最初の押下の前は覆われていなかったもの（押下の名残の見込み）を覚える（待ち行列が空になったら確かめ
+      // 直し、まだ覆われていれば、読み込み直した文書で押す）。押下の前から覆われていた対象は、読み込み直しても同じなので覚えない。
+      const hitBefore = hitsBeforeFirstPress?.get(target.index);
+      if (outcome.kind === 'NOT_OBSERVED' && outcome.reason === COVERED_BY_OTHER_PROBE_REASON && docPressSteps.length > replaySteps.length
+        && hitBefore !== undefined && hitBefore.kind !== 'COVERED' && !coveredAfterPress.has(target.index)) {
+        coveredAfterPress.set(target.index, { target, trail: trails.get(queueStructure) ?? options.replay ?? [] });
       }
       // COV-2: 待ち行列を作った状態から段が移った後に見つからなかった対象は、段が移って押さないまま残った対象にする（呼ぶ側が元の状態を作り直して押す）。
       if (outcome.kind === 'NOT_OBSERVED' && outcome.reason === 'TARGET_NOT_FOUND' && currentStructure !== queueStructure) {
@@ -5344,7 +5441,7 @@ export async function probeDiscoveredSubmissionsWith(
       const observedRecord = outcome.kind === 'OBSERVED' && aiRequested ? aiGenerationProbeOf(outcome.record) : null;
       const resultRecord = outcome.kind === 'OBSERVED'
         ? observedRecord ?? outcome.record
-        : notObservedSubmissionProbeOf(outcome.reason, fields, inputFields, opener);
+        : withCoverOf(notObservedSubmissionProbeOf(outcome.reason, fields, inputFields, opener), outcome.cover, hitBefore);
       if (after !== 'SAME' && sameDocumentUrl === null) {
         setProbe(target.index, notObservedSubmissionProbeOf(
           after === 'CLOSED_BY_GUARD' ? 'CONTEXT_CLOSED_BY_GUARD' : 'PAGE_CHANGED',
@@ -5487,6 +5584,15 @@ export async function probeDiscoveredSubmissionsWith(
       // COV-2c（I-1 の 3）: 止めたので押さなかった対象には記録を付けず、読み込み直しても押さない（残りを知らせない）。
       options.onCandidateKeys?.(new Map(recordKeys));
       return finish();
+    }
+    // DEF-445（案 A）: 確かめ直しても覆われたままの、押下の名残の見込みの対象は、読み込み直した文書（押す前の状態から）で押す（DEF-289 の `leftBehind`。呼ぶ側の
+    // 読み込み直しは、残りが減らない回で打ち切る）。
+    for (const [index, { trail }] of coveredAfterPress) {
+      const earlier = probes.get(index);
+      if (earlier?.reason !== COVERED_BY_OTHER_PROBE_REASON || pressedIndices.has(index)) continue;
+      const placeholder = notObservedSubmissionProbeOf('PAGE_CHANGED', undefined, [], openers.get(index));
+      probes.set(index, earlier.stage === undefined ? placeholder : withSubmissionProbeStage(placeholder, earlier.stage));
+      if (!leftBehindTrails.has(index)) leftBehindTrails.set(index, trail);
     }
     // DEF-289（DQ の案 5）: 押す輪を終えるまで押しにかからなかった対象（後の状態で出たが見えなかった・押す順が来なかった）は、見つからなかった
     // （`TARGET_NOT_FOUND`）と分ける。

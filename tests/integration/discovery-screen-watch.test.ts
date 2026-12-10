@@ -239,6 +239,17 @@ call(); document.addEventListener('click', (event) => { if (event.target instanc
   setInterval(() => { fetch('${PERIODIC_CALL_PATH}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => {}); }, ${String(PERIODIC_CALL_INTERVAL_MS)}); });
 document.getElementById('save').addEventListener('click', () => { ${PLAIN_SAVE_FETCH} });
 document.getElementById('add').addEventListener('click', () => { ${PLAIN_SAVE_FETCH} fetch('${REPORT_ORIGIN_SLOT}/report', { method: 'POST', body: 'error' }).catch(() => {}); });</script>`),
+  // DEF-445: 押すと、送る間の読み込み中の重なり（画面全体）を出し、送信が成功したときだけ消す（失敗では消さない）。更新は、読み込んだ時から別の表示に覆われている。
+  '/stuck-spinner': htmlOf('spinner', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label>
+<div><button type="button" class="go">保存</button><button type="button" class="go">登録</button><button type="button" class="go">追加</button></div>
+<div style="position:relative;width:200px;height:60px"><button type="button" id="update" style="width:160px;height:40px">更新</button>
+<div role="progressbar" style="position:absolute;inset:0;z-index:5;background:#eee"></div></div></main>
+<script>document.querySelectorAll('.go').forEach((button) => button.addEventListener('click', async () => {
+  const spinner = document.createElement('div'); spinner.setAttribute('aria-busy', 'true'); spinner.style.cssText = 'position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.3)';
+  document.body.appendChild(spinner);
+  const answer = await fetch('${IDENTITY_API_PATH}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ v: 1 }) }).catch(() => null);
+  if (answer?.ok) spinner.remove(); }));
+document.getElementById('update').addEventListener('click', () => { ${PLAIN_SAVE_FETCH} });</script>`),
   // REV-DQWF の Important-1: 確かめの hover で、保存の語が「削除」に替わり、押すと削除を送る。
   '/hover-relabel-danger': htmlOf('relabel', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label><button type="button" id="save" style="width:160px;height:48px">保存</button></main>
 <script>const save = document.getElementById('save'); let armed = false; save.addEventListener('mouseover', () => { armed = true; save.textContent = '削除'; });
@@ -441,8 +452,10 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     expect(document.endReason).toBe('COMPLETED');
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     // 設計者の判断 A の案 A1 の後: 覆われた「登録」は、押す前の hit-test で覆われていると分かるので、押さずに次へ進む（押す 1 手を待ち続けない）。見回りを
-    // 進みに数えない直しそのものは、単体テスト（`tests/unit/discovery-screen-watch.test.ts`）で確かめる。
-    expect(probeOf(document, '登録')).toMatchObject({ result: 'NOT_OBSERVED', reason: 'COVERED_BY_OTHER' });
+    // 進みに数えない直しそのものは、単体テスト（`tests/unit/discovery-screen-watch.test.ts`）で確かめる。DEF-445: 覆いは保存の押下が残したものなので、
+    // 読み込み直した画面（1 回）で押す（登録は何も送らない）。
+    expect(probeOf(document, '登録')).toMatchObject({ result: 'NO_REQUEST' });
+    expect(seen.slice(since).filter(({ method, path }) => method === 'GET' && path === '/covered')).toHaveLength(2);
     expect(await nonReadsSince(since)).toEqual([]);
   });
 });
@@ -677,5 +690,24 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-444: requests unrelated to the pr
     }
     expect(await nonReadsSince(since)).toEqual([]);
     expect(reported).toEqual([]);
+  });
+});
+
+// DEF-445: 押下の後に残った読み込み中の重なりに覆われた残りの対象は、読み込み直した画面（押す前の状態から）で押す。読み込み直しは、1 回ごとに残りが減る間だけ。
+describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-445: targets that a press left covered are pressed in a reloaded page (%s)', (_label, launch) => {
+  const { run, probeOf, nonReadsSince, seen } = useDiscoveryRunSite(launch, 'PASS_EXCEPT_DELETE');
+
+  it('presses every target that the stuck overlay covered, records the kind of the cover over a target covered from the load, and sends nothing to the server', async () => {
+    const since = seen.length;
+    const document = await run('/stuck-spinner', UNRESPONSIVE_QUIET_LIMIT_MS);
+    for (const word of ['保存', '登録', '追加']) expect(probeOf(document, word), word).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
+    expect(probeOf(document, '更新')).toMatchObject({
+      result: 'NOT_OBSERVED', reason: 'COVERED_BY_OTHER',
+      // 押す時には、保存の押下で出た重なりが前にある（押す前から覆われていたので、読み込み直さない）。
+      cover: { position: 'FIXED', fullScreen: true, role: 'ARIA_BUSY', front: 'OTHER', beforeFirstPress: 'COVERED' },
+    });
+    // 最初の読み込みと、残りが 1 つずつ減る 2 回の読み込み直し（それより多くは読み込まない）。
+    expect(seen.slice(since).filter(({ method, path }) => method === 'GET' && path === '/stuck-spinner')).toHaveLength(3);
+    expect(await nonReadsSince(since)).toEqual([]);
   });
 });
