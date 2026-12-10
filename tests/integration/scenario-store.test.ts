@@ -280,6 +280,31 @@ describe('scenario store (T28c): revisions', () => {
 });
 
 describe('scenario store (T28c): approval and revocation', () => {
+  // RS2（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D5）: 止めた操作さがしの結果をすぐ記録すると、読まなかった画面の候補が `NOT_REVISITED` に
+  // なり、その承認は使えない。続きが Run の全体を続きのジョブとして記録し直すと、候補が戻り、承認は再び使える。
+  it('makes the approval usable again when the continued discovery records the whole Run after the stopped one (RS2)', () => {
+    create();
+    expect(approve().ok).toBe(true);
+    const stopped: DiscoveryDocument = {
+      ...discoveryDocument('job-stopped', []),
+      runStatus: 'PARTIAL',
+      endReason: 'STOPPED',
+      pages: [{
+        url: 'http://127.0.0.1:4173/members',
+        state: 'READ',
+        record: { location: { origin: 'http://127.0.0.1:4173', path: '/members' }, incompleteReasons: [], candidates: [] },
+        blockedRequests: 0,
+      }],
+    };
+    recordDiscoveryCandidates(database, {
+      profileId: PROFILE_ID, jobId: 'job-stopped', at: '20261012030500', entries: [], readPagePaths: discoveryReadPagePaths(stopped),
+    });
+    expect(readScenarioApprovalStatus(database, 'scenario-1', EXTERNAL, IN_TTL)?.validity).toEqual({ approved: false, reasons: ['CANDIDATE_MISSING'] });
+
+    discover('job-continued', [CREATE_CANDIDATE, UPDATE_CANDIDATE, READ_CANDIDATE], '20261012031000');
+    expect(readScenarioApprovalStatus(database, 'scenario-1', EXTERNAL, IN_TTL)?.validity).toMatchObject({ approved: true });
+  });
+
   it('appends an approval of LOCAL_OPERATOR when the revision and the digest match, and the approval is valid', () => {
     create();
     const digest = digestOf();

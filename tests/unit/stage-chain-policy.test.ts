@@ -162,13 +162,20 @@ describe('RS1: where the next start of the chained run begins', () => {
     auditRun: NonNullable<ChainStartFacts['lastChain']>['auditRun'] = FINISHED_AUDIT,
     lastJobEndReason: ChainStartLastEndReason | null = 'COMPLETED',
   ): NonNullable<ChainStartFacts['lastChain']> => ({ chainId: 'job-audit', jobs, auditRun, lastJobEndReason });
-  const at = (stageIndex: number, auditRunDirectory: string | null = stageIndex === 0 ? null : 'run-audit'): ChainStartPoint => ({
+  const at = (
+    stageIndex: number,
+    discoveryResume: Extract<ChainStartPoint, { kind: 'CONTINUE' }>['discoveryResume'] = null,
+    auditRunDirectory: string | null = stageIndex === 0 ? null : 'run-audit',
+  ): ChainStartPoint => ({
     kind: 'CONTINUE',
     chainId: 'job-audit',
     stageIndex,
     doneStageJobIds: ['job-audit', 'job-discovery'].slice(0, stageIndex),
     auditRunDirectory,
+    discoveryResume,
   });
+  /** RS2: 止まった操作さがしの Run の続き。 */
+  const RESUME_DISCOVERY = { runDirectory: 'run-discovery', previousJobIds: ['job-discovery'] } as const;
 
   it('starts a new chain from the audit without a chain, after a chain that went to the end, and when the user chose to start new', () => {
     expect(chainStartPointOf(facts(null))).toEqual({ kind: 'NEW' });
@@ -194,9 +201,9 @@ describe('RS1: where the next start of the chained run begins', () => {
 
   it('starts at the stage where the chain stopped after the earlier stages went on', () => {
     expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { resultRunStatus: 'PARTIAL', stopRequested: true })], FINISHED_AUDIT, 'STOPPED'))))
-      .toEqual(at(1));
+      .toEqual(at(1, RESUME_DISCOVERY));
     expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { resultRunStatus: 'PARTIAL' })], FINISHED_AUDIT, 'SITE_UNAVAILABLE'))))
-      .toEqual(at(1));
+      .toEqual(at(1, RESUME_DISCOVERY));
     expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY'), job('READ_CHECK', { state: 'INTERRUPTED', endKind: null, resultRunStatus: null })], FINISHED_AUDIT, null))))
       .toEqual(at(2));
   });
@@ -204,7 +211,7 @@ describe('RS1: where the next start of the chained run begins', () => {
   it('treats a stage stopped by the time limit as gone on (D9): the audit stopped by the time limit is skipped once the chain went past it', () => {
     const timeLimited = { finished: false, safetyViolation: false, sameConfig: true };
     expect(chainStartPointOf(facts(chain([job('AUDIT', { resultRunStatus: 'PARTIAL' }), job('DISCOVERY', { stopRequested: true })], timeLimited, 'STOPPED'))))
-      .toEqual(at(1));
+      .toEqual(at(1, RESUME_DISCOVERY));
   });
 
   it('does not continue a chain stopped by a safety violation', () => {
@@ -212,6 +219,23 @@ describe('RS1: where the next start of the chained run begins', () => {
       .toEqual({ kind: 'NEW' });
     expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { resultRunStatus: 'ABORTED_BY_SAFETY' })], FINISHED_AUDIT, 'SAFETY_VIOLATION'))))
       .toEqual({ kind: 'NEW' });
+  });
+
+  // RS2（D4）: 止まった操作さがしの段は、その Run の続きから（同じ連なりの前の操作さがしのジョブの保存だけを使う）。最後まで終えた Run は続けない
+  // （段を最初から）。安全の違反で止まった Run は、連なりごと新しく始める（上の場面）。
+  it('continues the stopped discovery stage from its Run with the discovery jobs of the same chain, and not a Run that went to the end (RS2)', () => {
+    const stopped = { resultRunStatus: 'PARTIAL', stopRequested: true } as const;
+    // ログインし直した続き（同じ Run）の後に止まった: 連なりの操作さがしのジョブを、どれも前のジョブとして渡す。
+    expect(chainStartPointOf(facts(chain([
+      job('AUDIT'), job('DISCOVERY', { jobId: 'job-discovery-1', sessionLost: true }), job('DISCOVERY', { ...stopped, jobId: 'job-discovery' }),
+    ], FINISHED_AUDIT, 'STOPPED')))).toEqual({ ...at(1), discoveryResume: { runDirectory: 'run-discovery', previousJobIds: ['job-discovery-1', 'job-discovery'] } });
+    // ワーカーが成果物を書く前に終わった（終わり方が読めない）: 保存の確かめはワーカーに任せる。
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { state: 'INTERRUPTED', endKind: null, resultRunStatus: null })], FINISHED_AUDIT, null))))
+      .toEqual(at(1, RESUME_DISCOVERY));
+    // 最後まで読んだ後に止める要求が届いた Run、Run を始める前に終わったジョブは、続けずに段を最初から。
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', stopped)], FINISHED_AUDIT, 'COMPLETED')))).toEqual(at(1));
+    expect(chainStartPointOf(facts(chain([job('AUDIT'), job('DISCOVERY', { state: 'INTERRUPTED', endKind: null, resultRunStatus: null, runDirectory: null })], FINISHED_AUDIT, null))))
+      .toEqual(at(1));
   });
 
   it('starts a new chain when the profile revision changed after the chain', () => {

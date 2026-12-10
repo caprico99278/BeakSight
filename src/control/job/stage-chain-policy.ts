@@ -18,6 +18,7 @@ import type { CandidateLocation } from '../../discovery/candidate-contracts.js';
 import { isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import {
   WORKER_AUDIT_JOB_KIND,
+  WORKER_DISCOVERY_JOB_KIND,
   WORKER_CHAIN_STAGE_SEQUENCES,
   WORKER_READ_CHECK_JOB_KIND,
   type WorkerChainStageKind,
@@ -430,8 +431,18 @@ export interface ChainStartFacts {
 }
 
 /**
- * 次の開始の始め方。`NEW` は新しい連なりを点検から（今のまま）。`CONTINUE` は同じ連なり（`chainId`）を段 `stageIndex` から（その段は最初から。続きの中身は
- * RS2〜RS4）。`doneStageJobIds` は、それより前の段の最後のジョブ。`auditRunDirectory` は、点検を飛ばすときの点検の段の Run のディレクトリ（点検から続けるときは null）。
+ * RS2（設計書 2 章の D4）: 止まった操作さがしの段を続ける Run。`runDirectory` はその Run のディレクトリ（出力先からの相対）、`previousJobIds` は同じ連なりの
+ * 操作さがしのジョブ（作った順）。ワーカーは、Run の続きのための保存が、このどれかのジョブの保存のときだけ続ける（`checkpoint.resume`）。
+ */
+export interface ChainDiscoveryResume {
+  readonly runDirectory: string;
+  readonly previousJobIds: readonly string[];
+}
+
+/**
+ * 次の開始の始め方。`NEW` は新しい連なりを点検から（今のまま）。`CONTINUE` は同じ連なり（`chainId`）を段 `stageIndex` から（操作さがしは `discoveryResume` の
+ * Run の続きから、ほかの段と `discoveryResume` が null の操作さがしは最初から。READ・書き込みの続きは RS3・RS4）。`doneStageJobIds` は、それより前の段の最後の
+ * ジョブ。`auditRunDirectory` は、点検を飛ばすときの点検の段の Run のディレクトリ（点検から続けるときは null）。
  */
 export type ChainStartPoint =
   | { readonly kind: 'NEW' }
@@ -441,6 +452,7 @@ export type ChainStartPoint =
     readonly stageIndex: number;
     readonly doneStageJobIds: readonly string[];
     readonly auditRunDirectory: string | null;
+    readonly discoveryResume: ChainDiscoveryResume | null;
   };
 
 const NEW_CHAIN: ChainStartPoint = Object.freeze({ kind: 'NEW' });
@@ -486,6 +498,8 @@ const lastStageEndOf = (
  *   終えた（READ を行わなかったのか、行う前に止まったのかを行から分けられない）→ 新しい連なり。
  * - 点検より後の段から始めるのは、点検の Run の保存の実効の設定が今と同じときだけ（D2。違えば新しい連なり）。点検の段から続けるときも、保存が読めて設定が
  *   違えば新しい連なり（読めなければ、続きの判断は点検の段の今の決まり）。
+ * - RS2（D4）: 止まった操作さがしの段は、その Run の続き（`discoveryResume`）。Run を始めていない・最後まで読んだ（`COMPLETED`）Run は続けず、段を最初から。
+ *   終わり方が読めない（成果物を書く前に終わった）Run は続きにし、保存が使えるかはワーカーが確かめる（使えなければ新しい Run）。
  */
 export const chainStartPointOf = ({ stages, profileRevision, startNew, lastChain }: ChainStartFacts): ChainStartPoint => {
   const last = lastChain?.jobs.at(-1);
@@ -511,11 +525,18 @@ export const chainStartPointOf = ({ stages, profileRevision, startNew, lastChain
     return NEW_CHAIN;
   }
   const lastJobOf = (kind: string): ChainStartJobFact | undefined => lastChain.jobs.findLast(({ jobKind }) => jobKind === kind);
+  const resumeRunDirectory = stageIndex === lastIndex && last.jobKind === WORKER_DISCOVERY_JOB_KIND && lastChain.lastJobEndReason !== 'COMPLETED'
+    ? last.runDirectory
+    : null;
   return Object.freeze({
     kind: 'CONTINUE',
     chainId: lastChain.chainId,
     stageIndex,
     doneStageJobIds: Object.freeze(stages.slice(0, stageIndex).map((kind) => lastJobOf(kind)?.jobId ?? '')),
     auditRunDirectory: stageIndex > 0 ? (lastJobOf(WORKER_AUDIT_JOB_KIND)?.runDirectory ?? null) : null,
+    discoveryResume: resumeRunDirectory === null ? null : Object.freeze({
+      runDirectory: resumeRunDirectory,
+      previousJobIds: Object.freeze(lastChain.jobs.filter(({ jobKind }) => jobKind === WORKER_DISCOVERY_JOB_KIND).map(({ jobId }) => jobId)),
+    }),
   });
 };

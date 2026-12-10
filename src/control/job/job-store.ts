@@ -388,11 +388,11 @@ const SELECT_ACTIVE_JOBS_SQL = 'SELECT job_id, profile_id FROM jobs WHERE state 
 const INSERT_JOB_SQL =
   'INSERT INTO jobs (job_id, profile_id, profile_revision, state, start_new, created_at, job_kind, chain_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)';
 /**
- * RS1: プロファイルの最後の連なりの段のジョブ（作った順）。最後の連なりは、連なりの ID を持つ行のうち、最も新しく作った行の連なり（順は `SELECT_ALL_JOBS_SQL` と同じ
- * 並びの逆）。
+ * RS1: プロファイルの最後の連なりの段のジョブ（作った順）。最後の連なりは、連なりの ID を持つ行のうち、最も新しく作った行の連なり。RS2: 作った時刻（秒の単位）が
+ * 同じ行は、行を足した順（rowid）で並べる（ジョブの ID は乱数なので、同じ秒の段の順を決められない。段の順を誤ると、続ける段を誤る）。
  */
 const SELECT_LAST_CHAIN_JOBS_SQL = `${SELECT_JOBS_FROM} WHERE jobs.profile_id = ?1 AND jobs.chain_id = (SELECT last.chain_id FROM jobs AS last
-  WHERE last.profile_id = ?1 AND last.chain_id IS NOT NULL ORDER BY last.created_at DESC, last.job_id DESC LIMIT 1) ORDER BY jobs.created_at, jobs.job_id`;
+  WHERE last.profile_id = ?1 AND last.chain_id IS NOT NULL ORDER BY last.created_at DESC, last.rowid DESC LIMIT 1) ORDER BY jobs.created_at, jobs.rowid`;
 /** 自動ログインの試し始めた記録（T26c。結果は未確定の `null`）。 */
 const INSERT_AUTO_LOGIN_ATTEMPT_SQL =
   'INSERT INTO auto_login_attempts (profile_id, job_id, started_at, credential_revision) VALUES (?, ?, ?, ?)';

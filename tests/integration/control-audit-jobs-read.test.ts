@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
-import { createStartingJob, hasActiveJobForProfile, readAllJobs, readJob, readProfileJobs, recordHeartbeat } from '../../src/control/job/job-store.js';
+import { createStartingJob, hasActiveJobForProfile, readAllJobs, readJob, readLastChainJobs, readProfileJobs, recordHeartbeat } from '../../src/control/job/job-store.js';
 import { CONTROL_DB_BUSY_TIMEOUT_MS, closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';
 import { createProfile } from '../../src/control/store/profile-store.js';
@@ -129,6 +129,15 @@ describe('readProfileJobs (Q23)', () => {
     expect(readProfileJobs(database, { profileId: PROFILE_ID, jobKind: 'AUDIT', state: 'FINISHED' })).toEqual(ofProfile.slice(1));
     expect(readProfileJobs(database, { profileId: PROFILE_ID, limit: 1 })).toEqual(ofProfile.slice(0, 1));
     expect(readProfileJobs(database, { profileId: PROFILE_ID, jobKind: 'ENTRY_CHECK' })).toEqual([]);
+  });
+});
+
+// RS2: 最後の連なりの段のジョブは、作った時刻（秒の単位）が同じでも、行を足した順に並ぶ（ジョブの ID の順にしない。段の順を誤ると、続ける段を誤る）。
+describe('readLastChainJobs (RS1, RS2)', () => {
+  it('lists the jobs of the last chain in the order of their rows when they were created in the same second', () => {
+    insertFormerJob({ job_id: 'job-z-audit', chain_id: 'job-z-audit', created_at: '20261010000000' });
+    insertFormerJob({ job_id: 'job-a-discovery', chain_id: 'job-z-audit', created_at: '20261010000000', job_kind: 'DISCOVERY' });
+    expect(readLastChainJobs(database, PROFILE_ID).map(({ jobId }) => jobId)).toEqual(['job-z-audit', 'job-a-discovery']);
   });
 });
 

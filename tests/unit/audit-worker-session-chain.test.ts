@@ -194,6 +194,8 @@ async function runWorker(options: {
   readonly runLanes?: AuditRunDependencies['runLanes'];
   /** RS1: 最後まで終えた点検の段を飛ばして、操作さがしの段から始める `START`。 */
   readonly afterFinishedAudit?: boolean;
+  /** RS2: その `START` に、止まった操作さがしの Run の続きを入れる。 */
+  readonly discoveryResume?: { readonly runDirectory: string; readonly previousJobIds: readonly string[] };
 }): Promise<Run> {
   const sent: WorkerToParentMessage[] = [];
   const waits: { discovery: number | null; read: number | null } = { discovery: null, read: null };
@@ -309,7 +311,10 @@ async function runWorker(options: {
       jobId: 'job-discovery',
       jobKind: 'DISCOVERY',
       authentication: { ...startAuthenticationOf(false), authenticationSha256: workerAuthenticationDigestOf(SETUP, [ORIGIN], { jobKind: 'DISCOVERY', automatedLogin: null }) },
-      chain: { ...(chained['chain'] as Record<string, unknown>), finishedAuditRunDirectory: AUDIT_RUN },
+      chain: {
+        ...(chained['chain'] as Record<string, unknown>), finishedAuditRunDirectory: AUDIT_RUN,
+        ...(options.discoveryResume === undefined ? {} : { discoveryResume: options.discoveryResume }),
+      },
     }
     : chained;
   emit(options.digestOverride === undefined
@@ -401,6 +406,24 @@ describe('audit worker session (FM2d): the chained run', () => {
     expect(meaningful(run).map((message) => (message.type === 'RUN_STARTED' ? `RUN_STARTED:${message.runId}` : message.type)))
       .toEqual(['AUTH_STATE', `RUN_STARTED:${DISCOVERY_RUN}`, 'FINISHED', `RUN_STARTED:${READ_RUN}`, 'FINISHED']);
     expect(run.exitCode).toBe(EXIT_CODES.COMPLETE);
+  });
+
+  // RS2（同じ設計書の D4）: 操作さがしの段は、ログインの形を問わず続きのための保存を書く（確かめの値は操作さがしの段の認証の SHA-256。連なりの最初の段の種類に
+  // よらない）。止まった操作さがしの Run の続きの `START` は、その Run と前のジョブを、使えなければ新しい Run を始める続きとして渡す。
+  it('always gives the discovery stage the checkpoint, and the Run of the stopped discovery stage as its continuation (RS2)', async () => {
+    const checkpointIdentity = {
+      authenticationSha256: workerAuthenticationDigestOf(SETUP, [ORIGIN], { jobKind: 'DISCOVERY', automatedLogin: null }),
+      targetConfigSha256: targetConfigDigestOf(TARGET_CONFIG_BYTES),
+    };
+    const fromAudit = await runWorker({ reply: advancingParent });
+    expect(fromAudit.discoveryRequests[0]?.checkpoint).toEqual({ identity: checkpointIdentity });
+    const continued = await runWorker({
+      reply: (count) => (count === 1 ? NEXT_READ : null), afterFinishedAudit: true, discoveryResume: { runDirectory: DISCOVERY_RUN, previousJobIds: ['job-0'] },
+    });
+    expect(continued.discoveryRequests[0]?.checkpoint).toEqual({
+      identity: checkpointIdentity,
+      resume: { runDirectory: resolve(OUTPUT_DIRECTORY, DISCOVERY_RUN), previousJobIds: ['job-0'], newRunWhenUnusable: true },
+    });
   });
 
   it('does not start the next stage on CHAIN_END, and exits with the exit code of the finished stage', async () => {

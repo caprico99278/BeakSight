@@ -104,6 +104,21 @@ describe('FM2d: the IPC contract of the chained run', () => {
       .toEqual(['/chain/finishedAuditRunDirectory must be a portable relative path in the output directory']);
   });
 
+  // RS2（設計書 2 章の D4）: 止まった操作さがしの段を続ける `START` は、操作さがしの段から始めるときだけ、続ける Run（出力先からの相対）と、同じ連なりの前の
+  // 操作さがしのジョブを持つ。
+  it('accepts the Run of the stopped discovery stage only when the START begins at the discovery stage (RS2)', () => {
+    const stages = ['AUDIT', 'DISCOVERY', 'READ_CHECK'];
+    const finishedAuditRunDirectory = 'RUN-20261210000000';
+    const discoveryResume = { runDirectory: 'RUN-20261210000100', previousJobIds: ['job-0'] };
+    expect(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory, discoveryResume })).ok).toBe(true);
+    expect(errorsOf(validateParentToWorkerMessage(start('READ_CHECK', { stages, finishedAuditRunDirectory, discoveryResume }))))
+      .toContain('/chain/discoveryResume is allowed only when the job kind is DISCOVERY');
+    expect(errorsOf(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory, discoveryResume: { ...discoveryResume, runDirectory: '../outside' } }))))
+      .toEqual(['/chain/discoveryResume/runDirectory must be a portable relative path in the output directory']);
+    expect(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory, discoveryResume: { ...discoveryResume, previousJobIds: [] } })).ok)
+      .toBe(false);
+  });
+
   it('accepts NEXT_STAGE with the job id and the kind, and the definitions only for the READ check', () => {
     const next = (jobKind: string, readChecks?: unknown): Record<string, unknown> => ({
       protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-2', jobKind, ...(readChecks === undefined ? {} : { readChecks }),

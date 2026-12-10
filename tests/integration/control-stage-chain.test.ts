@@ -567,12 +567,14 @@ describe('FM2d: the chained run in the job management', () => {
 describe('RS1: the next start after the stopped chain', () => {
   it('skips the finished audit with the same settings, and starts the discovery stage of the same chain without an audit job', async () => {
     createAuthProfile();
-    const first = managerWith(fakeWorker({ runIds: RUN_IDS, holdStage: 1 }));
+    // 止めた操作さがしの成果物の終わり方は `STOPPED`（RS2: その Run の続きから）。
+    const first = managerWith(fakeWorker({ runIds: RUN_IDS, holdStage: 1 }, {}, { ...NO_SEARCH_DOCUMENT, runStatus: 'PARTIAL', endReason: 'STOPPED' }));
     const chainId = await startChain(first);
     const discoveryJobId = await waitFor(() => first.getStageChainOfJob(chainId)?.stages[1]?.jobId);
     await waitFor(() => first.getAuditJob(discoveryJobId)?.runId);
     expect(first.stopAuditJob(discoveryJobId).ok).toBe(true);
     expect(await waitForChainEnd(first, chainId)).toMatchObject({ state: 'STOPPED', stopReason: 'USER_STOPPED' });
+    const stoppedDiscoveryRun = first.getAuditJob(discoveryJobId)?.runDirectory;
     await first.close();
     // 点検の段の Run は最後まで終えた（保存は今の設定と同じ実効の設定）。
     const context = withOutputDirectory(resolveTestContext, OUTPUT_DIRECTORY)(TEST_TARGET_PATH);
@@ -592,7 +594,13 @@ describe('RS1: the next start after the stopped chain', () => {
     expect(second.getAuditJob(startedJobId)).toMatchObject({ jobKind: 'DISCOVERY', chainId, state: 'FINISHED' });
     expect(second.listAuditJobs().filter(({ jobKind }) => jobKind === 'AUDIT').map(({ jobId }) => jobId)).toEqual([chainId]);
     expect(worker.received().find((message) => message['type'] === 'START')).toMatchObject({
-      jobKind: 'DISCOVERY', chain: { stages: ['AUDIT', 'DISCOVERY', 'READ_CHECK'], finishedAuditRunDirectory: RUN_IDS[0] },
+      jobKind: 'DISCOVERY',
+      chain: {
+        stages: ['AUDIT', 'DISCOVERY', 'READ_CHECK'],
+        finishedAuditRunDirectory: RUN_IDS[0],
+        // RS2（D4）: 止まった操作さがしの段は、その Run の続きから（同じ連なりの前の操作さがしのジョブの保存だけを使う）。
+        discoveryResume: { runDirectory: stoppedDiscoveryRun, previousJobIds: [discoveryJobId] },
+      },
     });
   });
 });

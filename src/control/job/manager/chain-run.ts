@@ -37,6 +37,7 @@ import {
   STOPPED_CHAIN_STAGE_STATE,
   STOPPED_CHAIN_STATE,
   type CheckedScreenPageFact,
+  type ChainDiscoveryResume,
   type ChainStopReason,
   type ChainWriteTarget,
 } from '../stage-chain-policy.js';
@@ -54,6 +55,8 @@ export interface ChainContinuation {
   readonly doneStageJobIds: readonly string[];
   /** 点検の段を飛ばすときの、その Run のディレクトリ（点検から続けるときは null）。 */
   readonly auditRunDirectory: string | null;
+  /** RS2: 止まった操作さがしの段を続けるときの、その Run と前のジョブ（ほかは null）。 */
+  readonly discoveryResume: ChainDiscoveryResume | null;
 }
 
 /** 連鎖を始めた時の値（ジョブの管理の開始が、ターゲット設定を読み直した後に決める）。 */
@@ -79,6 +82,7 @@ export const chainRunOf = ({
   chainId: continuation?.chainId ?? jobId,
   launchJobId: jobId,
   finishedAuditRunDirectory: continuation?.auditRunDirectory ?? null,
+  discoveryResume: continuation?.discoveryResume ?? null,
   profileId,
   profileRevision,
   stages,

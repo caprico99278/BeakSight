@@ -161,8 +161,9 @@ import { isAcceptedTargetConfigPath } from './profile-policy.js';
  * SWAP-2 B2（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 7 章）で 12 に上げた（親 → 子の `HANDOVER`、`START.resumeRunId`、`FINISHED.handedOver` を足したため）。
  * RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D2）で 13 に上げた（`START.chain.finishedAuditRunDirectory` を足し、そのときは並びの後の段から
  * 始められるようにしたため）。
+ * RS2（同じ設計書の D4）で 14 に上げた（`START.chain.discoveryResume` を足し、止まった操作さがしの Run の続きから始められるようにしたため）。
  */
-export const WORKER_PROTOCOL_VERSION = 'beaksight-worker-message/13';
+export const WORKER_PROTOCOL_VERSION = 'beaksight-worker-message/14';
 
 /**
  * OP-1: ログインの段の後に、ワーカーが親の登録の返事（`CREDENTIAL_SAVE_ALLOWED`・`LOGIN_REGISTERED`・`LOGIN_REGISTRATION_SKIPPED`）を待つ上限（ms。1 分）。
@@ -830,6 +831,12 @@ export interface WorkerStartChain {
    * 直前の点検の段の Run として次の操作さがしに渡す。省略は今のまま（最初の段から）。
    */
   readonly finishedAuditRunDirectory?: string;
+  /**
+   * RS2（同じ設計書 2 章の D4）: 止まった操作さがしの段を、その Run の続きから始めるときの、その Run のディレクトリ（出力先からの相対。区切りは `/`）と、保存を
+   * 書いてよい前のジョブ（同じ連なりの操作さがしのジョブ）。ジョブの種類が操作さがしのときだけ。ワーカーは `checkpoint.resume` で渡し、保存が使えなければ
+   * 新しい Run を始める。
+   */
+  readonly discoveryResume?: { readonly runDirectory: string; readonly previousJobIds: readonly string[] };
 }
 
 /**
@@ -1935,6 +1942,15 @@ const chainRuleErrors = (message: WorkerStartMessage, chain: WorkerStartChain): 
   }
   if (chain.finishedAuditRunDirectory !== undefined && !isPortableRelativeArtifactPath(chain.finishedAuditRunDirectory)) {
     errors.push('/chain/finishedAuditRunDirectory must be a portable relative path in the output directory');
+  }
+  // RS2: 操作さがしの Run の続きは、操作さがしの段から始めるときだけ。
+  if (chain.discoveryResume !== undefined) {
+    if (message.jobKind !== WORKER_DISCOVERY_JOB_KIND) {
+      errors.push(`/chain/discoveryResume is allowed only when the job kind is ${WORKER_DISCOVERY_JOB_KIND}`);
+    }
+    if (!isPortableRelativeArtifactPath(chain.discoveryResume.runDirectory)) {
+      errors.push('/chain/discoveryResume/runDirectory must be a portable relative path in the output directory');
+    }
   }
   if (message.authentication === undefined) {
     errors.push('/authentication is required for the chained run');

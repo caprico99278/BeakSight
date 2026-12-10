@@ -526,14 +526,23 @@ export function createDiscoveryCheckpointSaver(
 }
 
 /**
- * DEF-200: 状態の保存と続きの指定（ワーカーだけが渡す）。`identity` は、続きにしてよいかを確かめる値（`START` の認証の設定の SHA-256 と、ターゲット設定の
+ * DEF-200: 状態の保存と続きの指定（ワーカーだけが渡す）。`identity` は、続きにしてよいかを確かめる値（操作さがしの段の認証の設定の SHA-256 と、ターゲット設定の
  * SHA-256。プロファイルの改訂は認証の設定に入っている）。`resume` があれば、その Run のディレクトリの状態の保存を読み、Run・前のジョブ・`identity` が合えば
- * 続きから始める。SFIX-1104（SREV-1104 の M-2）: 合わない・壊れている・その Run を続けられないときは、新しい Run を始めずに止める（`RESUME_UNAVAILABLE`。
- * 読む数を増やさない）。`resume` がなければ、今のとおり新しい Run を始める（人が始める Run）。
+ * 続きから始める。RS2（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D4）: 前のジョブは、同じ連なりの前の操作さがしのジョブのどれか
+ * （`previousJobIds`）。SFIX-1104（SREV-1104 の M-2）: 合わない・壊れている・その Run を続けられないときは、新しい Run を始めずに止める（`RESUME_UNAVAILABLE`。
+ * 読む数を増やさない。ログインし直した続き）。RS2: もう一度の開始の続き（`newRunWhenUnusable`）は、止めずに新しい Run を始める（続きがないときの今のとおり）。
+ * `resume` がなければ、今のとおり新しい Run を始める。
  */
 export interface DiscoveryCheckpointOptions {
   readonly identity: { readonly authenticationSha256: string; readonly targetConfigSha256: string };
-  readonly resume?: { readonly runDirectory: string; readonly previousJobId: string } | undefined;
+  readonly resume?: DiscoveryCheckpointResume | undefined;
+}
+
+/** DEF-200・RS2: 続ける Run と、その保存を書いてよい前のジョブ（同じ連なりの操作さがしのジョブ）。 */
+export interface DiscoveryCheckpointResume {
+  readonly runDirectory: string;
+  readonly previousJobIds: readonly string[];
+  readonly newRunWhenUnusable?: boolean;
 }
 
 /** 観測の口（ワーカーの流れが IPC に写す）。 */
@@ -2428,7 +2437,8 @@ export async function reprobeRemaining(
 }
 
 /**
- * DEF-200: 状態の保存が、続きにしてよいものか（Run の ID が Run のディレクトリの名前と同じ、前のジョブの ID、認証の設定とターゲット設定の SHA-256 が同じ）。
+ * DEF-200: 状態の保存が、続きにしてよいものか（Run の ID が Run のディレクトリの名前と同じ、前のジョブの ID（RS2: 前のジョブのどれか）、認証の設定と
+ * ターゲット設定の SHA-256 が同じ）。
  * 形は読む口（`readDiscoveryCheckpoint`）がスキーマで確かめた。合わなければ `null`（壊れた・別の Run の保存を使わない。SFIX-1104 の M-2: 呼ぶ側は止める）。
  */
 const usableDiscoveryCheckpointOf = (
@@ -2443,7 +2453,7 @@ const usableDiscoveryCheckpointOf = (
   const document = value as DiscoveryCheckpointDocument;
   if (
     document.runId !== basename(runDirectory)
-    || document.jobId !== options.resume.previousJobId
+    || !options.resume.previousJobIds.includes(document.jobId)
     || document.authenticationSha256 !== options.identity.authenticationSha256
     || document.targetConfigSha256 !== options.identity.targetConfigSha256
   ) {
@@ -2504,8 +2514,8 @@ export async function executeDiscoveryRun(request: DiscoveryRunRequest, observer
     return resumed;
   }
   // SFIX-1104（SREV-1104 の M-2）: ログインし直した続きで、状態の保存が使えない・その Run を続けられないときは、新しい Run を始めずに止める（読む数を増やさない。
-  // 前の Run はセッションの切れで止まったまま）。
-  if (resumeRunDirectory !== null && resumed === null) {
+  // 前の Run はセッションの切れで止まったまま）。RS2: もう一度の開始の続きは、新しい Run を始める。
+  if (resumeRunDirectory !== null && resumed === null && resume?.newRunWhenUnusable !== true) {
     return { kind: 'RESUME_UNAVAILABLE', runId: basename(resumeRunDirectory) as RunId, runDirectory: resumeRunDirectory, exitCode: RUN_UNAVAILABLE_EXIT_CODE };
   }
   const run = resumed ?? await startWorkerRun(outputDirectory, config.target.id, request.clock);

@@ -120,7 +120,7 @@ describe('PERF-06 D8: discovery page works in parallel (P=2) with the real facto
     expectSafe(stopped, 'stopped');
     const resumed = await observe(2, 'job-d8-resume', {
       outputDirectory: join(workDirectory, 'job-d8-stop'),
-      resume: { runDirectory: stopped.run.outcome.kind === 'RAN' ? stopped.run.outcome.runDirectory : '', previousJobId: 'job-d8-stop' },
+      resume: { runDirectory: stopped.run.outcome.kind === 'RAN' ? stopped.run.outcome.runDirectory : '', previousJobIds: ['job-d8-stop'] },
     });
     expect(resumed.run.document.endReason).toBe('COMPLETED');
     expectSafe(resumed, 'resumed');

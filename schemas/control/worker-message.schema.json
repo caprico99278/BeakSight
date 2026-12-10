@@ -28,7 +28,7 @@
     { "$ref": "#/$defs/laneChecked" }
   ],
   "$defs": {
-    "protocol": { "const": "beaksight-worker-message/13" },
+    "protocol": { "const": "beaksight-worker-message/14" },
     "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
     "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
     "runId": { "type": "string", "pattern": "^RUN-[0-9]{6,}$" },
@@ -96,6 +96,16 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 1024
+            },
+            "discoveryResume": {
+              "description": "RS2 (version 14): the Run of the stopped discovery stage that the next start goes on with (relative to the output directory, separated by /), and the discovery jobs of the same chain whose checkpoint the worker may use. Only when the job kind is DISCOVERY (checked by worker-protocol.ts). When the checkpoint cannot be used, the worker starts a new Run.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["runDirectory", "previousJobIds"],
+              "properties": {
+                "runDirectory": { "type": "string", "minLength": 1, "maxLength": 1024 },
+                "previousJobIds": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" } }
+              }
             },
             "checkedScreenPages": {
               "description": "WSO (version 9): the screens that the audit stage reads in the inspection of the checked screens only (origin and path; no query). Required together with the audit stage only sequence and writeStages, and allowed only with them (checked by worker-protocol.ts). The worker reads only these screens and does not follow links to other screens.",

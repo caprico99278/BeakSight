@@ -23,7 +23,7 @@ import {
   type WorkerWriteSubmissionMessage,
 } from '../../worker-protocol.js';
 import type { AuditJobFailureReason, AuditJobKind, WriteReportCheck } from '../job-records.js';
-import type { ChainStageState, ChainState, ChainStopReason, ChainWriteStep, ChainWriteTarget } from '../stage-chain-policy.js';
+import type { ChainDiscoveryResume, ChainStageState, ChainState, ChainStopReason, ChainWriteStep, ChainWriteTarget } from '../stage-chain-policy.js';
 import type { WorkerVersionLaunch } from '../worker-versions.js';
 /** ジョブの段（親から見たワーカーとのやりとり）。 */
 export type WorkerPhase = 'FORKED' | 'STARTED' | 'RUN' | 'DONE';
@@ -126,6 +126,8 @@ export interface ChainRun {
   readonly launchJobId: string;
   /** RS1: 点検の段を飛ばして続けたときの、その点検の段の Run のディレクトリ（出力先からの相対。`START` の `chain.finishedAuditRunDirectory`。ほかは null）。 */
   readonly finishedAuditRunDirectory: string | null;
+  /** RS2: 止まった操作さがしの段を続けるときの、その Run と前のジョブ（`START` の `chain.discoveryResume`。ほかは null）。 */
+  readonly discoveryResume: ChainDiscoveryResume | null;
   readonly profileId: string;
   /**
    * 連鎖を始めた時のプロファイルの改訂（連鎖はこの改訂に結ぶ）。OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 1）: ログインの直後の登録で

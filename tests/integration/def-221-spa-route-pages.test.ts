@@ -250,7 +250,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-221: the pages that the SPA moved
     expect(readPathsOf(first.document)).toEqual(['/app/resume']);
     const second = await run('/app/resume', 3, {
       sessionLostPathPrefix: LOGIN_PATH, output,
-      checkpoint: { identity: IDENTITY, resume: { runDirectory: first.outcome.kind === 'RAN' ? first.outcome.runDirectory : '', previousJobId: `job-def221-${String(runNumber)}` } },
+      checkpoint: { identity: IDENTITY, resume: { runDirectory: first.outcome.kind === 'RAN' ? first.outcome.runDirectory : '', previousJobIds: [`job-def221-${String(runNumber)}`] } },
     });
     expect(second.outcome).toMatchObject({ kind: 'RAN', runId: first.outcome.kind === 'RAN' ? first.outcome.runId : '' });
     expect(readPathsOf(second.document)).toEqual(['/app/resume', '/app/resume/edit']);

@@ -367,7 +367,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       await wait(LATE_DELIVERY_SETTLE_MS);
       const second = await discover(launch, origin, directory, arrivals, {
         jobId: 'job-cov2c-resume-2', startPath: '/resume/',
-        checkpoint: { identity: IDENTITY, resume: { runDirectory: first.outcome.runDirectory, previousJobId: 'job-cov2c-resume-1' } },
+        checkpoint: { identity: IDENTITY, resume: { runDirectory: first.outcome.runDirectory, previousJobIds: ['job-cov2c-resume-1'] } },
       });
       await wait(LATE_DELIVERY_SETTLE_MS);
       expect(second.outcome.kind).toBe('RAN');
@@ -447,7 +447,7 @@ describe(`COV-2c: the ends, the records and the resume of the coverage presses (
       await wait(LATE_DELIVERY_SETTLE_MS);
       const second = await discover(launch, origin, directory, arrivals, {
         jobId: 'job-cov2c-r4resume-2', startPath: '/r4/anc/find',
-        checkpoint: { identity: IDENTITY, resume: { runDirectory: first.outcome.runDirectory, previousJobId: 'job-cov2c-r4resume-1' } },
+        checkpoint: { identity: IDENTITY, resume: { runDirectory: first.outcome.runDirectory, previousJobIds: ['job-cov2c-r4resume-1'] } },
       });
       await wait(LATE_DELIVERY_SETTLE_MS);
       const document = second.document;

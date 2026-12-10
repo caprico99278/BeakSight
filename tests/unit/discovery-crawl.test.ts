@@ -456,7 +456,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     await writeFile(artifactFilePath(captured.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH), captured.text, 'utf8');
     const second = fakePorts(answer);
     const resumed = await run(second.ports, {
-      parallelism: 2, publicSite: true, checkpoint: { identity: IDENTITY, resume: { runDirectory: captured.runDirectory, previousJobId: 'job-fall' } }, output, jobId: 'job-continue',
+      parallelism: 2, publicSite: true, checkpoint: { identity: IDENTITY, resume: { runDirectory: captured.runDirectory, previousJobIds: ['job-fall'] } }, output, jobId: 'job-continue',
     });
     expect(second.calls.map(({ path }) => path)).toEqual(['/b']);
     expect(accepted).toEqual([true, true]);
@@ -485,7 +485,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     expect(notRead(first.document)).toEqual(['/b STOPPED']);
     const second = fakePorts(cutAt);
     const resumed = await run(second.ports, {
-      checkpoint: { identity: IDENTITY, resume: { runDirectory, previousJobId: 'job-cut' } }, output, jobId: 'job-cut-continue',
+      checkpoint: { identity: IDENTITY, resume: { runDirectory, previousJobIds: ['job-cut'] } }, output, jobId: 'job-cut-continue',
     });
     expect(second.calls.map(({ path }) => path)).toEqual(['/b']);
     expect(accepted).toEqual([true, true]);
@@ -744,7 +744,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     });
     if (first.outcome.kind !== 'RAN') throw new Error('the first crawl did not run');
     const reports: RunProgressReport[] = [];
-    const resume = { runDirectory: first.outcome.runDirectory, previousJobId: 'job-first' };
+    const resume = { runDirectory: first.outcome.runDirectory, previousJobIds: ['job-first'] };
     const second = await run(fakePorts(site).ports, {
       chainedAuditRunDirectory: audit, checkpoint: { identity: IDENTITY, resume }, jobId: 'job-second', output, onProgress: (report) => reports.push(report),
     });
@@ -818,7 +818,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     expect(firstRun.checkpointText ?? '').not.toContain(MARKER);
 
     const second = fakePorts(pressedSite(MARKER));
-    const resume = { runDirectory: firstRun.outcome.runDirectory, previousJobId: 'job-first' };
+    const resume = { runDirectory: firstRun.outcome.runDirectory, previousJobIds: ['job-first'] };
     const secondRun = await run(second.ports, { startPath: '/find', checkpoint: { identity: IDENTITY, resume }, jobId: 'job-second', output });
     expect(secondRun.outcome).toMatchObject({ kind: 'RAN', runId: firstRun.outcome.runId });
     expect(secondRun.document?.endReason).toBe('COMPLETED');
@@ -831,7 +831,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
 
     // 別のジョブ・別の設定の保存、壊れた保存は、口を開かずに止める（新しい Run を始めない）。
     for (const checkpoint of [
-      { identity: IDENTITY, resume: { ...resume, previousJobId: 'job-other' } },
+      { identity: IDENTITY, resume: { ...resume, previousJobIds: ['job-other'] } },
       { identity: { ...IDENTITY, targetConfigSha256: 'c'.repeat(64) }, resume },
       { identity: { ...IDENTITY, authenticationSha256: 'd'.repeat(64) }, resume },
     ]) {
@@ -857,6 +857,32 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     const broken = fakePorts(pressedSite(MARKER));
     expect((await run(broken.ports, { startPath: '/find', checkpoint: { identity: IDENTITY, resume }, jobId: 'job-fourth', output })).outcome.kind).toBe('RESUME_UNAVAILABLE');
     expect(broken.opens).toEqual([]);
+  });
+
+  // RS2（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D4）: もう一度の開始の続きは、同じ連なりの前の操作さがしのジョブのどれかの保存を使い、
+  // 使えない保存（別の設定など）なら止めずに新しい Run を始める（ログインし直した続きは、今のとおり止める。上の場面）。
+  it('continues the Run of any earlier discovery job of the same chain, and starts a new Run when the next start cannot use the checkpoint (RS2)', async () => {
+    const stop = new AbortController();
+    const output = join(directory, 'resume-chain');
+    const first = await run(fakePorts((call) => { stop.abort(); return byLinks(SITE)(call); }).ports, { checkpoint: { identity: IDENTITY }, stop, jobId: 'job-a', output });
+    if (first.outcome.kind !== 'RAN') throw new Error('the first crawl did not run');
+    const firstPaths = readPaths(first.document);
+
+    const continued = fakePorts(byLinks(SITE));
+    const resume = { runDirectory: first.outcome.runDirectory, previousJobIds: ['job-0', 'job-a'] };
+    const second = await run(continued.ports, { checkpoint: { identity: IDENTITY, resume }, jobId: 'job-b', output });
+    expect(second.outcome).toMatchObject({ kind: 'RAN', runId: first.outcome.runId });
+    expect(continued.calls.map(({ path }) => path).filter((path) => firstPaths.includes(path))).toEqual([]);
+    expect(second.document?.jobId).toBe('job-b');
+    expect(readPaths(second.document)).toEqual(expect.arrayContaining([...firstPaths]));
+
+    const fresh = fakePorts(byLinks(SITE));
+    const other = await run(fresh.ports, {
+      checkpoint: { identity: { ...IDENTITY, targetConfigSha256: 'c'.repeat(64) }, resume: { ...resume, newRunWhenUnusable: true } },
+      jobId: 'job-c', output: join(directory, 'resume-chain-new'),
+    });
+    expect(other.outcome.kind === 'RAN' && other.outcome.runDirectory !== first.outcome.runDirectory).toBe(true);
+    expect(fresh.calls.map(({ path }) => path)).toEqual(expect.arrayContaining([...firstPaths]));
   });
 
   it('reloads the page for the candidates left behind and records that it reloaded (COV-2)', async () => {

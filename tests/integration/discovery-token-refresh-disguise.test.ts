@@ -236,7 +236,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233: the discovery keeps the sign-in
     });
     const identity = { authenticationSha256: 'a'.repeat(64), targetConfigSha256: 'b'.repeat(64) };
     let session = started.issueStoredSession();
-    let resume: { readonly runDirectory: string; readonly previousJobId: string } | undefined;
+    let resume: { readonly runDirectory: string; readonly previousJobIds: readonly string[] } | undefined;
     const startedAt = Date.now();
     for (let attempt = 0; ; attempt += 1) {
       const jobId = `job-def233-${String(attempt)}`;
@@ -254,7 +254,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-233: the discovery keeps the sign-in
         return { site: started, document, elapsedMs: Date.now() - startedAt };
       }
       session = started.issueStoredSession();
-      resume = { runDirectory: outcome.runDirectory, previousJobId: jobId };
+      resume = { runDirectory: outcome.runDirectory, previousJobIds: [jobId] };
     }
   };
 

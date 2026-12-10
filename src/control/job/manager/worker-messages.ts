@@ -64,6 +64,8 @@ export const workerStartMessageOf = (
       ...(job.chain.checkedScreenPages === null ? {} : { checkedScreenPages: job.chain.checkedScreenPages }),
       // RS1: 点検の段を飛ばして続けるときは、その Run のディレクトリ（ワーカーはジョブの種類の段から始める）。
       ...(job.chain.finishedAuditRunDirectory === null ? {} : { finishedAuditRunDirectory: job.chain.finishedAuditRunDirectory }),
+      // RS2: 止まった操作さがしの段を続けるときは、その Run と前のジョブ（ワーカーは保存が使えなければ新しい Run を始める）。
+      ...(job.chain.discoveryResume === null ? {} : { discoveryResume: job.chain.discoveryResume }),
     },
   }),
   ...(previousNavigationAtMs === null ? {} : { previousNavigationAtMs }),

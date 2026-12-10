@@ -34,7 +34,8 @@
  * 8. 発見のジョブ（`DISCOVERY`。T27d。Task 27 の設計書 4.6）: 認証つきの `START` だけ（契約で確かめる）。ログインの段（手動か自動。上の 6・7 の
  *    まま）の後に、監査の中核の代わりに、発見の流れ（`executeDiscovery`。`discovery-run.ts`）を行う。`RUN_STARTED`（新しい Run）、セッションの
  *    切れの `AUTH_STATE`（`SESSION_LOST`）、`FINISHED`（Run のディレクトリと件数の要約だけ。候補は載せない）を送る。発見の流れが渡されて
- *    いなければ、設定を読まずに `FAILED`（`JOB_KIND_NOT_SUPPORTED`）で拒む。発見のジョブは再開しない。
+ *    いなければ、設定を読まずに `FAILED`（`JOB_KIND_NOT_SUPPORTED`）で拒む。単独の発見のジョブは再開しない（まとめて実行の操作さがしの段は、RS2 で
+ *    止まった Run の続きから）。
  * 9. READ の確かめのジョブ（`READ_CHECK`。T27e。Task 27 の設計書 4.5）: 認証つきで、定義の一覧（`readChecks`）を持つ `START` だけ（契約で
  *    確かめる）。ログインの段の後に、READ の確かめの流れ（`executeReadCheck`。`read-check-run.ts`）を行う。送るメッセージは発見のジョブと同じ
  *    （`RUN_STARTED`、`SESSION_LOST` の `AUTH_STATE`、`FINISHED`）。`FINISHED` は、Run のディレクトリと件数の要約（`readCheck`）だけ（結果は
@@ -1353,7 +1354,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
    * 発見のジョブ（T27d。Task 27 の設計書 4.6）。発見の流れ（`executeDiscovery`）に、ログインの段の後の認証の指定と止める印を渡す。Run のディレクトリと
    * ロックを作ったら `RUN_STARTED`（新しい Run）、セッションの切れは止まった画面の URL つきの `AUTH_STATE`（`SESSION_LOST`）で送る。終わりは
    * `FINISHED`（`discovery.json` の場所は Run のディレクトリ。Run を実行した結果だけ、件数の要約を付ける。候補は載せない）を送り、結果の終了コードで
-   * 終える。発見のジョブは再開しない（中断したら、もう一度始める）。
+   * 終える。単独の発見のジョブは再開しない（中断したら、もう一度始める）。まとめて実行の段は `checkpoint` で続きから（DEF-200・RS2）。
    */
   const discover = async (
     jobId: string,
@@ -1363,7 +1364,7 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     navigationPacer: NavigationPacer | undefined,
     stageCarry: RunStageCarry | undefined = undefined,
     chainedAuditRunDirectory: string | undefined = undefined,
-    /** DEF-200: 状態の保存と続きの指定（自動ログインの連鎖だけ）と、Run を実行したときの受け手。 */
+    /** DEF-200: 状態の保存と続きの指定（まとめて実行の段だけ。RS2 からログインの形を問わない）と、Run を実行したときの受け手。 */
     checkpoint: DiscoveryCheckpointOptions | undefined = undefined,
     onRan: ((runDirectory: string) => void) | undefined = undefined,
     /** PERF-06 L3: 段の始めの 2 本目のログインの結果（親の `laneLogin` の印のあった段だけ）。 */
@@ -1627,8 +1628,24 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
     let previousAuditRunDirectory: string | undefined = finishedAuditRunDirectory === undefined
       ? undefined
       : resolve(config.output.directory, finishedAuditRunDirectory);
-    // DEF-200: 直前に Run を実行した操作さがしの段（ログインし直した続きが、その Run の状態の保存を読む。メモリの中だけ）。
-    const lastDiscovery: { value: { readonly jobId: string; readonly runDirectory: string } | null } = { value: null };
+    // DEF-200: 直前に Run を実行した操作さがしの段の Run（ログインし直した続きが、その Run の状態の保存を読む。メモリの中だけ）。RS2: 止まった操作さがしの Run の
+    // 続きの `START` は、その Run から。保存を書いてよい前のジョブは、同じ連なりの操作さがしのジョブ（`START` で受けた前の起動の分と、この起動の段）。
+    const startDiscoveryResume = start.chain?.discoveryResume;
+    let lastDiscoveryRunDirectory: string | null = startDiscoveryResume === undefined ? null : resolve(config.output.directory, startDiscoveryResume.runDirectory);
+    const discoveryJobIds: string[] = [...(startDiscoveryResume?.previousJobIds ?? [])];
+    // RS2（D4）: 操作さがしの続きのための保存は、ログインの形を問わず書く。確かめの値の認証の SHA-256 は、操作さがしの段の値（連なりの最初の段の種類によらない。
+    // 親の求め方と同じ部品）。
+    const startAuthentication = start.authentication;
+    const discoveryCheckpointIdentity = startAuthentication === undefined
+      ? undefined
+      : {
+        authenticationSha256: workerAuthenticationDigestOf(startAuthentication.setup, startAuthentication.approvedTestOrigins, {
+          jobKind: WORKER_DISCOVERY_JOB_KIND,
+          automatedLogin: startAuthentication.automatedLogin ?? null,
+          approvedServiceOrigins: startAuthentication.approvedServiceOrigins ?? [],
+        }),
+        targetConfigSha256: start.targetConfigSha256,
+      };
     // PERF-06 L3: 今の段の始めの 2 本目のログインの結果（`laneLogin` の印のあった操作のさがしの段だけ。DEF-200 でし直した後の段の残りは持たない＝P=1）。
     let laneLogin: LaneLoginSeed | undefined;
     // PERF-07 の R5: 今の READ の段に渡す 2 系列の状態（親の `laneSeries` の印があり、前の段が 2 系列を持ち越したときだけ。ログインし直した段は持たない＝1 系列）。
@@ -1654,13 +1671,20 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
           // PERF-09 G5: 段の pacer は前の段の持ち越しから作った（持ち越しがあるとき）ので、前の段の最後の最小の間隔も渡す（減速として見る）。
           ...(carried.value === null ? {} : { carriedMinIntervalMs: carried.value.navigation.minIntervalMs }),
           chainedAuditRunDirectory,
-          // DEF-200: 自動ログインの連鎖の操作さがしは、1 画面ごとに状態を保存し、ログインし直した続きなら前の Run の続きから始める。
-          discoveryCheckpoint: !automatedLogin || start.authentication === undefined
+          // DEF-200: 連鎖の操作さがしは、1 画面ごとに状態を保存し、ログインし直した続きなら前の Run の続きから始める（使えなければ止める）。RS2: 止まった操作さがしの
+          // Run の続きの `START` の最初の段は、その Run の続きから始める（使えなければ新しい Run）。
+          discoveryCheckpoint: discoveryCheckpointIdentity === undefined
             ? undefined
             : {
-              identity: { authenticationSha256: start.authentication.authenticationSha256, targetConfigSha256: start.targetConfigSha256 },
-              ...(current.relogin !== undefined && lastDiscovery.value !== null
-                ? { resume: { runDirectory: lastDiscovery.value.runDirectory, previousJobId: lastDiscovery.value.jobId } }
+              identity: discoveryCheckpointIdentity,
+              ...(lastDiscoveryRunDirectory !== null && (current.relogin !== undefined || current.jobId === start.jobId)
+                ? {
+                  resume: {
+                    runDirectory: lastDiscoveryRunDirectory,
+                    previousJobIds: [...discoveryJobIds],
+                    ...(current.relogin === undefined ? { newRunWhenUnusable: true } : {}),
+                  },
+                }
                 : {}),
             },
           ...(laneLogin === undefined ? {} : { laneLogin }),
@@ -1676,7 +1700,8 @@ export function startAuditWorker(dependencies: AuditWorkerDependencies): AuditWo
         if (current.kind === WORKER_AUDIT_JOB_KIND) {
           previousAuditRunDirectory = stageResult.runDirectory;
         } else if (current.kind === WORKER_DISCOVERY_JOB_KIND) {
-          lastDiscovery.value = { jobId: current.jobId, runDirectory: stageResult.runDirectory };
+          lastDiscoveryRunDirectory = stageResult.runDirectory;
+          discoveryJobIds.push(current.jobId);
         }
       }
       // SWAP-2 B2: 引き継いだ点検の段の後は、次の段を待たずに終える（続きは新しい版のワーカー）。
