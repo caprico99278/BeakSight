@@ -240,7 +240,7 @@ describe('EV-1: the judgements that do not add a load', () => {
     const { evidence, before } = await onPage('/shift', async (page) => {
       const network = NetworkCollector.attach(page);
       // 最初の描画の後に動かす（描画の前の差し込みは移動にならない）。
-      await expect.poll(async () => (await collector.readBeforeScroll(page))?.lcp?.status, { timeout: 10_000 }).toBe('OBSERVED');
+      await expect.poll(async () => (await collector.readBeforeScroll(page))?.lcp?.status).toBe('OBSERVED');
       await page.evaluate(() => {
         const band = document.createElement('div');
         band.style.height = '300px';
@@ -266,5 +266,5 @@ describe('EV-1: the judgements that do not add a load', () => {
     expect(evidence.clsBeforeScroll?.status).toBe('OBSERVED');
     expect(evidence.scrollPositionBeforeScroll).toEqual({ x: 0, y: 0 });
     expect(before?.scrollPosition).toEqual({ x: 0, y: 0 });
-  }, 20_000);
+  });
 });
