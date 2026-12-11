@@ -30,7 +30,7 @@ const LAUNCH_OWNER = 'src/browser/chromium-launch.ts';
 const BROWSER_START_CALL = /\.\s*(launch|launchPersistentContext|launchServer|connect|connectOverCDP)\s*\(/gu;
 /** (c) 本番の起動の所と、`launchChromium` を呼ぶ数。 */
 const PRODUCTION_LAUNCH_SITES: Readonly<Record<string, number>> = Object.freeze({
-  'src/cli/audit-run.ts': 1,
+  'src/orchestration/audit-run.ts': 1,
   'src/worker/audit-worker-process.ts': 2,
 });
 
@@ -161,11 +161,11 @@ describe('RB-4 fix (M-1): the test launch paths pass the test-only no-internet a
 /**
  * SLIM-GROUP（設計書 `2026-11-14-beaksight-slim-and-simplify-design.md` 5.4。前の `apps/local-ui/tests/cli-ui-parity.test.ts` の置き換え）: CLI（開発する人の
  * 道）と画面のジョブのワーカー（利用者の道）は、同じ監査の中核（`executeAuditRun`）に、同じ本番の依存（`PRODUCTION_RUN_DEPENDENCIES`。Chromium の起動を
- * 含む）を渡す。どちらの入口も、監査の中核と依存を `src/cli/audit-run.ts` から import し、自分で作り直さない。
+ * 含む）を渡す。どちらの入口も、監査の中核と依存を `src/orchestration/audit-run.ts` から import し、自分で作り直さない。
  */
-const AUDIT_CORE = '../cli/audit-run.js';
+const AUDIT_CORE = '../orchestration/audit-run.js';
 const RUN_ENTRY_IMPORTS: Readonly<Record<string, { readonly specifier: string; readonly names: readonly string[] }>> = Object.freeze({
-  'src/cli/run-command.ts': { specifier: './audit-run.js', names: ['executeAuditRun', 'PRODUCTION_RUN_DEPENDENCIES'] },
+  'src/cli/run-command.ts': { specifier: AUDIT_CORE, names: ['executeAuditRun', 'PRODUCTION_RUN_DEPENDENCIES'] },
   'src/worker/audit-worker-process.ts': { specifier: AUDIT_CORE, names: ['executeAuditRun', 'PRODUCTION_RUN_DEPENDENCIES'] },
 });
 
@@ -186,7 +186,7 @@ describe('SLIM-GROUP: the CLI and the job worker hand the same production depend
   });
 
   it('detects an entry that does not import the production dependencies (control)', () => {
-    expect(namesImportedFrom("import { executeAuditRun, type AuditRunDependencies } from '../cli/audit-run.js';", AUDIT_CORE)).toEqual(['executeAuditRun', 'AuditRunDependencies']);
-    expect(namesImportedFrom("import { executeAuditRun as run, PRODUCTION_RUN_DEPENDENCIES } from '../cli/audit-run.js';", AUDIT_CORE)).toEqual(['executeAuditRun', 'PRODUCTION_RUN_DEPENDENCIES']);
+    expect(namesImportedFrom("import { executeAuditRun, type AuditRunDependencies } from '../orchestration/audit-run.js';", AUDIT_CORE)).toEqual(['executeAuditRun', 'AuditRunDependencies']);
+    expect(namesImportedFrom("import { executeAuditRun as run, PRODUCTION_RUN_DEPENDENCIES } from '../orchestration/audit-run.js';", AUDIT_CORE)).toEqual(['executeAuditRun', 'PRODUCTION_RUN_DEPENDENCIES']);
   });
 });

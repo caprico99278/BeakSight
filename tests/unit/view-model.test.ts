@@ -245,6 +245,13 @@ describe('buildReportViewModel: the run summary (design 6.1.3, 6.1.4)', () => {
     expect(Object.isFrozen(result.run.executions[0])).toBe(false);
   });
 
+  // SWAP-3: 版の ID は、報告（HTML・CLI・`summary.json`）に出さない。
+  it('leaves the build of the executions out of the report', () => {
+    const [first, ...rest] = executionsDisplaySample();
+    const withBuild = auditRun({ executions: [{ ...first, buildId: '0f'.repeat(32) }, ...rest.map((execution) => ({ ...execution, buildId: '0f'.repeat(32) }))] });
+    expect(JSON.stringify(buildReportViewModel(withBuild).summary.executions)).not.toContain('buildId');
+  });
+
   it('shows one execution and no resume for a Run that was not interrupted', () => {
     const result = auditRun();
     expect(result.run.executions).toHaveLength(1);
@@ -465,6 +472,23 @@ describe('buildReportViewModel: screenshots and relatedFindingIds (design 6.1.3,
     });
     // F5 は、PAGE-000002 の Desktop の Interaction の Evidence を参照する。
     expect(pageView(model, PAGE_2).screenshots.map((shot) => shot.relatedFindingIds)).toEqual([[F3.findingId, F5.findingId]]);
+  });
+
+  // DEF-375 の M-9: 押して変わった部分の画像だけに、何番目の開いた状態かがある（指摘の対象まで動かした画像にはない）。
+  it.each([['OPENED_STATE', 2], ['ELEMENT_OVERLAP', undefined]] as const)('gives the image of %s of an opened state the number %s', (purpose, expected) => {
+    const run = auditRun();
+    const at = { scrollX: 0, scrollY: 0 };
+    const moved: EvidenceRecord = { ...E_SHOT_MOBILE, payload: {
+      ...E_SHOT_MOBILE.payload, relativePath: `pages/${PAGE_1}/mobile/state-2/reveal-1/viewport.png`,
+      reveal: { viewportWidth: 10, viewportHeight: 10, targets: [{
+        purpose, selectors: ['#p'], position: 'TARGET', found: true, scroll: { document: { before: at, after: at }, ancestors: [] }, rect: null, elementRects: [null],
+        lineRectCounts: [0], visibleRect: null, hitTestPointCount: 0, hitPointCount: 0, inclusion: 'OUTSIDE',
+      }] },
+    } };
+    const model = buildReportViewModel({
+      ...run, pages: run.pages.map((page) => ({ ...page, evidence: page.evidence.map((record) => (record === E_SHOT_MOBILE ? moved : record)) })),
+    });
+    expect(pageView(model, PAGE_1).screenshots.map(({ openedStatePart }) => openedStatePart)).toEqual([undefined, undefined, expected]);
   });
 
   it('gives each Finding its screenshots (the directly referred ones first, in the order of its evidenceRefs), with the relative path of the run directory', () => {
@@ -929,6 +953,7 @@ describe('buildReportViewModel: immutability', () => {
 // DUP（設計書 `2026-11-18-beaksight-same-structure-pages-design.md` 3 章）: 軽い点検と省いた画面を、まとめの 1 文と画面ごとの 1 文で伝える。省いた画面の Mobile は、
 // まだ見ていない数に入れない。
 describe('buildReportViewModel: the pages of the same template (DUP)', () => {
+  const PAGE_4 = 'PAGE-000004' as PageId;
   const sameMobile = (path: string) => ({
     status: 'SKIPPED' as const, requestedUrl: url(path), finalUrl: null, httpStatus: null, navigationOutcome: null,
     incompleteReasons: [{ code: 'SAME_CONTENT_AS_EARLIER_PAGE' as const, detail: PAGE_1 }],
@@ -941,6 +966,8 @@ describe('buildReportViewModel: the pages of the same template (DUP)', () => {
         sameness: { depth: 'SAME', sameAs: PAGE_1 },
         viewports: { desktop: page(PAGE_3, '/customers/1?returnTo=a').viewports.desktop, mobile: sameMobile('/customers/1?returnTo=a') },
       }),
+      // DEF-403: 幅とフォーカスの確かめを 1 件目に任せた画面。
+      page(PAGE_4, '/customers/other', 'AUDITED', [], [], { sameness: { depth: 'FAMILY', sameAs: PAGE_1 } }),
     ],
   }));
 
@@ -950,7 +977,9 @@ describe('buildReportViewModel: the pages of the same template (DUP)', () => {
       null,
       samenessPageText('LIGHT', url('/customers/1')),
       samenessPageText('SAME', url('/customers/1')),
+      samenessPageText('FAMILY', url('/customers/1')),
     ]);
+    expect(new Set((['LIGHT', 'SAME', 'FAMILY'] as const).map((depth) => samenessPageText(depth, 'x'))).size).toBe(3);
     expect(model.summary.evidenceSufficiency.uncollectedViewportCount).toBe(0);
   });
 });

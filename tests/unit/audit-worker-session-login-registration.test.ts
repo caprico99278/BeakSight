@@ -8,8 +8,8 @@
 // - 値（ユーザー名・パスワード）は、IPC のどのメッセージにも出ない。
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AuditRunDependencies, AuditRunOutcome } from '../../src/cli/audit-run.js';
-import { EXIT_CODES } from '../../src/cli/exit-codes.js';
+import type { AuditRunDependencies, AuditRunOutcome } from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES } from '../../src/core/exit-codes.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import type { AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import {
@@ -26,6 +26,7 @@ import { CapturedLoginCredential } from '../../src/worker/login-credential-captu
 import { createTestConfig } from '../helpers/test-config.js';
 import { CredentialStoreError } from '../../src/control/credentials/credential-store.js';
 import { CredentialProtectionError } from '../../src/control/credentials/dpapi-protector.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const ROOT = process.platform === 'win32' ? 'C:\\example\\credentials' : '/example/credentials';
@@ -166,7 +167,7 @@ async function runWorker(options: {
       dependencies.stageCarry?.record({ latestState: STATE, serviceRequestWindowMs: [], navigation: { lastNavigationStartedAtMs: Date.now(), stageEndedAtMs: Date.now(), minIntervalMs: 0 } });
       return auditOutcome;
     },
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK },
     runLoginStage: (request) => {
       loginRequests.push(request);
       request.onAwaitingLogin(options.loginEndDetection ?? false);

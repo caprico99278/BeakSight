@@ -690,6 +690,17 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
       'src/worker/discovery-run.ts',
       '発見のジョブの巡回（Task 27 の設計書 3 章、4.2）が、リンクの抽出の唯一の入口 `discoverLinks` を、発見と同じページで 1 回だけ呼ぶ',
     ],
+    // Q36: 本物の監査の読み込みの口（RB-10。Page Auditor から `src/browser/playwright/` へ移した adapter）は、Page Auditor が渡す collector の
+    // `discoverLinks` を page に結ぶだけ。呼ぶのは Page Auditor（`view.discoverLinks`）。
+    [
+      'src/orchestration/audit-load-ports.ts: discoverLinks',
+      '監査の読み込みの口の adapter が、Page Auditor の渡す collector の `discoverLinks` を page に結ぶ（呼ぶのは Page Auditor）',
+    ],
+    // Q37: Page Auditor の口の型（Page Auditor から分けた型だけのファイル）。`typeof discoverLinks` で collector と口の形を書くだけで、呼ばない。
+    [
+      'src/orchestration/page-audit/audit-ports.ts',
+      'Page Auditor の口の型が、collector と口の形を `typeof discoverLinks` で書く（型だけ。呼ぶのは Page Auditor）',
+    ],
   ]),
   ARCH04: new Map([
     [
@@ -701,7 +712,7 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
       '設定の値どうしの整合の検証（開始の URL の Origin が許可 Origin に含まれるか）。許可 Origin の正規化は `canonicalizeAllowedOrigins` に委ね、開始の URL の受け入れの判定そのものは PREFLIGHT が `classifyUrl` で行う',
     ],
     [
-      'src/crawl/site-metadata.ts: .origin !==',
+      'src/orchestration/site-metadata.ts: .origin !==',
       '引数が Origin の直列化であるかの入力の検証。取得する URL の受け入れの判定は、直後に `classifyUrl` で行う',
     ],
     [
@@ -763,13 +774,19 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
       "src/worker/worker-run-session.ts: runStatus: 'FAILED'",
       '発見と READ の確かめのジョブの、Run のディレクトリを作れなかった結果（監査の RUN_DIRECTORY_UNAVAILABLE と同じ FAILED）。監査の Run の Run Status は決めない',
     ],
+    // A-06: 操作さがし・READ の確かめ・入口の確かめの終わり方の Run Status への写しは、ジョブの終わり方の owner `src/core/job-end-reasons.ts` の
+    // `jobRunStatusOf` の 1 か所（終わり方の種類と、ジョブが渡す数を Run Status の入力に写す）。
     [
-      'src/discovery/discovery-result.ts: deriveRunStatus(',
-      '発見の Run Status は、発見の事実を Run Status の入力に写して、唯一の判定 `deriveRunStatus` に任せる（判定を書き写さない）',
+      'src/core/job-end-reasons.ts: deriveRunStatus(',
+      'ジョブの Run Status は、終わり方の種類とジョブの数を Run Status の入力に写して、唯一の判定 `deriveRunStatus` に任せる（判定を書き写さない）',
+    ],
+    [
+      'src/core/job-end-reasons.ts: ): RunStatus =>',
+      '`jobRunStatusOf` は、`deriveRunStatus` の結果をそのまま返す（入力を写すだけ。判定はしない）',
     ],
     [
       'src/discovery/discovery-result.ts: ): RunStatus =>',
-      '`discoveryRunStatusOf` は、`deriveRunStatus` の結果をそのまま返す（入力を写すだけ。判定はしない）',
+      '`discoveryRunStatusOf` は、`jobRunStatusOf`（`deriveRunStatus` に任せる）の結果をそのまま返す（数を渡すだけ。判定はしない）',
     ],
     [
       'src/worker/discovery-run.ts: runStatus: discoveryRunStatusOf(crawled',
@@ -778,12 +795,8 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     // T27e（Task 27 の設計書 4.5）: READ の確かめのジョブも監査の Run（`run.json`）を作らない。READ の確かめの Run Status の owner は
     // `src/discovery/read-check-evaluation.ts` の `readEvidenceRunStatusOf`（事実を `deriveRunStatus` の入力に写すだけ）。
     [
-      'src/discovery/read-check-evaluation.ts: deriveRunStatus(',
-      'READ の確かめの Run Status は、事実を Run Status の入力に写して、唯一の判定 `deriveRunStatus` に任せる（判定を書き写さない）',
-    ],
-    [
       'src/discovery/read-check-evaluation.ts: ): RunStatus =>',
-      '`readEvidenceRunStatusOf` は、`deriveRunStatus` の結果をそのまま返す（入力を写すだけ。判定はしない）',
+      '`readEvidenceRunStatusOf` は、`jobRunStatusOf`（`deriveRunStatus` に任せる）の結果をそのまま返す（数を渡すだけ。判定はしない）',
     ],
     // T30f（Task 30 の設計書 3 章の「記録」）: 書き込みのジョブも監査の Run（`run.json`）を作らない。書き込みの Run Status は、書き込みの流れの
     // `writeRunStatusOf`（事実を `deriveRunStatus` の入力に写すだけ）。
@@ -798,12 +811,8 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     // T43c（Task 43 の設計書 4.3）: 入口の確かめのジョブも監査の Run（`run.json`）を作らない。入口の確かめの Run Status の owner は
     // `src/control/entry-check.ts` の `entryCheckRunStatusOf`（終わり方を `deriveRunStatus` の入力に写すだけ）。
     [
-      'src/control/entry-check.ts: deriveRunStatus(',
-      '入口の確かめの Run Status は、終わり方を Run Status の入力に写して、唯一の判定 `deriveRunStatus` に任せる（判定を書き写さない）',
-    ],
-    [
       'src/control/entry-check.ts: ): RunStatus =>',
-      '`entryCheckRunStatusOf` は、`deriveRunStatus` の結果をそのまま返す（入力を写すだけ。判定はしない）',
+      '`entryCheckRunStatusOf` は、`jobRunStatusOf`（`deriveRunStatus` に任せる）の結果をそのまま返す（数を渡すだけ。判定はしない）',
     ],
     [
       'src/worker/entry-check-run.ts: runStatus = entryCheckRunStatusOf(visit.endReason',
@@ -850,10 +859,6 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
       'スクリーンショットの PNG は、collector が Evidence の取得として直接書く（最終の JSON・HTML・バンドルの書き出しではない。設計書 4.4）',
     ],
     [
-      'src/browser/playwright/playwright-browser-port.ts: .screenshot({ path:',
-      'RB-1: ブラウザに頼む口の本物が、呼ぶ側の指定の先に Evidence の PNG を書く（collector の撮り方を口へ移す先。最終の書き出しではない）',
-    ],
-    [
       'src/orchestration/preflight.ts: writeFile(',
       'PREFLIGHT が、出力先に書けるかを、空の一時ファイルを新しく作ってすぐ消して確かめる（artifact ではない）',
     ],
@@ -866,9 +871,9 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     // T27d（Task 27 の設計書の変更履歴「T27b・T27c の報告と T27d の前の判断」の (3)、「Blocker: T27d」の行）: ジョブの管理（親）が、ワーカーが
     // ArtifactWriter で書いた `discovery.json` を読み、成果物のスキーマの検証の owner（`validateArtifact`）で確かめてから、索引を更新する。
     // `src/control/` は ArtifactWriter（`src/report/`。`src/safety/` を読み込む）を import できない（`control-boundary.test.ts` の (b)）ので、
-    // 検証の関数そのものを呼ぶ。検証器は作らない（Ajv は使わない）。
+    // 検証の関数そのものを呼ぶ。検証器は作らない（Ajv は使わない）。Q39（D-04）: 読む所をジョブの管理の結果の読み取りの部品へ移した。
     [
-      'src/control/job/audit-job-manager.ts: validateArtifact(',
+      'src/control/job/manager/job-results.ts: validateArtifact(',
       '発見のジョブの終わりに、ワーカーの書いた discovery.json を、成果物のスキーマで確かめる（Task 27 の設計書の変更履歴「Blocker: T27d」）',
     ],
     // T32g（Task 32 の設計書 4.1 の「親の確かめと画面の配布」）: ジョブの管理（親）が、書き込みのジョブの締めで、ワーカーが ArtifactWriter で
@@ -879,6 +884,11 @@ const EXCLUSIONS: Readonly<Record<ExclusionScope, ReadonlyMap<string, string>>> 
     ],
     // DBG-1（設計書 `2026-11-20-beaksight-discovery-skip-and-debug-timing-design.md` 2.2）: 測りの記録の共通部品が、入のときだけ Run のフォルダの
     // `debug-timing.jsonl` に、ためた行をまとめて足す（成果物ではない。バンドルと報告には入れない。既定は切で書かない）。
+    // SWAP-1（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 2 章）: 組み立てた版の置き場の、空の「使用中の印」。
+    [
+      'src/core/build-versions.ts: writeFileSync(',
+      '組み立ての片付けに使っている版を消させないための、空の印のファイルを、版の置き場（`builds/in-use/`。Run の外）に置く（artifact ではない。SWAP-1）',
+    ],
     [
       'src/core/debug-timing.ts: appendFile(',
       '測りの記録（入のときだけ。成果物・バンドル・報告ではない開発者向けの記録）を、Run のフォルダの 1 つのファイルにまとめて足す（DBG-1）',
@@ -919,11 +929,11 @@ const CLI_DIRECTORY = 'src/cli/';
 const REPORT_DIRECTORY = 'src/report/';
 
 // 持ち主（実装タスク指示 第5章 SSOT Owner Matrix）と、決まった呼び出し元。
-const LINK_EXTRACTION_OWNER = 'src/crawl/discover-links.ts';
+const LINK_EXTRACTION_OWNER = 'src/browser/discover-links.ts';
 const PAGE_AUDITOR = 'src/orchestration/page-auditor.ts';
 const RUN_COORDINATOR = 'src/orchestration/run-coordinator.ts';
-const URL_CANONICALIZATION_OWNER = 'src/crawl/normalize-url.ts';
-const URL_ADMISSION_OWNER = 'src/crawl/admission-policy.ts';
+const URL_CANONICALIZATION_OWNER = 'src/core/normalize-url.ts';
+const URL_ADMISSION_OWNER = 'src/core/admission-policy.ts';
 const RUN_STATUS_OWNER = 'src/core/status.ts';
 const ARTIFACT_WRITER = 'src/report/artifact-writer.ts';
 const FINGERPRINT_OWNER = 'src/core/ids.ts';
@@ -954,7 +964,12 @@ const INDIVIDUAL_PASSIVE_PAGE_CLOSE_DEFINITIONS: ReadonlyMap<string, {
   }],
   ['src/browser/context-factory.ts', {
     defines: /\basync\s+closePassivePage\s*\(/u,
-    allowedCalls: [{ call: 'closePassiveGuardedPage(', within: /\basync\s+closePassivePage\s*\(/u }],
+    allowedCalls: [
+      { call: 'closePassiveGuardedPage(', within: /\basync\s+closePassivePage\s*\(/u },
+      // PERF-AUTH T5（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 1 章）: 自分のタブは about:blank へ離れて待った後の page だけを閉じる
+      // （離れられないタブは閉じずに残す）。
+      { call: 'closePassivePage(', within: /\basync\s+closeOwnTab\s*\(/u },
+    ],
   }],
 ]);
 
@@ -977,7 +992,7 @@ describe('GATE-ARCH02〜08 Semantic Ownership', () => {
     expect(violations).toEqual([]);
   });
 
-  it('GATE-ARCH03: only src/crawl/discover-links.ts extracts anchors and hrefs', () => {
+  it('GATE-ARCH03: only src/browser/discover-links.ts extracts anchors and hrefs', () => {
     expect(findLinkExtractions(sourceFile(LINK_EXTRACTION_OWNER)).length).toBeGreaterThan(0);
     const violations = violationsAfterExclusions('ARCH03-extraction', detectIn(filesOtherThan([LINK_EXTRACTION_OWNER]), findLinkExtractions));
     expect(violations).toEqual([]);

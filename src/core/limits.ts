@@ -37,15 +37,18 @@ export const MAX_RESOURCE_TIMING_ENTRIES = 500;
 // 落ち着き（`PAGE_SETTLING_PACING`）を待ってから 1 回だけ観測する。
 
 // ---------------------------------------------------------------------------------------------------------------
-// Page Auditor の期限と待ち方（Task 14〜17 の設計書 4.5.7）。Page Auditor の期限の計算（`stageDeadline` など）が参照する。
+// Page Auditor の期限と待ち方（Task 14〜17 の設計書 4.5.7）。
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
  * `auditInteraction` が `InteractionOwnerCleanupError`（後片付けの失敗）を投げたときに、Page Auditor が、エラーが保持する
  * session の `close()` を1回試みる時間の上限（ms。設計書 4.5.7、4.5.8）。この時間を過ぎたら、`close()` の終わりを待たない。
  * 候補ごとの期限の見積もりには使わない（見積もりは `INTERACTION_TIMEOUT_COUNT_PER_CANDIDATE` を使う）。
- * 値は、Context を閉じるときに Guard が保留中の処理を待つ上限（`src/safety/passive-request-guard.ts` の
- * `GUARD_PENDING_TASK_DRAIN_TIMEOUT_MS`。2026-09-24 時点で 1,000ms）に、Context と page を閉じる処理そのものの余裕を 1,000ms 足したもの。
+ * 後片付けの期限（`interactionCleanupTimeoutMs`。`page-audit/interaction-candidate.ts`）の、Context と page を閉じる処理そのものの余裕にも使う（Q12。B-02）。
+ * 値の根拠（Q12。B-09 で書き直した）: 閉じる処理は、Guard の作業の終わりを待ってから Context と page を閉じる。値は 2026-09-24 に、その作業の待ちの上限
+ * （当時 1,000ms）と閉じる処理の余裕 1,000ms の和で決めた。L10 で作業の待ちは上限の時間を持たない進みの見張り（`passive-request-guard.ts` の
+ * `drainGuardTasks`）に替わったので、今は「作業の待ちと閉じる処理が、ふだん収まる余裕」として同じ値を残している（実サイトでの閉じる時間は測っていない）。
+ * ページを離れる手順と、その後の待ち（SD-2）は、この値に含めない。
  */
 export const INTERACTION_CLEANUP_ALLOWANCE_MS = 2_000;
 
@@ -64,8 +67,8 @@ export const BROWSER_CLOSE_TIMEOUT_MS = 10_000;
  * Task 18 の前の整理の設計書 4.2）。この時間を過ぎたら、Context を閉じる処理の失敗として記録し、終わりを待たずに進む。
  * 待つのをやめるだけで、Guard の状態は変えない（Context を閉じる処理が終わらない間も、Guard はリクエストを止め続ける）。
  * 値の根拠: 以前の page を閉じる処理の上限（DEF-006 の 5 秒。DEF-038 で Passive の page を個別に閉じなくなり、CCX-21 で消した）と同じにした。
- * Context を閉じる処理は、Guard が保留中の処理を待つ時間
- * （`GUARD_PENDING_TASK_DRAIN_TIMEOUT_MS`。2026-09-25 時点で 1,000ms）と、page と Context を閉じる時間で、ふだん 1 秒程度で終わる。
+ * Context を閉じる処理は、Guard が保留中の処理を待つ時間（L10 から上限の時間を持たない進みの見張り `drainGuardTasks`。ふだんは短い）と、page と Context を
+ * 閉じる時間で、ふだん 1 秒程度で終わる。
  */
 export const CONTEXT_CLOSE_TIMEOUT_MS = 5_000;
 

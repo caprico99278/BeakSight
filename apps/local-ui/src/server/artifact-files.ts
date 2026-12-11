@@ -30,8 +30,8 @@ import { createServerOnlyFn } from '@tanstack/react-start';
 import { createHash } from 'node:crypto';
 import { readdir } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
-import type { WriteReportCheck } from '../../../../src/control/job/job-records.js';
-import { readAllJobs, type AuditJobView } from '../../../../src/control/job/job-store.js';
+import { ACTIVE_AUDIT_JOB_STATES, type AuditJobState, type WriteReportCheck } from '../../../../src/control/job/job-records.js';
+import { readProfileJobs, type AuditJobView } from '../../../../src/control/job/job-store.js';
 import { FINISHED_AUDIT_JOB_STATE, WORKER_AUDIT_JOB_KIND } from '../../../../src/core/audit-job-values.js';
 import { readAuditStageLinks } from '../../../../src/core/audit-stage-links.js';
 import { getProfile } from '../../../../src/control/store/profile-store.js';
@@ -122,7 +122,7 @@ const attachmentContentDispositionOf = (fileName: string): string => {
  * ジョブの詳細に出す成果物の種類（表示の文言は画面の側で選ぶ）。T27f: 発見のジョブの `discovery.json` と、READ の確かめのジョブの
  * `read-evidence.json` を足した（どちらも、値・トークン・選択肢の label を持たない成果物。URL は書くときに伏せ字を通してある）。
  */
-export const JOB_ARTIFACT_KINDS = Object.freeze([
+const JOB_ARTIFACT_KINDS = Object.freeze([
   'REPORT',
   'RUN_JSON',
   'AUDIT_JSON',
@@ -207,14 +207,35 @@ const runDirectoryOf = async (job: AuditJobView): Promise<string | null> => {
   return artifactFilePath(resolve(localUiRepositoryRoot(), context.targetConfig.output.directory), job.runDirectory);
 };
 
+/** D436: 終わっていないジョブの状態。 */
+const ACTIVE_JOB_STATES: ReadonlySet<AuditJobState> = new Set(ACTIVE_AUDIT_JOB_STATES);
+
+/**
+ * D436（設計書 `2026-10-26-beaksight-plain-ui-design.md` 13 章の 11 の「作り直しの間のできたファイル」）: ジョブの Run を、点検の作業が今書いているか（再開した
+ * 点検を含む。前の実行のファイルは終わりの処理で作り直され、消えるか書きかけのことがある）。プロファイルの終わっていないジョブは 1 つまでで、いちばん新しい
+ * ジョブなので、その 1 件が同じ Run のディレクトリの点検で、終わっていなければ真。できたファイルの一覧（`listJobArtifacts`）と、ファイルを渡す口
+ * （`serveJobArtifact`）と、画面の案内（`jobArtifactsPending`）が、この 1 か所で決める。
+ */
+const isRunBeingWritten = (job: AuditJobView): boolean => {
+  if (job.runDirectory === null) {
+    return false;
+  }
+  const latest = readProfileJobs(localUiStore(), { profileId: job.profileId, limit: 1 })[0];
+  return latest !== undefined && latest.jobKind === WORKER_AUDIT_JOB_KIND && ACTIVE_JOB_STATES.has(latest.state)
+    && latest.runDirectory === job.runDirectory;
+};
+
+/** D436: ジョブのできたファイルを、点検が終わるまで出さない間か（`isRunBeingWritten`）。画面は「できたファイルは、点検が終わると出ます。」を出す。 */
+export const jobArtifactsPending = createServerOnlyFn((job: AuditJobView): boolean => isRunBeingWritten(job));
+
 /**
  * OP-R（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.9 の R1）: プロファイルの、`notAfter`（UTC の 14 桁。null は問わない）までに作った最後の終わった
  * 点検（監査）のジョブの成果物の、点検の段が見つけたリンクの URL（見つけた順。読み方は J1 と同じ共通の部品 `readAuditStageLinks`）。ジョブがない・読めなければ空。
  * 自動の下書きが、登録の画面の 1 つ上の一覧の画面を、点検の段のリンクから選ぶために使う。
  */
 export const readLatestAuditStageLinkUrls = createServerOnlyFn(async (profileId: string, notAfter: string | null): Promise<readonly string[]> => {
-  const job = readAllJobs(localUiStore()).find((candidate) => candidate.profileId === profileId && candidate.jobKind === WORKER_AUDIT_JOB_KIND
-    && candidate.state === FINISHED_AUDIT_JOB_STATE && candidate.runDirectory !== null && (notAfter === null || candidate.createdAt <= notAfter));
+  const job = readProfileJobs(localUiStore(), { profileId, jobKind: WORKER_AUDIT_JOB_KIND, state: FINISHED_AUDIT_JOB_STATE })
+    .find((candidate) => candidate.runDirectory !== null && (notAfter === null || candidate.createdAt <= notAfter));
   if (job === undefined) {
     return [];
   }
@@ -342,7 +363,8 @@ const actionBundleNameOf = async (job: AuditJobView, runDirectory: string): Prom
  * ブラウザ側から import するため。DEF-066、`local-ui-boundary` の (i)）。
  */
 export const listJobArtifacts = createServerOnlyFn(async (job: AuditJobView): Promise<readonly JobArtifactView[]> => {
-  const runDirectory = await runDirectoryOf(job);
+  // D436: 点検の作業が書いている Run のファイルは出さない。
+  const runDirectory = isRunBeingWritten(job) ? null : await runDirectoryOf(job);
   if (runDirectory === null) {
     return [];
   }
@@ -472,7 +494,8 @@ export const serveJobArtifact = async (request: Request): Promise<Response> => {
   }
   const contentType = ARTIFACT_CONTENT_TYPES[extname(parsed.relativePath).toLowerCase()];
   const job = localUiAuditJobs().getAuditJob(parsed.jobId);
-  if (contentType === undefined || job === null || job.runDirectory === null) {
+  // D436: 点検の作業が書いている Run のファイルは、古いリンクから頼まれても渡さない。
+  if (contentType === undefined || job === null || job.runDirectory === null || isRunBeingWritten(job)) {
     return notFound();
   }
   const runDirectory = await runDirectoryOf(job);

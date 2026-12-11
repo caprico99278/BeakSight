@@ -17,7 +17,10 @@ import type { WorkerWriteSubmissionReport } from '../../src/worker/write-ipc.js'
 import { ACTION_EVIDENCE_ARTIFACT_FILE_NAME, ACTION_RUN_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
+import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
+import { recordingLoadsWithoutWaiting } from '../helpers/navigation-pacer.js';
 import { readCheckEvidenceTargetOf, type ReadCheckExecutedEvidence } from '../../src/discovery/read-check-evaluation.js';
+import type { RunStageCarried, RunStageCarry } from '../../src/orchestration/audit-stage-run.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { WriteStageMonitor, type WriteSubmissionReport } from '../../src/safety/passive-request-guard.js';
 import type { ReadCheckPageVisitOptions } from '../../src/worker/read-check-run.js';
@@ -124,6 +127,7 @@ const fakePorts = (answers: FakeAnswers): { readonly ports: WritePorts; readonly
   const session: WriteSession = {
     readTargetCandidates: async (_url, options) => {
       calls.push({ kind: 'CANDIDATES', lastLoad: lastLoad(options) });
+      await options.lanePacer?.beforeNavigation();
       return {
         kind: 'VISITED', value: { candidates: { candidates: [], reliable: true }, siteUnavailable: false },
         blockedRequests: 0, violation: false, auditStageObservation: null, pageLoad: { limitReached: false },
@@ -131,6 +135,7 @@ const fakePorts = (answers: FakeAnswers): { readonly ports: WritePorts; readonly
     },
     visitAndRead: async (readCheck, _confirmation, options) => {
       calls.push({ kind: 'READ', lastLoad: lastLoad(options) });
+      await options.lanePacer?.beforeNavigation();
       const result = answers.reads?.[reads] ?? 'NOT_MATCHED';
       reads += 1;
       return checkedOf(evaluatedOf(readCheck, result, `${ORIGIN}/members?q=x`));
@@ -140,25 +145,29 @@ const fakePorts = (answers: FakeAnswers): { readonly ports: WritePorts; readonly
       calls.push({ kind: 'RECORD', lastLoad: lastLoad(options) });
       return checkedOf(evaluatedOf(readCheck, answers.record ?? 'MATCHED', `${ORIGIN}/admin/members/${recordId}/edit`));
     },
-    checkFormPage: async () => {
-      calls.push({ kind: 'FORM_PAGE', lastLoad: false });
+    checkFormPage: async (_write, options) => {
+      calls.push({ kind: 'FORM_PAGE', lastLoad: lastLoad(options) });
+      await options.lanePacer?.beforeNavigation();
       return pageCheck(answers.formMatched === false ? null : { passthrough: {}, shapeKey: 'shape-1' });
     },
-    checkUpdateFormPage: async () => {
-      calls.push({ kind: 'UPDATE_PAGE', lastLoad: false });
+    checkUpdateFormPage: async (_write, _update, options) => {
+      calls.push({ kind: 'UPDATE_PAGE', lastLoad: lastLoad(options) });
       const values = answers.updates?.[updates] ?? null;
       updates += 1;
       return pageCheck(values === null ? null : { values, shapeKey: 'shape-1' });
     },
-    checkApiFormPage: async () => {
-      calls.push({ kind: 'API_PAGE', lastLoad: false });
+    checkApiFormPage: async (_write, options) => {
+      calls.push({ kind: 'API_PAGE', lastLoad: lastLoad(options) });
       return answers.apiSubmitterMissing === true
         ? { ...pageCheck<true>(null), candidateMismatch: { reason: 'SUBMITTER_NOT_FOUND', pageCandidateCount: null, sameIdentityCount: null, fieldPosition: null } }
         : pageCheck(true as const);
     },
     checkApiUpdatePage: unexpected,
-    runWriteStage: async ({ onEntered, onPressed }) => {
+    runWriteStage: async ({ onEntered, onPressed, screenPacer }) => {
       calls.push({ kind: 'STAGE', lastLoad: false });
+      // 段の画面の読み込みと、押す前。
+      await screenPacer.beforeNavigation();
+      await screenPacer.beforeNavigation();
       const stage = answers.stage ?? { kind: 'NOT_OPENED' };
       if (stage.kind === 'RAN') {
         onEntered();
@@ -184,7 +193,9 @@ describe('RB-11: the write flow on a fake stage port', () => {
     await rm(directory, { recursive: true, force: true });
   });
 
-  const run = async (write: WorkerStartWrite | WorkerStartApiWrite, ports: WritePorts): Promise<{
+  const run = async (
+    write: WorkerStartWrite | WorkerStartApiWrite, ports: WritePorts, navigationPacer?: NavigationPacer, stageCarry?: RunStageCarry,
+  ): Promise<{
     readonly document: ActionRunDocument;
     readonly reports: readonly WorkerWriteSubmissionReport[];
     /** 書き込みの報告の証拠（`action-evidence.json`）。 */
@@ -200,6 +211,8 @@ describe('RB-11: the write flow on a fake stage port', () => {
       launchBrowser: () => Promise.reject(new Error('the fake stage port starts no browser')),
       clock: () => new Date(), now: () => Date.now(), stopSignal: new AbortController().signal,
       recheck: async () => ({ allowed: true }), reportSubmission: (report) => reports.push(report), writePorts: ports,
+      ...(navigationPacer === undefined ? {} : { navigationPacer }),
+      ...(stageCarry === undefined ? {} : { stageCarry }),
     }, { onRunStarted: () => undefined, onSessionLost: () => undefined });
     if (outcome.kind !== 'RAN') {
       throw new Error(`the write run did not run: ${outcome.kind}`);
@@ -218,12 +231,29 @@ describe('RB-11: the write flow on a fake stage port', () => {
       reads: ['NOT_MATCHED', 'MATCHED'],
       stage: ranStage(sentReport(200), { formFacts: { httpStatus: 200, sameForm: false, sameFormKeptValues: false, recordId: '7' } }),
     });
-    const { document } = await run(FORM_WRITE, fake.ports);
+    const { pacer, loads } = recordingLoadsWithoutWaiting();
+    const { document } = await run(FORM_WRITE, fake.ports, pacer);
     expect(document).toMatchObject({ submission: 'SENT', blockReason: null, result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED' });
+    // DEF-340: 1 件の書き込みの中では、見せたまま待たない。間隔は、この書き込みの最初の読み込み（別の画面からの移り）の前だけ。
     expect(fake.calls).toEqual([
-      { kind: 'FORM_PAGE', lastLoad: false }, { kind: 'CANDIDATES', lastLoad: false }, { kind: 'READ', lastLoad: false },
-      { kind: 'STAGE', lastLoad: false }, { kind: 'CANDIDATES', lastLoad: false }, { kind: 'READ', lastLoad: true },
+      { kind: 'FORM_PAGE', lastLoad: true }, { kind: 'CANDIDATES', lastLoad: true }, { kind: 'READ', lastLoad: true },
+      { kind: 'STAGE', lastLoad: false }, { kind: 'CANDIDATES', lastLoad: true }, { kind: 'READ', lastLoad: true },
     ]);
+    expect(loads.map(({ load }) => load)).toEqual(['NEXT_SCREEN', ...Array.from({ length: 6 }, () => 'WITHIN_SCREEN')]);
+  });
+
+  // DEF-340: 前の段で上げた間隔（減速）と、送った書き込みの 503 の後の Run 全体の間隔は、次の段へ持ち越す。
+  it('carries the raised interval of the previous stage, and the Run-wide interval after a 503 to the write, to the next stage', async () => {
+    const carriedAfter = async (status: number): Promise<RunStageCarried['navigation'] | undefined> => {
+      const carried: RunStageCarried[] = [];
+      const fake = fakePorts({ stage: ranStage(sentReport(status), { httpStatus: status, responseJudgement: 'SERVER_ERROR' }) });
+      await run(API_WRITE, fake.ports, recordingLoadsWithoutWaiting().pacer, {
+        serviceRequestWindowMs: [], record: (value) => carried.push(value), carriedMinIntervalMs: 2_000,
+      });
+      return carried[0]?.navigation;
+    };
+    expect(await carriedAfter(503)).toMatchObject({ minIntervalMs: 2_000, runWideInterval: true });
+    expect(await carriedAfter(500)).not.toHaveProperty('runWideInterval');
   });
 
   it('does not open the write stage when the answer check already sees the value', async () => {
@@ -266,8 +296,8 @@ describe('RB-11: the write flow on a fake stage port', () => {
     const { document } = await run(UPDATE_WRITE, updated.ports);
     expect(document).toMatchObject({ submission: 'SENT', result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED' });
     expect(updated.calls).toEqual([
-      { kind: 'UPDATE_PAGE', lastLoad: false }, { kind: 'STAGE', lastLoad: false }, { kind: 'UPDATE_PAGE', lastLoad: false },
-      { kind: 'CANDIDATES', lastLoad: false }, { kind: 'READ', lastLoad: true },
+      { kind: 'UPDATE_PAGE', lastLoad: true }, { kind: 'STAGE', lastLoad: false }, { kind: 'UPDATE_PAGE', lastLoad: true },
+      { kind: 'CANDIDATES', lastLoad: true }, { kind: 'READ', lastLoad: true },
     ]);
     // 更新しないまま同じ form を送った値で返した: 入力の誤り（照合の READ は読まない）。
     const unchanged = fakePorts({
@@ -283,7 +313,7 @@ describe('RB-11: the write flow on a fake stage port', () => {
     const fake = fakePorts({ stage: ranStage(sentReport(201), { httpStatus: 201, responseJudgement: 'SUCCESS', rawRecordId: '7' }) });
     const { document } = await run(API_WRITE, fake.ports);
     expect(document).toMatchObject({ submission: 'SENT', result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED' });
-    expect(fake.calls).toEqual([{ kind: 'API_PAGE', lastLoad: false }, { kind: 'STAGE', lastLoad: false }, { kind: 'RECORD', lastLoad: true }]);
+    expect(fake.calls).toEqual([{ kind: 'API_PAGE', lastLoad: true }, { kind: 'STAGE', lastLoad: false }, { kind: 'RECORD', lastLoad: true }]);
   });
 
   it('does not verify an API write whose response was not a success', async () => {

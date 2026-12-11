@@ -6,6 +6,10 @@
  * - ターゲット設定は、保存してあるプロファイルが指すパスだけを、`isAcceptedTargetConfigPath` を通してから読む（`loadTargetContext`）。
  * - 返す値は、表示に要るものだけ。検証の誤りは、コードと項目と行だけ（英語の詳細を返さない。`authSetupErrorViewsOf`）。
  * - 認証の設定は秘密を含まない文書（設計書 3 章）。この画面には、秘密（パスワード、Cookie の値）を受ける入力も、返す値もない。
+ * - N06: 保存の口は、画面が読んだ時点の設定（`expectedSetup`。開始の画面は読まないパス `expectedExcludedPaths`）を必ず受け、保存の部品が書き込みの
+ *   トランザクションの中で今の設定と照らす（別の保存の変更を、画面が読んだ古い値に黙って戻さない。違えば `AUTH_SETUP_CHANGED`）。
+ * - DEF-424: 保存の後の次の手順のために、点検を始められない理由を、サイトの画面と同じ読み方（`readProfileStart` → `auditStartCheckOf`）で返す（理由の値だけ。
+ *   資格情報の中身は返さない）。
  */
 import { createServerFn } from '@tanstack/react-start';
 import { startUrlPathOf } from '../../../../src/config/target-config-draft.js';
@@ -32,7 +36,8 @@ import {
 import { saveProfileAndAuthSetup } from '../../../../src/control/store/profile-auth-setup-store.js';
 import type { ProfileStatus } from '../../../../src/control/store/profile-records.js';
 import { getProfile, type ProfileStoreRejectionReason } from '../../../../src/control/store/profile-store.js';
-import { usesAuthSetup } from '../display/labels';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
+import { auditStartCheckOf, type AuditStartBlocker } from './audit-start-check';
 import { authSetupErrorViewsOf, type AuthSetupErrorView } from './auth-setup-errors';
 import { localUiStore } from './control-store';
 import { latestEntryCheckProposalOf } from './entry-check-functions';
@@ -44,6 +49,7 @@ import {
   type LoginStageRowRequestRejection,
 } from './login-stage-registration-functions';
 import { requestOf } from './request-validation';
+import { readProfileStart } from './start-check-inputs';
 import { loadTargetContext } from './target-config';
 import { isoTimestampOf } from './timestamps';
 
@@ -86,6 +92,10 @@ export interface AuthSetupPageView {
    * 対象の設定を読めないときは `null`。
    */
   readonly startUrlPath: string | null;
+  /**
+   * DEF-424: 点検を始められない理由（サイトの画面と同じ確かめ。始められるなら `null`）。保存の後の次の手順（ID とパスワードの手順へ進むか）に使う。
+   */
+  readonly auditStartBlocker: AuditStartBlocker | null;
 }
 
 /** 保存の結果。拒否のときは、理由と、検証の誤り（ないときは空）。 */
@@ -123,6 +133,8 @@ interface ProfileKeyRequest {
 }
 interface AuthSetupSaveRequest {
   readonly setup: Readonly<Record<string, unknown>>;
+  /** N06: 画面が読んだ時点の設定（なければ `null`）。 */
+  readonly expectedSetup: Readonly<Record<string, unknown>> | null;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -134,10 +146,12 @@ export const getAuthSetupFn = createServerFn({ method: 'GET' })
   .validator(requestOf<ProfileKeyRequest>('ui-profile-key'))
   .handler(async ({ data }): Promise<AuthSetupPageView | null> => {
     const database = localUiStore();
-    const stored = getProfile(database, data.profileId);
-    if (stored === null) {
+    // DEF-424: サイトの画面と同じ読み方（`profile-onboarding-functions.ts` の `profileStageReadingOf`）で、点検を始められない理由も読む。
+    const reading = await readProfileStart(data.profileId);
+    if (reading === null) {
       return null;
     }
+    const { stored } = reading;
     const { profile } = stored;
     const setup = getAuthSetup(database, profile.profileId);
     // T43b: 新しい認証の設定のときだけ、プロファイルが指す対象の設定（今の `loadTargetContext`）から開始の URL の path を読む。
@@ -152,9 +166,10 @@ export const getAuthSetupFn = createServerFn({ method: 'GET' })
         approvedTestOrigins: [...profile.approvedTestOrigins],
         approvedServiceOrigins: [...(profile.approvedServiceOrigins ?? [])],
       },
-      eligible: usesAuthSetup(profile.mode, profile.auth),
+      eligible: isProfileOperationAllowed('AUTH_SETUP', profile.mode, profile.auth),
       stored: setup === null ? null : storedViewOf(setup),
       startUrlPath: startUrl === undefined ? null : (startUrlPathOf(startUrl) ?? null),
+      auditStartBlocker: auditStartCheckOf(reading.checkInput).blocker,
     };
   });
 
@@ -163,6 +178,8 @@ interface AuthSetupProfileSaveRequest {
   readonly expectedRevision: number;
   /** MI-F1: 下書きを作ったジョブの記録の行（足す Origin は、サーバがこの行から組み立て直す）。 */
   readonly row: LoginStageRowKeyRequest;
+  /** N06: 画面が読んだ時点の設定（なければ `null`）。 */
+  readonly expectedSetup: Readonly<Record<string, unknown>> | null;
 }
 
 /**
@@ -223,6 +240,8 @@ const rowBaselinesOf = (rowContext: Extract<LoginStageRowContext, { ok: true }>,
  *   足した設定（`rowBaselinesOf`）と同じ送信先だけを受ける（違えば `CREDENTIAL_DESTINATION_OBSERVED_ONLY`。方式によらない）。
  * - 足す Origin がない（行の Origin が承認済み）ときは、プロファイルを変えず、認証の設定だけを今の改訂で保存する（改訂を進めない）。設定の結びつく改訂は、サーバが
  *   決める（足すときは次の改訂、足さないときは今の改訂）。
+ * - N06: どちらの保存も、画面が読んだ時点の設定（`expectedSetup`）を保存の部品に渡す（書き込みのトランザクションの中で今の設定と照らし、違えば
+ *   `AUTH_SETUP_CHANGED`。プロファイルも書かない）。
  */
 export const saveAuthSetupWithServiceOriginsFn = createServerFn({ method: 'POST' })
   .validator(requestOf<AuthSetupProfileSaveRequest>('ui-auth-setup-profile-save'))
@@ -254,13 +273,14 @@ export const saveAuthSetupWithServiceOriginsFn = createServerFn({ method: 'POST'
     const { context } = await loadTargetContext(targetConfigPath);
     const resolveContext = (path: string) => (path === targetConfigPath ? context : undefined);
     const observedDestinationsOnly = { baselinesOf: (profile: SiteProfile, stored: AuthSetup | null) => rowBaselinesOf(rowContext, profile, stored) };
+    const expectedStored = data.expectedSetup;
     if (added.length === 0) {
-      return saveSetupResultOf(saveAuthSetup(database, { ...data.setup, profileRevision: data.expectedRevision }, { resolveContext, observedDestinationsOnly }));
+      return saveSetupResultOf(saveAuthSetup(database, { ...data.setup, profileRevision: data.expectedRevision }, { resolveContext, observedDestinationsOnly, expectedStored }));
     }
     const next = { ...current.profile, revision: data.expectedRevision + 1, approvedServiceOrigins: [...services, ...added] };
     const result = saveProfileAndAuthSetup(database, {
       profile: next, expectedRevision: data.expectedRevision, setup: { ...data.setup, profileRevision: data.expectedRevision + 1 },
-    }, { resolveContext, observedDestinationsOnly });
+    }, { resolveContext, observedDestinationsOnly, expectedStored });
     if (result.ok) {
       return { ok: true, stored: storedViewOf(result.stored) };
     }
@@ -283,10 +303,13 @@ const saveSetupResultOf = (result: ReturnType<typeof saveAuthSetup>): AuthSetupS
  * MI-F5（設計書 4.7.1 の 6）: 画面の保存の口なので、いつも保存の部品に送信先の選択肢（`observedDestinationsOnly`）を渡す（方式によらず、今保存してある設定から
  * 送信先を変える保存を拒む）。設定がまだないときの最初の保存は、`firstSaveBaselines`（そのプロファイルの最後の入口の確かめの案）か、送信先のない形と同じときだけ
  * 受ける。
+ * N06: 画面の保存の口なので、いつも照らす元の設定（`expectedStored`。画面が読んだ時点の設定、なければ `null`）を渡す（書き込みのトランザクションの中で今の設定と
+ * 比べ、違えば `AUTH_SETUP_CHANGED`）。
  */
 const saveSetupDocument = async (
   database: ControlDatabase,
   setup: unknown,
+  expectedStored: object | null,
   targetConfigPath: string | undefined,
   firstSaveBaselines: readonly AuthSetup[],
 ): Promise<AuthSetupSaveView> => {
@@ -294,6 +317,7 @@ const saveSetupDocument = async (
   return saveSetupResultOf(saveAuthSetup(database, setup, {
     resolveContext: (path) => (path === targetConfigPath ? context : undefined),
     observedDestinationsOnly: { baselinesOf: (_profile, stored) => (stored === null ? firstSaveBaselines : []) },
+    expectedStored,
   }));
 };
 
@@ -314,6 +338,7 @@ const firstSaveBaselinesOf = async (profile: SiteProfile): Promise<readonly Auth
  * 認証の設定を保存する（プロファイルごとに 1 つ。あれば置き換える）。MI-F5（安全。設計書 4.7.1 の 6）: ログインの送信先は、入口の確かめと手動のログインの観察から
  * だけ入る。方式によらず、認証の設定があるときは送信先の項目を変える保存を拒み、ないときは入口の確かめの案と同じ送信先（か送信先のない形）だけを受ける
  * （`CREDENTIAL_DESTINATION_OBSERVED_ONLY`。判定は保存の部品のトランザクションの中。送信先でない欄は今どおり）。
+ * N06: 画面が読んだ時点の設定（`expectedSetup`）と今の設定が違えば、`AUTH_SETUP_CHANGED` で保存しない（判定は保存の部品のトランザクションの中）。
  */
 export const saveAuthSetupFn = createServerFn({ method: 'POST' })
   .validator(requestOf<AuthSetupSaveRequest>('ui-auth-setup-save'))
@@ -324,7 +349,7 @@ export const saveAuthSetupFn = createServerFn({ method: 'POST' })
     // 設定がすでにあれば、最初の保存の案は要らない（認証の設定を消す操作はないので、トランザクションの中でなくなることはない。なくなっても、送信先のない形だけを
     // 受ける）。
     const firstSaveBaselines = current === null || getAuthSetup(database, current.profile.profileId) !== null ? [] : await firstSaveBaselinesOf(current.profile);
-    return saveSetupDocument(database, data.setup, current?.profile.targetConfigPath, firstSaveBaselines);
+    return saveSetupDocument(database, data.setup, data.expectedSetup, current?.profile.targetConfigPath, firstSaveBaselines);
   });
 
 interface ExcludedPathsSaveRequest {
@@ -332,6 +357,8 @@ interface ExcludedPathsSaveRequest {
   /** 画面が読んだプロファイルの改訂。 */
   readonly expectedRevision: number;
   readonly excludedPaths: readonly string[];
+  /** N06: 画面が読んだ時点の読まないパス。 */
+  readonly expectedExcludedPaths: readonly string[];
 }
 
 /**
@@ -340,6 +367,9 @@ interface ExcludedPathsSaveRequest {
  * 替えて、今の保存の部品で保存する（`saveSetupDocument`。検証と改訂の照合は認証の設定の画面の保存と同じ）。画面が読んだ改訂（`expectedRevision`）が今の
  * プロファイルの改訂と違えば `PROFILE_REVISION_CONFLICT`、プロファイルがなければ `PROFILE_NOT_FOUND`、認証の設定がなければ `AUTH_SETUP_NOT_FOUND` で、何も
  * 保存しない。保存してある設定の改訂（`profileRevision`）は替えない（古い改訂の設定は、今どおり保存の検証が拒む）。
+ * N06: 画面が読んだ時点の読まないパス（`expectedExcludedPaths`）が今の読まないパスと違えば、`AUTH_SETUP_CHANGED` で保存しない（別の保存が変えた読まないパスを、
+ * 画面が読んだ古い一覧で置き換えない）。読まないパス以外の欄の変更は、今どおり残す。サーバが読んでから書くまでの間に入る保存は、サーバが読んだ設定を照らす元
+ * として保存の部品に渡して防ぐ。
  */
 export const saveExcludedPathsFn = createServerFn({ method: 'POST' })
   .validator(requestOf<ExcludedPathsSaveRequest>('ui-auth-setup-excluded-paths-save'))
@@ -356,5 +386,10 @@ export const saveExcludedPathsFn = createServerFn({ method: 'POST' })
     if (stored === null) {
       return { ok: false, reason: 'AUTH_SETUP_NOT_FOUND', errors: [] };
     }
-    return saveSetupDocument(database, { ...stored.setup, excludedPaths: [...data.excludedPaths] }, current.profile.targetConfigPath, []);
+    const read = data.expectedExcludedPaths;
+    const now = stored.setup.excludedPaths;
+    if (read.length !== now.length || read.some((path, index) => path !== now[index])) {
+      return { ok: false, reason: 'AUTH_SETUP_CHANGED', errors: [] };
+    }
+    return saveSetupDocument(database, { ...stored.setup, excludedPaths: [...data.excludedPaths] }, stored.setup, current.profile.targetConfigPath, []);
   });

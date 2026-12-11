@@ -53,7 +53,7 @@ import {
   pagePathTemplatedIdentityDigestOf,
   templatedIdentityDigestsOf,
 } from '../../discovery/fingerprint.js';
-import { submissionProbeWriteOf, type SubmissionProbeRecord } from '../../discovery/submission-probe-contracts.js';
+import { isSubmissionProbeShapeUnseen, submissionProbeWriteOf, type SubmissionProbeRecord } from '../../discovery/submission-probe-contracts.js';
 import { apiKeyFieldsDigestOf, scenarioApiKeyFieldsOfProbe } from '../approval/scenario-contracts.js';
 import { usableRecordIdOf } from '../actions/action-outcome.js';
 import type { ControlDatabase } from '../store/control-database.js';
@@ -90,14 +90,15 @@ export interface DiscoveryIndexEntry {
   readonly templatedIdentityDigests: readonly string[];
   /**
    * 型の digest の一覧（T38d。UTF-16 のコード単位の順、重なりなし。digest だけ。COV-1: 件数の上限はない）。作るのは `discoveryIndexEntryOf`
-   * （`inputFields` を持つ probe の型の digest。ほかは空）。
+   * （`inputFields` を持つ probe の型の digest。ほかは空）。DEF-357: 型を見ていない（`isSubmissionProbeShapeUnseen`）候補は null（保存の列も NULL。版 13 の前の行と
+   * 同じ「型の記録がない」の意味）。
    */
-  readonly shapeDigests: readonly string[];
+  readonly shapeDigests: readonly string[] | null;
   /**
    * 鍵と欄の対応の digest の一覧（T38R-fix の I-1。`apiKeyFieldsDigestOf`。型の digest の一覧と同じ行の probe ごと。並べて重なりなし。COV-1: 件数の
-   * 上限はない）。作るのは `discoveryIndexEntryOf`。
+   * 上限はない）。作るのは `discoveryIndexEntryOf`。DEF-357: 型を見ていない候補は null。
    */
-  readonly keyFieldDigests: readonly string[];
+  readonly keyFieldDigests: readonly string[] | null;
 }
 
 /** 発見のジョブ 1 回の記録の入力。 */
@@ -266,10 +267,10 @@ const requireEntry = (entry: DiscoveryIndexEntry): DiscoveryIndexEntry => {
   if (!isTemplatedIdentityDigests(entry.templatedIdentityDigests)) {
     throw new RangeError('the templated identity digests must be sorted distinct digests within the limit');
   }
-  if (!isShapeDigests(entry.shapeDigests)) {
+  if (entry.shapeDigests !== null && !isShapeDigests(entry.shapeDigests)) {
     throw new RangeError('the shape digests must be sorted distinct digests within the limit');
   }
-  if (!isShapeDigests(entry.keyFieldDigests)) {
+  if (entry.keyFieldDigests !== null && !isShapeDigests(entry.keyFieldDigests)) {
     throw new RangeError('the key field digests must be sorted distinct digests within the limit');
   }
   return Object.freeze({
@@ -283,8 +284,8 @@ const requireEntry = (entry: DiscoveryIndexEntry): DiscoveryIndexEntry => {
     methodOverride: entry.methodOverride,
     hasStateField: entry.hasStateField,
     templatedIdentityDigests: Object.freeze([...entry.templatedIdentityDigests]),
-    shapeDigests: Object.freeze([...entry.shapeDigests]),
-    keyFieldDigests: Object.freeze([...entry.keyFieldDigests]),
+    shapeDigests: entry.shapeDigests === null ? null : Object.freeze([...entry.shapeDigests]),
+    keyFieldDigests: entry.keyFieldDigests === null ? null : Object.freeze([...entry.keyFieldDigests]),
   });
 };
 
@@ -295,8 +296,11 @@ const requireEntry = (entry: DiscoveryIndexEntry): DiscoveryIndexEntry => {
 const sameEntryButShapes = (left: DiscoveryIndexEntry, right: DiscoveryIndexEntry): boolean =>
   JSON.stringify({ ...left, shapeDigests: [], keyFieldDigests: [] }) === JSON.stringify({ ...right, shapeDigests: [], keyFieldDigests: [] });
 
-/** 2 つの digest の一覧を合わせる（並べて重なりなし。上限を超えれば `RangeError`）。 */
-const joinedDigestsOf = (left: readonly string[], right: readonly string[], label: string): readonly string[] => {
+/** 2 つの digest の一覧を合わせる（並べて重なりなし。上限を超えれば `RangeError`。DEF-357: 型を見ていない行（null）は、見た行の一覧にそのまま従う）。 */
+const joinedDigestsOf = (left: readonly string[] | null, right: readonly string[] | null, label: string): readonly string[] | null => {
+  if (left === null || right === null) {
+    return left ?? right;
+  }
   const joined = sortedFrozen([...new Set([...left, ...right])]);
   if (!isShapeDigests(joined)) {
     throw new RangeError(`one identity digest of a discovery job must have sorted distinct ${label}`);
@@ -458,9 +462,10 @@ const recordIn = (
     // T31e: 型にした識別の digest の一覧は、どの場合も今回の一覧で書く（版 9 の前の行も、次の発見で一覧を持つ）。
     const templated = JSON.stringify(entry.templatedIdentityDigests);
     // T38d: 型の digest の一覧も、どの場合も今回の一覧で書く（版 13 の前の行も、次の発見で一覧を持つ。違いはドリフトに数えない）。
-    const shapes = JSON.stringify(entry.shapeDigests);
+    // DEF-357: 今回型を見ていなければ NULL（前の型は残さない。前の型で許可を出さない）。
+    const shapes = entry.shapeDigests === null ? null : JSON.stringify(entry.shapeDigests);
     // T38R-fix の I-1: 鍵と欄の対応の digest の一覧も、どの場合も今回の一覧で書く。
-    const keyFields = JSON.stringify(entry.keyFieldDigests);
+    const keyFields = entry.keyFieldDigests === null ? null : JSON.stringify(entry.keyFieldDigests);
     if (row === undefined) {
       connection.prepare(INSERT_CANDIDATE_SQL).run(
         profileId, entry.identityDigest, entry.ruleDigest, entry.classification, entry.reasonCode, entry.pagePath, entry.actionPath,
@@ -502,14 +507,20 @@ const writeProbeOf = (candidate: DiscoveryCandidate): (SubmissionProbeRecord & {
     : { ...probe, shapeDigest: probe.shapeDigest };
 };
 
-/** 候補の型の digest の一覧（T38d。T38R-fix の C-1: 書き込みの probe の型の digest だけ。凍結）。 */
-const shapeDigestsOfCandidate = (candidate: DiscoveryCandidate): readonly string[] => {
+/** 候補の型の digest の一覧（T38d。T38R-fix の C-1: 書き込みの probe の型の digest だけ。凍結。DEF-357: 型を見ていない候補は null）。 */
+const shapeDigestsOfCandidate = (candidate: DiscoveryCandidate): readonly string[] | null => {
+  if (isSubmissionProbeShapeUnseen(candidate.submissionProbe)) {
+    return null;
+  }
   const probe = writeProbeOf(candidate);
   return Object.freeze(probe === null ? [] : [probe.shapeDigest]);
 };
 
-/** 候補の鍵と欄の対応の digest の一覧（T38R-fix の I-1。書き込みの probe の型と、欄に対応する鍵の欄の識別。凍結）。 */
-const keyFieldDigestsOfCandidate = (candidate: DiscoveryCandidate): readonly string[] => {
+/** 候補の鍵と欄の対応の digest の一覧（T38R-fix の I-1。書き込みの probe の型と、欄に対応する鍵の欄の識別。凍結。DEF-357: 型を見ていない候補は null）。 */
+const keyFieldDigestsOfCandidate = (candidate: DiscoveryCandidate): readonly string[] | null => {
+  if (isSubmissionProbeShapeUnseen(candidate.submissionProbe)) {
+    return null;
+  }
   const probe = writeProbeOf(candidate);
   return Object.freeze(probe === null ? [] : [apiKeyFieldsDigestOf(probe.shapeDigest, scenarioApiKeyFieldsOfProbe(probe))]);
 };
@@ -526,13 +537,15 @@ const templatedDigestsOfCandidate = (candidate: DiscoveryCandidate): readonly st
   if (listRow !== null) {
     return sortedFrozen([...new Set([listRow, ...form.slice(0, MAX_RECORD_ID_SEGMENT_PAIRS - 1)])]);
   }
-  return page === null ? form : sortedFrozen([...new Set([...form, page])]);
+  // DEF-367: 送信先を書かない form の候補は両方を持つ。画面の path を型にした digest は、上限の中に必ず残す。
+  return page === null ? form : sortedFrozen([...new Set([page, ...form.slice(0, MAX_RECORD_ID_SEGMENT_PAIRS - 1)])]);
 };
 
 /**
  * 候補から、索引の 1 件の入力を作る（純粋。項目を選んで写す。値・トークン・label・ボタンの文言・欄の名前は写さない）。T31e: 型にした識別の digest の
  * 一覧を、候補の全体から求める（区切りの値が登録の ID の形 `usableRecordIdOf` に合う組だけ。digest だけを写す）。T38d: 型の digest の一覧は、
- * `inputFields` を持つ probe の型の digest（型がなければ空）。`inputFields` のない probe（T38a の前の成果物）と probe のない候補は空（型を持たない）。
+ * `inputFields` を持つ probe の型の digest（型がなければ空）。`inputFields` のない probe（T38a の前の成果物）は空（型を持たない）。DEF-357: probe のない候補と、押せ
+ * なかったなどで型を見ていない候補は null。
  */
 export const discoveryIndexEntryOf = (candidate: DiscoveryCandidate): DiscoveryIndexEntry => Object.freeze({
   identityDigest: candidate.identityDigest,

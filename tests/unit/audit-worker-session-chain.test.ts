@@ -6,8 +6,8 @@
 // - 待っていないときの `NEXT_STAGE`、違う種類の `NEXT_STAGE` は契約の違反。
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AuditRunDependencies, AuditRunOptions, AuditRunOutcome } from '../../src/cli/audit-run.js';
-import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import type { AuditRunDependencies, AuditRunOptions, AuditRunOutcome } from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import {type AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import {
@@ -26,6 +26,7 @@ import type { ReadCheckRunObserver, ReadCheckRunOutcome, ReadCheckRunRequest } f
 import type { WriteCreateRunObserver, WriteCreateRunOutcome, WriteCreateRunRequest } from '../../src/worker/write-create-run.js';
 import { sampleStartApiWrite, sampleStartUpdateWrite, sampleStartWrite } from './worker-write-samples.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const TARGET_CONFIG_PATH = 'local/targets/example-chain.json';
@@ -189,6 +190,12 @@ async function runWorker(options: {
   readonly chained?: boolean;
   /** NL-2: `START` の認証の SHA-256 を、この値に置き換える（食い違いの回）。 */
   readonly digestOverride?: string;
+  /** PERF-09 G5: Run の依存の並列度と governor（省略は渡さない）。 */
+  readonly runLanes?: AuditRunDependencies['runLanes'];
+  /** RS1: 最後まで終えた点検の段を飛ばして、操作さがしの段から始める `START`。 */
+  readonly afterFinishedAudit?: boolean;
+  /** RS2: その `START` に、止まった操作さがしの Run の続きを入れる。 */
+  readonly discoveryResume?: { readonly runDirectory: string; readonly previousJobIds: readonly string[] };
 }): Promise<Run> {
   const sent: WorkerToParentMessage[] = [];
   const waits: { discovery: number | null; read: number | null } = { discovery: null, read: null };
@@ -244,7 +251,10 @@ async function runWorker(options: {
       }
       return auditOutcome;
     },
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    runDependencies: {
+      launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK, 
+      ...(options.runLanes === undefined ? {} : { runLanes: options.runLanes }),
+    },
     runLoginStage: () => {
       calls.login += 1;
       return Promise.resolve({ kind: 'AUTHENTICATED', state: stateWith(LOGIN_VALUE) });
@@ -294,7 +304,19 @@ async function runWorker(options: {
     ...(options.nextStageTimeoutMs === undefined ? {} : { nextStageTimeoutMs: options.nextStageTimeoutMs }),
   });
   workers.push(worker);
-  const start = chainStart(options.writeStages === true, options.noLogin === true, options.chained !== false);
+  const chained = chainStart(options.writeStages === true, options.noLogin === true, options.chained !== false);
+  const start = options.afterFinishedAudit === true
+    ? {
+      ...chained,
+      jobId: 'job-discovery',
+      jobKind: 'DISCOVERY',
+      authentication: { ...startAuthenticationOf(false), authenticationSha256: workerAuthenticationDigestOf(SETUP, [ORIGIN], { jobKind: 'DISCOVERY', automatedLogin: null }) },
+      chain: {
+        ...(chained['chain'] as Record<string, unknown>), finishedAuditRunDirectory: AUDIT_RUN,
+        ...(options.discoveryResume === undefined ? {} : { discoveryResume: options.discoveryResume }),
+      },
+    }
+    : chained;
   emit(options.digestOverride === undefined
     ? start
     : { ...start, authentication: { ...(start['authentication'] as Record<string, unknown>), authenticationSha256: options.digestOverride } });
@@ -350,6 +372,20 @@ describe('audit worker session (FM2d): the chained run', () => {
     }
   });
 
+  // PERF-09 G5（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 3 章・7 章）: 前の段で上げた間隔を次の段へ渡し（減速として見る）、Run の依存の並列度と
+  // governor を操作のさがしと READ の段にも渡す（点検の段は Run の依存のまま）。
+  it('hands the interval raised by the previous stage and the lanes of the Run dependencies to the next stages (PERF-09 G5)', async () => {
+    const runLanes = { parallelism: 4, governor: () => ({ capacity: () => 1 }) };
+    const run = await runWorker({ reply: advancingParent, runLanes });
+    const [auditDependencies] = run.auditDependencies;
+    const [discovery] = run.discoveryRequests;
+    const [read] = run.readRequests;
+    expect(auditDependencies?.runLanes).toBe(runLanes);
+    expect(auditDependencies?.stageCarry?.carriedMinIntervalMs).toBeUndefined();
+    expect(discovery).toMatchObject({ discoveryParallelism: 4, runLaneGovernor: runLanes.governor, stageCarry: { carriedMinIntervalMs: AUDIT_RAISED_INTERVAL_MS } });
+    expect(read).toMatchObject({ readCheckParallelism: 4, runLaneGovernor: runLanes.governor, stageCarry: { carriedMinIntervalMs: DISCOVERY_RAISED_INTERVAL_MS } });
+  });
+
   // OP-J（J1。設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.6）: 操作さがしの段には、直前の点検の段の Run のディレクトリを渡す（その成果物のリンクを読む先に
   // する。メモリの外の IPC には載せない）。READ の段には渡さない。
   it('passes the Run directory of the audit stage just before to the discovery stage (OP-J J1)', async () => {
@@ -357,6 +393,37 @@ describe('audit worker session (FM2d): the chained run', () => {
     const [discovery] = run.discoveryRequests;
     expect(discovery?.chainedAuditRunDirectory).toBe(resolve(OUTPUT_DIRECTORY, AUDIT_RUN));
     expect(JSON.stringify(run.sent)).not.toContain('chainedAuditRunDirectory');
+  });
+
+  // RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D2）: 点検を飛ばして続ける `START` は、ジョブの種類の段から始め、最後まで終えた点検の段の
+  // Run を、直前の点検の段として操作さがしに渡す。
+  it('starts at the stage of the job kind and gives the finished audit stage to the discovery stage (RS1)', async () => {
+    const run = await runWorker({ reply: (count) => (count === 1 ? NEXT_READ : null), afterFinishedAudit: true });
+    expect(run.calls).toEqual({ login: 1, audit: 0, discovery: 1, read: 1, write: 0 });
+    const [discovery] = run.discoveryRequests;
+    expect(discovery?.jobId).toBe('job-discovery');
+    expect(discovery?.chainedAuditRunDirectory).toBe(resolve(OUTPUT_DIRECTORY, AUDIT_RUN));
+    expect(meaningful(run).map((message) => (message.type === 'RUN_STARTED' ? `RUN_STARTED:${message.runId}` : message.type)))
+      .toEqual(['AUTH_STATE', `RUN_STARTED:${DISCOVERY_RUN}`, 'FINISHED', `RUN_STARTED:${READ_RUN}`, 'FINISHED']);
+    expect(run.exitCode).toBe(EXIT_CODES.COMPLETE);
+  });
+
+  // RS2（同じ設計書の D4）: 操作さがしの段は、ログインの形を問わず続きのための保存を書く（確かめの値は操作さがしの段の認証の SHA-256。連なりの最初の段の種類に
+  // よらない）。止まった操作さがしの Run の続きの `START` は、その Run と前のジョブを、使えなければ新しい Run を始める続きとして渡す。
+  it('always gives the discovery stage the checkpoint, and the Run of the stopped discovery stage as its continuation (RS2)', async () => {
+    const checkpointIdentity = {
+      authenticationSha256: workerAuthenticationDigestOf(SETUP, [ORIGIN], { jobKind: 'DISCOVERY', automatedLogin: null }),
+      targetConfigSha256: targetConfigDigestOf(TARGET_CONFIG_BYTES),
+    };
+    const fromAudit = await runWorker({ reply: advancingParent });
+    expect(fromAudit.discoveryRequests[0]?.checkpoint).toEqual({ identity: checkpointIdentity });
+    const continued = await runWorker({
+      reply: (count) => (count === 1 ? NEXT_READ : null), afterFinishedAudit: true, discoveryResume: { runDirectory: DISCOVERY_RUN, previousJobIds: ['job-0'] },
+    });
+    expect(continued.discoveryRequests[0]?.checkpoint).toEqual({
+      identity: checkpointIdentity,
+      resume: { runDirectory: resolve(OUTPUT_DIRECTORY, DISCOVERY_RUN), previousJobIds: ['job-0'], newRunWhenUnusable: true },
+    });
   });
 
   it('does not start the next stage on CHAIN_END, and exits with the exit code of the finished stage', async () => {

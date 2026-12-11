@@ -37,7 +37,7 @@ import {
   type CredentialWriteAssumption,
 } from '../../../../src/control/auth/automated-login-switch.js';
 import { AUTOMATED_LOGIN_AUTH_STRATEGY, type AuditMode, type AuthStrategy, type SiteProfile } from '../../../../src/control/contracts.js';
-import { readAllJobs } from '../../../../src/control/job/job-store.js';
+import { readProfileJobs, type AuditJobUnreadableField } from '../../../../src/control/job/job-store.js';
 import { loginFieldDraftsOf, type LoginFieldDrafts } from '../../../../src/control/login-observation-draft.js';
 import type { WorkerLoginFieldProposals } from '../../../../src/control/worker-protocol.js';
 import { type ProfileValidationContext } from '../../../../src/control/profile-policy.js';
@@ -59,10 +59,10 @@ import {
 import type { CredentialChangeCheck } from '../../../../src/control/job/audit-job-manager.js';
 import { clearAutoLoginHold, readAutoLoginHold, recordCredentialEvent } from '../../../../src/control/job/auto-login-store.js';
 import type { ControlDatabase } from '../../../../src/control/store/control-database.js';
-import { ACTIVE_PROFILE_STATUS, RETIRED_PROFILE_STATUS, type ProfileStatus } from '../../../../src/control/store/profile-records.js';
+import { RETIRED_PROFILE_STATUS, type ProfileStatus } from '../../../../src/control/store/profile-records.js';
 import { getProfile, type StoredProfile } from '../../../../src/control/store/profile-store.js';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import { formatCompactUtcTimestamp } from '../../../../src/core/utc-timestamp.js';
-import { offersAutomatedLogin } from '../display/labels';
 import { authSetupErrorViewsOf, type AuthSetupErrorView } from './auth-setup-errors';
 import { authSetupErrorViewsOfProfileAndAuthSetupSaveRejection, reasonOfProfileAndAuthSetupSaveRejection } from './profile-auth-setup-save-rejection';
 import {
@@ -145,7 +145,7 @@ export interface AutomatedLoginSetupView {
  * MI-4: 切り替えの画面のセレクタの案のもと（閉じた一覧。使う順）。PL-4: 画面には出さない（案のもとの説明の文言はなくした）。値は案のもとの名前で、ジョブの種類の
  * 値（`WORKER_JOB_KINDS`）と重ならない名前にする（意味が違うため）。
  */
-export const AUTOMATED_LOGIN_PROPOSAL_SOURCES = Object.freeze(['MANUAL_LOGIN_OBSERVATION', 'ENTRY_CHECK_PROPOSAL'] as const);
+const AUTOMATED_LOGIN_PROPOSAL_SOURCES = Object.freeze(['MANUAL_LOGIN_OBSERVATION', 'ENTRY_CHECK_PROPOSAL'] as const);
 export type AutomatedLoginProposalSource = (typeof AUTOMATED_LOGIN_PROPOSAL_SOURCES)[number];
 
 /** 資格情報の画面の値（値を持たない）。 */
@@ -341,7 +341,7 @@ export const credentialPageOf = async (deps: CredentialServiceDependencies, prof
       readError,
       hold: null,
       // FM2e: 1 回の操作の画面は、資格情報を登録するので、ジョブが動いている間は進めない（登録の今の確かめと同じ）。
-      inUse: (remains || offersAutomatedLogin(profile.mode, profile.auth)) && !deps.checkCredentialChange(profileId).ok,
+      inUse: (remains || (isProfileOperationAllowed('AUTH_SETUP', profile.mode, profile.auth) && !isProfileOperationAllowed('CREDENTIAL', profile.mode, profile.auth))) && !deps.checkCredentialChange(profileId).ok,
       automatedLoginSetup: await automatedLoginSetupViewOf(deps, stored),
     });
   }
@@ -589,10 +589,14 @@ const credentialSideRejection = (rejection: CredentialRequestRejection): Automat
 /** 自動ログインに進める対象か（有効な、手動のログインのプロファイル。判定は表示の部品 `offersAutomatedLogin`）。 */
 const offersSetUp = (stored: StoredProfile): boolean => offersAutomatedLoginSwitch(stored);
 
+/** Q07: 一覧の読み取りで「不明」にした、ログインの段のまとめの項目の名前。 */
+const UNREADABLE_LOGIN_STAGE = 'loginStage' satisfies AuditJobUnreadableField;
+
 /**
  * 最後の手動のログインのジョブの観察から作った、欄の案と、そのジョブ（なければ `null`）。FM2R の Minor 6:
  * - 最後の手動のログインのジョブ（そのプロファイルの、ログインの段のまとめがあり、自動ログインの試しでないジョブのうち、いちばん新しいもの）の案だけを使う。
- *   そのジョブに案がなければ、古いジョブの案に戻らず `null`（案なし）。
+ *   そのジョブに案がなければ、古いジョブの案に戻らず `null`（案なし）。Q07: まとめが前の版の形で読めない（「不明」）ジョブも最後のジョブとして選び、
+ *   案なしにする（`null` になったまとめを「まとめがない」と読んで、古いジョブの案に戻らない）。
  * - 案のもとのジョブの改訂が、今のプロファイルの改訂と違えば使わない。ジョブの改訂は、そのジョブからの自動の登録が保存したときは保存した改訂（手動の
  *   ログインの後の「次から自動でログインする」の形）、ほかはジョブを始めた改訂。
  */
@@ -601,8 +605,9 @@ const latestLoginFieldDraftsOf = (
   profileId: string,
   currentRevision: number,
 ): { readonly jobId: string; readonly drafts: LoginFieldDrafts } | null => {
-  const job = readAllJobs(database).find((candidate) =>
-    candidate.profileId === profileId && candidate.loginStage !== null && candidate.autoLoginAttempt === null);
+  const job = readProfileJobs(database, { profileId }).find((candidate) =>
+    (candidate.loginStage !== null || candidate.unreadableFields.includes(UNREADABLE_LOGIN_STAGE))
+    && candidate.autoLoginAttempt === null);
   if (job === undefined) {
     return null;
   }

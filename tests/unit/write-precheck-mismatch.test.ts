@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { API_WRITE_INPUT_REASONS, pressTimeSubmitterWordsOf, pressTimeWordsMatchApproved } from '../../src/browser/api-write-submitter.js';
 import { PRECHECK_CANDIDATE_MISMATCH_REASONS } from '../../src/control/actions/action-contracts.js';
-import type { PressTimeFacts } from '../../src/discovery/isolated-read.js';
+import type { PressTimeFacts } from '../../src/browser/discovery/isolated-read.js';
 
 /** 押す時点の事実（文言だけを変える。つながっている送信ボタン）。 */
 const pressFactsOf = (text: string): PressTimeFacts => ({

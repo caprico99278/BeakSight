@@ -21,7 +21,8 @@ import type {
 import { readInParts } from '../core/read-in-parts.js';
 import { VISIBILITY_CHECK_OPTIONS } from '../core/visibility.js';
 import {
-  composeInPage, DISCOVERY_CANDIDATE_ELEMENT_CRITERIA, type DiscoveryCandidateElementCriteria, type StandardReaders,
+  composeInPage, DISCOVERY_CANDIDATE_ELEMENT_CRITERIA, PAGE_PLACE_CRITERIA, pagePlaceOfRead, type DiscoveryCandidateElementCriteria, type PagePlaceCriteria,
+  type StandardReaders,
 } from '../browser/in-page-readers.js';
 import { collectErrorDisplay } from './error-display-collector.js';
 
@@ -187,6 +188,9 @@ function validateRawDomPart(raw: RawDomPart): void {
     if (duplicate.referenceCount !== undefined && (!Number.isSafeInteger(duplicate.referenceCount) || duplicate.referenceCount < 0)) {
       throw new Error(`Invalid browser DOM duplicate id reference count: ${index}`);
     }
+    if (duplicate.places !== undefined && (!Array.isArray(duplicate.places) || duplicate.places.length !== duplicate.count)) {
+      throw new Error(`Invalid browser DOM duplicate id places: ${index}`);
+    }
   });
   for (const [field, truncated] of Object.entries(raw.documentFields)) {
     if (typeof truncated !== 'boolean') {
@@ -232,7 +236,11 @@ function assembleDomEvidence(parts: readonly RawDomPart[], pageId: PageId): Coll
     ...parts.flatMap((part) => part.forms.items.flatMap((form) => form.fields)),
     ...parts.flatMap((part) => part.unassociatedFields.items),
   ];
-  const duplicateIds = listOf('duplicateIds', (duplicate: DuplicateIdEvidence) => Object.freeze({ ...duplicate }));
+  const duplicateIds = listOf('duplicateIds', (duplicate: DuplicateIdEvidence) => Object.freeze({
+    ...duplicate,
+    // R12-U6: ページの中で読んだ置き場所を、閉じた一覧の値に確かめる。
+    ...(duplicate.places === undefined ? {} : { places: Object.freeze(duplicate.places.map(pagePlaceOfRead)) }),
+  }));
   const textOf = (name: (typeof TEXT_PART_NAMES)[number]): string => parts.map((part) => part[name].slice).join('');
 
   return Object.freeze({
@@ -286,6 +294,8 @@ interface DomEvaluationArgument {
   readonly submitControlTypes: typeof SUBMIT_CONTROL_TYPES;
   /** SKIP-1: 操作さがしの候補になる要素の基準（`DISCOVERY_CANDIDATE_ELEMENT_CRITERIA`）。 */
   readonly candidateElements: DiscoveryCandidateElementCriteria;
+  /** R12-U6: 置き場所の基準（`PAGE_PLACE_CRITERIA`）。 */
+  readonly placeCriteria: PagePlaceCriteria;
   readonly cursor: DomPartCursor;
   readonly partSize: number;
   readonly textPartLength: number;
@@ -298,7 +308,7 @@ interface DomEvaluationArgument {
  */
 function collectDomEvidenceReader(
   R: StandardReaders,
-  { visibilityOptions, submitControlTypes, candidateElements, cursor, partSize, textPartLength }: DomEvaluationArgument,
+  { visibilityOptions, submitControlTypes, candidateElements, placeCriteria, cursor, partSize, textPartLength }: DomEvaluationArgument,
 ): RawDomPart {
   // DOM clobbering（DEF-069）: form の中の名前つきの入力の欄は、form の同じ名前のプロパティとメソッドを隠す（`<input name="method">` で
   // `form.method` が入力の欄になる）。form になりうる要素（文書をたどる途中のすべての要素と、form そのもの）の標準のプロパティとメソッドは、
@@ -656,6 +666,10 @@ function collectDomEvidenceReader(
     };
   };
   const formElements = [...formsOf(document)];
+  const actionOf = (form: HTMLFormElement): string | null => {
+    const action = getAttributeOf(form, 'action');
+    return action === null ? null : normalizeWhitespace(action);
+  };
   const forms = formElements.slice(cursor.forms, cursor.forms + partSize).map((form): RawFormDom => {
     const fields = [...formElementsOf(form)].filter(isField).map(fieldEvidence);
     const submitControls = submitControlCandidates
@@ -672,8 +686,8 @@ function collectDomEvidenceReader(
       });
     return {
       method: normalizeWhitespace(formMethodOf(form)).toLowerCase(),
-      // URL-LEN: action は切り詰めない。
-      action: normalizeWhitespace(getAttributeOf(form, 'action')),
+      // URL-LEN: action は切り詰めない。R12-U3: 属性がなければ `null`（空の値の `''` と分ける）。
+      action: actionOf(form),
       fields,
       submitControls,
       omittedFieldCount: 0,
@@ -701,22 +715,24 @@ function collectDomEvidenceReader(
     .slice(cursor.unassociatedFields, cursor.unassociatedFields + partSize)
     .map(fieldEvidence);
 
-  // 重複している id。空の id は id として扱わない。
-  const idCounts = new Map<string, number>();
+  // 重複している id。空の id は id として扱わない。R12-U6: 要素ごとの置き場所も、文書の順に持つ。
+  const idElements = new Map<string, Element[]>();
   for (const element of queryDocumentAll('[id]')) {
     const id = idOf(element);
     if (id.length > 0) {
-      idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+      const elements = idElements.get(id) ?? [];
+      elements.push(element);
+      idElements.set(id, elements);
     }
   }
-  const duplicatedIds = [...idCounts].filter(([, count]) => count > 1);
+  const duplicatedIds = [...idElements].filter(([, elements]) => elements.length > 1).map(([id, elements]) => [id, elements.length, elements] as const);
   // RVP-5（設計書 `2026-11-24-beaksight-review-pending-evidence-design.md` 2.6）: 重複している id を参照する要素の数（`label[for]`・id の並びの aria の属性・
   // `list`・`form`・`headers`・ページの中のリンク `#id`）。1 つの要素が同じ id を 2 つの属性で参照しても 1 と数える。
   const references = new Map<string, number>(duplicatedIds.map(([id]) => [id, 0]));
   const referenceAttributes = ['for', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'aria-activedescendant', 'aria-details',
     'aria-errormessage', 'aria-flowto', 'list', 'form', 'headers'];
   if (references.size > 0) {
-    // ページの中のリンクは、行き先の値を読まず、`#` で始まる href の要素だけを見る（リンクの取り出しは `src/crawl/discover-links.ts` の 1 か所。GATE-ARCH03）。
+    // ページの中のリンクは、行き先の値を読まず、`#` で始まる href の要素だけを見る（リンクの取り出しは `src/browser/discover-links.ts` の 1 か所。GATE-ARCH03）。
     for (const element of queryDocumentAll(`${referenceAttributes.map((name) => `[${name}]`).join(', ')}, [href^="#"]`)) {
       const referenced = new Set<string>();
       for (const name of referenceAttributes) {
@@ -729,7 +745,9 @@ function collectDomEvidenceReader(
       for (const id of referenced) references.set(id, (references.get(id) ?? 0) + 1);
     }
   }
-  const duplicateIds = duplicatedIds.map(([id, count]): DuplicateIdEvidence => ({ id, count, truncated: false, referenceCount: references.get(id) ?? 0 }));
+  const duplicateIds = duplicatedIds.map(([id, count, elements]): DuplicateIdEvidence => ({
+    id, count, truncated: false, referenceCount: references.get(id) ?? 0, places: elements.map((element) => R.pagePlaceOf(element, placeCriteria)),
+  }));
 
   // EV-1・EV-3: 見えている読み込み中の表示の数（読み方は部品の 1 か所。落ち着きの待ちと同じ）。
   const loadingIndicators: LoadingIndicatorEvidence = R.loadingIndicatorsIn(visibilityOptions);
@@ -780,6 +798,7 @@ export async function collectDomEvidence(page: Page, pageId: PageId): Promise<Co
       visibilityOptions: VISIBILITY_CHECK_OPTIONS,
       submitControlTypes: SUBMIT_CONTROL_TYPES,
       candidateElements: DISCOVERY_CANDIDATE_ELEMENT_CRITERIA,
+      placeCriteria: PAGE_PLACE_CRITERIA,
       cursor,
       partSize: DOM_COLLECTION_PART_SIZE,
       textPartLength: DOM_TEXT_PART_LENGTH,

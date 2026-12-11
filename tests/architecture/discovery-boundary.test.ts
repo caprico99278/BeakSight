@@ -96,28 +96,34 @@ const PURE_DISCOVERY_FILES: readonly string[] = [
   'src/discovery/search-check-results.ts',
   // DTIME: 操作さがしの 1 画面の時間の内訳（測る口と記録の形。純粋。時計は呼ぶ側が差し込む）。
   'src/discovery/page-time-breakdown.ts',
+  // PERF-06 の D2（設計書 `2026-11-26-beaksight-perf-06-discovery-parallel-design.md` 4 章）: 操作のさがしの Run で 1 つの共有の覚え（純粋。ページを操作しない）。
+  'src/discovery/discovery-run-memory.ts',
+  // RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D9）: まとめて実行の段の終わり方と未完了の理由のコードの表（純粋。ワーカーとジョブの管理の続きの判定から使う）。
+  'src/discovery/stage-end-reason-codes.ts',
 ];
 
 /** (v): 発見のブラウザの部品（T27b）。純粋な部品の一覧には含めない。 */
 const BROWSER_DISCOVERY_FILES: readonly string[] = [
-  'src/discovery/probe.ts',
-  'src/discovery/listeners.ts',
-  'src/discovery/settle.ts',
-  'src/discovery/discover-page.ts',
+  'src/browser/discovery/probe.ts',
+  'src/browser/discovery/listeners.ts',
+  'src/browser/discovery/settle.ts',
+  'src/browser/discovery/discover-page.ts',
   // T27e（設計書 4.5）: READ の確かめの、対象の画面の候補の読み取りと、結果のページの構造の読み取り（isolated world の 1 回の読み取り。DEF-087）。
-  'src/discovery/read-executor.ts',
+  'src/browser/discovery/read-executor.ts',
   // DEF-087: CDP の session の開け閉めの共通の部品と、isolated world の読み取り。
-  'src/discovery/cdp-session.ts',
-  'src/discovery/isolated-read.ts',
+  'src/browser/discovery/cdp-session.ts',
+  'src/browser/discovery/isolated-read.ts',
   // T38a: CSS の当たる数の数え方（入口の確かめ、ログインの段の観察、送らずに観察する probe の欄の CSS が共有する。isolated world で動かす読み取り）。
-  'src/discovery/selector-count.ts',
+  'src/browser/discovery/selector-count.ts',
   // L6/L3-1（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 操作さがしの 1 画面の進みの見張りと、page ごとの見張りの口。
-  'src/discovery/screen-watch.ts',
+  'src/browser/discovery/screen-watch.ts',
+  // Q62: 1 画面の見張りの、page ごとの口の置き場（CDP の session の部品が読む。ファイルの輪を解くために分けた）。
+  'src/browser/discovery/screen-watch-slot.ts',
 ];
 
 /** (e)・(c)（DEF-087）: isolated world の読み取りの部品と、CDP の session の共通の部品。 */
-const ISOLATED_READ_FILE = 'src/discovery/isolated-read.ts';
-const CDP_SESSION_FILE = 'src/discovery/cdp-session.ts';
+const ISOLATED_READ_FILE = 'src/browser/discovery/isolated-read.ts';
+const CDP_SESSION_FILE = 'src/browser/discovery/cdp-session.ts';
 /** (e): isolated world を作る命令と、関数を動かす命令（`ISOLATED_READ_FILE` の外に書かない）。 */
 const ISOLATED_WORLD_COMMANDS: readonly string[] = ['Page.createIsolatedWorld', 'Runtime.callFunctionOn'];
 
@@ -142,8 +148,14 @@ const ISOLATED_READ_CALLER_FILES: readonly string[] = [
   'src/interaction/notification-overlay.ts',
 ];
 
-/** (v): 発見の部品のフォルダ。 */
-const DISCOVERY_DIRECTORY = 'src/discovery/';
+/**
+ * (v): 発見の部品のフォルダ。Q26b: ブラウザの部品は、フォルダの層（Gate `directory-layers`）に合わせて `src/browser/discovery/` に置く（どちらの
+ * フォルダも (v)・(w)・(e)・(c) の対象）。
+ */
+const DISCOVERY_DIRECTORIES: readonly string[] = ['src/discovery/', 'src/browser/discovery/'];
+
+/** (v)・(w)・(e)・(c): 発見の部品のフォルダのファイルか。 */
+const isDiscoveryFile = (path: string): boolean => isPathUnderAny(path, DISCOVERY_DIRECTORIES);
 
 /**
  * (w)（T27R の M3）: page を受け取るワーカーの流れ（発見のジョブ、READ の確かめのジョブ、その共通の読み込みの部品）。`src/discovery/` と同じく、
@@ -161,7 +173,7 @@ const PAGE_RECEIVING_WORKER_FILES: readonly string[] = [
 ];
 
 /** (w) の対象のファイルか（`src/discovery/` のファイルと、page を受け取るワーカーの流れ）。 */
-const isPageOperationTarget = (path: string): boolean => path.startsWith(DISCOVERY_DIRECTORY) || PAGE_RECEIVING_WORKER_FILES.includes(path);
+const isPageOperationTarget = (path: string): boolean => isDiscoveryFile(path) || PAGE_RECEIVING_WORKER_FILES.includes(path);
 
 /** (w): ページを操作するメソッドの名前（呼び出し、`.call`・`.apply`・`.bind` での呼び出し、`x['name']` の取り出しを数える）。 */
 const PAGE_OPERATION_NAMES: readonly string[] = [
@@ -272,7 +284,7 @@ const findPageEvaluations = (source: ScannedSource): readonly string[] => [
 
 /** (e): `src/discovery/` の、main world で動かす呼び出しと、isolated world の部品の外の、isolated world の命令（`<path>: <呼び出し>` の形）。 */
 const findPageEvaluationViolations = (files: readonly (ScannedSource & { readonly path: string })[]): readonly string[] => files
-  .filter(({ path }) => path.startsWith(DISCOVERY_DIRECTORY))
+  .filter(({ path }) => isDiscoveryFile(path))
   .flatMap((file) => [
     ...findPageEvaluations(file),
     ...(file.path === ISOLATED_READ_FILE ? [] : file.literals.filter((literal) => ISOLATED_WORLD_COMMANDS.includes(literal))),
@@ -310,7 +322,7 @@ const declaredCdpCommandsOf = (source: ScannedSource): ReadonlySet<string> => ne
 
 /** (c): `src/discovery/` の、閉じた一覧の外の CDP の命令、リテラルでない命令の名前、session の共通の部品の外の session を開く呼び出し。 */
 const findCdpCommandViolations = (files: readonly (ScannedSource & { readonly path: string })[]): readonly string[] => files
-  .filter(({ path }) => path.startsWith(DISCOVERY_DIRECTORY))
+  .filter(({ path }) => isDiscoveryFile(path))
   .flatMap((file) => {
     const declared = declaredCdpCommandsOf(file);
     const ownsSession = file.path === CDP_SESSION_FILE;
@@ -392,20 +404,20 @@ describe('Discovery boundary detectors', () => {
   it('(x) treats the browser discovery files as forbidden for the pure files (T27b)', () => {
     const path = 'src/discovery/classify.ts';
     for (const line of [
-      "import { probePageCandidates } from './probe.js';",
-      "import type { ProbedCandidate } from './probe.js';",
-      "import { discoverPageCandidates } from './discover-page.js';",
-      "const settle = await import('./settle.js');",
+      "import { probePageCandidates } from '../browser/discovery/probe.js';",
+      "import type { ProbedCandidate } from '../browser/discovery/probe.js';",
+      "import { discoverPageCandidates } from '../browser/discovery/discover-page.js';",
+      "const settle = await import('../browser/discovery/settle.js');",
     ]) {
       expect(findDirectViolations(path, scanSource(line)), line).toHaveLength(1);
     }
     expect(findDirectViolations(path, scanSource("import { CANDIDATE_KINDS } from './candidate-contracts.js';"))).toHaveLength(0);
     const files = new Map<string, ScannedSource>([
       ['src/discovery/pure.ts', scanSource("import { x } from '../core/x.js';")],
-      ['src/core/x.ts', scanSource("import { readCandidateListeners } from '../discovery/listeners.js';")],
+      ['src/core/x.ts', scanSource("import { readCandidateListeners } from '../browser/discovery/listeners.js';")],
     ]);
     expect(findTransitiveViolations(files, ['src/discovery/pure.ts'])).toEqual([
-      'src/discovery/pure.ts -> src/core/x.ts -> src/discovery/listeners.ts',
+      'src/discovery/pure.ts -> src/core/x.ts -> src/browser/discovery/listeners.ts',
     ]);
   });
 
@@ -532,7 +544,7 @@ describe('Discovery boundary detectors', () => {
   });
 
   it('(e2) detects main world calls, own CDP sessions, isolated world commands and a missing import of the isolated read part in the callers (T32j-4)', () => {
-    const reads = "import { readInIsolatedWorld } from '../discovery/isolated-read.js';\n";
+    const reads = "import { readInIsolatedWorld } from './discovery/isolated-read.js';\n";
     expect(findIsolatedReadCallerViolations([
       { path: 'src/browser/login-form-submitter.ts', ...scanSource(`${reads}await locator.evaluate(fn, args);`) },
       { path: 'src/browser/write-form-submitter.ts', ...scanSource(`${reads}const session = await page.context().newCDPSession(page);`) },
@@ -604,7 +616,7 @@ describe('Discovery boundary (Task 27 design 4.1, 4.3, 4.4)', () => {
   it('(v) every file in src/discovery/ is listed exactly once, either as a pure part or as a browser part (T27b)', () => {
     const listed = [...PURE_DISCOVERY_FILES, ...BROWSER_DISCOVERY_FILES];
     expect(new Set(listed).size).toBe(listed.length);
-    const discoveryFiles = SOURCE_FILES.map(({ path }) => path).filter((path) => path.startsWith(DISCOVERY_DIRECTORY)).sort();
+    const discoveryFiles = SOURCE_FILES.map(({ path }) => path).filter(isDiscoveryFile).sort();
     expect(discoveryFiles).toEqual([...listed].sort());
   });
 

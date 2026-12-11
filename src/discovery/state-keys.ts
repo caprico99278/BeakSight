@@ -1,6 +1,6 @@
 // COV-0（設計書 `2026-11-09-beaksight-coverage-by-state-design.md` 3.1）: 状態の鍵の唯一の部品（SSOT）。見るだけの点検と操作さがしが共用する。
 // - 場所の鍵（`stateLocationKeyOf`）: 正規化した URL（path の全体と、query の名前と値）と、frame・開いた枠の印の digest。同じ場所の鍵は 1 回だけ読む。
-//   - 正規化は `src/crawl/normalize-url.ts` の `normalizeUrl` に任せる。今の正規化と違うのは、query の値を捨てずに、URL にある名前をすべて残すこと
+//   - 正規化は `src/core/normalize-url.ts` の `normalizeUrl` に任せる。今の正規化と違うのは、query の値を捨てずに、URL にある名前をすべて残すこと
 //     （残す名前の集合に、その URL の名前をすべて渡す）。追跡用の名前（`utm_*`・`gclid`・`fbclid`）は今の正規化どおり捨てる。fragment も捨てる。
 //   - query の組の並びは `normalizeUrl` の決まり（名前の UTF-16 のコード単位の順。同じ名前の値は書かれた順のまま）。名前の並びの違いは同じ鍵、
 //     同じ名前の値の並びの違い（`a=2&a=1` と `a=1&a=2`）は、値の並びに意味のあるサイトがあるので違う鍵にする（URL の組み立て直しは
@@ -18,18 +18,18 @@
 // 純粋な関数だけのファイル（`tests/architecture/discovery-boundary.test.ts` の純粋な部品）。
 import type { UrlRejectionReason } from '../core/evidence-types.js';
 import { createSha256Fingerprint, isSha256Fingerprint } from '../core/ids.js';
-import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
+import { isSecretUrlQueryName } from '../core/secret-query-names.js';
 import { compareCodeUnits } from '../core/text.js';
 import { redactUrlQueryValues } from '../core/url-redaction.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
+import { normalizeUrl } from '../core/normalize-url.js';
 import { DISCOVERY_STATE_WORDS } from './classification-words.js';
 import { pageTemplatePathOf } from './fingerprint.js';
 
 /** 場所の鍵の入力の形の印（版つき）。 */
-export const STATE_LOCATION_KEY_FORMAT = 'beaksight-state-location/1';
+const STATE_LOCATION_KEY_FORMAT = 'beaksight-state-location/1';
 
 /** 構造の鍵の入力の形の印（版つき）。 */
-export const STATE_STRUCTURE_KEY_FORMAT = 'beaksight-state-structure/3';
+const STATE_STRUCTURE_KEY_FORMAT = 'beaksight-state-structure/3';
 
 /** 場所の鍵の入力。`frame`・`openedRegion` は呼び出し側の印（最上位の文書・開いた枠なしは `null`）。 */
 export interface StateLocationInput {
@@ -78,7 +78,7 @@ export const stateLocationKeyOf = (input: StateLocationInput): StateLocationKeyR
   }
   const { url } = normalized;
   const extra: ReadonlySet<string> = new Set(input.redactedQueryNames ?? []);
-  const redactedUrl = redactUrlQueryValues(url, (name) => isSecretUrlQueryParameterName(name) || extra.has(name));
+  const redactedUrl = redactUrlQueryValues(url, (name) => isSecretUrlQueryName(name) || extra.has(name));
   const key = createSha256Fingerprint(JSON.stringify([STATE_LOCATION_KEY_FORMAT, redactedUrl, input.frame, input.openedRegion]));
   return Object.freeze({ ok: true, key, url, redactedUrl });
 };
@@ -140,7 +140,7 @@ const factItem = <T>(value: T | null, toItem: (present: T) => unknown): unknown 
 
 /**
  * 数字の並びを `{n}` にした型（唯一の作り。CALDAY fix round 1 で共通にした）。番号だけ違う同じ作りの物を同じ型にする。欄の名前の型と、押す対象の文字の型
- * （`src/discovery/probe.ts` の `submitterTextShapeOf`）が使う。
+ * （`src/browser/discovery/probe.ts` の `submitterTextShapeOf`）が使う。
  */
 export const digitTemplateOf = (text: string): string => text.replace(/[0-9]+/gu, '{n}');
 

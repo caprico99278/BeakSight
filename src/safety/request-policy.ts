@@ -14,7 +14,7 @@ import { LOGIN_CREDENTIAL_BLOCK_REASON, type RequestBodyText } from './login-cre
 import { isReferencedRefreshBody, type FrozenRefreshReference } from '../core/session-key-values.js';
 import type { BLOCKED_AUDIT_EXCLUSION_REASONS, BLOCKED_REQUEST_REASONS } from '../core/evidence-types.js';
 import { foldNfkcCase } from '../core/text.js';
-import { canonicalizeAllowedOrigins, hasUrlCredentials } from '../crawl/normalize-url.js';
+import { canonicalizeAllowedOrigins, hasUrlCredentials } from '../core/normalize-url.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../core/default-excluded-url-words.js';
 import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
 import { urlHasDestructiveWord } from '../discovery/destructive-action.js';
@@ -103,7 +103,7 @@ export interface HttpRequestFacts {
   readonly mainFrameScript?: boolean | undefined;
   /**
    * AS-c fix round 1（I-2）: 要求の送る中身（ヘッダと本文）。SD-2: 使うのは、凍結の段の読み取りと token の更新の判定の method の上書きの確かめ
-   * （`isDeleteRequest`・`isDeleteHeaderOverride`。守り 2）だけ。Guard の CDP の層・route の層・`requestfailed` の判定が渡す。省略は上書きなしと同じ（出口の
+   * （`isDeleteRequest`・`isNonReadHeaderOverride`。守り 2）だけ。Guard の CDP の層・route の層・`requestfailed` の判定が渡す。省略は上書きなしと同じ（出口の
    * 中継は渡さない。Guard が先に止める）。
    */
   readonly sentContent?: RequestSentContent | undefined;
@@ -329,12 +329,15 @@ export type RegisteredSubmissionVerdict =
  * - `serviceOriginRequestsWithheld`（T35R-fix。T35R の C-1）: 真なら、承認したサービスの Origin への要求を送らない（幅の走査と Interaction の
  *   `REVISIT` の Context。読み取りは sub frame の文書を含め `SERVICE_ORIGIN_REVISIT` で止め、読み取りでない要求と main frame の移動は今の理由で止める）。
  *   ない・偽なら今どおり（最初の読み込み `PRIMARY`）。
+ * - `serviceOriginReadsOnly`（AUTH-B1。設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 1）: 真なら、承認したサービスの Origin へは、読み取り
+ *   （GET・HEAD）と token の更新の形（`isTokenRefreshShape`。画面が読み込みで鍵を回すため）だけを送る（認証つきの Run の Isolated Interaction Context）。
  */
 export interface AuditStagePolicy {
   readonly approvedServiceOrigins: readonly string[];
   readonly auditReadRequests: readonly RegisteredSubmissionEndpoint[];
   readonly scriptLogin: ScriptLoginEndpoint;
   readonly serviceOriginRequestsWithheld?: boolean;
+  readonly serviceOriginReadsOnly?: boolean;
 }
 
 /**
@@ -419,7 +422,7 @@ export interface LoginStagePolicy extends SubmissionStagePolicy {
  * DEF-193: 自動ログインの段の口が通す、今の決まりなら止める読み取りでない要求の理由（閉じた一覧）。登録のない読み取りでない要求と、token の送信先への query の
  * 違う送信（サイトのスクリプトの token の更新）。ほかの理由（2 回目のログインの送信、登録した送信の上限・送り方の違い）は止めたまま。
  */
-export const AUTOMATED_LOGIN_PASS_THROUGH_REASONS = Object.freeze(['UNREGISTERED_NON_READ', 'TOKEN_REQUEST_QUERY_MISMATCH'] as const);
+const AUTOMATED_LOGIN_PASS_THROUGH_REASONS = Object.freeze(['UNREGISTERED_NON_READ', 'TOKEN_REQUEST_QUERY_MISMATCH'] as const);
 export type AutomatedLoginPassThroughReason = (typeof AUTOMATED_LOGIN_PASS_THROUGH_REASONS)[number];
 
 /**
@@ -621,7 +624,7 @@ export type PassiveRequestPolicyOptions = LoginStageRequestPolicy | NonLoginRequ
  * - `DISCOVERY`: 操作さがし。凍結の読み取りの決まり（`isFrozenReadAdmissible`）に当たる読み取りだけを今の判定にかける（ほかは止める）。main frame の文書の
  *   移動は止める（届けずに記録する）。
  */
-export const NOTIFICATION_PRESS_MODES = Object.freeze(['AUDIT', 'DISCOVERY'] as const);
+const NOTIFICATION_PRESS_MODES = Object.freeze(['AUDIT', 'DISCOVERY'] as const);
 export type NotificationPressMode = (typeof NOTIFICATION_PRESS_MODES)[number];
 
 /** DEF-210: 閉じる押下の期間の決まりで止めた要求の理由（`BLOCKED_REQUEST_REASONS` の値）。 */
@@ -740,9 +743,17 @@ export function canonicalPassiveAllowedOrigins(allowedOrigins: ReadonlySet<strin
 }
 
 export function hasAllowedOrigin(url: string, allowedOrigins: ReadonlySet<string>): boolean {
+  return hasCanonicalAllowedOrigin(url, canonicalPassiveAllowedOrigins(allowedOrigins));
+}
+
+/**
+ * Q01（総合監査 C-01）: `hasAllowedOrigin` の照合の本体。`canonicalOrigins` は、呼び出し側が正規化済みの集合（`canonicalPassiveAllowedOrigins`・
+ * `canonicalizeAllowedOrigins` の結果。多くの URL を同じ一覧で照らす呼び出し側が、一覧を 1 回だけ正規化するため）。解析できない URL は false。
+ */
+export function hasCanonicalAllowedOrigin(url: string, canonicalOrigins: ReadonlySet<string>): boolean {
   try {
     const candidate = new URL(url);
-    return canonicalPassiveAllowedOrigins(allowedOrigins).has(candidate.origin);
+    return canonicalOrigins.has(candidate.origin);
   } catch {
     return false;
   }
@@ -1184,6 +1195,7 @@ function auditSendDecisionOf(
     // AS-c: 送り先の Origin の制限はなくした（http(s) の URL であることだけを求める）。token の更新（`TOKEN_REFRESH`）も通す。
     || !isHttpUrl(facts.url)
     || isWithheldServiceOriginRequest(facts.url, policy)
+    || isNonReadToReadsOnlyServiceOrigin(facts, policy)
     // OP-N（N2）: 書き込みの段では、加えて書き込みの段の決まり（`writeStageAuditSendApplies`）を満たす要求だけに使う（本文を読みうるので最後に確かめる）。
     || (policy.writeStage !== undefined && !writeStageAuditSendApplies(facts, policy.writeStage))
     // OP-Q（Q1）: 書き込みの作業の中の Passive の Context（送る前の確かめと照合の READ）も、同じ決まり（値を入れる前の形）を満たす要求だけに使う。
@@ -1391,10 +1403,22 @@ const httpEquivalentOfWebSocketUrl = (url: string): string => {
  * （AS-a から。スクリプトで送るログインの監査の段の口と一緒のときだけ）。
  */
 const isWithheldServiceOriginRequest = (url: string, policy: PassiveRequestPolicyOptions): boolean => {
-  const { auditStage, auditSend } = policy;
-  return auditStage?.serviceOriginRequestsWithheld === true
-    && hasAllowedOrigin(url, new Set([...auditStage.approvedServiceOrigins, ...(auditSend?.approvedServiceOrigins ?? [])]));
+  return policy.auditStage?.serviceOriginRequestsWithheld === true && isServiceOriginUrl(url, policy);
 };
+
+/** URL が、承認したサービスの Origin（監査の段の口と、送信の扱いの口）か。 */
+const isServiceOriginUrl = (url: string, { auditStage, auditSend }: PassiveRequestPolicyOptions): boolean =>
+  hasAllowedOrigin(url, new Set([...(auditStage?.approvedServiceOrigins ?? []), ...(auditSend?.approvedServiceOrigins ?? [])]));
+
+/**
+ * AUTH-B1: 承認したサービスの Origin へ読み取りだけを送る Context（`serviceOriginReadsOnly`）の、サービスの Origin への要求で、読み取りでも token の更新の形でも
+ * ないもの（送信の扱いの口で通さない）。凍結の段の更新は、この前に `isFrozenTokenRefreshAdmissible` が確かめる。
+ */
+const isNonReadToReadsOnlyServiceOrigin = (facts: HttpRequestFacts, policy: PassiveRequestPolicyOptions): boolean =>
+  policy.auditStage?.serviceOriginReadsOnly === true
+  && !isReadMethod(facts.method)
+  && isServiceOriginUrl(facts.url, policy)
+  && !(isTokenRefreshShape(facts, policy.auditStage) && !facts.isNavigationRequest);
 
 /**
  * 監査の段の送信の扱いの口の危険な語（path と query）か、監査の段の除外の口の読まないパスか危険な語に当たるか（比べ方は監査の段の除外と同じ）。SD-2: 送信を
@@ -1432,12 +1456,16 @@ const isRegisteredReadProcedureCall = (
  * - 危険な語と読まないパスに当たらない。ページの文書でない読み取りにも当てる（比べ方 `isExcludedOrDangerous`）。危険な語は、送信の扱いの口の一覧
  *   （`isAuditSendDangerous`）で、口がなければ既定の一覧（`DEFAULT_EXCLUDED_URL_WORDS`）。
  * - SD-2（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.1。守り 2）: 削除の要求（`isDeleteRequest`。登録した読み取りの手続きの呼び出しの
- *   `DELETE` の上書きを含む）と、読み取りに付いたヘッダの `DELETE` の上書き（`isDeleteHeaderOverride`）は通さない（監査の段の判定から外した確かめを、凍結の段に残す）。
+ *   `DELETE` の上書きを含む）は通さない（監査の段の判定から外した確かめを、凍結の段に残す）。REV-INTERACTION-FREEZE の M-1: 読み取りに付いたヘッダの method の
+ *   上書きは、`DELETE` に限らず、読み取り（GET・HEAD）以外の値なら通さない（`isNonReadHeaderOverride`。上書きの語は読み取りでない送信なので止める）。
+ * - DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2 章の 1）: 送り先の範囲 `destinations` が `ANY_HTTP_ORIGIN`（Isolated
+ *   Interaction Context の Guard だけが渡す）なら、送り先の Origin を問わない（ほかの条件は同じ）。既定は許可 Origin と承認したサービスの Origin（操作さがしの凍結）。
  */
 export function isFrozenReadAdmissible(
   facts: HttpRequestFacts,
   allowedOrigins: ReadonlySet<string>,
   policy: PassiveRequestPolicyOptions = {},
+  destinations: FrozenReadDestinations = 'ALLOWED_AND_SERVICE_ORIGINS',
 ): boolean {
   if (!isHttpUrl(facts.url) || (facts.isNavigationRequest && facts.isMainFrame)) {
     return false;
@@ -1447,7 +1475,7 @@ export function isFrozenReadAdmissible(
   if (!isReadMethod(facts.method) && !isRegisteredReadProcedureCall(facts, allowedOrigins, policy)) {
     return false;
   }
-  if (isReadMethod(facts.method) ? isDeleteHeaderOverride(facts.sentContent) : isDeleteRequest(facts)) {
+  if (isReadMethod(facts.method) ? isNonReadHeaderOverride(facts.sentContent) : isDeleteRequest(facts)) {
     return false;
   }
   // 資格情報の守り: URL に認証情報（`user:password@`）を含む要求は通さない（Guard の資格情報の守り `credentialCheckedDecision` は、判定の後に当たる）。
@@ -1460,13 +1488,36 @@ export function isFrozenReadAdmissible(
     ...(policy.auditSend?.approvedServiceOrigins ?? []),
     ...(policy.auditStage?.approvedServiceOrigins ?? []),
   ]);
-  if (!hasAllowedOrigin(facts.url, scope) || isWithheldServiceOriginRequest(facts.url, policy)) {
+  if ((destinations !== 'ANY_HTTP_ORIGIN' && !hasAllowedOrigin(facts.url, scope)) || isWithheldServiceOriginRequest(facts.url, policy)) {
     return false;
   }
   const defaultDangerous: AuditExclusionPolicy = { excludedPathPrefixes: [], auditPathPrefixes: [], dangerousTerms: DEFAULT_EXCLUDED_URL_WORDS };
   return !isAuditSendDangerous(facts.url, policy)
     && !isExcludedOrDangerous(facts.url, defaultDangerous)
     && (policy.auditExclusions === undefined || !isExcludedOrDangerous(facts.url, policy.auditExclusions));
+}
+
+/**
+ * DEF-318: 凍結の読み取りの判定（`isFrozenReadAdmissible`）の送り先の範囲。`ALLOWED_AND_SERVICE_ORIGINS` は許可 Origin と承認したサービスの Origin（既定。操作さがしの
+ * 凍結）、`ANY_HTTP_ORIGIN` は http(s) のどの Origin でもよい（Isolated Interaction Context の Guard だけ）。
+ */
+export type FrozenReadDestinations = 'ALLOWED_AND_SERVICE_ORIGINS' | 'ANY_HTTP_ORIGIN';
+
+/**
+ * DEF-318（設計書 2 章の 2）: Isolated Interaction Context の凍結の段で、Guard が満たしてよい CORS の事前確認か（サーバへ送らない。凍結の外と同じ扱い）。要求したい
+ * method（`Access-Control-Request-Method`）が読み取り（GET・HEAD）で、本番の要求が、送り先を問わない凍結の読み取りの判定と、監査の段の判定（`classifyPassiveRequest`）の
+ * 両方で通るものだけ。読み取りでない method の事前確認は、今どおり凍結で止める（本番の要求の資格情報の守りは、本番の要求の判定で当たる）。
+ */
+export function isFrozenReadPreflightAdmissible(
+  requestedMethod: string,
+  url: string,
+  allowedOrigins: ReadonlySet<string>,
+  policy: PassiveRequestPolicyOptions = {},
+): boolean {
+  const facts: HttpRequestFacts = { kind: 'HTTP', method: requestedMethod, url, isNavigationRequest: false, isMainFrame: false, resourceType: 'fetch' };
+  return isReadMethod(requestedMethod)
+    && isFrozenReadAdmissible(facts, allowedOrigins, policy, 'ANY_HTTP_ORIGIN')
+    && classifyPassiveRequest(facts, allowedOrigins, policy).action === 'ALLOW';
 }
 
 /**
@@ -1637,13 +1688,26 @@ const isDeleteRequest = (facts: Pick<HttpRequestFacts, 'method' | 'sentContent'>
   facts.method.toUpperCase() === DELETE_METHOD || isDeleteMethodOverride(facts.sentContent);
 
 /**
- * ヘッダの method の上書きが `DELETE` か（SREV-SAFE の I-2: 読み取りに当てる確かめ。読み取りの本文は意味を持たないので、本文の `_method` は見ない）。SD-2: 凍結の段の
- * 読み取りの判定（守り 2）だけが使う（監査の段の GET・HEAD の止めは外した）。
+ * ヘッダの method の上書きが `DELETE` か。削除の上書きの確かめ（`isDeleteMethodOverride`）だけが使う（監査の段の GET・HEAD の止めは外した。凍結の段の読み取りに
+ * 付いた上書きは、REV-INTERACTION-FREEZE の M-1 から `isNonReadHeaderOverride` が読み取り以外のどの値でも止める）。
  * AS-c fix round 2: ヘッダの名前は、API の書き込みの照合（`METHOD_OVERRIDE_PRESENT`）と同じ一覧（`API_METHOD_OVERRIDE_HEADER_NAMES`）を共用する。
  */
 function isDeleteHeaderOverride(content: RequestSentContent | undefined): boolean {
   return content !== undefined
     && API_METHOD_OVERRIDE_HEADER_NAMES.some((name) => isDeleteOverrideValue(headerValueOf(content.headers, name) ?? ''));
+}
+
+/**
+ * REV-INTERACTION-FREEZE の M-1: 読み取り（GET・HEAD）に付いたヘッダの method の上書き（`API_METHOD_OVERRIDE_HEADER_NAMES`）が、読み取り以外の値か（前後の空白を除き、
+ * 大文字と小文字を問わない。`,` で区切った並びは、どれか 1 つでも読み取りでなければ当たる。空の値も当たる）。凍結の段の読み取りの判定（守り 2）だけが使う
+ * （凍結の外の判定は変えない）。ヘッダがなければ当たらない。
+ */
+function isNonReadHeaderOverride(content: RequestSentContent | undefined): boolean {
+  return content !== undefined
+    && API_METHOD_OVERRIDE_HEADER_NAMES.some((name) => {
+      const value = headerValueOf(content.headers, name);
+      return value !== undefined && value.split(',').some((part) => !isReadMethod(part.trim()));
+    });
 }
 
 /** 除外の判定に使う、URL の形（読む範囲の path の形、照合の path の小文字の形、query とその解いた形）。 */

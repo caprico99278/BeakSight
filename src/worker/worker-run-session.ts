@@ -29,13 +29,15 @@
  *   サービスの Origin への読み取りでない要求を止めた数、許可 Origin への `fetch`・`xhr` の読み取りでない要求を止めた数。数え方は `audit-stage-run.ts` の
  *   `auditStageReadCountsOf`・`auditStageReadObservationBetween` の 1 か所。画面は 1 つずつ読むので、差はその画面の Context の分。安全側に、閉じるまでの分を
  *   含める）。描けなかった画面かの判定は、呼ぶ側が `isAuditStageReadObstructed` で行う（発見と READ の確かめが共有する）。
+ * - PERF-06 L2: 指定に作業の帰属（`work`）があれば、鍵の消失・数の差・401 は、Run の共有の数でなく、その作業の数で読む（並べて読む別の作業の数が混ざらない）。
  * DEF-144: 指定に違反の中身を受ける口（`onSafetyViolation`）があれば、閉じた後の Ledger に違反があるときに 1 回だけ、違反の中身（`jobSafetyViolationOf`）を
  * 渡す。段は、最初に違反を見た段（Context を作る間 `CONTEXT_OPEN`、読み込みと読み取り `PAGE_LOAD`、呼ぶ側が `enterSubmissionProbe` で入った probe の押下の中
  * `SUBMISSION_PROBE`（押した候補つき）、閉じた後に初めて見た `CONTEXT_CLOSE`）。違反の判定（`violation`）と止まり方は変えない。
  */
 import type { BrowserContext, Page } from 'playwright';
 import type { BrowserContextFactory } from '../browser/context-factory.js';
-import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../cli/exit-codes.js';
+import type { WorkContextFactory } from '../browser/work-context-factory.js';
+import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../core/exit-codes.js';
 import type { AuditConfig } from '../config/types.js';
 import { createRunArtifactDirectoryForStart } from '../core/artifact-layout.js';
 import { acquireRunExclusion } from '../core/run-exclusion.js';
@@ -43,10 +45,10 @@ import type { RunId, RunStatus, SessionLostDetail } from '../core/contracts.js';
 import type { SessionLossEvidence } from '../core/evidence-types.js';
 import { CONTEXT_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
-import type { NavigationPacer } from '../crawl/navigation-pacer.js';
-import { InFlightRequestCounter, type DataEndpointMemory } from '../discovery/settle.js';
+import { noteSiteUnavailable, type LaneBoundNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
+import { InFlightRequestCounter, type DataEndpointMemory } from '../browser/discovery/settle.js';
 import type { PageTimePart, PageTimeRecorder } from '../discovery/page-time-breakdown.js';
-import { attachScreenTiming } from '../discovery/screen-watch.js';
+import { attachScreenTiming } from '../browser/discovery/screen-watch.js';
 import type { ReadCheckAuditStageObservation } from '../discovery/read-check-evaluation.js';
 import {
   auditStageReadCountsOf,
@@ -68,10 +70,11 @@ import {
   type SessionLossNavigationRecord,
 } from '../orchestration/authenticated-run.js';
 import { navigatePage, type PageNavigationResult } from '../orchestration/page-navigation.js';
-import { watchAuditScope } from '../orchestration/audit-scope-watch.js';
+import { watchAuditScope } from '../safety/audit-scope-watch.js';
 import { closePassiveContextBeforeDeadline } from '../orchestration/passive-session-close.js';
-import { openPassiveSessionBeforeDeadline, passiveSessionOpenDeadlineAtMs } from '../orchestration/passive-session-open.js';
+import { openPassiveSessionBeforeDeadline, passiveSessionOpenDeadlineAtMs, workAttributedContextFactoryOf } from '../orchestration/passive-session-open.js';
 import { blockedRequestsDuringPacingWait, waitWithPageShown } from '../orchestration/visible-pacing-wait.js';
+import { siteUnavailabilityOf } from '../orchestration/site-availability.js';
 import { createRunIdFromTime } from '../orchestration/run-id.js';
 import { jobSafetyViolationOf, type JobSafetyViolation, type JobSafetyViolationPress } from '../safety/job-safety-violation.js';
 import { pageLoadFactsOf, type PageLoadFacts } from '../safety/passive-request-guard.js';
@@ -141,7 +144,7 @@ export async function endWorkerRun(run: Extract<WorkerRunStart, { readonly kind:
 }
 
 /** Safety Ledger の、止めた要求の数（ページ自身が出した送信。method ごとの数の合計）。 */
-export const blockedRequestCountOf = (ledger: SafetyLedger): number =>
+const blockedRequestCountOf = (ledger: SafetyLedger): number =>
   Object.values(ledger.snapshot().blockedRequestsByMethod).reduce((total, count) => total + count, 0);
 
 /** Safety Ledger に不変条件の違反があるか。 */
@@ -177,9 +180,9 @@ export interface GuardedPageLoadOptions {
   /**
    * DEF-236（設計書 `2026-11-09-beaksight-visible-pacing-wait-design.md` 3.2）: 読み取りを終えた後、閉じる前に、この画面を見せたまま次の読み込みの間隔を待つか。
    * 省略と真は待つ（次の読み込みがあるとみなす）。呼ぶ側が、この画面の後に読み込みがないと分かっているときは偽を渡す（待たずに閉じる）。セッションの切れと
-   * 違反の後は、この指定によらず待たない。
+   * 違反の後は、この指定によらず待たない。DEF-340: 読んだ結果で決めるなら関数を渡す（読み取りの後に呼ぶ。同じ画面を読み直すなら偽）。
    */
-  readonly pacingWaitBeforeClose?: boolean | undefined;
+  readonly pacingWaitBeforeClose?: boolean | (() => boolean) | undefined;
   /**
    * COV-2c の M-1（SAFE-2 の 1 の口の後。設計者の判断）: 最初から凍結した Context で読み込むか。真なら、`openFrozenObservationContext` で Context を開き
    * （読み込む前の page を凍結する）、`loadFrozenDocument` で読み込む（読み込みのときの自動の書き込みを届けない）。操作さがしが、2 回目からの祖先の画面に使う。
@@ -206,6 +209,18 @@ export interface GuardedPageLoadOptions {
    * 読めなかった（`FAILED`）とする。
    */
   readonly outsideAuditScopeHandledByCaller?: true | undefined;
+  /**
+   * PERF-06 の D5（設計書 `2026-11-26-beaksight-perf-06-discovery-parallel-design.md` 4 章）: この画面の作業のレーンに結んだ pacer（操作さがしだけが渡す。
+   * `navigationPacerForLane`）。あれば、間隔の待ちと見せたままの待ちをこの口で行い、許可を読む Context に明示して結び（PERF-04）、読み込みの後と開けなかったときに
+   * 決着させる（`releaseNavigationPermit`）。省略すると、今どおり `visitGuardedPage` の `pacer` だけを使う。
+   */
+  readonly lanePacer?: LaneBoundNavigationPacer | undefined;
+  /**
+   * PERF-06 L2（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 4 章の L2）: この画面の作業の帰属（`WorkContextFactory`。包む factory は
+   * `visitGuardedPage` の `factory`。操作さがしのレーンが渡す）。あれば Context をこの帰属で開き、監査の段の数・401・鍵の消失を、Run の共有の数でなくこの作業の
+   * 数で読む（ほかの作業の数が混ざらない）。省略すると今どおり。
+   */
+  readonly work?: WorkContextFactory | undefined;
 }
 
 /** 認証つきのジョブの 1 画面の読み込みの指定（認証の指定を必ず持つ。今の形）。 */
@@ -330,12 +345,14 @@ class SafetyViolationStages {
 const openFrozenFromStart = async (
   factory: BrowserContextFactory,
   viewport: Parameters<BrowserContextFactory['openFrozenObservationContext']>[0],
+  work: WorkContextFactory | undefined,
 ): Promise<
   | Readonly<{ status: 'OPENED'; context: BrowserContext; page: Page; ledger: SafetyLedger }>
   | Readonly<{ status: 'FAILED'; context: undefined; ledger: null }>
 > => {
   try {
-    const { context, page } = await factory.openFrozenObservationContext(viewport);
+    // PERF-06 L2: 作業の帰属があれば、その帰属で開く。
+    const { context, page } = await (work ?? factory).openFrozenObservationContext(viewport);
     return Object.freeze({ status: 'OPENED', context, page, ledger: factory.getSafetyLedger(context) });
   } catch {
     return Object.freeze({ status: 'FAILED', context: undefined, ledger: null });
@@ -361,13 +378,28 @@ export async function visitGuardedPage<T>(
   // DEF-236（設計書 `2026-11-09-beaksight-visible-pacing-wait-design.md` 3.2）: 読み込みの間隔は、セッションを作る前に待つ（新しい空の page を見せたまま待たない。
   // 監査と同じ順）。前の画面は、閉じる前に見せたまま待ったので、ふつうは待たない。
   // DTIME: 口があれば、間隔の待ちと読み込みを測る（測るだけ）。
-  const { timing } = options;
+  const { timing, lanePacer } = options;
   const timed = <R>(part: PageTimePart, work: () => PromiseLike<R>): Promise<R> => (timing === undefined ? Promise.resolve(work()) : timing.measure(part, work));
-  await timed('PACING_WAIT', () => pacer.beforeNavigation());
+  // PERF-06 の D5: レーンに結んだ pacer があれば、その口で待つ（許可は、読む Context に明示して結ぶまで決着しない）。
+  const pacing: Pick<NavigationPacer, 'beforeNavigation' | 'waitUntilNextNavigationDue'> = lanePacer ?? pacer;
+  await timed('PACING_WAIT', () => pacing.beforeNavigation());
   // COV-2c の M-1: 最初から凍結した Context（`frozenFromStart`）は、factory の口で開く（失敗したら、factory が Context を閉じて投げる）。
+  // PERF-06 L2: 作業の帰属があれば、Context をその帰属で開き、数をその作業で読む（なければ今どおり Run の数）。
+  const work = options.work;
   const opened = options.frozenFromStart === true
-    ? await openFrozenFromStart(factory, options.config.viewports.primaryDesktop)
-    : await openPassiveSessionBeforeDeadline(factory, options.config.viewports.primaryDesktop, passiveSessionOpenDeadlineAtMs());
+    ? await openFrozenFromStart(factory, options.config.viewports.primaryDesktop, work)
+    : await openPassiveSessionBeforeDeadline(
+      // PERF-06 L2: Context の作成だけをこの作業の帰属で行う（共通の部品 `workAttributedContextFactoryOf`）。
+      workAttributedContextFactoryOf(factory, work === undefined ? undefined : () => work),
+      options.config.viewports.primaryDesktop,
+      passiveSessionOpenDeadlineAtMs(),
+    );
+  // PERF-06 の D5（PERF-04 の明示の結び）: 許可を、これから読む Context に結ぶ（開けなければ、送らずに終えたので決着させる）。
+  if (opened.status === 'OPENED') {
+    lanePacer?.bindNavigationPermit(opened.context);
+  } else {
+    lanePacer?.releaseNavigationPermit();
+  }
   if (opened.status !== 'OPENED') {
     if (opened.status === 'FAILED' && opened.context !== undefined) {
       await closePassiveContextBeforeDeadline(factory, opened.context, { timeoutMs: CONTEXT_CLOSE_TIMEOUT_MS });
@@ -385,9 +417,10 @@ export async function visitGuardedPage<T>(
   // 結びつける。
   const stages = new SafetyViolationStages(ledger);
   const auditStage = options.auditStage ?? null;
-  const countsBefore = auditStage === null ? null : auditStageReadCountsOf(auditStage);
+  const workCounts = work ?? null;
+  const countsBefore = auditStage === null ? null : auditStageReadCountsOf(auditStage, workCounts);
   // DEF-233: 読み込みの前の 401 の数（後と比べて、この画面の 401 を見分ける）。
-  const unauthorizedBefore = serviceUnauthorizedCountOf(auditStage);
+  const unauthorizedBefore = serviceUnauthorizedCountOf(auditStage, workCounts);
   let visit: { readonly kind: 'VISITED'; readonly value: T } | { readonly kind: 'FAILED' } | { readonly kind: 'SESSION_LOST'; readonly url: string };
   // DEF-138: 認証つきのジョブでは、main frame の文書の要求の経路を、セッションの切れの確かめまで記録する（要求を足さない。証拠だけに使う）。DF-3:
   // 確かめは読み取りの後まで続くので、記録は Context を閉じる前に外す。
@@ -435,7 +468,15 @@ export async function visitGuardedPage<T>(
         isOutsideAuditScope,
       });
       // COV-2c の M-1: 最初から凍結した Context では、凍結を解かずに読み込む（`loadFrozenDocument`）。
-      const navigation = await timed('LOAD', () => (options.frozenFromStart === true ? factory.loadFrozenDocument(page, url, load) : load()));
+      let navigation: PageNavigationResult;
+      try {
+        navigation = await timed('LOAD', () => (options.frozenFromStart === true ? factory.loadFrozenDocument(page, url, load) : load()));
+      } finally {
+        // PERF-06 の D5（PERF-03 の S6 の (b)）: 読み込みを終えたら（例外を含む）、許可を決着させる（Guard の確定の知らせで決着済みなら何もしない）。
+        lanePacer?.releaseNavigationPermit();
+      }
+      // DEF-340（設計書 5 章）: サイトの不調を見つけたら、この後の読み込み（同じ画面の中も）は Run 全体の間隔。操作さがし・見るだけの確かめ・書き込みの共通の 1 か所。
+      if (siteUnavailabilityOf(navigation.loadObservation) !== null) noteSiteUnavailable(pacer);
       // 経路の記録は、読み込みの直後の写しを証拠に使う（鍵の消失の証拠も、この写し）。後の時機で path の切れを見つけたら、その時点の写しにする。
       routeRecord = route?.snapshot() ?? null;
       const lostUrl = lostUrlAt(SESSION_LOSS_CHECK_POINTS.navigation);
@@ -486,8 +527,10 @@ export async function visitGuardedPage<T>(
   }
   // DEF-236（設計書 3.2）: 読み取りを終えた後、閉じる前に、この画面を見せたまま次の読み込みの間隔を待つ（監査と同じ部品）。セッションの切れ・違反の後と、呼ぶ側が
   // 次の読み込みがないと伝えた時（`pacingWaitBeforeClose` が偽）は、待たずに閉じる。
-  const pacingWait = visit.kind !== 'SESSION_LOST' && !hasViolation(ledger) && options.pacingWaitBeforeClose !== false
-    ? await timed('PACING_WAIT', () => waitWithPageShown({ page, ledger, pacer }))
+  const { pacingWaitBeforeClose } = options;
+  const pacingWait = visit.kind !== 'SESSION_LOST' && !hasViolation(ledger)
+    && (typeof pacingWaitBeforeClose === 'function' ? pacingWaitBeforeClose() : pacingWaitBeforeClose !== false)
+    ? await timed('PACING_WAIT', () => waitWithPageShown({ page, ledger, pacer: pacing }))
     : null;
   detachTiming?.();
   await closePassiveContextBeforeDeadline(factory, context, { timeoutMs: CONTEXT_CLOSE_TIMEOUT_MS });
@@ -513,7 +556,7 @@ export async function visitGuardedPage<T>(
     return { ...visit, detail: null, ...counts, sessionLoss: evidenceOf(null) };
   }
   // T37a: 鍵の消失は、閉じるときに factory が状態を読み直して知らせる（閉じた後に確かめる）。
-  const keyLostDetail = sessionKeyLostDetailOf(auditStage);
+  const keyLostDetail = sessionKeyLostDetailOf(auditStage, workCounts);
   if (keyLostDetail !== null) {
     return { kind: 'SESSION_LOST', url, detail: keyLostDetail, ...counts, sessionLoss: evidenceOf(keyLostDetail) };
   }
@@ -522,12 +565,12 @@ export async function visitGuardedPage<T>(
   }
   const auditStageObservation = auditStage === null || countsBefore === null
     ? null
-    : auditStageReadObservationBetween(countsBefore, auditStageReadCountsOf(auditStage));
+    : auditStageReadObservationBetween(countsBefore, auditStageReadCountsOf(auditStage, workCounts));
   // DEF-233（設計書 2.3）: 承認したサービスの Origin の 401 を受け、描けなかった画面（`SERVICE_READ_REFUSED` の判定）は、セッションの切れにする（その画面の
   // 結果は採らない。DEF-200 のログインし直しの後に読み直す）。指定のあるジョブだけ。
   const unauthorizedDetail = options.serviceUnauthorizedSessionLoss === true
     ? serviceUnauthorizedSessionLostDetailOf(
-      auditStage, unauthorizedBefore, isAuditStageReadObstructed(auditStageObservation), options.authentication?.automatedRelogin === true,
+      auditStage, unauthorizedBefore, isAuditStageReadObstructed(auditStageObservation), options.authentication?.automatedRelogin === true, workCounts,
     )
     : null;
   if (unauthorizedDetail !== null) {

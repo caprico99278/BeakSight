@@ -20,26 +20,37 @@ import {
 } from '../../src/control/approval/api-scenario-autodraft.js';
 import { planRuleSet } from '../../src/control/data-rules/field-evaluation.js';
 import { inferRuleSetContent } from '../../src/control/data-rules/rule-set-inference.js';
-import { saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
-import { varyingFieldNamesOf } from '../../src/control/data-rules/varying-values.js';
+import { readLatestRuleSet, saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
+import { uniqueEachRunFieldNamesOf, varyingFieldNamesOf } from '../../src/control/data-rules/varying-values.js';
 import { apiScenarioDraftInputOf, apiScenarioFormOf } from '../../src/control/approval/api-scenario-draft.js';
 import {
   approveScenario,
   createScenario,
+  createScenarioUnlessSameCandidate,
   listScenarios,
   readScenario,
   readScenarioApprovalStatus,
   readScenarioDraftContext,
+  readUpdateVerificationRejection,
+  revokeScenarioApproval,
   updateScenario,
   type ApprovalExternalFacts,
 } from '../../src/control/approval/scenario-store.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import {type AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import { MIN_PROFILE_REVISION, type SiteProfile } from '../../src/control/contracts.js';
-import { approveForCheck, attachInferredRules, draftUpdateForCreate } from '../../src/control/approval/update-autodraft.js';
+import {
+  apiUpdateAutoDraftOf,
+  approveForCheck,
+  attachInferredRules,
+  autoDraftScenarioFactsOf,
+  draftUpdateForCreate,
+  updatesToRedraftOf,
+} from '../../src/control/approval/update-autodraft.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
 import { createReadCheck } from '../../src/control/job/read-check-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
+import { createStartingJob } from '../../src/control/job/job-store.js';
+import { recordJobRanToEnd } from '../helpers/job-test-support.js';
 import { saveAuthSetup } from '../../src/control/store/auth-setup-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';
@@ -49,7 +60,7 @@ import { withWriteTransaction } from '../../src/control/store/transaction.js';
 import { apiRequestShapeOf } from '../../src/core/api-request-shape.js';
 import { dateOfCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
-import { DISCOVERY_ARTIFACT_SCHEMA_VERSION, discoveryReadPagePaths, mergeDiscoveryCandidates, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
+import { DISCOVERY_ARTIFACT_SCHEMA_VERSION, discoveryCandidatesOf, discoveryReadPagePaths, mergeDiscoveryCandidates, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import {
   observedSubmissionProbeOf,
   submissionProbeOpenerOf,
@@ -159,7 +170,7 @@ beforeEach(async () => {
   expect(createStartingJob(database, {
     jobId: DISCOVERY_JOB_ID, jobKind: 'DISCOVERY', profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
   }, () => null)).toEqual({ ok: true });
-  expect(recordLoginCheckFinished(database, DISCOVERY_JOB_ID, 0, DISCOVERED_AT)).toBe(true);
+  recordJobRanToEnd(database, DISCOVERY_JOB_ID, DISCOVERED_AT);
   recordDiscoveryCandidates(database, {
     profileId: PROFILE_ID, jobId: DISCOVERY_JOB_ID, at: DISCOVERED_AT, entries: CANDIDATES.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(DISCOVERY),
   });
@@ -282,6 +293,20 @@ describe('FM2b: the automatic drafts saved through the current store', () => {
     expect(createScenario(database, { scenarioId: CREATE_ID, draft: create.draft, discovery: DISCOVERY, at: CREATED_AT })).toMatchObject({ ok: true });
     expect(planOf().creates).toEqual([{ status: 'EXISTING', row: expect.objectContaining({ kind: 'CREATE' }), scenarioId: CREATE_ID }]);
   });
+
+  // D-10: 2 つのタブが、どちらも保存の前に計画を読んで押しても、同じ行の登録の下書きは 1 つだけ（後の方は既にあるものを返す）。
+  it('makes one create draft when two tabs plan the same row before either saves', () => {
+    const [first] = planOf().creates;
+    const [second] = planOf().creates;
+    if (first?.status !== 'NEW' || second?.status !== 'NEW') {
+      throw new Error(`the creates are ${first?.status} and ${second?.status}`);
+    }
+    expect(createScenarioUnlessSameCandidate(database, { scenarioId: CREATE_ID, draft: first.draft, discovery: DISCOVERY, at: CREATED_AT }))
+      .toMatchObject({ ok: true });
+    expect(createScenarioUnlessSameCandidate(database, { scenarioId: `${CREATE_ID}-2`, draft: second.draft, discovery: DISCOVERY, at: CREATED_AT }))
+      .toEqual({ existingScenarioId: CREATE_ID });
+    expect(listScenarios(database, PROFILE_ID).map(({ scenarioId }) => scenarioId)).toEqual([CREATE_ID]);
+  });
 });
 
 // PL-U の修正の 1 回目（設計書 `doc/design/2026-10-26-beaksight-plain-ui-design.md` 14.1 の U5 と判断）: 操作さがしの結果の古さは、
@@ -304,7 +329,7 @@ describe('PL-U: the discovery result stays usable after the write mode switch on
     expect(createStartingJob(database, {
       jobId: SWITCH_JOB, jobKind: 'DISCOVERY', profileId: SWITCH_PROFILE, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
     }, () => null)).toEqual({ ok: true });
-    expect(recordLoginCheckFinished(database, SWITCH_JOB, 0, DISCOVERED_AT)).toBe(true);
+    recordJobRanToEnd(database, SWITCH_JOB, DISCOVERED_AT);
     recordDiscoveryCandidates(database, {
       profileId: SWITCH_PROFILE, jobId: SWITCH_JOB, at: DISCOVERED_AT, entries: CANDIDATES.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(SWITCH_DISCOVERY),
     });
@@ -468,33 +493,20 @@ describe('LU-7: the automatic draft of a list row update saved and approved thro
   /** 一覧の行の更新のあるサイトで、操作さがしを 1 回した状態。登録の下書きを保存し、照合の READ（`{id}` の画面）を結び、推した入れる値の決まりを付ける。 */
   /** 台帳の照合の READ の定義の画面（`{id}` の型の画面か、LU-7 fix round 2: 一覧の画面だけ）。 */
   const TEMPLATE_READ_PATH = '/admin/members/{id}';
-  const setUpListSite = async (update: DiscoveryCandidate, readPagePath = TEMPLATE_READ_PATH): Promise<{ readonly discovery: DiscoveryDocument; readonly external: ApprovalExternalFacts }> => {
-    const candidates = mergeDiscoveryCandidates([CREATE_CANDIDATE, update]);
-    const discovery = { ...DISCOVERY, jobId: LIST_JOB, pages: [pageOf(CREATE_CANDIDATE), pageOf(update)] } as DiscoveryDocument;
-    expect(createProfile(database, { ...testWriteProfile(LIST_PROFILE, MIN_PROFILE_REVISION), approvedServiceOrigins: [API_ORIGIN] },
-      { resolveContext: resolveTestContext }).ok).toBe(true);
-    expect(saveAuthSetup(database, { ...SETUP, profileId: LIST_PROFILE }, { resolveContext: resolveTestContext })).toMatchObject({ ok: true });
-    expect(createStartingJob(database, {
-      jobId: LIST_JOB, jobKind: 'DISCOVERY', profileId: LIST_PROFILE, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
-    }, () => null)).toEqual({ ok: true });
-    expect(recordLoginCheckFinished(database, LIST_JOB, 0, DISCOVERED_AT)).toBe(true);
-    recordDiscoveryCandidates(database, {
-      profileId: LIST_PROFILE, jobId: LIST_JOB, at: DISCOVERED_AT, entries: candidates.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(discovery),
-    });
-    expect(createReadCheck(database, {
-      readCheckId: READ_CHECK_ID, profileId: LIST_PROFILE,
-      definition: { targetPagePath: readPagePath, parameters: {}, expectations: [{ kind: 'ROW_COUNT_AT_LEAST', count: 1 }] }, at: DISCOVERED_AT,
-    })).toMatchObject({ ok: true });
+  /** 登録の候補の下書きを保存し、照合の READ（メールアドレス）を結び、推した入れる値の決まりを付ける。 */
+  const saveListCreate = (discovery: DiscoveryDocument, candidate: DiscoveryCandidate, scenarioId: string): void => {
     const context = readScenarioDraftContext(database, LIST_PROFILE, LIST_JOB, null);
     if (context === null) {
       throw new Error('the draft context is not available');
     }
-    const [create] = apiAutoDraftPlanOf({ profileId: LIST_PROFILE, candidates, context, scenarios: [] }).creates;
+    const candidates = mergeDiscoveryCandidates(discoveryCandidatesOf(discovery));
+    const create = apiAutoDraftPlanOf({ profileId: LIST_PROFILE, candidates, context, scenarios: [] }).creates
+      .find(({ row }) => row.candidate.identityDigest === candidate.identityDigest);
     if (create?.status !== 'NEW') {
       throw new Error(`the create is ${create?.status ?? 'missing'}`);
     }
     const created = createScenario(database, {
-      scenarioId: LIST_CREATE_ID, discovery, at: CREATED_AT, draft: {
+      scenarioId, discovery, at: CREATED_AT, draft: {
         ...create.draft,
         verification: {
           resultJudgement: null, recordId: null,
@@ -506,6 +518,29 @@ describe('LU-7: the automatic draft of a list row update saved and approved thro
       throw new Error(`the create draft was not saved: ${created.reason} ${JSON.stringify(created.draftErrors)}`);
     }
     expect(attachInferredRules(database, created.scenario, clock).rejection).toBeNull();
+  };
+  const setUpListSite = async (
+    update: DiscoveryCandidate,
+    readPagePath = TEMPLATE_READ_PATH,
+    others: readonly DiscoveryCandidate[] = [],
+  ): Promise<{ readonly discovery: DiscoveryDocument; readonly external: ApprovalExternalFacts }> => {
+    const candidates = mergeDiscoveryCandidates([CREATE_CANDIDATE, ...others, update]);
+    const discovery = { ...DISCOVERY, jobId: LIST_JOB, pages: [CREATE_CANDIDATE, ...others, update].map(pageOf) } as DiscoveryDocument;
+    expect(createProfile(database, { ...testWriteProfile(LIST_PROFILE, MIN_PROFILE_REVISION), approvedServiceOrigins: [API_ORIGIN] },
+      { resolveContext: resolveTestContext }).ok).toBe(true);
+    expect(saveAuthSetup(database, { ...SETUP, profileId: LIST_PROFILE }, { resolveContext: resolveTestContext })).toMatchObject({ ok: true });
+    expect(createStartingJob(database, {
+      jobId: LIST_JOB, jobKind: 'DISCOVERY', profileId: LIST_PROFILE, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
+    }, () => null)).toEqual({ ok: true });
+    recordJobRanToEnd(database, LIST_JOB, DISCOVERED_AT);
+    recordDiscoveryCandidates(database, {
+      profileId: LIST_PROFILE, jobId: LIST_JOB, at: DISCOVERED_AT, entries: candidates.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(discovery),
+    });
+    expect(createReadCheck(database, {
+      readCheckId: READ_CHECK_ID, profileId: LIST_PROFILE,
+      definition: { targetPagePath: readPagePath, parameters: {}, expectations: [{ kind: 'ROW_COUNT_AT_LEAST', count: 1 }] }, at: DISCOVERED_AT,
+    })).toMatchObject({ ok: true });
+    saveListCreate(discovery, CREATE_CANDIDATE, LIST_CREATE_ID);
     const stored = getProfile(database, LIST_PROFILE);
     const external = stored === null ? null : await approvalExternalFactsOf(stored, {
       database, repositoryRoot: workDirectory, credentialStore: { readMetadata: () => Promise.resolve(null) },
@@ -550,6 +585,133 @@ describe('LU-7: the automatic draft of a list row update saved and approved thro
       expect(readScenario(database, updateId)?.state).toBe('APPROVED');
     });
   }
+
+  // 選んだ範囲の書き込みの設計書（`doc/design/2026-11-30-beaksight-selected-write-guarantee-design.md`）の束 1。
+  const draftFacts = (discovery: DiscoveryDocument) => ({ database, profileId: LIST_PROFILE, discovery, clock });
+
+  describe('DEF-351 (B1): the update of a separate edit page whose create is verified on the list page', () => {
+    it('verifies the update on the same list page with a value that differs each run, and approves it', async () => {
+      const { discovery, external } = await setUpListSite(UPDATE_CANDIDATE, LIST_PATH);
+      const updateId = draftUpdateForCreate(draftFacts(discovery), LIST_CREATE_ID) ?? '';
+      const saved = readScenario(database, updateId);
+      expect(saved?.current.api?.ledger).toEqual({ targetCreateScenarioId: LIST_CREATE_ID, formPathTemplate: '/admin/members/{id}/edit' });
+      expect(saved?.current.verification.readVerification).toEqual({
+        readCheckId: READ_CHECK_ID, revision: 1, bindings: [], expectations: [{ kind: 'TEXT_CONTAINS', fieldName: 'name' }], verificationOnly: true,
+      });
+      // 一覧には前の登録が並ぶので、変える欄の値は毎回違う（許可の発行と同じ判定を通る）。
+      const rules = readLatestRuleSet(database, updateId);
+      if (saved === null || rules === null) {
+        throw new Error('the update or its rules are missing');
+      }
+      expect(uniqueEachRunFieldNamesOf(planRuleSet(rules.ruleSet, saved.current, saved.evidence))).toEqual(['name']);
+      expect(approveForCheck(database, [LIST_CREATE_ID, updateId], external, clock)).toEqual({ ok: true });
+      expect(readUpdateVerificationRejection(database, updateId)).toBeNull();
+    });
+
+    it('does not approve an update without a verification, and drafts the existing one again', async () => {
+      const { discovery, external } = await setUpListSite(UPDATE_CANDIDATE, LIST_PATH);
+      const updateId = draftUpdateForCreate(draftFacts(discovery), LIST_CREATE_ID) ?? '';
+      const good = readScenario(database, updateId);
+      // 前に作った、照合のない更新。
+      const probe = UPDATE_CANDIDATE.submissionProbe as SubmissionProbeRecord;
+      const base = apiScenarioDraftInputOf(LIST_PROFILE, UPDATE_CANDIDATE, probe, { fieldNames: ['name'], pageKeys: [], formPathTemplate: '/admin/members/{id}/edit' });
+      const emptied = updateScenario(database, {
+        scenarioId: updateId, expectedRevision: good?.revision ?? 0, discovery, at: CREATED_AT,
+        draft: {
+          ...base,
+          api: { ...(base['api'] as Record<string, unknown>), keptKeys: ['email'], ledger: { targetCreateScenarioId: LIST_CREATE_ID, formPathTemplate: '/admin/members/{id}/edit' } },
+        },
+      });
+      expect(emptied).toMatchObject({ ok: true });
+      expect(approveForCheck(database, [updateId], external, clock)).toEqual({ ok: false, reason: 'APPROVAL_REJECTED' });
+      expect(readUpdateVerificationRejection(database, updateId)).toBe('VERIFICATION_SPEC_MISSING');
+      expect(readScenario(database, updateId)?.state).toBe('DRAFT');
+
+      expect(draftUpdateForCreate(draftFacts(discovery), LIST_CREATE_ID)).toBe(updateId);
+      expect(readUpdateVerificationRejection(database, updateId)).toBeNull();
+      expect(approveForCheck(database, [LIST_CREATE_ID, updateId], external, clock)).toEqual({ ok: true });
+    });
+
+    it('drafts again an update still verified on its own edit page after the create moved to the list page (REV-WRITE1 I-1)', async () => {
+      const { discovery } = await setUpListSite(buttonOf('/admin/members/1', 'PATCH', `${API_ORIGIN}/rest/v1/members?id=eq.1&select=*`), TEMPLATE_READ_PATH);
+      const updateId = draftUpdateForCreate(draftFacts(discovery), LIST_CREATE_ID) ?? '';
+      const readOf = (scenarioId: string) => readScenario(database, scenarioId)?.current.verification.readVerification;
+      expect(readOf(updateId)?.readCheckId).toBe(READ_CHECK_ID);
+      expect(updatesToRedraftOf(database, LIST_PROFILE).size).toBe(0);
+      expect(createReadCheck(database, {
+        readCheckId: 'rc-list-page', profileId: LIST_PROFILE, at: CREATED_AT,
+        definition: { targetPagePath: LIST_PATH, parameters: {}, expectations: [{ kind: 'ROW_COUNT_AT_LEAST', count: 1 }] },
+      })).toMatchObject({ ok: true });
+      const create = readScenario(database, LIST_CREATE_ID);
+      const context = readScenarioDraftContext(database, LIST_PROFILE, LIST_JOB, null);
+      const plan = context === null ? undefined
+        : apiAutoDraftPlanOf({ profileId: LIST_PROFILE, candidates: mergeDiscoveryCandidates(discoveryCandidatesOf(discovery)), context, scenarios: [] }).creates[0];
+      expect(updateScenario(database, {
+        scenarioId: LIST_CREATE_ID, expectedRevision: create?.revision ?? 0, discovery, at: CREATED_AT,
+        draft: {
+          ...(plan?.status === 'NEW' ? plan.draft : {}),
+          verification: {
+            resultJudgement: null, recordId: null,
+            readVerification: { readCheckId: 'rc-list-page', revision: 1, bindings: [], expectations: [{ kind: 'TEXT_CONTAINS', fieldName: 'email' }], verificationOnly: true },
+          },
+        },
+      })).toMatchObject({ ok: true });
+      expect([...updatesToRedraftOf(database, LIST_PROFILE)]).toEqual([updateId]);
+      expect(draftUpdateForCreate(draftFacts(discovery), LIST_CREATE_ID)).toBe(updateId);
+      expect(readOf(updateId)).toMatchObject({ readCheckId: 'rc-list-page', verificationOnly: true });
+      expect(updatesToRedraftOf(database, LIST_PROFILE).size).toBe(0);
+    });
+
+    // D-10: 2 つのタブが、どちらも保存の前に計画を読んで押しても、同じ台帳に結ぶ同じ行の更新の下書きは 1 つだけ（後の方は既にあるものを返す）。
+    it('makes one update draft when two tabs plan the same row before either saves', async () => {
+      const { discovery } = await setUpListSite(UPDATE_CANDIDATE, LIST_PATH);
+      const context = readScenarioDraftContext(database, LIST_PROFILE, LIST_JOB, null);
+      if (context === null) {
+        throw new Error('the draft context is not available');
+      }
+      const updatePlanOf = () => apiAutoDraftPlanOf({
+        profileId: LIST_PROFILE, candidates: mergeDiscoveryCandidates(discoveryCandidatesOf(discovery)), context,
+        scenarios: autoDraftScenarioFactsOf(database, LIST_PROFILE),
+      }).updates[0];
+      const [first, second] = [updatePlanOf(), updatePlanOf()];
+      if (first?.status !== 'NEW' || second?.status !== 'NEW') {
+        throw new Error(`the updates are ${first?.status} and ${second?.status}`);
+      }
+      const made = apiUpdateAutoDraftOf(draftFacts(discovery), first, context, true);
+      expect(made.status).toBe('CREATED');
+      expect(apiUpdateAutoDraftOf(draftFacts(discovery), second, context, true)).toMatchObject({ status: 'EXISTING', scenarioId: made.scenarioId });
+      expect(listScenarios(database, LIST_PROFILE).map(({ scenarioId }) => scenarioId).sort()).toEqual([LIST_CREATE_ID, made.scenarioId].sort());
+    });
+
+    it('drafts no update that cannot be verified', async () => {
+      // 編集の画面が、登録を確かめる一覧の画面の下にない。
+      const { discovery } = await setUpListSite(buttonOf('/admin/people/1/edit', 'PATCH', `${API_ORIGIN}/rest/v1/members?id=eq.1&select=*`), LIST_PATH);
+      expect(draftUpdateForCreate(draftFacts(discovery), LIST_CREATE_ID)).toBeNull();
+      expect(listScenarios(database, LIST_PROFILE).map(({ scenarioId }) => scenarioId)).toEqual([LIST_CREATE_ID]);
+    });
+  });
+
+  describe('DEF-352 (B2): the update is bound to the create being made', () => {
+    const SECOND_CREATE = buttonOf('/admin/members/quick-new', 'POST', `${API_ORIGIN}/rest/v1/members?select=*`);
+    const SECOND_ID = 'scenario-list-auto-create-2';
+
+    it.each(['DRAFT', 'APPROVED', 'REVOKED'] as const)('drafts one update for each create of the same table when another create is %s', async (state) => {
+      const { discovery, external } = await setUpListSite(UPDATE_CANDIDATE, TEMPLATE_READ_PATH, [SECOND_CREATE]);
+      saveListCreate(discovery, SECOND_CREATE, SECOND_ID);
+      if (state !== 'DRAFT') {
+        expect(approveForCheck(database, [SECOND_ID], external, clock)).toEqual({ ok: true });
+      }
+      if (state === 'REVOKED') {
+        const approved = readScenario(database, SECOND_ID);
+        expect(revokeScenarioApproval(database, { scenarioId: SECOND_ID, expectedRevision: approved?.revision ?? 0, receiptId: 'receipt-second', at: CREATED_AT }).ok).toBe(true);
+      }
+      const ledgerOf = (updateId: string | null) => readScenario(database, updateId ?? '')?.current.api?.ledger?.targetCreateScenarioId;
+      const first = draftUpdateForCreate(draftFacts(discovery), LIST_CREATE_ID);
+      const second = draftUpdateForCreate(draftFacts(discovery), SECOND_ID);
+      expect([ledgerOf(first), ledgerOf(second)]).toEqual([LIST_CREATE_ID, SECOND_ID]);
+      expect(draftUpdateForCreate(draftFacts(discovery), LIST_CREATE_ID)).toBe(first);
+    });
+  });
 
   it('does not draft the update from an opener without a name (D3)', async () => {
     const { discovery, external } = await setUpListSite(listUpdateOf(`${API_ORIGIN}/rest/v1/members?id=eq.4&select=*`, false));

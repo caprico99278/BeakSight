@@ -46,7 +46,7 @@ describe('PL-S: the plain safety text of the dialog that switches to the automat
       formatInteger(AUTO_LOGIN_DAILY_WINDOW_MS / DAY_MS),
       formatInteger(AUTO_LOGIN_DAILY_MAX_ATTEMPTS),
     );
-    expect(limits).toBe('自動ログインは 5 分に 1 回、1 日に 10 回までです。うまくいかないと止まり、あなたが確かめるまで再開しません。');
+    expect(limits).toBe('自動ログインは 5 分に 1 回、1 日に 20 回までです。うまくいかないと止まり、あなたが確かめるまで再開しません。');
   });
 });
 

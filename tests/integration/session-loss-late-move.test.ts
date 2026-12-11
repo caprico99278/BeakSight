@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { AuditStageServiceRequests } from '../../src/browser/context-factory.js';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import type { WorkerStartReadCheck } from '../../src/control/worker-protocol.js';
@@ -39,8 +39,8 @@ import {
   type SpaAuthSite,
   type SpaSessionLossPage,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 const MAX_PAGES = 4;
 /** 移る先の path の表記（query は名前だけ）。 */
 const LANDED_PATH = `${SPA_APP_PATHS.auth}?from&ticket`;
@@ -131,7 +131,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DF-3 (DEF-167): the session loss afte
   const audit = async (spa: SpaAuthSite): Promise<RunSummary> => {
     const { config, authentication } = setup(spa);
     const outcome = await executeAuditRun(config, {
-      launchBrowser: () => launch(), clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: () => launch(), clock: SYSTEM_CLOCK, authentication,
     }, { startNew: true });
     if (outcome.kind !== 'RAN') {
       throw new Error(`the audit did not run: ${outcome.kind}`);
@@ -190,7 +190,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DF-3 (DEF-167): the session loss afte
     expect(pageLoadsOf(spa).filter((path) => path === SPA_SESSION_LOSS_PATH)).toHaveLength(1);
     expect(loadsAfterLatePage(spa)).toEqual([]);
     expectOnlyReads(spa);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not stop the audit Run at a page that moves after the load to a page outside the session lost path (control)', async () => {
     const spa = await startSite('client-late-other');
@@ -200,7 +200,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DF-3 (DEF-167): the session loss afte
     expect(run.authentication?.sessionLoss ?? null).toBeNull();
     expect(loadsAfterLatePage(spa).length).toBeGreaterThan(0);
     expectOnlyReads(spa);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops the discovery at a page that moves to the login page after the load, and reads no next page', async () => {
     const spa = await startSite('client-late');
@@ -211,7 +211,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DF-3 (DEF-167): the session loss afte
     expect(document.pages.filter((page) => page.state === 'READ').map(({ url }) => new URL(url).pathname)).not.toContain(SPA_SESSION_LOSS_PATH);
     expect(loadsAfterLatePage(spa)).toEqual([]);
     expectOnlyReads(spa);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not stop the discovery at a page that moves after the load outside the session lost path (control)', async () => {
     const spa = await startSite('client-late-other');
@@ -220,7 +220,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DF-3 (DEF-167): the session loss afte
     expect(lost).toBe(0);
     expect(loadsAfterLatePage(spa).length).toBeGreaterThan(0);
     expectOnlyReads(spa);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops the READ check at a target page that moves to the login page after the load, and loads no next page', async () => {
     const spa = await startSite('client-late');
@@ -230,7 +230,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DF-3 (DEF-167): the session loss afte
     expect(pageLoadsOf(spa).filter((path) => path === SPA_SESSION_LOSS_PATH)).toHaveLength(1);
     expect(loadsAfterLatePage(spa)).toEqual([]);
     expectOnlyReads(spa);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not stop the READ check at a target page that moves after the load outside the session lost path (control)', async () => {
     const spa = await startSite('client-late-other');
@@ -238,5 +238,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DF-3 (DEF-167): the session loss afte
     expect(document.endReason).not.toBe('AUTH_SESSION_LOST');
     expect(document.sessionLoss ?? null).toBeNull();
     expectOnlyReads(spa);
-  }, TEST_TIMEOUT_MS);
+  });
 });

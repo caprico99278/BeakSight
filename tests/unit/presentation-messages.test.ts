@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { formatCount } from '../../src/presentation/format.js';
 import { INCOMPLETE_REASON_CODES } from '../../src/core/contracts.js';
-import { INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES, INTERACTION_REASON_CODES } from '../../src/core/evidence-types.js';
+import { INTERACTION_REASON_CODES } from '../../src/core/evidence-types.js';
 import {
   CLI_TEXT,
   FORMAT_UNIT_TEXT,
@@ -134,15 +134,10 @@ describe('interaction reason descriptions', () => {
     }
   });
 
-  // SPEC-5: 前の版だけが書いたコード（読むだけ）は、1 つの説明にまとめる。今の版が書くコードは、コードごとに違う説明。
-  it('gives the written codes different descriptions, and the read-only codes one shared description', () => {
-    const readOnly: readonly string[] = INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES;
-    const written = INTERACTION_REASON_CODES.filter((code) => !readOnly.includes(code));
-    const writtenDescriptions = new Set(written.map((code) => describeInteractionReason(code)));
-    expect(writtenDescriptions.size).toBe(written.length);
-    const readOnlyDescriptions = new Set(INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES.map((code) => describeInteractionReason(code)));
-    expect(readOnlyDescriptions.size).toBe(1);
-    expect(writtenDescriptions.has([...readOnlyDescriptions][0] as string)).toBe(false);
+  // 今の版が書くコードは、コードごとに違う説明。
+  it('gives the codes different descriptions', () => {
+    const descriptions = new Set(INTERACTION_REASON_CODES.map((code) => describeInteractionReason(code)));
+    expect(descriptions.size).toBe(INTERACTION_REASON_CODES.length);
   });
 
   it('is frozen', () => {
@@ -214,7 +209,7 @@ describe('site load text', () => {
   // PL-R（plain UI の設計書 14 章、5 章）: 報告だけの文言を、画面と同じやさしい言葉にした（項目と並びは変えない）。
   it('names every item of the site load subsection of the HTML report in Japanese', () => {
     expect(HTML_REPORT_TEXT.summary.loadNote).toBe(
-      'BeakSight が点検したサイトに送った要求の記録です。ページの読み込みは、いちばん短い間隔より長く空けて行いました。',
+      'BeakSight が点検したサイトに送った要求の記録です。それぞれの処理が次の画面へ移るときは、いちばん短い間隔より長く空けました。',
     );
     expect(HTML_REPORT_TEXT.summary.load).toEqual({
       minNavigationInterval: 'ページの読み込みの、いちばん短い間隔',

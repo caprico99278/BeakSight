@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import type { RunSummary } from '../../src/core/contracts.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
@@ -30,6 +30,7 @@ import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { TEST_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /**
  * 監査するページの数。TEST-TIME-B: 設計書 5 章の「14 ページ以上」は、本番に近い間隔で token の期限を越えるための数だった。期限を 8 秒に縮めたので、6 ページに
@@ -48,7 +49,6 @@ const TICK_MS = 1_000;
 const STRESS_WIDTH = 600;
 /** Run の後に、遅れて届く要求を待つ時間（数え直す）。 */
 const LATE_REQUEST_WAIT_MS = 2_000;
-const RUN_TIMEOUT_MS = 290_000;
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-191: a long audit keeps the sign-in on a server that rotates the refresh token (%s)', (_label, launch) => {
   let site: RotatingTokenSite | undefined;
@@ -98,7 +98,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-191: a long audit keeps the sign-
     });
     const startedAt = Date.now();
     const outcome = await executeAuditRun(config, {
-      launchBrowser: () => launch(), clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: () => launch(), clock: SYSTEM_CLOCK, authentication,
       // DEF-245 の A: 見張りの反応なしの長さを短くする（本番は 180 秒）。SLIM-2（X5b）: 閉じる前の待ちはテストの短い値（本番の値は
       // `production-wait-values` と、口を渡さない結合が確かめる）。
       createRunCoordinator: (dependencies) => new RunCoordinator({
@@ -136,5 +136,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-191: a long audit keeps the sign-
     expect(started.requestLog.filter(({ path }) => path === ROTATING_TOKEN_PATHS.auth)).toEqual([]);
     expect(started.requestLog.filter(({ origin, status }) => origin === 'svc' && status >= 400)).toEqual([]);
     expect(run.safety.invariantViolationCount).toBe(0);
-  }, RUN_TIMEOUT_MS);
+  });
 });

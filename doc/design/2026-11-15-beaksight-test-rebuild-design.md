@@ -128,6 +128,7 @@
       - 証明書の確かめは Node の側です（同梱と OS の置き場所の CA）。クライアント証明書は送れません。
       - Origin は、page の main frame の Origin です。宛先が別 Origin の iframe の 1 つとだけ同じ site なら、その Origin です。決まらないときは付けません。同じ site の判定は「同じ host か、後ろの 2 つの label が同じ」の近似で、2 段の接尾辞の国の domain では、別の site を同じ site とみなすことがあります。
       - Lax・Strict の Cookie は、Cookie の Domain が main frame の host にも当たるときだけ送ります。ブラウザより狭い扱いです。
+      - 受け入れた限界（2026-12-04 ユーザーの判断。Q11 の候補 14・N14）: 中継は、どの frame が接続を開いたかを知りません（Playwright の WebSocket の route は frame を渡さない）。そのため、宛先が main frame と同じ site なら、別の site の iframe が開いた接続にも、main frame の Origin と Lax・Strict の Cookie を付けます。素の Chromium（既定と CLI の両方で確かめた）は、この場合 iframe の Origin と SameSite=None の Cookie だけを送るので、ここはブラウザより広い扱いです。狭い側に倒すと、別の site の iframe が 1 つでもあるページで本体の接続の Origin と Cookie も失うので、倒していません。この接続も Guard を通って記録され、凍結すると切れます。狭い側の版は枝 `agent/n14`（統合しない）にあります。
       - 握手に失敗したとき、ページには close だけが届き、`error` の事象は出ません。`bufferedAmount` はいつも 0 です。送りの列は 16MiB を上限にし、超えたら閉じて記録します。
       - Accept-Language・client hints・圧縮の拡張のヘッダは送りません。
   - REV-RB13 の後の判断（2026-11-15）:

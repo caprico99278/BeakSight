@@ -52,6 +52,8 @@ import { BOTH_CHROMIUM_LAUNCHERS, launchHeadlessChromium } from '../helpers/chro
 import { filesUnder, placesWithMarkers } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 許可 Origin の host（`*.localhost` はループバックに解決される）と、そのサブドメイン。 */
 const APP_HOST = 'app.localhost';
@@ -62,7 +64,6 @@ const PATHS = Object.freeze({ admin: '/admin', adminPixel: '/admin/pixel.svg', s
 const STATUS_OK = 200;
 const STATUS_SEE_OTHER = 303;
 const STATUS_NOT_FOUND = 404;
-const TEST_TIMEOUT_MS = 120_000;
 /** DEF-139: 親ドメインの Cookie の試験の host（`*.localhost` はループバックに解決される）。 */
 const PARENT_DOMAIN = 'beak.localhost';
 const PARENT_APP_HOST = `app.${PARENT_DOMAIN}`;
@@ -174,6 +175,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
       filterState: filterAuthenticatedState,
     };
     const coordinator = new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: createTestConfig(origin, PATHS.admin, {
         crawl: { maxPages: 1 },
         viewports: { stressWidths: [] },
@@ -185,8 +187,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
         return browser;
       },
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: join(workDirectory, `run-${Date.now()}`),
       authentication,
     });
@@ -201,7 +202,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
     const subRequests = requests.filter(({ host }) => host === SUB_HOST);
     expect(subRequests.length).toBeGreaterThan(0);
     expect(subRequests.filter(({ cookieNames }) => cookieNames.includes(SESSION_COOKIE))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-139（前の login-state-carryover）。TDD の記録: 絞り込みの部品を先に直した（単体テストで RED を確かめた）後に書いたので、この結合テストの RED は
   // 観察していない。
@@ -225,6 +226,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
       output: { directory: join(workDirectory, `parent-run-${Date.now()}`) },
     });
     const result = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config,
       launchBrowser: async () => {
         const browser = await launch();
@@ -232,8 +234,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
         return browser;
       },
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: config.output.directory,
       authentication: {
         initialState: raw,
@@ -254,7 +255,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
     expect(otherRequests.length).toBeGreaterThan(0);
     expect(otherRequests.filter(({ cookieNames }) => cookieNames.includes(PARENT_COOKIE))).toEqual([]);
     expect(placesWithMarkers(filesUnder(config.output.directory), [parentCookieValue])).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // E7（前の authenticated-context-factory。T25c の調査の E7）: 本物の factory と Guard と、127.0.0.1 の fixture のサーバ
   // （`tests/helpers/authenticated-site-fixture.ts`）で確かめる。
@@ -307,10 +308,9 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25g-3: a domain cookie of the login sta
       await Promise.all(factories.map((factory) => factory.close()));
       await site.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
-const INDEXED_DB_TEST_TIMEOUT_MS = 180_000;
 const LOGIN_TIMEOUT_MS = 60_000;
 const LOGIN_POLL_MS = 100;
 const INDEXED_DB_MAX_PAGES = 3;
@@ -397,11 +397,11 @@ describe('DEF-139: the IndexedDB of the login is carried to the audit', () => {
       filterState: filterAuthenticatedState,
     };
     const result = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config,
       launchBrowser: launch,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: config.output.directory,
       authentication,
     }).run();
@@ -418,16 +418,16 @@ describe('DEF-139: the IndexedDB of the login is carried to the audit', () => {
     const withoutIndexedDB = { ...login.state, origins: login.state.origins.map(({ origin, localStorage }) => ({ origin, localStorage })) };
     const controlBefore = site.requests.length;
     const control = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: controlConfig,
       launchBrowser: launch,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: controlConfig.output.directory,
       authentication: { ...authentication, initialState: withoutIndexedDB },
     }).run();
     // ログインの画面は監査の範囲の外なので、Guard が移動を止める（サーバには届かない）。セッションの切れとして止まる。
     expect(site.requests.slice(controlBefore).map(({ path }) => path)).toContain(AUTH_SITE_PATHS.adminSecond);
     expect(control.run.incompleteReasons.map(({ code }) => code)).toContain('AUTH_SESSION_LOST');
-  }, INDEXED_DB_TEST_TIMEOUT_MS);
+  });
 });

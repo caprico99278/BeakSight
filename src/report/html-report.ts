@@ -43,6 +43,7 @@ import {
   INTERACTION_STATUS_CATALOG,
   MEASUREMENT_SERVICE_CATALOG,
   MEASUREMENT_SERVICE_GROUP_CATALOG,
+  PAGE_AUDIT_STATUS_CATALOG,
   REPORT_CATEGORY_SECTION_CATALOG,
   REPORT_SECTION_CATALOG,
   REPORT_SECTIONS,
@@ -76,6 +77,7 @@ import {
   PAGE_COVERAGE_ITEMS,
   REPORT_COMPONENT_TEXT,
   RUN_SUMMARY_TEXT,
+  TEMPLATE_SAMPLES_TEXT,
   cliCountText,
   describeBlockedRequestReason,
   earlierAttemptRecordText,
@@ -98,15 +100,11 @@ import {
   renderFileLink,
   renderFindingRow,
   renderFindingTable,
-  renderInteractionStatusBadge,
   renderInternalLink,
   renderKeyValueList,
   renderMutedText,
-  renderNotVerifiableKindBadge,
-  renderPageAuditStatusBadge,
   renderParagraph,
   renderReferenceList,
-  renderRunStatusBadge,
   renderScreenshotRef,
   renderSection,
   renderSeverityBadge,
@@ -507,7 +505,7 @@ function renderSummary(summary: RunSummaryView, level: SectionHeadingLevel): rea
       renderKeyValueList([
         {
           label: RUN_SUMMARY_TEXT.runStatus,
-          value: joinWithSpace([renderRunStatusBadge(summary.runStatus), htmlText(RUN_STATUS_CATALOG[summary.runStatus].description)]),
+          value: joinWithSpace([renderBadge(RUN_STATUS_CATALOG[summary.runStatus], summary.runStatus), htmlText(RUN_STATUS_CATALOG[summary.runStatus].description)]),
         },
         { label: text.runId, value: renderCode(summary.runId) },
         { label: RUN_SUMMARY_TEXT.target, value: renderCode(summary.targetId) },
@@ -525,6 +523,15 @@ function renderSummary(summary: RunSummaryView, level: SectionHeadingLevel): rea
       renderKeyValueList(PAGE_COVERAGE_ITEMS.map((item) => ({ label: RUN_SUMMARY_TEXT.coverage[item], value: formatCount(summary.coverage[item]) }))),
       // DUP: 軽い点検にした画面と、点検を省いた画面のまとめの 1 文（表示用モデルの文のまま）。
       ...(summary.samenessNote === null ? [] : [renderParagraph(summary.samenessNote)]),
+      // 似た画面を見本だけ読む: 読んでいない画面の数の 1 文（表示用モデルの文のまま）。
+      ...(summary.samplingNote === null ? [] : [renderParagraph(summary.samplingNote)]),
+      // 同じ型の画面は 1 件だけ詳しく点検する: 代表した画面の数の 1 文と、型ごとの見本の一覧（表示用モデルの値のまま）。
+      ...(summary.templateNote === null ? [] : [renderParagraph(summary.templateNote)]),
+      ...(summary.templateSamples.length === 0 ? [] : [
+        renderParagraph(TEMPLATE_SAMPLES_TEXT.lead),
+        renderReferenceList(summary.templateSamples.map(({ sampleUrl, representedPages }) =>
+          joinWithSpace([renderUrl(sampleUrl, summary.allowedOrigins), htmlText(TEMPLATE_SAMPLES_TEXT.item(representedPages, formatInteger))]))),
+      ]),
     ]),
     subsection(level, text.countsHeading, SUMMARY_ANCHORS.counts, [
       renderParagraph(text.countsNote),
@@ -685,7 +692,7 @@ function renderOverview(context: RenderContext, viewModel: ReportViewModel, leve
     subsection(level, text.scopeHeading, OVERVIEW_ANCHORS.scope, [
       renderKeyValueList([
         { label: text.site, value: renderUrl(summary.startUrl, context.allowedOrigins) },
-        { label: text.result, value: joinWithSpace([renderRunStatusBadge(summary.runStatus), htmlText(RUN_STATUS_CATALOG[summary.runStatus].description)]) },
+        { label: text.result, value: joinWithSpace([renderBadge(RUN_STATUS_CATALOG[summary.runStatus], summary.runStatus), htmlText(RUN_STATUS_CATALOG[summary.runStatus].description)]) },
         { label: text.discoveredPages, value: formatCount(summary.coverage.discovered) },
         { label: text.checkedPages, value: formatCount(overview.checkedPageCount) },
       ]),
@@ -747,8 +754,8 @@ function interactionRow(context: RenderContext, item: InteractionView): SafeHtml
     joinWithSpace([renderUrl(item.pageUrl, context.allowedOrigins), pageLink(context, item.pageId)]),
     item.viewport === null ? renderMutedText(REPORT_COMPONENT_TEXT.viewportIndependent) : VIEWPORT_PROFILE_CATALOG[item.viewport].label,
     interactionTargetPlain(item),
-    renderInteractionStatusBadge(item.status),
-    item.notVerifiableKind === null ? none() : renderNotVerifiableKindBadge(item.notVerifiableKind),
+    renderBadge(INTERACTION_STATUS_CATALOG[item.status], item.status),
+    item.notVerifiableKind === null ? none() : renderBadge(INTERACTION_NOT_VERIFIABLE_KIND_CATALOG[item.notVerifiableKind], item.notVerifiableKind),
     // OP-3（PL 14 章）: 理由はやさしい説明だけ（コード・詳細・証拠は記録の段の `interactionRecordRow`）。
     overviewReasonText(item.reason),
   ]);
@@ -879,6 +886,13 @@ function renderSafety(context: RenderContext, viewModel: ReportViewModel, level:
   ];
 }
 
+/** Q12（B-08）・DEF-418: 記録の段の、記録して続けた内部の不調（後片付けの不調を含む）の記号ごとの数の表（不調がなければ出さない）。 */
+function cleanupAnomalyTable(byCode: Readonly<Record<string, number>>): readonly Fragment[] {
+  const rows = Object.entries(byCode).map(([code, count]) => renderTableRow([renderCode(code), formatCount(count)]));
+  const text = HTML_REPORT_TEXT.safety;
+  return rows.length === 0 ? [] : [tableOrNone(text.cleanupAnomaliesCaption, text.cleanupAnomalyColumns, rows)];
+}
+
 /**
  * OP-3（PL 14 章）: 記録の段の、安全の技術の記録（通した送信と止めた要求の送り方ごとの数、安全の決まりに反したことの記号、安全のために止めたことの一覧）。
  * 本文の安全の節から移した（中身は変えない）。
@@ -906,6 +920,8 @@ function renderSafetyRecord(context: RenderContext, viewModel: ReportViewModel, 
       text.violationColumns,
       safety.invariantViolations.map((violation) => renderTableRow([renderCode(violation.code), renderCode(violation.message)])),
     ),
+    // Q12（B-08）: 後片付けの不調の、記号ごとの数（起きたときだけ。持たない古い run.json は出さない）。
+    ...cleanupAnomalyTable(safety.ownerCleanupAnomaliesByCode ?? {}),
     subsection(subLevel, text.eventsHeading, SAFETY_ANCHORS.events, [
       renderParagraph(text.eventsNote),
       ...(safety.recordTruncated ? [renderParagraph(text.eventsTruncatedNote)] : []),
@@ -929,7 +945,7 @@ const plainReasonList = (reasons: readonly ReasonView[]): Fragment => renderRefe
 function viewportRow(context: RenderContext, view: ViewportView): SafeHtml<'row'> {
   return renderTableRow([
     VIEWPORT_PROFILE_CATALOG[view.viewport].label,
-    renderPageAuditStatusBadge(view.status),
+    renderBadge(PAGE_AUDIT_STATUS_CATALOG[view.status], view.status),
     renderUrl(view.requestedUrl, context.allowedOrigins),
     view.finalUrl === null ? formatNotObserved() : renderUrl(view.finalUrl, context.allowedOrigins),
     view.incompleteReasons.length === 0 ? none() : plainReasonList(view.incompleteReasons),
@@ -977,7 +993,7 @@ function renderPage(context: RenderContext, view: PageView, index: number, level
     ...(view.samenessNote === null ? [] : [renderParagraph(view.samenessNote)]),
     renderKeyValueList([
       { label: text.url, value: renderUrl(view.pageUrl, context.allowedOrigins) },
-      { label: text.status, value: renderPageAuditStatusBadge(view.status) },
+      { label: text.status, value: renderBadge(PAGE_AUDIT_STATUS_CATALOG[view.status], view.status) },
       { label: HTML_REPORT_TEXT.findingCount, value: formatCount(view.findingCounts.total) },
       { label: text.reasons, value: view.incompleteReasons.length === 0 ? none() : plainReasonList(view.incompleteReasons) },
     ]),
@@ -1089,15 +1105,8 @@ function createContext(viewModel: ReportViewModel): RenderContext {
 }
 
 /**
- * 表示用モデルから、日本語の静的な HTML レポート（`report.html` の中身）を描く。改行は LF。ファイルは書かない。
- * 節は、設計書 6.1.4 の順（`REPORT_SECTION_CATALOG` の表示の順）に並べる。`renderHtmlReportChunks` の断片をつないだもの。
- */
-export function renderHtmlReport(viewModel: ReportViewModel): string {
-  return [...renderHtmlReportChunks(viewModel)].join('');
-}
-
-/**
- * MEM-4（DEF-266）: `renderHtmlReport` と同じ HTML レポートを、断片を順に返す形で描く（全部を 1 つの文字列にしない。書き手は、断片を受け取るたびに書く）。
+ * 表示用モデルから、日本語の静的な HTML レポート（`report.html` の中身）を描く。改行は LF。ファイルは書かない。節は、設計書 6.1.4 の順
+ * （`REPORT_SECTION_CATALOG` の表示の順）に並べる。MEM-4（DEF-266）: 断片を順に返す形で描く（全部を 1 つの文字列にしない。書き手は、断片を受け取るたびに書く）。
  * 1 つの断片は、文書・節の始まりか終わり、節の説明、小さな節（またはページ 1 つ分）より大きくならない。
  */
 export function renderHtmlReportChunks(viewModel: ReportViewModel): Iterable<string> {

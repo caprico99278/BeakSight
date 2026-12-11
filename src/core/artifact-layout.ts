@@ -17,7 +17,7 @@
  * - Run のディレクトリからの相対パスが安全かどうかの検証（`isPortableRelativeArtifactPath`、`isPortableArtifactPathSegment`）も、
  *   ここだけで行う（CC-027）。スクリーンショットの収集、`ArtifactWriter`、ChatGPT 用バンドルは、どれもここを使う。
  * - 中断した Run の再開のための保存（チェックポイント）の配置（中断した Run の再開の設計書 4.1）:
- *   - `checkpoint/`: `state.json`、`state.prev.json`
+ *   - `checkpoint/`: `state.json`、`state.prev.json`、`frontier.jsonl`（Q41。巡回の記録の、足すだけの journal。設計書 4.3.3）
  *   - `checkpoint/pages/<pageId>.json`: ページの保存
  *   保存のファイルを読み書きし、消すのは `ArtifactWriter` である。ここは、名前とパスだけを持つ。
  * - PREFLIGHT が Run のディレクトリの直下に作る一時ファイルの名前（接頭辞と接尾辞）も、ここに置く（PREFLIGHT が作り、再開のときの
@@ -75,6 +75,12 @@ export const DISCOVERY_ARTIFACT_FILE_NAME = 'discovery.json';
  * 監査の保存と同じ `checkpoint/` に置く（監査の状態の保存とは別のファイル）。
  */
 export const DISCOVERY_CHECKPOINT_RELATIVE_PATH = 'checkpoint/discovery-state.json';
+
+/**
+ * Q54a（C-12。中断した Run の再開の設計書 4.3.3 と同じ形）: 操作さがしの状態の保存の、足すだけの journal（待ち行列・読んだ画面などの、前の保存から変わった分の行）の、
+ * Run のディレクトリからの相対パス。状態の保存（`DISCOVERY_CHECKPOINT_RELATIVE_PATH`）は、この journal の長さと SHA-256 を持つ。
+ */
+export const DISCOVERY_CHECKPOINT_JOURNAL_RELATIVE_PATH = 'checkpoint/discovery-state.jsonl';
 
 /**
  * READ の確かめのジョブ（Task 27。T27e）の Run のディレクトリの直下の成果物の名前。発見のジョブと同じく、監査の Run の成果物とは別に置く。
@@ -348,7 +354,7 @@ export const RETRY_ARTIFACT_DIRECTORY_PREFIX = 'retry-';
  * EV-5（設計者の判断 2026-11-16）: 時間切れの後の再開で読み直したページのスクリーンショットを置くディレクトリの名前の接頭辞（`pages/<pageId>/revisit-<番号>/`。
  * 番号は、そのページの読み直しの順。前の結果の画像を上書きしないため。読み直しを採ったときだけ、そのページの結果がここを指す）。
  */
-export const REVISIT_ARTIFACT_DIRECTORY_PREFIX = 'revisit-';
+const REVISIT_ARTIFACT_DIRECTORY_PREFIX = 'revisit-';
 
 /** EV-5: 番号つきのディレクトリの名前（`<接頭辞><正の整数>`）の番号（違えば `null`）。 */
 const numberedDirectoryIndexOf = (name: string, prefix: string): number | null => {
@@ -390,6 +396,10 @@ export const BEFORE_HIDE_SCREENSHOT_DIRECTORY = 'before-hide';
 /** COV-4 の区切り 3: 見るだけの点検の操作で開いた状態の画像のディレクトリの名前の頭（`state-<番号>`。番号は 1 から）。 */
 export const OPENED_STATE_SCREENSHOT_DIRECTORY_PREFIX = 'state-';
 
+/** DEF-375 の M-9: 画像の相対パス（`screenshotRelativePath`）の、開いた状態の番号（開いた状態の画像でなければ `null`）。 */
+export const openedStateIndexOfScreenshotPath = (relativePath: string): number | null =>
+  relativePath.split('/').map((segment) => numberedDirectoryIndexOf(segment, OPENED_STATE_SCREENSHOT_DIRECTORY_PREFIX)).find((index) => index !== null) ?? null;
+
 /** スクリーンショットのファイルの名前（撮り方ごと）。 */
 export const SCREENSHOT_FILE_NAMES = Object.freeze({
   VIEWPORT: 'viewport.png',
@@ -399,10 +409,11 @@ export const SCREENSHOT_FILE_NAMES = Object.freeze({
 /** 再開のための保存（チェックポイント）を置く、Run のディレクトリの直下のディレクトリの名前（中断した Run の再開の設計書 4.1）。 */
 export const CHECKPOINT_ARTIFACT_DIRECTORY = 'checkpoint';
 
-/** `checkpoint/` の中のファイルの名前（状態の保存、1つ前の状態の保存。設計書 4.1、4.3）。 */
+/** `checkpoint/` の中のファイルの名前（状態の保存、1つ前の状態の保存、Q41 の巡回の記録の journal。設計書 4.1、4.3、4.3.3）。 */
 export const CHECKPOINT_ARTIFACT_FILE_NAMES = Object.freeze({
   state: 'state.json',
   previousState: 'state.prev.json',
+  frontierJournal: 'frontier.jsonl',
 } as const);
 export type CheckpointArtifactFile = keyof typeof CHECKPOINT_ARTIFACT_FILE_NAMES;
 
@@ -510,6 +521,24 @@ export function screenshotRelativePath(
     PAGES_ARTIFACT_DIRECTORY, pageId, ...revisitDirectory, ...retryDirectory, viewport, ...stressDirectory, ...openedStateDirectory, ...stageDirectory, SCREENSHOT_FILE_NAMES[captureType],
   ].join('/');
 }
+
+/** DEF-376: 縦に長いページの全体の画像を分けた、2 枚目からの画像を置くディレクトリの名前の接頭辞（`part-<何枚目か>`。1 枚目は今までの所）。 */
+const FULL_PAGE_PART_DIRECTORY_PREFIX = 'part-';
+
+/** DEF-376: 全体の画像のパス `path`（区切りは `/`）の、`part` 枚目（1 から）の画像のパス。1 枚目は `path` のまま、2 枚目からはファイルの前に `part-<n>/` を置く。 */
+export function fullPagePartRelativePath(path: string, part: number): string {
+  if (!isPositiveSafeInteger(part)) {
+    throw new RangeError(`full-page part must be a positive safe integer: ${String(part)}`);
+  }
+  if (part === 1) {
+    return path;
+  }
+  const fileAt = path.lastIndexOf('/') + 1;
+  return `${path.slice(0, fileAt)}${FULL_PAGE_PART_DIRECTORY_PREFIX}${String(part)}/${path.slice(fileAt)}`;
+}
+
+/** DEF-376: `part-<n>`（2 以上）のディレクトリの名前か。 */
+export const isFullPagePartDirectoryName = (name: string): boolean => (numberedDirectoryIndexOf(name, FULL_PAGE_PART_DIRECTORY_PREFIX) ?? 0) >= 2;
 
 /**
  * AUD-2（5.2）: 通知の枠を隠す前に撮った viewport の画像の、Run のディレクトリからの相対パス（主の画像・幅の画像と同じ並びで、ファイルの前に
@@ -660,13 +689,6 @@ export async function listCheckpointRunDirectories(outputDirectory: string): Pro
 /** Run のディレクトリからの相対パス（区切りは `/`）を、Run のディレクトリの下のファイルのパス（環境の区切り）にする。 */
 export const artifactFilePath = (runDirectory: string, relativePath: string): string =>
   join(runDirectory, ...relativePath.split('/'));
-
-/**
- * Windows の予約されたデバイス名（DEF-056。Task 24 の設計書 4.7）。区切りの、最初の `.` より前の部分（その末尾の空白を除く）が、大文字と
- * 小文字を問わずこのどれかなら、その区切りを拒む（`NUL.txt`、`con`、`CON .txt` も、Windows ではデバイスを指すことがあるため）。
- * 一覧の owner は、`node:` の部品を読まない `windows-reserved-names.ts`（CC-101。画面のブラウザ側も読むため分けた）。ここは同じ一覧を公開し直す。
- */
-export { WINDOWS_RESERVED_DEVICE_NAMES } from './windows-reserved-names.js';
 
 /**
  * パスのどこにも含めない `:`（DEF-056）。NTFS の代替データストリーム（`run.json:stream`）、Windows のドライブ（`C:`）、URL のスキーム

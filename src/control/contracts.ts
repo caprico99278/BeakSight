@@ -86,7 +86,7 @@ export interface SiteProfile {
 export const LOGIN_PREFERENCES = Object.freeze(['AUTOMATIC', 'MANUAL_EVERY_TIME'] as const);
 export type LoginPreference = (typeof LOGIN_PREFERENCES)[number];
 /** OP-1: 既定（自動ログイン）。 */
-export const AUTOMATIC_LOGIN_PREFERENCE = 'AUTOMATIC' satisfies LoginPreference;
+const AUTOMATIC_LOGIN_PREFERENCE = 'AUTOMATIC' satisfies LoginPreference;
 /** OP-1: 毎回手でログインする。 */
 export const MANUAL_EVERY_TIME_LOGIN_PREFERENCE = 'MANUAL_EVERY_TIME' satisfies LoginPreference;
 

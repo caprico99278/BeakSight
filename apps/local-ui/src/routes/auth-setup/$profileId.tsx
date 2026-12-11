@@ -176,7 +176,16 @@ function AuthSetupPage() {
           </Notice>
         ) : null}
         {/* T43a（Task 43 の設計書 4.1）: 保存の後に、次の手順（自動ログインなら資格情報、手動のログインなら監査の開始）と「次にすること」へのリンク。 */}
-        {showNextSteps ? <NextStepLinks profileId={profile.profileId} after="AUTH_SETUP" mode={profile.mode} auth={profile.auth} /> : null}
+        {/* DEF-424: 自動ログインでも、ID とパスワードが保存済みで今のログインの画面と合うなら、資格情報の手順を飛ばす（理由はサーバの開始の確かめ）。 */}
+        {showNextSteps ? (
+          <NextStepLinks
+            profileId={profile.profileId}
+            after="AUTH_SETUP"
+            mode={profile.mode}
+            auth={profile.auth}
+            auditStartBlocker={page.auditStartBlocker}
+          />
+        ) : null}
         {/* T43c・PL-4: 設定がまだないときだけ、入口の確かめ（開始のアドレスを 1 回読み、この画面の案を作る。設定があるときは、確かめ直しても上書きしない）。 */}
         {showEntryCheck && !showNextSteps ? <EntryCheckPanel summary={page.entryCheck} /> : null}
       </section>
@@ -233,14 +242,17 @@ function AuthSetupPage() {
                 // 下書きは、足さない保存（承認していない送信先は、保存の検証が誤りにする）。
                 // MI-F5（設計書 4.7.1 の 6）: 行のある下書きは、足す Origin がなくても、行の観察と照らす下書きの保存で送る（送信先は観察からだけ入る。画面の保存
                 // は、送信先を変える保存を拒む）。設定の結びつく改訂は、サーバが決める（足すときは次の改訂、足さないときは今の改訂）。
+                // N06: 画面が読んだ時点の設定（なければ null）を送り、サーバが今の設定と照らす（別の保存の変更を、読んだ古い値に戻さない）。
+                const expectedSetup = stored?.setup ?? null;
                 return draftRow === undefined
-                  ? save({ data: { setup: authSetupDocumentOf(values, profile.profileId, profile.revision, automated) } })
+                  ? save({ data: { setup: authSetupDocumentOf(values, profile.profileId, profile.revision, automated), expectedSetup } })
                   // T43d: プロファイルの次の改訂（Origin を足したもの）に結びつけて、1 回で保存する（画面が読んだ改訂の照合は保つ）。
                   : saveWithServiceOrigins({
                     data: {
                       setup: authSetupDocumentOf(values, profile.profileId, toAdd.length === 0 ? profile.revision : profile.revision + 1, automated),
                       expectedRevision: profile.revision,
                       row: draftRow,
+                      expectedSetup,
                     },
                   });
               }}

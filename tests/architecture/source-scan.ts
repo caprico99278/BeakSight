@@ -17,7 +17,7 @@
  *   相対でない参照の判定（`referencedPathsOf`・`modulePattern` など。今までの Gate のうち最も広い形）も、ここに置く。戻りは
  *   `gate-helper-reuse.test.ts` が止める。
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -955,10 +955,21 @@ export const readLfFilesUnder = (directory: string, extension: RegExp): readonly
     .sort()
     .map((relativePath) => ({ path: `${directory}/${relativePath}`, content: readLfTextFile(`${directory}/${relativePath}`) }));
 
+/**
+ * Q44: リポジトリの根からの相対のフォルダ（末尾の `/` なし）の下の、ファイルとフォルダのパス（`<フォルダ>/<相対パス>`。区切りは `/`。中身は読まない）。
+ * 無いフォルダは空。並びは名前の順。
+ */
+export const listPathsUnder = (directory: string): readonly string[] =>
+  existsSync(join(REPOSITORY_ROOT, directory))
+    ? readdirSync(join(REPOSITORY_ROOT, directory), { recursive: true, encoding: 'utf8' })
+      .map((relativePath) => `${directory}/${relativePath.replaceAll('\\', '/')}`)
+      .sort()
+    : [];
+
 /** 画面のフォルダ（`apps/local-ui/`）。 */
 export const LOCAL_UI_APP_DIRECTORY = 'apps/local-ui/';
 /** 画面のフォルダの中の、読まないフォルダ（ビルドの出力と依存）。 */
-const LOCAL_UI_APP_SKIPPED_DIRECTORIES: readonly string[] = ['dist', 'node_modules'];
+const LOCAL_UI_APP_SKIPPED_DIRECTORIES: readonly string[] = ['builds', 'dist', 'node_modules'];
 /** 画面のフォルダの TypeScript の拡張子。 */
 const LOCAL_UI_APP_EXTENSION = /\.(?:ts|tsx|mts|cts)$/u;
 

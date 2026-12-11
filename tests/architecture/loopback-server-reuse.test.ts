@@ -19,6 +19,7 @@ import {
   MAX_GATE_MS,
   TEST_SOURCE_DIRECTORIES,
   escapeRegExp,
+  exportedNamesOf,
   findModuleReferences,
   judgeWithFileExceptions,
   modulePattern,
@@ -126,7 +127,7 @@ describe('Gate: the test servers on 127.0.0.1 come from tests/helpers/loopback-s
     const paths = FILES.map(({ path }) => path);
     expect(paths).toEqual(expect.arrayContaining([LOOPBACK_SERVER_OWNER, ...Object.keys(HAND_WRITTEN_SERVER_EXCEPTIONS)]));
     const owner = FILES.find(({ path }) => path === LOOPBACK_SERVER_OWNER)?.content ?? '';
-    expect(owner).toMatch(/^export async function startLoopbackHttpServer\(/mu);
+    expect(exportedNamesOf(owner)).toContain('startLoopbackHttpServer');
   });
 
   it('writes no HTTP server by hand outside tests/helpers/loopback-server.ts (CC-043)', () => {

@@ -61,6 +61,7 @@ import {
   API_ARRAY_FIELD_POSITIONS,
   type ApiArrayRowRole,
   apiArrayElementPathOf,
+  endOfJsonStringAt,
   jsonTextHasDuplicateObjectKeys,
   apiArrayElementsOf,
   apiArrayFieldPositionValueOf,
@@ -73,13 +74,13 @@ import {
   type ApiJsonValueType,
   type ApiPreferShape,
 } from '../core/api-request-shape.js';
-import { isRecord } from '../core/guards.js';
+import { isNonEmptyString, isRecord } from '../core/guards.js';
 import { apiKeyFieldValueTypeOf, jsonValueOf } from '../core/json-value.js';
 import { PATH_TEMPLATE_ID_SEGMENT, isUsableRecordId } from '../core/record-id-path-pattern.js';
 import { REDACTED } from '../core/redaction.js';
 import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
 import { compareCodeUnits } from '../core/text.js';
-import { canonicalHttpOriginOf } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf } from '../core/normalize-url.js';
 import { isMethodOverrideFieldName } from '../discovery/candidate-contracts.js';
 import { fieldNameHasStateWord, isApiRowKeyNameUsable } from '../discovery/classify.js';
 import { concretePathOfTemplate } from '../discovery/fingerprint.js';
@@ -341,7 +342,6 @@ interface AcceptedExpectation {
   readonly otherFilters: ReadonlyMap<string, ExpectedKeyField>;
 }
 
-const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 const isScalarType = (value: unknown): value is ApiJsonValueType => (SCALAR_TYPES as readonly unknown[]).includes(value);
 const hasDuplicates = (values: readonly string[]): boolean => new Set(values).size !== values.length;
 
@@ -910,22 +910,6 @@ const JSON_WHITE_SPACE = /[ \t\n\r]*/uy;
 const JSON_NUMBER = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/uy;
 const JSON_LITERALS: ReadonlyMap<string, ApiJsonScalarValue> = new Map<string, ApiJsonScalarValue>([['true', true], ['false', false], ['null', null]]);
 
-/** 正しい JSON の文字列の、`start`（`"`）からの文字列の表記の終わり（閉じる `"` の次の位置）。 */
-const endOfJsonString = (text: string, start: number): number => {
-  let index = start + 1;
-  while (index < text.length) {
-    const char = text[index];
-    if (char === '\\') {
-      index += 2;
-    } else if (char === '"') {
-      return index + 1;
-    } else {
-      index += 1;
-    }
-  }
-  return -1;
-};
-
 /**
  * ARR-2: 正しい JSON の一覧の、`start`（`[`）からの表記の終わり（閉じる `]` の次の位置）。文字列の中の括弧は数えない。入れ子の一覧と object も括弧の
  * 深さで飛ばす（入れ子かは、解いた値で照合が確かめる）。
@@ -936,7 +920,7 @@ const endOfJsonArray = (text: string, start: number): number => {
   while (index < text.length) {
     const char = text[index];
     if (char === '"') {
-      const end = endOfJsonString(text, index);
+      const end = endOfJsonStringAt(text, index);
       if (end < 0) return -1;
       index = end;
       continue;
@@ -988,7 +972,7 @@ const scanBody = (bytes: Uint8Array, isArrayKey: (key: string) => boolean): Body
   }
   for (;;) {
     if (text[index] !== '"') return malformed;
-    const keyEnd = endOfJsonString(text, index);
+    const keyEnd = endOfJsonStringAt(text, index);
     if (keyEnd < 0) return malformed;
     const key = JSON.parse(text.slice(index, keyEnd)) as string;
     if (seen.has(key)) {
@@ -1012,7 +996,7 @@ const scanBody = (bytes: Uint8Array, isArrayKey: (key: string) => boolean): Body
       type = ARRAY_TYPE;
       value = JSON.parse(raw) as readonly unknown[];
     } else if (first === '"') {
-      const end = endOfJsonString(text, index);
+      const end = endOfJsonStringAt(text, index);
       if (end < 0) return malformed;
       raw = text.slice(index, end);
       type = 'string';
@@ -1058,9 +1042,6 @@ const objectRowsMatch = (rows: NonNullable<ExpectedKeyField['rows']>, values: re
       && row.every(({ name, value: expected }) => Object.hasOwn(value, name) && value[name] === expected);
   });
 
-/** ARR-5: 一覧の表記の中の object に同じ鍵が 2 回あるか（数え方は型の記録と共用する契約の 1 か所 `jsonTextHasDuplicateObjectKeys`）。 */
-const hasDuplicateObjectKeys = (text: string): boolean => jsonTextHasDuplicateObjectKeys(text);
-
 /** 本文の鍵と値を、期待に照らす（一致ならページが決める鍵の値）。 */
 const checkBody = (accepted: AcceptedExpectation, entries: readonly BodyEntry[]): ApiWritePayloadCheck => {
   if (entries.some(({ key }) => isMethodOverrideFieldName(key))) {
@@ -1092,7 +1073,8 @@ const checkBody = (accepted: AcceptedExpectation, entries: readonly BodyEntry[])
       // ARR-2: 一覧の鍵（数え方は型の作り手と同じ部品）。入れ子は今のまま止める。
       const values = entry.value as readonly unknown[];
       // ARR-5: 一覧の中の object に同じ鍵が 2 回ある本文は送らない（解いた値は最後の鍵だけになり、サーバの読み方と違いうる）。
-      if (hasDuplicateObjectKeys(entry.raw)) {
+      // ARR-5: 一覧の表記の中の object に同じ鍵が 2 回あるか（数え方は型の記録と共用する契約の 1 か所）。
+      if (jsonTextHasDuplicateObjectKeys(entry.raw)) {
         return { decision: 'BODY_DUPLICATE_KEY' };
       }
       if (expected?.rows !== undefined) {

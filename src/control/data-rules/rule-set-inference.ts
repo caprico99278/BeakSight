@@ -19,7 +19,13 @@ import { deepFreeze } from '../../core/immutable.js';
 import { DEFAULT_UNRANGED_DATE_WINDOW_DAYS, DEFAULT_UNRANGED_INTEGER_RANGE } from '../../core/limits.js';
 import { compareCodeUnits } from '../../core/text.js';
 import { CHOICE_FIELD_TYPES, type CandidateField, type CandidateFieldType, type DiscoveryCandidate } from '../../discovery/candidate-contracts.js';
-import { NUMERIC_KINDS, TEMPORAL_KINDS, defaultUniqueKeyFieldNamesOf, fieldDigitCodeLengthOf } from './business-templates.js';
+import {
+  NUMERIC_KINDS,
+  TEMPORAL_KINDS,
+  defaultUniqueKeyFieldNamesOf,
+  fieldDigitCodeLengthOf,
+  isSemanticKindCompatible,
+} from './business-templates.js';
 import {
   evaluateRuleSet,
   inferredFieldRulesOf,
@@ -32,6 +38,7 @@ import {
   relationFieldNamesOf,
   ruleBaseDateWindowOf,
   ruleOriginOf,
+  syntheticTextOf,
   type FieldRule,
   type FieldRuleProblem,
   type RuleOrigin,
@@ -39,6 +46,7 @@ import {
   type RuleSetContent,
   type SemanticKind,
 } from './rule-contracts.js';
+import { textConstraintCheckOf, unsatisfiedDetailOf } from './text-constraints.js';
 
 /** 自動で作った規則の集まりの中身と、人に見せる一覧。 */
 export interface InferredRuleSetContent {
@@ -97,16 +105,36 @@ const withDefaultRangeOf = (rule: FieldRule, field: CandidateField): FieldRule |
   return null;
 };
 
+/** 毎回違う作り物の文字に替えられる意味の種類（辞書から作る、形の決まりのない文字。フリガナは替えない）。 */
+const REPLACEABLE_TEXT_KINDS: readonly SemanticKind[] = Object.freeze(['FULL_NAME', 'FAMILY_NAME', 'GIVEN_NAME', 'NOTE', 'PRODUCT_NAME']);
+
+/**
+ * DEF-351（設計書 `2026-11-30-beaksight-selected-write-guarantee-design.md` の束 1）: 実行のたびに違う値が要る文字の欄の規則（一覧の画面で照合する更新の変える
+ * 欄）。辞書から作る文字は回をまたいで同じになりうるので、作り物の文字（`GENERIC_TEXT`）に替える。欄（API の鍵は補った form の欄）の長さ・形に合わなければ、元の
+ * 規則のまま（許可の発行と承認の判定が拒む）。
+ */
+const uniqueTextRuleOf = (rule: FieldRule, field: CandidateField): FieldRule =>
+  (REPLACEABLE_TEXT_KINDS.includes(rule.semanticKind) && isSemanticKindCompatible('GENERIC_TEXT', field.type)
+    && unsatisfiedDetailOf([syntheticTextOf(0)], textConstraintCheckOf(field.constraints)) === null
+    ? { ...rule, semanticKind: 'GENERIC_TEXT' }
+    : rule);
+
 /** 判定の欄のうち、問題のある欄（理由のコードつき）。 */
 const unresolvedOf = (evaluation: RuleSetEvaluation): readonly FieldRuleProblem[] =>
   evaluation.fields.flatMap((field) => (field.problem === null ? [] : [{ fieldName: field.fieldName, problem: field.problem }]));
 
 /**
  * シナリオの送る欄から、推した規則の集まりの中身を作る（純粋。入力を変えない。凍結）。候補がシナリオの対象でない、API のシナリオが API の指定を
- * 持たないときは、欄の判定と同じ `RangeError`。
+ * 持たないときは、欄の判定と同じ `RangeError`。`uniqueTextFieldNames`（DEF-351。省けばなし）は、実行のたびに違う値が要る文字の欄（`uniqueTextRuleOf`）。
  */
-export const inferRuleSetContent = (scenario: EvaluationScenario, candidate: DiscoveryCandidate): InferredRuleSetContent => {
-  const inferred = inferredFieldRulesOf(scenario, candidate);
+export const inferRuleSetContent = (
+  scenario: EvaluationScenario,
+  candidate: DiscoveryCandidate,
+  uniqueTextFieldNames: readonly string[] = [],
+): InferredRuleSetContent => {
+  const inferred = inferredFieldRulesOf(scenario, candidate).map((item): InferredFieldRule => (uniqueTextFieldNames.includes(item.rule.fieldName)
+    ? { ...item, rule: uniqueTextRuleOf(item.rule, item.formField ?? item.field) }
+    : item));
   const evaluationOf = (content: RuleSetContent): RuleSetEvaluation => evaluateRuleSet({ scenarioId: scenario.scenarioId, ...content }, scenario, candidate);
   const contentOf = (fieldRules: readonly FieldRule[]): RuleSetContent => ({ fieldRules, relations: [], uniqueKeyFieldNames: [] });
 

@@ -13,7 +13,9 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DEFAULT_CONFIG } from '../../../src/config/defaults.js';
 import { loadConfig, targetConfigWithDefaultsOf } from '../../../src/config/load-config.js';
+import { targetConfigDocumentOf } from '../../../src/config/target-config-draft.js';
 import { validateConfig } from '../../../src/config/validate-config.js';
+import { MAX_TIMER_DELAY_MS } from '../../../src/core/deadline.js';
 import {
   isEditableTargetConfigPath,
   prepareTargetCrawlLimitsChange,
@@ -42,7 +44,7 @@ afterEach(() => {
 const PATH = 'local/targets/limits-test.json';
 const PUBLIC_ORIGIN = 'https://example.test';
 const LOOPBACK_ORIGIN = 'http://127.0.0.1:9';
-// L14: ページの上限 3・時間の上限 1 時間は前の既定（読むときに「選んでいない」とみなす）なので、利用者が選んだ値として別の値を使う。
+// 今の値の例（前の既定と同じ値の扱いは、下の「N02」の describe で確かめる）。
 const LIMITS = Object.freeze({ maxPages: 4, maxRuntimeMs: 1_200_000, minNavigationIntervalMs: 10_000 });
 
 /** 設定のファイルの中身（ほかの項目も持つ。変えないことを確かめる）。 */
@@ -141,7 +143,8 @@ describe('T44d: preparing the change of the limits', () => {
   });
 
   it('accepts and rejects the same values as validateConfig', () => {
-    const values = [-1, 0, 1, 2.5, 999, 1_000, 1_001, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1];
+    // N13: setTimeout の上限とその次の値も、検証と同じに受ける・拒む。
+    const values = [-1, 0, 1, 2.5, 999, 1_000, 1_001, MAX_TIMER_DELAY_MS, MAX_TIMER_DELAY_MS + 1, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER + 1];
     for (const origin of [PUBLIC_ORIGIN, LOOPBACK_ORIGIN]) {
       const content = contentOf(origin);
       for (const field of ['maxPages', 'maxRuntimeMs', 'minNavigationIntervalMs'] as const) {
@@ -164,6 +167,136 @@ describe('T44d: preparing the change of the limits', () => {
     expect(prepareTargetCrawlLimitsChange(contentOf(PUBLIC_ORIGIN), { ...LIMITS, maxPages: 9 }, (input) =>
       (JSON.stringify(input).includes('"maxPages":9') ? { ok: false, errors: ['rejected'] } : validateConfig(input))))
       .toEqual({ ok: false, reason: 'TARGET_CONFIG_INVALID', problems: [] });
+  });
+});
+
+/** N02: 書いた中身を一時のフォルダに置き、`loadConfig`（Run が使う設定）で読む。 */
+const loadedCrawlOf = async (content: string): Promise<Readonly<Record<string, unknown>>> => {
+  const root = temporaryRoot();
+  mkdirSync(join(root, 'local/targets'), { recursive: true });
+  writeFileSync(join(root, PATH), content, 'utf8');
+  return (await loadConfig(join(root, PATH))).crawl as unknown as Readonly<Record<string, unknown>>;
+};
+
+/** 前の版の画面が作ったファイルの `crawl`（前の `DEFAULT_CONFIG.crawl` を丸ごと書き、ページの上限 3・間隔 10 秒を重ねたもの）。 */
+const OLD_FULL_COPY_CRAWL = Object.freeze({
+  maxPages: 3,
+  maxDepth: 20,
+  maxRuntimeMs: 3_600_000,
+  navigationTimeoutMs: 30_000,
+  overallPageTimeoutMs: 60_000,
+  resourceSettlingTimeoutMs: 5_000,
+  interactionTimeoutMs: 3_000,
+  minNavigationIntervalMs: 10_000,
+  maxInteractionsPerPage: 20,
+  allowedQueryParameters: [],
+});
+
+/** 前の版が作ったファイルの中身（`crawl` は与えたもの）。 */
+const contentOfOldVersion = (crawl: Readonly<Record<string, unknown>>): string => `${JSON.stringify({
+  target: { id: 'limits-test' },
+  site: { startUrl: `${PUBLIC_ORIGIN}/`, allowedOrigins: [PUBLIC_ORIGIN] },
+  crawl,
+  output: { directory: 'artifacts/limits-test' },
+}, null, 2)}\n`;
+
+describe('N02: the limits chosen on the screen that equal an old default', () => {
+  /** 今の版が作るファイル（`targetConfigDocumentOf`。負荷は読み込みの間隔だけを持つ）。 */
+  const currentContent = `${JSON.stringify(targetConfigDocumentOf({
+    targetId: 'limits-test',
+    startUrl: `${PUBLIC_ORIGIN}/`,
+    allowedOrigins: [PUBLIC_ORIGIN],
+  }), null, 2)}\n`;
+
+  for (const chosen of [
+    { maxPages: 3, maxRuntimeMs: 3_600_000, minNavigationIntervalMs: 10_000 },
+    { maxPages: 500, maxRuntimeMs: 3_600_000, minNavigationIntervalMs: 10_000 },
+  ]) {
+    it(`shows and applies ${chosen.maxPages} pages and 1 hour saved in a file made by the current version`, async () => {
+      const prepared = prepareTargetCrawlLimitsChange(currentContent, chosen);
+      expect(prepared).toMatchObject({ ok: true, after: chosen });
+      if (!prepared.ok) {
+        return;
+      }
+      expect(readTargetCrawlLimits(prepared.content)).toMatchObject({ ok: true, limits: chosen });
+      expect(await loadedCrawlOf(prepared.content)).toMatchObject(chosen);
+      // 同じ値をもう一度保存しても、書かない（保存の成功の表示と、実際に効く値が食い違わない）。
+      expect(prepareTargetCrawlLimitsChange(prepared.content, chosen)).toEqual({ ok: false, reason: 'CRAWL_LIMITS_UNCHANGED', problems: [] });
+    });
+  }
+
+  it('shows and applies 3 pages and 1 hour saved in a file made by the old version, and keeps the value the user changed', async () => {
+    const oldContent = contentOfOldVersion({ ...OLD_FULL_COPY_CRAWL, maxDepth: 7 });
+    const chosen = { maxPages: 3, maxRuntimeMs: 3_600_000, minNavigationIntervalMs: 10_000 };
+    const prepared = prepareTargetCrawlLimitsChange(oldContent, chosen);
+    expect(prepared).toMatchObject({ ok: true, before: { minNavigationIntervalMs: 10_000 }, after: chosen });
+    if (!prepared.ok) {
+      return;
+    }
+    expect(readTargetCrawlLimits(prepared.content)).toMatchObject({ ok: true, limits: chosen });
+    const loaded = await loadedCrawlOf(prepared.content);
+    expect(loaded).toMatchObject({ ...chosen, maxDepth: 7 });
+    // 前の既定のままだった項目は、保存の後も効かない（期限が新しく効き始めない）。
+    for (const key of ['navigationTimeoutMs', 'overallPageTimeoutMs', 'resourceSettlingTimeoutMs', 'interactionTimeoutMs', 'maxInteractionsPerPage']) {
+      expect(loaded[key], key).toBeUndefined();
+    }
+    expect(prepareTargetCrawlLimitsChange(prepared.content, chosen)).toEqual({ ok: false, reason: 'CRAWL_LIMITS_UNCHANGED', problems: [] });
+  });
+});
+
+// S1b（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2・3 章の 6）: 似た画面の読み方の場所。
+describe('S1b: the places where only one page is read', () => {
+  const sampling = (...paths: string[]) => ({ ...LIMITS, sampling: { mode: 'PATHS' as const, paths } });
+
+  it('turns the rows into paths, merges the same and the nested places, and writes crawl.sampling that loadConfig reads', async () => {
+    const prepared = prepareTargetCrawlLimitsChange(
+      contentOf(PUBLIC_ORIGIN),
+      sampling(`${PUBLIC_ORIGIN}/articles/a?page=2`, 'news', '/articles/', '/articles/a/', '/news/'),
+    );
+    expect(prepared).toMatchObject({ ok: true, after: { sampling: { mode: 'PATHS', paths: ['/news/', '/articles/'] } } });
+    if (!prepared.ok) {
+      return;
+    }
+    expect(await loadedCrawlOf(prepared.content)).toMatchObject({ sampling: { mode: 'PATHS', paths: ['/news/', '/articles/'] } });
+    // 同じ場所をもう一度保存しても書かない。
+    expect(prepareTargetCrawlLimitsChange(prepared.content, sampling('/news/', '/articles/'))).toEqual({
+      ok: false, reason: 'CRAWL_LIMITS_UNCHANGED', problems: [],
+    });
+  });
+
+  it('rejects a URL of another site, the whole site, and no place, by row, and writes nothing', () => {
+    const content = contentOf(PUBLIC_ORIGIN);
+    expect(prepareTargetCrawlLimitsChange(content, sampling('/articles/', 'https://other.example.test/articles/'))).toEqual({
+      ok: false, reason: 'CRAWL_LIMITS_INVALID', problems: [{ field: 'sampling', code: 'SAMPLING_PATH_OTHER_SITE', index: 1 }],
+    });
+    expect(prepareTargetCrawlLimitsChange(content, sampling('/articles/', `${PUBLIC_ORIGIN}/`))).toEqual({
+      ok: false, reason: 'CRAWL_LIMITS_INVALID', problems: [{ field: 'sampling', code: 'SAMPLING_PATH_WHOLE_SITE', index: 1 }],
+    });
+    expect(prepareTargetCrawlLimitsChange(content, sampling())).toEqual({
+      ok: false, reason: 'CRAWL_LIMITS_INVALID', problems: [{ field: 'sampling', code: 'SAMPLING_PATHS_EMPTY', index: null }],
+    });
+  });
+
+  // S3（設計書 2.3、受け入れ条件 14）: 同じ型の画面は 1 件だけ詳しく点検する。
+  it('writes crawl.sampling as only the TEMPLATE mode, and reads it back', async () => {
+    const prepared = prepareTargetCrawlLimitsChange(contentOf(PUBLIC_ORIGIN), { ...LIMITS, sampling: { mode: 'TEMPLATE' } });
+    expect(prepared).toMatchObject({ ok: true, after: { sampling: { mode: 'TEMPLATE' } } });
+    if (!prepared.ok) {
+      return;
+    }
+    expect(JSON.parse(prepared.content).crawl.sampling).toEqual({ mode: 'TEMPLATE' });
+    expect(readTargetCrawlLimits(prepared.content)).toMatchObject({ ok: true, limits: { sampling: { mode: 'TEMPLATE' } } });
+    expect((await loadedCrawlOf(prepared.content))['sampling']).toEqual({ mode: 'TEMPLATE' });
+  });
+
+  it('removes crawl.sampling from the file when the user goes back to reading all pages', async () => {
+    const prepared = prepareTargetCrawlLimitsChange(contentOf(PUBLIC_ORIGIN, { ...LIMITS, sampling: { mode: 'PATHS', paths: ['/articles/'] } }), LIMITS);
+    expect(prepared).toMatchObject({ ok: true, before: { sampling: { mode: 'PATHS', paths: ['/articles/'] } } });
+    if (!prepared.ok) {
+      return;
+    }
+    expect(prepared.after.sampling).toBeUndefined();
+    expect((await loadedCrawlOf(prepared.content))['sampling']).toBeUndefined();
   });
 });
 

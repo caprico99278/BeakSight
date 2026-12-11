@@ -51,6 +51,7 @@ try {
         $archive.Dispose()
     }
 
+    # What `npm run build`, `npm run build:ui` and the launchers (`npm run ui`, BeakSight.cmd, beaksight.sh) read.
     $requiredEntries = @(
         "src/core/status.ts",
         "config/targets/example.json",
@@ -58,61 +59,81 @@ try {
         "package.json",
         "package-lock.json",
         "tsconfig.json",
-        "tsconfig.build.json"
+        "tsconfig.build.json",
+        "tools/build/build.mjs",
+        "apps/local-ui/vite.config.ts",
+        "apps/local-ui/tsconfig.json",
+        "apps/local-ui/launcher/serve.ts",
+        "tools/launcher/start.mjs",
+        "tools/launcher/bootstrap.ps1",
+        "BeakSight.cmd",
+        "beaksight.sh"
     )
     foreach ($requiredEntry in $requiredEntries) {
         Assert-True -Condition ($entryNames -contains $requiredEntry) `
             -Message "Required production entry is missing: $requiredEntry"
     }
 
+    # Dependencies, outputs, tests, fixtures, documents, local data and work records.
     $excludedPrefixes = @(
         ".git/",
         ".git-sandbox-backup/",
         ".superpowers/",
+        ".claude/",
+        ".githooks/",
+        ".takt/",
+        "local/",
+        "local-data/",
+        "artifacts/",
+        "builds/",
         "dist/",
         "doc/",
         "fixtures/",
         "node_modules/",
         "tests/",
-        "tools/"
+        "apps/local-ui/builds/",
+        "apps/local-ui/dist/",
+        "apps/local-ui/node_modules/",
+        "apps/local-ui/tests/",
+        "tools/secret-terms/",
+        "tools/tests/"
+    )
+    $excludedFiles = @(
+        ".editorconfig",
+        ".gitattributes",
+        ".gitignore",
+        "README.md",
+        "vitest.config.ts",
+        "apps/local-ui/vitest.config.ts",
+        "apps/local-ui/src/routeTree.gen.ts",
+        "tools/archive_beaksight.ps1"
     )
     foreach ($excludedPrefix in $excludedPrefixes) {
         Assert-True -Condition (-not ($entryNames | Where-Object { $_.StartsWith($excludedPrefix, [StringComparison]::OrdinalIgnoreCase) })) `
             -Message "Excluded path was archived: $excludedPrefix"
     }
-
-    $excludedRootFiles = @(".editorconfig", ".gitattributes", "vitest.config.ts")
-    foreach ($excludedRootFile in $excludedRootFiles) {
-        Assert-True -Condition ($entryNames -notcontains $excludedRootFile) `
-            -Message "Excluded root file was archived: $excludedRootFile"
+    foreach ($excludedFile in $excludedFiles) {
+        Assert-True -Condition ($entryNames -notcontains $excludedFile) `
+            -Message "Excluded file was archived: $excludedFile"
     }
 
-    $expectedEntryNames = @(
-        foreach ($directoryName in @("src", "config", "schemas")) {
-            Get-ChildItem -LiteralPath (Join-Path $repoRoot $directoryName) -Recurse -File |
-                ForEach-Object {
-                    $_.FullName.Substring($repoRoot.Length + 1) -replace '\\', '/'
-                }
-        }
-        "package.json"
-        "package-lock.json"
-        "tsconfig.json"
-        "tsconfig.build.json"
-    ) | Sort-Object
-    $sortedEntryNames = @($entryNames | Sort-Object)
-    $entryDifferences = @(Compare-Object -ReferenceObject $expectedEntryNames -DifferenceObject $sortedEntryNames)
-    Assert-True -Condition ($entryDifferences.Count -eq 0) `
-        -Message "Archive entries did not exactly match the approved production files: $($entryDifferences | Out-String)"
+    # Every tracked file is either archived or excluded above, so that a new part of the product cannot be left out silently.
+    $trackedFiles = @(& git -C $repoRoot -c core.quotepath=false ls-files)
+    Assert-True -Condition ($LASTEXITCODE -eq 0 -and $trackedFiles.Count -gt 0) `
+        -Message "Cannot list the tracked files of the repository."
+    $unclassifiedFiles = @($trackedFiles | Where-Object {
+        $trackedFile = $_
+        ($entryNames -notcontains $trackedFile) -and
+            ($excludedFiles -notcontains $trackedFile) -and
+            (-not ($excludedPrefixes | Where-Object { $trackedFile.StartsWith($_, [StringComparison]::OrdinalIgnoreCase) }))
+    })
+    Assert-True -Condition ($unclassifiedFiles.Count -eq 0) `
+        -Message "Tracked files are neither archived nor excluded: $($unclassifiedFiles -join ', ')"
 
+    # The archive alone is enough to archive again (the sandbox below is the extracted archive and this script).
     $sandboxRepo = Join-Path $testRoot "sandbox-repo"
-    New-Item -ItemType Directory -Path (Join-Path $sandboxRepo "tools") -Force | Out-Null
+    [System.IO.Compression.ZipFile]::ExtractToDirectory($archives[0].FullName, $sandboxRepo)
     Copy-Item -LiteralPath $scriptPath -Destination (Join-Path $sandboxRepo "tools\archive_beaksight.ps1")
-    foreach ($directoryName in @("src", "config", "schemas")) {
-        Copy-Item -LiteralPath (Join-Path $repoRoot $directoryName) -Destination $sandboxRepo -Recurse
-    }
-    foreach ($fileName in @("package.json", "package-lock.json", "tsconfig.json", "tsconfig.build.json")) {
-        Copy-Item -LiteralPath (Join-Path $repoRoot $fileName) -Destination $sandboxRepo
-    }
 
     $sourceSentinel = Join-Path $sandboxRepo "src\preserve-me.txt"
     Set-Content -LiteralPath $sourceSentinel -Value "must survive"

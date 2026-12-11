@@ -20,8 +20,8 @@ const SOURCE_FILES = loadSourceFiles();
 
 /** (a) `settlePolicy` の名前を書いてよいファイル（発見・READ・入口の確かめ・書き込みの流れの、落ち着きの待ちの受け渡し）。 */
 const SETTLE_POLICY_FILES: readonly string[] = Object.freeze([
-  'src/discovery/discover-page.ts',
-  'src/discovery/read-executor.ts',
+  'src/browser/discovery/discover-page.ts',
+  'src/browser/discovery/read-executor.ts',
   // NO-2（通知の枠の設計書 3.2）: 操作さがしの画面で、通知の枠を閉じる前の落ち着きの待ち（発見の指定を受け渡すだけ）。
   'src/interaction/notification-overlay.ts',
   'src/worker/discovery-run.ts',

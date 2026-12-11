@@ -20,7 +20,7 @@ import type { AuditRunResult, Finding, PageAuditOutcome } from '../../src/core/c
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { findingImageRegionIndexOf } from '../../src/core/finding-image-regions.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { FOCUSED_CONTROL_HIDDEN_TEXT } from '../../src/presentation/messages.js';
@@ -32,8 +32,9 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 3 * 60_000;
 const STRESS_WIDTH = 800;
 
 const PAGE = '<!doctype html><html lang="ja"><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>skip links</title>'
@@ -245,11 +246,11 @@ async function auditPage(
   const root = await mkdtemp(join(tmpdir(), 'beaksight-focus-'));
   temporaryDirectories.push(root);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory: root,
     navigationPacer: createTestNavigationPacer(config),
     safetyViolationRecorded: () => false,
@@ -295,7 +296,7 @@ describe('AUD-4d: the controls hidden until focus', () => {
     expect(outcome.result.findings.some((finding) => finding.ruleId === 'UNSUPPORTED_URL_SCHEME')).toBe(false);
     const links = outcome.result.evidence.find((record) => record.type === 'link');
     expect(links?.type === 'link' ? links.payload.links.some((link) => link.admission.kind === 'SPECIAL_SCHEME_RECORD_ONLY') : false).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-3: the kinds of the focus items and the findings tied to their own items', () => {

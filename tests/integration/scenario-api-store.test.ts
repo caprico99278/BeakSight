@@ -28,7 +28,8 @@ import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
+import { createStartingJob } from '../../src/control/job/job-store.js';
+import { recordJobRanToEnd } from '../helpers/job-test-support.js';
 import { createReadCheck } from '../../src/control/job/read-check-store.js';
 import { saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
@@ -175,7 +176,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     expect(createStartingJob(opened, {
       jobId: document.jobId, jobKind: 'DISCOVERY', profileId: PROFILE_ID, profileRevision, startNew: true, createdAt: at,
     }, () => null)).toEqual({ ok: true });
-    expect(recordLoginCheckFinished(opened, document.jobId, 0, at)).toBe(true);
+    recordJobRanToEnd(opened, document.jobId, at);
     recordDiscoveryCandidates(opened, {
       profileId: PROFILE_ID, jobId: document.jobId, at,
       entries: mergeDiscoveryCandidates(discoveryCandidatesOf(document)).map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(document),
@@ -228,6 +229,18 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
         ledger: null,
         ...api,
       },
+    };
+  };
+
+  /** 更新の照合の READ（`{id}` の型の画面。DEF-351: 照合のない更新は承認しない）。定義を作り、検証の指定を返す。 */
+  const updateVerificationOf = (opened: ControlDatabase): Record<string, unknown> => {
+    expect(createReadCheck(opened, {
+      readCheckId: 'rc-api-update', profileId: PROFILE_ID, at: CREATED_AT,
+      definition: { targetPagePath: '/admin/members/{id}', parameters: {}, expectations: [{ kind: 'ROW_COUNT_AT_LEAST', count: 1 }] },
+    }).ok).toBe(true);
+    return {
+      resultJudgement: null, recordId: null,
+      readVerification: { readCheckId: 'rc-api-update', revision: 1, bindings: [], expectations: [{ kind: 'TEXT_CONTAINS', fieldName: 'name' }] },
     };
   };
 
@@ -289,7 +302,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
         expect(text.includes(secret)).toBe(false);
       }
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T38c（Task 38 の設計書 3.3、5 章の 1・2）: API のシナリオを承認でき（許可は出ない）、プロファイルを直すと再承認、型が変わる（同じ画面の保存の本文の
   // 鍵を変える）と再承認。プロファイルを直した後は、前の発見の候補で下書きを保存できない（発見のジョブの改訂が今の改訂と違う）。
@@ -311,9 +324,12 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     const [filter] = update.submissionProbe?.shape?.filters ?? [];
     expect(createScenario(opened, {
       scenarioId: 'scenario-api-update',
-      draft: draftOf(update, {
-        filterName: filter?.name ?? null, ledger: { targetCreateScenarioId: 'scenario-api-create', formPathTemplate: '/admin/members/{id}/edit' },
-      }),
+      draft: {
+        ...draftOf(update, {
+          filterName: filter?.name ?? null, ledger: { targetCreateScenarioId: 'scenario-api-create', formPathTemplate: '/admin/members/{id}/edit' },
+        }),
+        verification: updateVerificationOf(opened),
+      },
       discovery: first,
       at: CREATED_AT,
     })).toMatchObject({ ok: true });
@@ -354,7 +370,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     expect(changed.submissionProbe?.shapeDigest).not.toBe(create.submissionProbe?.shapeDigest);
     recordDiscovery(opened, second, SECOND_DISCOVERY_AT, MIN_PROFILE_REVISION + 1);
     expect(statusAt(SECOND_DISCOVERY_AT)?.validity).toEqual({ approved: false, reasons: ['CANDIDATE_SHAPE_CHANGED'] });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 型の digest v2（Task 38 の設計書 7 章の最後の行）: ページが付けるヘッダの名前が変わると、型の digest が変わり、承認は `CANDIDATE_SHAPE_CHANGED`。
   // 同じ画面を発見し直しただけ（ブラウザが付けるヘッダを含めて同じ送り方）なら、型の digest は同じで、承認は有効のまま。
@@ -386,7 +402,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     expect(changedCreate.submissionProbe?.shapeDigest).not.toBe(create.submissionProbe?.shapeDigest);
     recordDiscovery(opened, changed, third, MIN_PROFILE_REVISION);
     expect(statusAt(third)?.validity).toEqual({ approved: false, reasons: ['CANDIDATE_SHAPE_CHANGED'] });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T38R-fix（C-1）: 承認の後に、保存が 2 つの要求を送る形（`doubleSend`）で発見し直すと、probe は `NOT_EXECUTABLE` になり、索引の型の digest に
   // シナリオの型がないので再承認（`CANDIDATE_SHAPE_CHANGED`）。
@@ -405,7 +421,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     expect(saveButtonOf(second, SPA_APP_PATHS.memberNew).submissionProbe?.result).toBe('NOT_EXECUTABLE');
     recordDiscovery(opened, second, SECOND_DISCOVERY_AT, MIN_PROFILE_REVISION);
     expect(statusAt(SECOND_DISCOVERY_AT)?.validity).toEqual({ approved: false, reasons: ['CANDIDATE_SHAPE_CHANGED'] });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T38R2-fix（R2-I-1）: 同じ識別のボタンが 2 つある画面（fixture の `hostileMemberInput: 'duplicateSubmit'`）。1 回目の発見はどちらも 1 つの要求で承認し、
   // 2 回目はもう 1 つのボタンだけが 2 つの要求を送る（最初の型はシナリオの型と同じ）。まとめた後の行は書き込みでない行になり、再承認
@@ -449,7 +465,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     expect(rejected.ok ? [] : [rejected.reason, ...(rejected.draftErrors ?? []).map(({ code }) => code)]).toEqual(['SCENARIO_DRAFT_INVALID', 'SCENARIO_API_CANDIDATE_NOT_API']);
     await wait(LATE_REQUEST_WAIT_MS);
     expect(duplicate.requests.filter((request) => request.preflight || !READ_METHODS.has(request.method))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T38R-fix（C-2）: 下書きの後に、承認したサービスの Origin を外すと、承認できない（Origin が型の番号の位置にない。最新の発見の改訂も違う）。
   it('T38R-fix C-2: does not approve a draft whose API origin was removed from the approved service origins after the draft', async () => {
@@ -467,7 +483,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
       external: EXTERNAL, at: APPROVE_AT,
     })).toMatchObject({ ok: false, reason: 'SCENARIO_NOT_APPROVABLE', invalidityReasons: ['API_ORIGIN_NOT_APPROVED', 'API_DISCOVERY_PROFILE_STALE'] });
     expect(statusAt(CHECK_AT)?.validity).toEqual({ approved: false, reasons: ['API_ORIGIN_NOT_APPROVED', 'API_DISCOVERY_PROFILE_STALE', 'NOT_APPROVED'] });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T38f（Task 38 の設計書 5 章の G38）: 承認したサービスの Origin を変えると再承認。論理削除の鍵・method の上書き・承認していない Origin の保存の
   // 送り方は、発見し直した候補の下書きで拒む。目印と値は、管理データ（WAL を含む）と発見の成果物に出ない。発見の probe を含めて、サーバに届いた
@@ -527,7 +543,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
       }
     }
     // 発見の probe を含めて、サーバに届いた読み取りでない要求は 0（組の終わりの `afterAll` で、待って数える）。
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T40R-fix-B（Task 40 の設計書 7 章の「T40R」の行の I-2 (a)・(b)）: form のない登録の画面の API のシナリオで、`{id}` の照合の READ の期待が行の数
   // だけの下書きと、画面から ID を取る型に登録の画面（`/admin/members/new`）が当たる下書きを、保存で拒む（何も書かない）。生成した値と比べる期待を持ち、
@@ -587,7 +603,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     expect(issueAt('grant-fixed-1', APPROVE_AT)).toMatchObject({ ok: false, reason: 'READ_VERIFICATION_NOT_VARYING' });
     approveWithRules([], 1, CHECK_AT);
     expect(issueAt('grant-fixed-2', CHECK_AT)).toMatchObject({ ok: true, grant: { reservation: { state: 'RESERVED' } } });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T41a（Task 41 の設計書 3.1、3.3 のページが決める鍵）: form のない会員の更新の画面の API の UPDATE を、変える鍵（名前）と保つ鍵（メールアドレス・備考）で
   // 保存して承認する。シナリオは画面の path を型にした識別の digest を持ち、それは索引の型にした digest の一覧にある（版 14 のまま）。台帳の登録が応答の
@@ -620,8 +636,9 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     expect(unbound.ok ? [] : [unbound.reason, ...(unbound.draftErrors ?? []).map(({ code }) => code)])
       .toEqual(['SCENARIO_DRAFT_INVALID', 'SCENARIO_API_FILTER_NOT_BOUND_TO_LEDGER_ID']);
 
-    expect(createScenario(opened, { scenarioId: 'scenario-api-update', draft: updateDraftOf('scenario-api-create'), discovery: document, at: CREATED_AT }))
-      .toMatchObject({ ok: true });
+    expect(createScenario(opened, {
+      scenarioId: 'scenario-api-update', draft: { ...updateDraftOf('scenario-api-create'), verification: updateVerificationOf(opened) }, discovery: document, at: CREATED_AT,
+    })).toMatchObject({ ok: true });
     const saved = readScenario(opened, 'scenario-api-update')?.current;
     expect(saved).toMatchObject({ kind: 'UPDATE', transport: 'API', fieldNames: ['name'], update: null });
     expect(saved?.api?.keyFields.map(({ key }) => key)).toEqual(['name']);
@@ -648,5 +665,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T38b: API scenarios from the discover
     for (const secret of site.secretValues()) {
       expect(stored.includes(secret)).toBe(false);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });

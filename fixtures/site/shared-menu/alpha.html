@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>アルファの画面</title>
+<style>body { margin: 0; font: 16px/1.5 sans-serif; } main { padding: 16px; }</style>
+</head>
+<body>
+<!-- DEF-317: 共通のメニューを持つ 2 つ目の画面（作りは入口と違う）。 -->
+<header><button type="button" id="menu-button" aria-expanded="false" aria-controls="site-menu">メニュー</button>
+<nav id="site-menu" hidden><a href="/shared-menu/index.html">入口</a> <a href="/shared-menu/alpha.html">アルファ</a> <a href="/shared-menu/beta.html">ベータ</a></nav></header>
+<main>
+  <h1>アルファの画面</h1>
+  <h2>表</h2>
+  <table><tr><th>名前</th><th>色</th></tr><tr><td>アルファ</td><td>赤</td></tr></table>
+  <button type="button">アルファの印</button>
+</main>
+<script src="/shared-menu/menu.js"></script>
+</body>
+</html>

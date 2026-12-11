@@ -18,6 +18,8 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_GATE_MS,
   TEST_SOURCE_DIRECTORIES,
+  countDefinitions,
+  exportedNamesOf,
   judgeWithFileExceptions,
   readLfTypeScriptFilesUnder,
   scanFile,
@@ -105,10 +107,12 @@ const sample = (content: string): SourceFile => sourceFileOf('tests/integration/
 describe('Gate: the safety tests read the shared test helpers (PRE42-CC group S2, CC-041, CC-098 and CC-067)', () => {
   it('reads the files and the owners', () => {
     const contentOf = (path: string): string => FILES.find((file) => file.path === path)?.content ?? '';
-    expect(contentOf(CLOSED_PORT_OWNER)).toMatch(/^export async function closedLoopbackOrigin\(\): Promise<string> \{$/mu);
-    expect(contentOf('tests/helpers/browser-proxies.ts')).toMatch(/^export function browserWithoutInitScript\(/mu);
-    expect(contentOf('tests/helpers/chromium.ts')).toMatch(/^export function browserWithoutServiceWorkerRegistrationBlock\(/mu);
-    expect(contentOf('tests/helpers/chromium.ts')).toMatch(/^export \{ BROWSER_DEFAULT_FAVICON_PATH \} from '\.\.\/\.\.\/src\/safety\/request-policy\.js';$/mu);
+    expect(exportedNamesOf(contentOf(CLOSED_PORT_OWNER))).toContain('closedLoopbackOrigin');
+    expect(exportedNamesOf(contentOf('tests/helpers/browser-proxies.ts'))).toContain('browserWithoutInitScript');
+    const chromium = contentOf('tests/helpers/chromium.ts');
+    expect(exportedNamesOf(chromium)).toEqual(expect.arrayContaining(['browserWithoutServiceWorkerRegistrationBlock', 'BROWSER_DEFAULT_FAVICON_PATH']));
+    // favicon の path は製品の値を公開し直す（補助の中で定義し直さない）。
+    expect(countDefinitions(scanFile({ path: 'tests/helpers/chromium.ts', content: chromium }).bare, 'BROWSER_DEFAULT_FAVICON_PATH')).toBe(0);
   });
 
   it('(a) makes the closed loopback ports only in tests/helpers/loopback-server.ts (CC-041)', () => {

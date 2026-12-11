@@ -219,7 +219,7 @@ describe('T38R-fix C-2 and I-1: the approval validity of an API scenario', () =>
     const entries = mergeDiscoveryCandidates(Array.isArray(latest) ? latest : [latest]).map(discoveryIndexEntryOf);
     const [entry] = entries;
     if (entry === undefined) throw new Error('no index entry');
-    const joined = (digests: readonly (readonly string[])[]): readonly string[] => [...new Set(digests.flat())].sort();
+    const joined = (digests: readonly (readonly string[] | null)[]): readonly string[] => [...new Set(digests.flatMap((list) => list ?? []))].sort();
     return {
       profile: { profileId: PROFILE_ID, revision: 4, status: 'ACTIVE', mode: 'TEST_APPROVED_WRITE', approvedServiceOrigins: [API] },
       authSetupDigest: AUTH_SETUP_DIGEST,

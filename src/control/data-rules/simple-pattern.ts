@@ -18,7 +18,7 @@ export const MAX_SIMPLE_PATTERN_LENGTH = 64;
 export const MAX_SIMPLE_PATTERN_REPEAT = 256;
 
 /** 部品の最大の数。 */
-export const MAX_SIMPLE_PATTERN_TOKENS = 16;
+const MAX_SIMPLE_PATTERN_TOKENS = 16;
 
 /**
  * 回数が決まらない量（`+` と、`n` < `m` の `{n,m}`）の部品の最大の数（T29R-fix-1 の M-3）。届く位置の集まりを広げるのはこの部品だけなので、

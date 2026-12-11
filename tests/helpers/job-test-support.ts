@@ -7,11 +7,12 @@
 // - `awaitWorkersExit`: 各テストの後に、起動したワーカーの一覧を空にし、`exit` の事象を待ってから、どれも動いていないことを確かめる。
 // - PRE42-CC 組 6b（CC-072 の残り）: 偽のワーカーに埋め込む値の共通の組（`fakeWorkerValuesOf`・`FAKE_WORKER_EXIT_CODES`）、偽のワーカーで
 //   ジョブの管理を作る関数（`createFakeWorkerJobManager`）、文脈の出力先を上書きする resolver（`withOutputDirectory`）。
+// - Q55: 作ったジョブの行を、Run を最後まで実行して終わった行にする関数（`recordJobRanToEnd`。管理データの読み書きのテストの下ごしらえ）。
 // ワーカーを起動する関数（起動の回数と子の記録）は `worker-fork.ts`。
 import type { ChildProcess } from 'node:child_process';
 import { expect } from 'vitest';
 import { wait as pause } from '../../src/core/deadline.js';
-import { EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/core/exit-codes.js';
 import {
   createAuditJobManager,
   type AuditJobManager,
@@ -19,11 +20,14 @@ import {
   type AuditJobTiming,
 } from '../../src/control/job/audit-job-manager.js';
 import { AUDIT_JOB_IPC_DRAIN_WAIT_MS } from '../../src/control/job/job-records.js';
-import type { AuditJobView } from '../../src/control/job/job-store.js';
+import { recordFinished, recordRunStarted, type AuditJobView } from '../../src/control/job/job-store.js';
+import type { ControlDatabase } from '../../src/control/store/control-database.js';
+import type { RunId } from '../../src/core/contracts.js';
 import type { ProfileValidationContext } from '../../src/control/profile-policy.js';
 import { WORKER_LOGIN_REGISTRATION_TIMEOUT_MS, WORKER_PROTOCOL_VERSION } from '../../src/control/worker-protocol.js';
 import { isProcessRunning } from '../../src/core/process-lock.js';
 import type { FakeWorker, FakeWorkerValues } from './fake-audit-worker.js';
+import { createTestCredentialStoreAt } from './test-credential-store.js';
 
 /** 偽のワーカーを使うジョブの管理のテストの時間の設定（ms）。 */
 export const CONTROL_JOB_TEST_TIMING: AuditJobTiming = Object.freeze({
@@ -86,10 +90,13 @@ export const ENOUGH_MACHINE_MEMORY = Object.freeze({ freeBytes: 1024 ** 4, total
 
 /**
  * 偽のワーカーでジョブの管理を作る（時間は `CONTROL_JOB_TEST_TIMING` に `timing` を重ねる。端末のメモリは、渡さなければ `ENOUGH_MACHINE_MEMORY`）。
+ * D441b: 資格情報の部品は、渡さなければテスト用の部品（偽の暗号化）を作業のフォルダに作る（本物は開始ごとに暗号化の確かめで PowerShell を 2 回
+ * 起こし、1 回の開始に 2.5 秒前後かかる）。根は本物の既定と同じ作業のフォルダなので、後片付けは作業のフォルダを消す呼び手の後片付けに含まれる。
  */
 export const createFakeWorkerJobManager = ({ workDirectory, worker, timing, ...options }: FakeWorkerJobManagerOptions): AuditJobManager =>
   createAuditJobManager({
     machineMemory: () => ENOUGH_MACHINE_MEMORY,
+    credentials: { root: workDirectory, store: createTestCredentialStoreAt(workDirectory) },
     ...options,
     repositoryRoot: workDirectory,
     workerPath: worker.path,
@@ -179,3 +186,12 @@ export async function awaitWorkersExit(children: ChildProcess[]): Promise<void> 
     expect(isProcessRunning(child.pid ?? 0)).toBe(false);
   }
 }
+
+/** 下ごしらえの Run の ID（管理データの行だけ。成果物は書かない）。 */
+const PREPARED_RUN_ID = 'RUN-20261101000000' as RunId;
+
+/** Q55: 作ったジョブの行を、Run を最後まで実行して終わった行（`FINISHED`・`COMPLETE`）にする（管理データの読み書きのテストの下ごしらえ）。 */
+export const recordJobRanToEnd = (database: ControlDatabase, jobId: string, at: string, runId: RunId = PREPARED_RUN_ID): void => {
+  expect(recordRunStarted(database, jobId, { runId, runDirectory: runId, startedAt: at })).toBe(true);
+  expect(recordFinished(database, jobId, { kind: 'RAN', exitCode: EXIT_CODES.COMPLETE, runId, runDirectory: runId, runStatus: 'COMPLETE' }, at)).toBe(true);
+};

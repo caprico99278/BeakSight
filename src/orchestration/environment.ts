@@ -17,7 +17,8 @@ import {
   type PassiveSessionDeadlineOptions,
   type ResolvedPassiveSessionDeadlines,
 } from './passive-session-open.js';
-import { OPEN_ENDED_STAGE_MS } from './stage-deadline.js';
+import { OPEN_ENDED_STAGE_MS } from '../core/stage-deadline.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 export interface CollectRunEnvironmentOptions {
   /** `loadConfig` で検証済みの設定。User-Agent を読むビューポートの大きさに使う。 */
@@ -175,7 +176,7 @@ async function readUserAgent(
       // 失敗した場合は `null` にする。期限を過ぎた後に遅れて返る結果と例外は、封じ込める（`awaitBeforeDeadline`）。
       // L14: 期限を指定していなければ切らない（読むのはサイトではなく BeakSight の中の頁。`OPEN_ENDED_STAGE_MS`）。
       const timeoutMs = config.crawl.navigationTimeoutMs ?? OPEN_ENDED_STAGE_MS;
-      const deadlineAtMs = Date.now() + timeoutMs;
+      const deadlineAtMs = SYSTEM_CLOCK.now() + timeoutMs;
       await page.goto(USER_AGENT_PAGE_URL, { timeout: timeoutMs });
       const read = await awaitBeforeDeadline(page.evaluate(() => navigator.userAgent), deadlineAtMs);
       const value: unknown = read.status === 'FULFILLED' ? read.value : null;

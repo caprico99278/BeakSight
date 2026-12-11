@@ -15,7 +15,7 @@ import type { AuditConfig } from '../../src/config/types.js';
 import type { EvidenceType, PageAuditOutcome } from '../../src/core/contracts.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor, type PageAuditorDependencies } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
@@ -23,6 +23,8 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const PAGES: Readonly<Record<string, string>> = Object.freeze({
   '/plain': '<!doctype html><html lang="en"><head><title>plain</title></head><body><main><h1>plain</h1><p>text</p></main></body></html>',
@@ -79,11 +81,11 @@ const createAuditor = async (
   const screenshotRootDirectory = await mkdtemp(join(tmpdir(), 'beaksight-progress-watch-'));
   temporaryDirectories.push(screenshotRootDirectory);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     navigationPacer: createTestNavigationPacer(config),
     safetyViolationRecorded: () => false,
@@ -143,5 +145,5 @@ describe('L1: the page auditor stages without deadlines, watched by the progress
     );
     const nextOutcome = await next.audit(normalized(`${origin}/plain`, nextConfig), nextAllocator.allocatePageId());
     expect(nextOutcome.result.status).toBe('AUDITED');
-  }, 3 * 60_000);
+  });
 });

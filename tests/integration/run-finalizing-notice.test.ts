@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
-import { executeAuditRun, type AuditRunObserver } from '../../src/cli/audit-run.js';
+import { executeAuditRun, type AuditRunObserver } from '../../src/orchestration/audit-run.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import {
@@ -28,6 +28,8 @@ import { executeEntryCheckRun } from '../../src/worker/entry-check-run.js';
 import { executeReadCheckRun } from '../../src/worker/read-check-run.js';
 import { createRunLauncher, fastRunConfig } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 180_000;
 const START_PATH = '/crawl/index.html';
@@ -87,9 +89,9 @@ async function auditEvents(name: string, options: { readonly stopAfterPages?: nu
   };
   const outcome = await executeAuditRun(config, {
     launchBrowser: options.launchFails === true ? () => Promise.reject(new Error('no browser in this test')) : runLauncher.launcher,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     stopSignal: controller.signal,
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
   }, { startNew: true }, observer);
   expect(outcome.kind).toBe('RAN');
   return { events, runDirectory };
@@ -104,17 +106,17 @@ describe('DEF-143: the audit tells the start of the finalizing stage before it w
       { kind: 'finalizing', runJsonExists: false },
     ]);
     expect(existsSync(join(runDirectory, RUN_ARTIFACT_FILE_NAMES.run))).toBe(true);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('tells it once when the Run is stopped by the stop mark (the cleaning up after the stop)', async () => {
     const { events } = await auditEvents('stopped', { stopAfterPages: 1 });
     expect(events).toEqual([{ kind: 'progress', pagesFinished: 1 }, { kind: 'finalizing', runJsonExists: false }]);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('tells it once when the PREFLIGHT fails without a browser', async () => {
     const { events } = await auditEvents('preflight-failed', { launchFails: true });
     expect(events).toEqual([{ kind: 'finalizing', runJsonExists: false }]);
-  }, SUITE_TIMEOUT_MS);
+  });
 });
 
 /** どこにも接続しない、認証つきの Run の指定（Browser を起動できないので、状態は使われない）。 */
@@ -154,7 +156,7 @@ describe('DEF-143: the discovery and READ check jobs tell the start of the final
     expect(outcome.kind).toBe('RAN');
     expect(seen).toEqual([false]);
     expect(existsSync(artifactFilePath(runDirectory, DISCOVERY_ARTIFACT_FILE_NAME))).toBe(true);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('tells it once in the READ check flow, before read-evidence.json is written', async () => {
     const seen: boolean[] = [];
@@ -171,7 +173,7 @@ describe('DEF-143: the discovery and READ check jobs tell the start of the final
     expect(outcome.kind).toBe('RAN');
     expect(seen).toEqual([false]);
     expect(existsSync(artifactFilePath(runDirectory, READ_EVIDENCE_ARTIFACT_FILE_NAME))).toBe(true);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   // T44g（Task 44 の設計書 P4-5。DEF-143 の残り）: 入口の確かめのジョブの流れも、成果物（`entry-check.json`）を書く前に 1 回だけ知らせる。
   it('tells it once in the entry check flow, before entry-check.json is written', async () => {
@@ -189,5 +191,5 @@ describe('DEF-143: the discovery and READ check jobs tell the start of the final
     expect(outcome.kind).toBe('RAN');
     expect(seen).toEqual([false]);
     expect(existsSync(artifactFilePath(runDirectory, ENTRY_CHECK_ARTIFACT_FILE_NAME))).toBe(true);
-  }, SUITE_TIMEOUT_MS);
+  });
 });

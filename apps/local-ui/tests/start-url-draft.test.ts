@@ -9,12 +9,8 @@
 import { describe, expect, it } from 'vitest';
 import { PROFILE_ID_PATTERN } from '../../../src/control/contracts.js';
 import { isAcceptedTargetConfigPath } from '../../../src/control/profile-policy.js';
-import {
-  generatedTargetConfigPathOf,
-  profileDraftOf,
-  profileIdSuggestionOf,
-  uniqueProfileIdOf,
-} from '../src/display/start-url-draft';
+import { generatedTargetConfigPathOf, profileIdSuggestionOf, uniqueProfileIdOf } from '../../../src/control/profile-id-draft.js';
+import { profileDraftOf } from '../src/display/start-url-draft';
 
 describe('T43b: the profile id suggested from the start URL', () => {
   it('makes the host name fit the profile id pattern', () => {

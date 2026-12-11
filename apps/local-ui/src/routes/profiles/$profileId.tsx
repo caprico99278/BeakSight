@@ -1,13 +1,13 @@
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import { Link, createFileRoute, notFound, useNavigate, useRouter } from '@tanstack/react-router';
 import { useServerFn } from '@tanstack/react-start';
 import { RETIRED_PROFILE_STATUS } from '../../../../../src/control/store/profile-records.js';
 import { WORKER_AUDIT_JOB_KIND, WORKER_ENTRY_CHECK_JOB_KIND } from '../../../../../src/core/audit-job-values.js';
-import { formatCount, formatPlainDateTime } from '../../../../../src/presentation/format.js';
+import { formatPlainDateTime } from '../../../../../src/presentation/format.js';
 import {
   AUDIT_JOB_START_REJECTION_DESCRIPTIONS,
-  LOCAL_UI_AUDIT_TEXT,
   LOCAL_UI_AUTH_SETUP_PROPOSAL_TEXT,
+  LOCAL_UI_AUDIT_TEXT,
   LOCAL_UI_CREDENTIAL_TEXT,
   LOCAL_UI_DISCOVERY_TEXT,
   LOCAL_UI_ENTRY_CHECK_TEXT,
@@ -39,7 +39,7 @@ import {
   usesReadCheck,
   usesScenarios,
 } from '../../display/labels';
-import { bundlePartLabelOf } from '../../display/bundle-part-label';
+import { SummaryBundleDownloads } from '../../components/SummaryBundleDownloads';
 import { finishedJobResultTextOf, profileStageAfterAuditArrivalOf, type ProfileAction, type ProfileStageKind } from '../../display/next-steps';
 import {
   getProfileFn,
@@ -48,7 +48,8 @@ import {
   updateProfileFn,
   type ProfileChangeView,
 } from '../../server/profile-functions';
-import { closedListReason } from '../../display/server-function-outcome';
+import { closedListReason, closedListRejection, settleServerFunction } from '../../display/server-function-outcome';
+import { RequestFailedNotice } from '../../components/RequestFailedNotice';
 import { WriteScreenList } from '../../components/WriteScreenList';
 import { writeScreensFn } from '../../server/write-screen-functions';
 import { getAuditJobFn, listAuditJobsFn, type AuditJobDetailView, type AuditJobRowView } from '../../server/audit-job-functions';
@@ -78,6 +79,9 @@ const isSavedNotice = (value: unknown): value is SavedNotice => isClosedSearchVa
  */
 type EntryCheckNotStarted = AuditJobStartRejectionReason | 'REQUEST_FAILED';
 const ENTRY_CHECK_REQUEST_FAILED = 'REQUEST_FAILED';
+/** プロファイルの変更（取り消し）を拒んだ結果。読み方は共通の部品（`settleServerFunction`。D-03）。 */
+type ProfileChangeRejection = Extract<ProfileChangeView, { ok: false }>;
+const isProfileChangeRejection = closedListRejection<ProfileChangeRejection['reason'], ProfileChangeRejection>(PROFILE_STORE_REJECTION_DESCRIPTIONS);
 const isEntryCheckStartRejection = closedListReason(AUDIT_JOB_START_REJECTION_DESCRIPTIONS);
 const isEntryCheckNotStarted = (value: unknown): value is EntryCheckNotStarted =>
   value === ENTRY_CHECK_REQUEST_FAILED || isEntryCheckStartRejection(value);
@@ -304,7 +308,8 @@ function ProfilePage() {
   const router = useRouter();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [retiring, setRetiring] = useState(false);
-  const [retireRejection, setRetireRejection] = useState<Extract<ProfileChangeView, { ok: false }> | null>(null);
+  const [retireRejection, setRetireRejection] = useState<ProfileChangeRejection | null>(null);
+  const [retireRequestFailed, setRetireRequestFailed] = useState(false);
   const { profile } = detail;
   const siteNameOf = useSiteNameOf();
   // PL-U（14.1 の U2）: 点検を終えたばかりで移ってきたときは、「結果を見る」を主のボタンにする（決め方は `next-steps.ts` の部品）。
@@ -430,14 +435,11 @@ function ProfilePage() {
           </div>
         )}
         {/* DEF-202: ボタンの列（主のボタンと二次のボタンだけ）の下の、独立した 1 行のふつうのリンク（作業の画面の「できたファイル」と同じ文言）。 */}
-        {/* AUD-1d: まとめファイルを分けたときは、全部の部のリンク（全部の数と番号を添える）。 */}
-        {summaryBundles.map((bundle) => (
-          <p key={bundle.href}>
-            <a href={bundle.href} download data-testid="profile-bundle-download">
-              {bundle.part === undefined ? LOCAL_UI_AUDIT_TEXT.job.downloadBundle : bundlePartLabelOf(bundle.part)}
-            </a>
-          </p>
-        ))}
+        {/* AUD-1d: まとめファイルを分けたときは、全部の部のリンク（全部の数と番号を添える）。DLALL-2: 2 つ以上のときは、上に「まとめてダウンロードする」。 */}
+        {/* D436: 最新の点検の作業がその Run を書いている間は、まとめファイルの代わりに、終わると出ることを言う。 */}
+        {onboarding.artifactsPending
+          ? <p data-testid="profile-artifacts-pending">{LOCAL_UI_AUDIT_TEXT.job.artifactsPending}</p>
+          : <SummaryBundleDownloads bundles={summaryBundles} />}
       </section>
 
       {/* OP-2（D7'）: 「登録・更新を試せる画面」の一覧（チェックの欄。変えたら、その場で保存する）。 */}
@@ -510,6 +512,7 @@ function ProfilePage() {
                     </div>
                   </Notice>
                 )}
+                {retireRequestFailed ? <RequestFailedNotice testId="profile-retire-request-failed" /> : null}
                 <button type="button" className="button button--danger" onClick={() => setDialogOpen(true)}>
                   {LOCAL_UI_TEXT.retireDialog.open}
                 </button>
@@ -530,15 +533,17 @@ function ProfilePage() {
           onCancel={() => setDialogOpen(false)}
           onConfirm={() => {
             setRetiring(true);
-            void retire({ data: { profileId: profile.profileId, expectedRevision: profile.revision } })
-              .then((result) => {
+            void settleServerFunction<Extract<ProfileChangeView, { ok: true }>, ProfileChangeRejection>(
+              retire({ data: { profileId: profile.profileId, expectedRevision: profile.revision } }),
+              isProfileChangeRejection,
+            )
+              .then((outcome) => {
                 setDialogOpen(false);
-                if (result.ok) {
-                  setRetireRejection(null);
+                setRetireRejection(outcome.kind === 'REJECTED' ? outcome.rejection : null);
+                setRetireRequestFailed(outcome.kind === 'REQUEST_FAILED');
+                if (outcome.kind === 'ACCEPTED') {
                   // 取り消しは成功のまま。資格情報を消せなかったときだけ、資格情報の画面から消すよう案内する。
-                  showSaved(result.credentialCleanup === 'FAILED' ? 'retiredCredentialKept' : 'retired');
-                } else {
-                  setRetireRejection(result);
+                  showSaved(outcome.result.credentialCleanup === 'FAILED' ? 'retiredCredentialKept' : 'retired');
                 }
               })
               .finally(() => setRetiring(false));

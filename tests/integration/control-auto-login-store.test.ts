@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it } from 'vitest';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
-import { decideAutoLoginStart, AUTO_LOGIN_DAILY_WINDOW_MS } from '../../src/control/job/auto-login-limits.js';
+import { decideAutoLoginStart, AUTO_LOGIN_DAILY_MAX_ATTEMPTS, AUTO_LOGIN_DAILY_WINDOW_MS } from '../../src/control/job/auto-login-limits.js';
 import {
   clearAutoLoginHold,
   closeOrphanedAutoLoginAttempts,
@@ -318,9 +318,9 @@ describe('the records never hold credential values (design 4.7)', () => {
     expectTypeOf<HasKey<NonNullable<NewAuditJob['autoLoginAttempt']>, 'username'>>().toEqualTypeOf<false>();
     expectTypeOf<HasKey<NonNullable<NewAuditJob['autoLoginAttempt']>, 'password'>>().toEqualTypeOf<false>();
     // 入力の項目は、ID・閉じた一覧の値・時刻・改訂の番号だけ（文字列の自由な項目を足したら、ここで気づく）。T26d-2: フォームの確かめの理由の
-    // コード（閉じた一覧の値）を足した。DEF-099 fix round 1: 送った後の応答の印（真偽）を足した。
+    // コード（閉じた一覧の値）を足した。DEF-099 fix round 1: 送った後の応答の印（真偽）を足した。PERF-06 L3: 止めるかの判断を待つ印（真偽）を足した。
     expectTypeOf<keyof AutoLoginResultInput>().toEqualTypeOf<
-      'jobId' | 'result' | 'submitted' | 'retryAfterUntil' | 'formInvalidReason' | 'at' | 'responseAfterSubmission'
+      'jobId' | 'result' | 'submitted' | 'retryAfterUntil' | 'formInvalidReason' | 'at' | 'responseAfterSubmission' | 'deferHold'
     >();
     expectTypeOf<keyof CredentialEventInput>().toEqualTypeOf<'profileId' | 'kind' | 'at' | 'credentialRevision'>();
     expectTypeOf<keyof NonNullable<NewAuditJob['autoLoginAttempt']>>().toEqualTypeOf<'credentialRevision'>();
@@ -380,12 +380,14 @@ describe('DEF-099: an unanswered login submission counts as two attempts', () =>
     expect(readAutoLoginLimitInputs(database, PROFILE_ID, NOW).attempts).toHaveLength(4);
   });
 
-  it('reaches the daily limit sooner: five unanswered submissions count as ten', () => {
-    for (let index = 0; index < 5; index += 1) {
+  it('reaches the daily limit sooner: unanswered submissions of half the limit count as the limit', () => {
+    // 上限の回数は定数 `AUTO_LOGIN_DAILY_MAX_ATTEMPTS` から作る（回数を書き込まない）。
+    const unanswered = Math.ceil(AUTO_LOGIN_DAILY_MAX_ATTEMPTS / 2);
+    for (let index = 0; index < unanswered; index += 1) {
       recordAutoLoginResult(database, result(startedAttempt(), { result: 'AUTH_RESULT_UNKNOWN', responseAfterSubmission: false }));
     }
     const inputs = readAutoLoginLimitInputs(database, PROFILE_ID, NOW);
-    expect(inputs.attempts).toHaveLength(10);
+    expect(inputs.attempts).toHaveLength(unanswered * 2);
     expect(decideAutoLoginStart({ attempts: inputs.attempts, hold: null, now: NOW }))
       .toMatchObject({ ok: false, reason: 'AUTO_LOGIN_RATE_LIMITED', nextAllowedAt: stampAt(-10 * MINUTE_MS + AUTO_LOGIN_DAILY_WINDOW_MS) });
   });

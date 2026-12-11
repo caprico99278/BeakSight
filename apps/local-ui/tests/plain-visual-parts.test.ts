@@ -12,7 +12,8 @@ import { describe, expect, it } from 'vitest';
 import { LOCAL_UI_FRAME_TEXT, LOCAL_UI_TEXT } from '../../../src/presentation/messages.js';
 import { AdvancedSettings } from '../src/components/AdvancedSettings';
 import { ConfirmDialog, type ConfirmTone } from '../src/components/ConfirmDialog';
-import { Notice, type NoticeKind } from '../src/components/Notice';
+import { Notice } from '../src/components/Notice';
+import type { NoticeKind } from '../src/display/notice-kind';
 
 const NOTICE_KINDS: readonly NoticeKind[] = ['caution', 'critical', 'positive'];
 

@@ -14,7 +14,7 @@
 // - 組み立てられないときは、閉じた一覧の理由だけを返す（`MANUAL_LOGIN_REGISTRATION_SKIP_REASONS`）。検証（`validateAuthSetup`）は保存の部品が行う。
 import { API_PROCEDURE_PATH_SEGMENT, hasApiProcedureCallSegment } from '../core/api-request-shape.js';
 import { WORKER_LOGIN_CHECK_JOB_KIND, type WorkerJobKind } from '../core/audit-job-values.js';
-import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import { procedureNameHasWriteWord } from '../discovery/classify.js';
 import {
   AUTH_SETUP_SCHEMA_VERSION_3,

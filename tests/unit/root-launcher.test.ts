@@ -30,6 +30,7 @@ interface NpmCommand {
 interface InstallRecord {
   readonly lockfileSha256: string;
   readonly nodeVersion: string;
+  readonly installArguments: readonly string[];
 }
 
 /** `main` の差し替えの口。 */
@@ -67,7 +68,8 @@ interface LauncherModule {
     readonly record: InstallRecord | null;
     readonly lockfileSha256: string;
     readonly nodeVersion: string;
-  }) => 'MISSING' | 'NO_RECORD' | 'LOCKFILE_CHANGED' | 'NODE_CHANGED' | null;
+    readonly installArguments: readonly string[];
+  }) => 'MISSING' | 'NO_RECORD' | 'LOCKFILE_CHANGED' | 'NODE_CHANGED' | 'INSTALL_ARGUMENTS_CHANGED' | null;
   readonly parseInstallRecord: (text: string) => InstallRecord | null;
   readonly buildUiArguments: (argv: readonly string[]) => readonly string[];
   readonly escapeCmdArgument: (value: string) => string;
@@ -88,6 +90,11 @@ const ENGINES_NODE = '>=24.22.1 <25';
 /** テストの lockfile の中身。 */
 const LOCKFILE_TEXT = '{"lockfileVersion":3}\n';
 const LOCKFILE_SHA256 = createHash('sha256').update(LOCKFILE_TEXT).digest('hex');
+/**
+ * 依存を入れるときの npm の引数。起動のときの build が devDependencies の道具（typescript・vite など）を使うので、環境の omit
+ * （`NODE_ENV=production`・`npm_config_omit=dev`）に左右されずに devDependencies も入れる。入れるときのスクリプトは動かさない。
+ */
+const INSTALL_ARGUMENTS: readonly string[] = ['ci', '--ignore-scripts', '--include=dev'];
 
 describe('checkNodeVersion（版の比べ）', () => {
   it('下限ちょうどと、範囲の中の版は満たす', () => {
@@ -131,28 +138,49 @@ describe('checkNodeVersion（版の比べ）', () => {
 });
 
 describe('dependencyInstallReason（依存を入れ直すかの判定）', () => {
-  const record: InstallRecord = { lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2' };
+  const record: InstallRecord = { lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2', installArguments: INSTALL_ARGUMENTS };
+  const current = { lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2', installArguments: INSTALL_ARGUMENTS };
 
   it('node_modules がなければ MISSING', () => {
-    expect(launcher.dependencyInstallReason({ nodeModulesPresent: false, record, lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2' })).toBe('MISSING');
+    expect(launcher.dependencyInstallReason({ ...current, nodeModulesPresent: false, record })).toBe('MISSING');
   });
 
   it('前に入れたときの記録がなければ NO_RECORD', () => {
-    expect(launcher.dependencyInstallReason({ nodeModulesPresent: true, record: null, lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2' })).toBe('NO_RECORD');
+    expect(launcher.dependencyInstallReason({ ...current, nodeModulesPresent: true, record: null })).toBe('NO_RECORD');
   });
 
   it('lockfile の SHA-256 が違えば LOCKFILE_CHANGED、Node の版が違えば NODE_CHANGED', () => {
-    expect(launcher.dependencyInstallReason({ nodeModulesPresent: true, record, lockfileSha256: 'f'.repeat(64), nodeVersion: 'v24.30.2' })).toBe('LOCKFILE_CHANGED');
-    expect(launcher.dependencyInstallReason({ nodeModulesPresent: true, record, lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.31.0' })).toBe('NODE_CHANGED');
+    expect(launcher.dependencyInstallReason({ ...current, nodeModulesPresent: true, record, lockfileSha256: 'f'.repeat(64) })).toBe('LOCKFILE_CHANGED');
+    expect(launcher.dependencyInstallReason({ ...current, nodeModulesPresent: true, record, nodeVersion: 'v24.31.0' })).toBe('NODE_CHANGED');
+  });
+
+  it('入れたときの npm の引数が今と違えば INSTALL_ARGUMENTS_CHANGED（devDependencies を除いて入れた後も入れ直す）', () => {
+    const withoutDev = { ...record, installArguments: ['ci', '--ignore-scripts'] };
+    expect(launcher.dependencyInstallReason({ ...current, nodeModulesPresent: true, record: withoutDev })).toBe('INSTALL_ARGUMENTS_CHANGED');
+    // 同じ要素でも、順が違えば別の引数とみなす。
+    const reordered = { ...record, installArguments: ['ci', '--include=dev', '--ignore-scripts'] };
+    expect(launcher.dependencyInstallReason({ ...current, nodeModulesPresent: true, record: reordered })).toBe('INSTALL_ARGUMENTS_CHANGED');
   });
 
   it('同じなら入れ直さない（null）', () => {
-    expect(launcher.dependencyInstallReason({ nodeModulesPresent: true, record, lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2' })).toBeNull();
+    expect(launcher.dependencyInstallReason({ ...current, nodeModulesPresent: true, record })).toBeNull();
+    // 中身が同じなら、別の配列でも同じとみなす（記録は JSON から読むため）。
+    expect(launcher.dependencyInstallReason({ ...current, nodeModulesPresent: true, record: { ...record, installArguments: [...INSTALL_ARGUMENTS] } })).toBeNull();
   });
 
   it('記録の読み取り: 形が違えば null', () => {
     expect(launcher.parseInstallRecord(JSON.stringify(record))).toEqual(record);
-    for (const text of ['', 'not json', '[]', '{"lockfileSha256":1,"nodeVersion":"v24.30.2"}', '{"lockfileSha256":"a"}']) {
+    for (const text of [
+      '',
+      'not json',
+      '[]',
+      '{"lockfileSha256":1,"nodeVersion":"v24.30.2","installArguments":["ci"]}',
+      '{"lockfileSha256":"a"}',
+      // 前の形（npm の引数を持たない記録）は読めない（入れ直す）。
+      JSON.stringify({ lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2' }),
+      JSON.stringify({ lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2', installArguments: 'ci --ignore-scripts --include=dev' }),
+      JSON.stringify({ lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2', installArguments: ['ci', 1] }),
+    ]) {
       expect(launcher.parseInstallRecord(text), text).toBeNull();
     }
   });
@@ -307,7 +335,7 @@ describe('main（子のプロセスの起動を偽物にして）', () => {
   const installed = async (nodeVersion = 'v24.30.2') => {
     await mkdir(join(root, 'node_modules'));
     await mkdir(join(root, 'local', 'runtime'), { recursive: true });
-    await writeFile(join(root, launcher.INSTALL_RECORD_PATH), JSON.stringify({ lockfileSha256: LOCKFILE_SHA256, nodeVersion }), 'utf8');
+    await writeFile(join(root, launcher.INSTALL_RECORD_PATH), JSON.stringify({ lockfileSha256: LOCKFILE_SHA256, nodeVersion, installArguments: INSTALL_ARGUMENTS }), 'utf8');
   };
 
   const baseOptions = (spawnChild: SpawnChild, errors: string[] = [], logs: string[] = []): MainOptions => ({
@@ -336,14 +364,46 @@ describe('main（子のプロセスの起動を偽物にして）', () => {
     expect(errors).toEqual([]);
   });
 
-  it('node_modules がなければ、npm ci --ignore-scripts で入れてから記録を書き、画面を起動する', async () => {
+  it('node_modules がなければ、npm ci --ignore-scripts --include=dev で入れてから記録を書き、画面を起動する', async () => {
     const { calls, spawnChild } = fakeSpawn([{ exit: 0 }, { exit: 0 }]);
     const logs: string[] = [];
     expect(await launcher.main(baseOptions(spawnChild, [], logs))).toBe(0);
-    expect(calls.map(({ command, args }) => [command, ...args])).toEqual([['npm', 'ci', '--ignore-scripts'], ['npm', 'run', 'ui']]);
+    expect(calls.map(({ command, args }) => [command, ...args])).toEqual([['npm', ...INSTALL_ARGUMENTS], ['npm', 'run', 'ui']]);
     expect(logs).toContain(launcher.LAUNCHER_TEXT.installingDependencies);
     const record = launcher.parseInstallRecord(await readFile(join(root, launcher.INSTALL_RECORD_PATH), 'utf8'));
-    expect(record).toEqual({ lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2' });
+    expect(record).toEqual({ lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2', installArguments: INSTALL_ARGUMENTS });
+  });
+
+  it('NODE_ENV=production や npm_config_omit=dev の環境でも、devDependencies を含めて入れる（子の環境は書き換えない）', async () => {
+    const { calls, spawnChild } = fakeSpawn([{ exit: 0 }, { exit: 0 }]);
+    const env = { PATH: '/usr/bin', NODE_ENV: 'production', npm_config_omit: 'dev' };
+    expect(await launcher.main({ ...baseOptions(spawnChild), env })).toBe(0);
+    expect(calls.map(({ command, args }) => [command, ...args])).toEqual([['npm', ...INSTALL_ARGUMENTS], ['npm', 'run', 'ui']]);
+    for (const call of calls) {
+      expect(call.options.env?.NODE_ENV).toBe('production');
+      expect(call.options.env?.npm_config_omit).toBe('dev');
+    }
+  });
+
+  it('前の形の記録（npm の引数がない。devDependencies を除いて入れたかもしれない）なら、入れ直して今の形の記録を書く', async () => {
+    await mkdir(join(root, 'node_modules'));
+    await mkdir(join(root, 'local', 'runtime'), { recursive: true });
+    await writeFile(join(root, launcher.INSTALL_RECORD_PATH), JSON.stringify({ lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2' }), 'utf8');
+    const { calls, spawnChild } = fakeSpawn([{ exit: 0 }, { exit: 0 }]);
+    expect(await launcher.main(baseOptions(spawnChild))).toBe(0);
+    expect(calls.map(({ command, args }) => [command, ...args])).toEqual([['npm', ...INSTALL_ARGUMENTS], ['npm', 'run', 'ui']]);
+    const record = launcher.parseInstallRecord(await readFile(join(root, launcher.INSTALL_RECORD_PATH), 'utf8'));
+    expect(record).toEqual({ lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2', installArguments: INSTALL_ARGUMENTS });
+  });
+
+  it('記録の npm の引数が今と違えば、入れ直す', async () => {
+    await mkdir(join(root, 'node_modules'));
+    await mkdir(join(root, 'local', 'runtime'), { recursive: true });
+    const withoutDev = { lockfileSha256: LOCKFILE_SHA256, nodeVersion: 'v24.30.2', installArguments: ['ci', '--ignore-scripts'] };
+    await writeFile(join(root, launcher.INSTALL_RECORD_PATH), JSON.stringify(withoutDev), 'utf8');
+    const { calls, spawnChild } = fakeSpawn([{ exit: 0 }, { exit: 0 }]);
+    expect(await launcher.main(baseOptions(spawnChild))).toBe(0);
+    expect(calls.map(({ command, args }) => [command, ...args])).toEqual([['npm', ...INSTALL_ARGUMENTS], ['npm', 'run', 'ui']]);
   });
 
   it('前に入れたときと Node の版が違えば、入れ直す', async () => {
@@ -391,7 +451,7 @@ describe('main（子のプロセスの起動を偽物にして）', () => {
       return checks > 1;
     };
     expect(await launcher.main({ ...baseOptions(spawnChild), chromiumInstalled })).toBe(0);
-    expect(calls.map(({ args }) => args.slice(-2).join(' '))).toEqual(['ci --ignore-scripts', 'install chromium', 'run ui']);
+    expect(calls.map(({ args }) => args.slice(-2).join(' '))).toEqual(['--ignore-scripts --include=dev', 'install chromium', 'run ui']);
   });
 
   it('Chromium を入れられない（失敗、入れた後もない）ときは、説明を出して 1。画面は起動しない。install-deps は動かさない', async () => {

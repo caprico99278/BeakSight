@@ -14,7 +14,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import type { AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
@@ -39,9 +39,8 @@ import {
   type SpaAuthSiteOptions,
   type SpaAuthSiteRequest,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-/** 1 つの場面の上限（ms。監査の中核の Run を含む）。 */
-const TEST_TIMEOUT_MS = 180_000;
 /** 全部の回の後に、遅れて届く要求を待つ時間の上限（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
 /** ログインの送信の回数の上限（認証の設定の値）。 */
@@ -163,7 +162,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T33c・T35c: the audit stage of the scri
       ? configOf(site, SPA_APP_PATHS.admin, base)
       : { ...base, site: { startUrl: `${site.appOrigin}${SPA_APP_PATHS.admin}`, allowedOrigins: [site.appOrigin] } };
     const outcome = await executeAuditRun(config, {
-      launchBrowser: runBrowser, clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: runBrowser, clock: SYSTEM_CLOCK, authentication,
     }, { startNew: true });
     expect(outcome.kind).toBe('RAN');
     if (outcome.kind !== 'RAN') {
@@ -200,7 +199,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T33c・T35c: the audit stage of the scri
     expect(visibleTextOf(runDirectory)).toContain(EXISTING_NAME);
     expect(safetyEvidenceOf(runDirectory).flatMap((safety) => [...safety.blockedRequests, ...safety.blockedWebSockets])).toEqual([]);
     expect(expectNoSecretIn(site, runDirectory)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T35c で意図して直した期待（Task 35 の設計書 3.6・3.7、5 章の 2）: 止めた token の更新の数が、`run.json` の `authentication` にも残る（スクリプトで
   // 送るログインの監査の Run）。止めて page.json に記録することは前のまま。token の Origin は承認したサービスの Origin なので、page.json の URL は
@@ -218,7 +217,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T33c・T35c: the audit stage of the scri
       .toEqual(new Set([JSON.stringify(['POST', `${site.tokenOrigin}${redactedRefreshTokenPath}`, 'NON_READ_METHOD'])]));
     expect(visibleTextOf(runDirectory)).toContain(EXISTING_NAME);
     expect(expectNoSecretIn(site, runDirectory)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // FIN-1（WSO・SD-2）: 監査の段の WebSocket は止めない（届き、止めた記録はない）。秘密は成果物に出ない。
   it('C5: the WebSocket of the admin screen reaches the backend on the audit stage and is not recorded as stopped', async () => {
@@ -228,7 +227,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T33c・T35c: the audit stage of the scri
     expect(safetyEvidenceOf(runDirectory).flatMap((safety) => safety.blockedWebSockets)).toEqual([]);
     expect(visibleTextOf(runDirectory)).toContain(EXISTING_NAME);
     expect(expectNoSecretIn(site, runDirectory)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   /** Run のディレクトリの、すべてのページの止めた要求（`<method> <URL> <理由>` の集合）。 */
   const blockedRequestSetOf = (runDirectory: string): ReadonlySet<string> => new Set(safetyEvidenceOf(runDirectory)
@@ -247,7 +246,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T33c・T35c: the audit stage of the scri
     expect(blockedRequestSetOf(runDirectory)).toEqual(new Set([`POST ${site.appOrigin}${SPA_APP_PATHS.rum} NON_READ_METHOD`]));
     expect(visibleTextOf(runDirectory)).toContain(EXISTING_NAME);
     expect(expectNoSecretIn(site, runDirectory)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T35c: スクリプトで送るログインの監査の Run で、手続きの呼び出しを登録しないときは、前と同じく止まる（期待は前のまま）。
   it('C8b: on the audit stage, with the tenant RPC optional, the RPC and the beacon are blocked but the list is read with the Bearer', async () => {
@@ -262,5 +261,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T33c・T35c: the audit stage of the scri
     ]));
     expect(visibleTextOf(runDirectory)).toContain(EXISTING_NAME);
     expect(expectNoSecretIn(site, runDirectory)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

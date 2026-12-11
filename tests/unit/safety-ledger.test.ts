@@ -35,7 +35,7 @@ import {
   type SafetyLedgerUncountedBlockedRequestCategory,
 } from '../../src/safety/safety-ledger.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
+import { summarizeRunSafety } from '../helpers/run-safety-summary.js';
 import { runStatusInput, runSummary } from '../helpers/audit-run-fixture.js';
 
 /** 実行はすべて完了し、安全の事実だけを Ledger から渡したときの Run Status。 */
@@ -649,8 +649,7 @@ describe('P18b: Safety Ledger types (CC-015, CC-028)', () => {
     }
 
     expect(declaringFiles).toEqual(['core/contracts.ts']);
-    const ledgerSource = await readFile(join(sourceRoot, 'safety/safety-ledger.ts'), 'utf8');
-    expect(ledgerSource).toMatch(/^export type InvariantViolationEvent = SafetyInvariantViolationSummary;$/mu);
+    // Ledger の型が core の型と同じであることは、型の確かめ（CC-015 の上の場面）が確かめる。
   });
 
   // CC-028: Ledger の記録の分類の名前は、事象の一覧の名前（core の `SafetyEventKind`）と `'invariantViolations'` に限る。

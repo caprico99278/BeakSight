@@ -29,7 +29,7 @@ export const AUTH_STRATEGIES_BY_MODE: Readonly<Record<AuditMode, readonly [AuthS
 export const TEST_ORIGIN_MODES: readonly AuditMode[] = deepFreeze(['TEST_AUTH_PASSIVE', 'TEST_APPROVED_WRITE']);
 
 /** 環境の証拠（確かめた記録の参照）を持たない環境（公開の環境）。 */
-export const ENVIRONMENT_WITHOUT_EVIDENCE: EnvironmentKind = 'PUBLIC';
+const ENVIRONMENT_WITHOUT_EVIDENCE: EnvironmentKind = 'PUBLIC';
 
 /** テスト環境（NL-1: ログインしない方式を、テストの 2 つのモードで loopback の Origin に限って受ける環境）。 */
 export const TEST_ENVIRONMENT: EnvironmentKind = 'TEST';

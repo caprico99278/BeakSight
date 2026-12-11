@@ -16,7 +16,7 @@ import {
   revisitOrderOf,
 } from '../../src/orchestration/resume-revisit.js';
 import { createChatGptBundleParts } from '../../src/report/chatgpt-bundle.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { PAGE_1, PAGE_2, PAGE_3, auditRun, dom, finding, idOf, metadata, page, record, viewportResult } from '../helpers/audit-run-fixture.js';
 

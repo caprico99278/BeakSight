@@ -1,5 +1,5 @@
 // LU-3（設計書 `doc/design/2026-11-02-beaksight-list-row-update-design.md` 5.5 の 2・3、4.0 の D3・D4）: 作った行を一覧から探す読み取り
-// （`src/discovery/read-executor.ts` の `findListRowsContainingValue`）と、行の中の開き手を押す部品（`src/browser/api-write-submitter.ts` の
+// （`src/browser/discovery/read-executor.ts` の `findListRowsContainingValue`）と、行の中の開き手を押す部品（`src/browser/api-write-submitter.ts` の
 // `pressListRowOpener`）を、本物の Chromium（テストの既定。LU-SFIX2-A・LU-SFIX3-A の漏れの場面だけ、CLI の起動の設定でも）と、仮の一覧の画面
 // （`fixtures/list-row-press-site.ts`）で確かめる。
 // - 読み取り: 値を含む行が 0・1・2 のとき、それぞれ数が合い、1 のときだけ行の参照が返る。表（`tbody tr`）と `ul li` の両方。`nav` の中と見出しの行は数えない。
@@ -28,9 +28,9 @@ import {
 } from '../../fixtures/list-row-press-site.js';
 import { LIST_ROW_OPENER_PRESS_RESULTS, pressListRowOpener } from '../../src/browser/api-write-submitter.js';
 import { ensureElementPathEngine } from '../../src/browser/element-path-engine.js';
-import { probedCandidateIdentityDigestOf } from '../../src/discovery/discover-page.js';
-import { locationOfUrl, probePageCandidates, type ProbedCandidate } from '../../src/discovery/probe.js';
-import { findListRowsContainingValue, readPageStructure, type ListRowReference } from '../../src/discovery/read-executor.js';
+import { probedCandidateIdentityDigestOf } from '../../src/browser/discovery/discover-page.js';
+import { locationOfUrl, probePageCandidates, type ProbedCandidate } from '../../src/browser/discovery/probe.js';
+import { findListRowsContainingValue, readPageStructure, type ListRowReference } from '../../src/browser/discovery/read-executor.js';
 import { wait as sleep } from '../../src/core/deadline.js';
 import { BOTH_CHROMIUM_LAUNCHERS, closeTestContexts, ONCE_CHROMIUM_LABEL } from '../helpers/chromium.js';
 
@@ -40,7 +40,6 @@ import { BOTH_CHROMIUM_LAUNCHERS, closeTestContexts, ONCE_CHROMIUM_LABEL } from 
  */
 const DEFAULT_LABEL = ONCE_CHROMIUM_LABEL;
 const TEST_TIMEOUT_MS = 60_000;
-const SWAP_TEST_TIMEOUT_MS = 180_000;
 const READ_TIMEOUT_MS = 10_000;
 /**
  * LU-SFIX2-A: 入れ替えの画面で押す回の数。SLIM BD-3（INV-BUDGET の 5-2）: 前は LU-SREV2 の再現と同じ 25 回。1 回の中で本物が見えるまで押し直す
@@ -321,7 +320,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('LU-3: finding the created row in a list 
       // 押した回は、どれも本物を押した。
       expect(opened, JSON.stringify(summary)).toBe(results.filter((result) => result === 'PRESSED').length);
       expect(results.every((result) => ['PRESSED', 'PAGE_UNREADABLE', 'OPENER_NOT_FOUND'].includes(result)), JSON.stringify(summary)).toBe(true);
-    }, SWAP_TEST_TIMEOUT_MS);
+    });
 
     it(`never presses the same opener while its name is rewritten away (${String(REWRITE_PRESS_TRIALS)} presses per scene, LU-SFIX3-A)`, async () => {
       const purges = (): number => site.records.filter(({ method, path }) => method === 'POST' && path === LIST_ROW_PRESS_PATHS.purge).length;
@@ -354,6 +353,6 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('LU-3: finding the created row in a list 
       expect(all.filter((result) => result === 'PAGE_UNREADABLE').length, JSON.stringify(summary)).toBeGreaterThan(0);
       // 押した回は、どれも名前のあるときを押した。
       expect(opened, JSON.stringify(summary)).toBe(all.filter((result) => result === 'PRESSED').length);
-    }, SWAP_TEST_TIMEOUT_MS);
+    });
   });
 });

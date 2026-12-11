@@ -41,6 +41,8 @@ import {
 } from '../../../../src/control/discovery-view.js';
 // PRE42-CC 組 3（N4-8b）: 終わったジョブの状態は、owner の `job-records.ts` の名前つきの定数から読む。
 import { FINISHED_AUDIT_JOB_STATE } from '../../../../src/control/job/job-records.js';
+import { readProfileJobs } from '../../../../src/control/job/job-store.js';
+import { standaloneReadChecksOf } from '../../../../src/control/job/manager/read-check-launch.js';
 import {
   cancelReadCheck,
   createReadCheck,
@@ -58,7 +60,7 @@ import { getProfile } from '../../../../src/control/store/profile-store.js';
 import { READ_EVIDENCE_ARTIFACT_FILE_NAME } from '../../../../src/core/artifact-layout.js';
 import { isRecord } from '../../../../src/core/guards.js';
 import { ACTIVE_PROFILE_STATUS } from '../../../../src/control/store/profile-records.js';
-import { usesReadCheck } from '../display/labels';
+import { isProfileOperationAllowed } from '../../../../src/control/execution-policy.js';
 import { artifactRoutePath } from '../security/artifact-route';
 import type { AuditJobStartView, AuditStartCheckView } from './audit-job-functions';
 import { auditStartCheckOf, startRejectionViewOf } from './audit-start-check';
@@ -272,8 +274,8 @@ const MAX_UNRECORDED_READ_CHECK_JOBS = 5;
  * `MAX_UNRECORDED_READ_CHECK_JOBS`）。`read-evidence.json` を読めたものだけを、止まった理由と確かめなかった定義つきで並べる。
  */
 const unrecordedJobsViewOf = async (profileId: string, recordedJobIds: ReadonlySet<string>): Promise<readonly ReadCheckJobResultsView[]> => {
-  const jobs = localUiAuditJobs().listAuditJobs()
-    .filter((job) => job.profileId === profileId && job.jobKind === WORKER_READ_CHECK_JOB_KIND && job.state === FINISHED_AUDIT_JOB_STATE && !recordedJobIds.has(job.jobId))
+  const jobs = readProfileJobs(localUiStore(), { profileId, jobKind: WORKER_READ_CHECK_JOB_KIND, state: FINISHED_AUDIT_JOB_STATE })
+    .filter((job) => !recordedJobIds.has(job.jobId))
     .slice(0, MAX_UNRECORDED_READ_CHECK_JOBS);
   const views: ReadCheckJobResultsView[] = [];
   for (const job of jobs) {
@@ -422,9 +424,15 @@ export const readCheckPageFn = createServerFn({ method: 'GET' })
     const { profileId } = stored.profile;
     const database = localUiStore();
     const definitions = listReadChecks(database, profileId);
-    const check = auditStartCheckOf({ ...reading.checkInput, jobKind: WORKER_READ_CHECK_JOB_KIND, readCheckDefinitionCount: definitions.length });
     const { index, latest } = await readDiscoveryDocuments(profileId);
-    const eligible = usesReadCheck(stored.profile.mode, stored.profile.auth);
+    // D-11: 始められるかは、ジョブの管理と同じく、単独の定義と最新の操作さがしの検索の確かめの組を合わせて数える。
+    const check = auditStartCheckOf({
+      ...reading.checkInput,
+      jobKind: WORKER_READ_CHECK_JOB_KIND,
+      readCheckDefinitionCount: standaloneReadChecksOf(database, profileId).length,
+      latestDiscovery: latest,
+    });
+    const eligible = isProfileOperationAllowed('READ_CHECK', stored.profile.mode, stored.profile.auth);
     return {
       profile: discoveryProfileViewOf(stored),
       eligible,
@@ -468,7 +476,7 @@ export const createReadCheckFn = createServerFn({ method: 'POST' })
     }
     // T28b fix round 1: READ の確かめを許すモードと認証の方式か（`execution-policy.ts` の `READ_CHECK` の行。候補の検証の前。管理の側の保存も同じ
     // 判定で確かめ直す）。
-    if (!usesReadCheck(stored.profile.mode, stored.profile.auth)) {
+    if (!isProfileOperationAllowed('READ_CHECK', stored.profile.mode, stored.profile.auth)) {
       return saveRejected('READ_CHECK_PROFILE_NOT_ELIGIBLE');
     }
     const checked = await checkedDefinitionOf(data.profileId, data.definition);
@@ -506,7 +514,7 @@ export const updateReadCheckFn = createServerFn({ method: 'POST' })
       return saveRejected('READ_CHECK_PROFILE_RETIRED');
     }
     // T28b fix round 1: 作るときと同じく、READ の確かめを許すモードと認証の方式かを、候補の検証の前に確かめる。
-    if (!usesReadCheck(stored.profile.mode, stored.profile.auth)) {
+    if (!isProfileOperationAllowed('READ_CHECK', stored.profile.mode, stored.profile.auth)) {
       return saveRejected('READ_CHECK_PROFILE_NOT_ELIGIBLE');
     }
     const checked = await checkedDefinitionOf(current.profileId, data.definition);

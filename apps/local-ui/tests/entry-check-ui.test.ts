@@ -22,6 +22,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { AUDIT_JOB_STATE_CATALOG } from '../../../src/presentation/catalog.js';
 import {
   AUDIT_JOB_START_REJECTION_DESCRIPTIONS,
+  AUTH_SETUP_STORE_REJECTION_DESCRIPTIONS,
   AUTH_SETUP_VALIDATION_ERROR_DESCRIPTIONS,
   LOCAL_UI_AUDIT_TEXT,
   LOCAL_UI_AUTH_SETUP_PROPOSAL_TEXT,
@@ -377,13 +378,15 @@ describe('T43c: the entry check on the screens', () => {
     };
     // OP-1（D3）: 前の場面で、入口の確かめの案（成功の条件は空）を BeakSight が保存した。送信先を変える保存は、今も拒む（MI-F5 の 4.7.1 の 6。認証の設定がある
     // ときの守り）。送信先でない欄（ログインが済んだと判定するパス）を変える保存は受ける。
-    expect(await valueOf('saveAuthSetupFn', 'POST', { setup: { ...proposed, loginPostEndpoints: [{ origin: siteOf().originA, path: '/mi-f5-collect' }] } }))
-      .toMatchObject({ ok: false });
-    expect(await valueOf('saveAuthSetupFn', 'POST', { setup: { ...proposed, loginStartUrl: `${siteOf().originA}/mi-f5-login` } }))
-      .toMatchObject({ ok: false });
+    // N06: 画面が読んだ設定（今保存してある設定）を、保存の照合に送る。
+    const read = (await valueOf<{ stored: { setup: { successCondition: unknown } } | null }>('getAuthSetupFn', 'GET', { profileId: MANUAL_PROFILE })).stored?.setup ?? null;
+    expect(await valueOf('saveAuthSetupFn', 'POST', { setup: { ...proposed, loginPostEndpoints: [{ origin: siteOf().originA, path: '/mi-f5-collect' }] }, expectedSetup: read }))
+      .toMatchObject({ ok: false, reason: 'CREDENTIAL_DESTINATION_OBSERVED_ONLY' });
+    expect(await valueOf('saveAuthSetupFn', 'POST', { setup: { ...proposed, loginStartUrl: `${siteOf().originA}/mi-f5-login` }, expectedSetup: read }))
+      .toMatchObject({ ok: false, reason: 'CREDENTIAL_DESTINATION_OBSERVED_ONLY' });
     expect((await valueOf<{ stored: { setup: { successCondition: unknown } } | null }>('getAuthSetupFn', 'GET', { profileId: MANUAL_PROFILE })).stored?.setup.successCondition)
       .toEqual({ pathPrefix: '', selector: null });
-    expect(await valueOf('saveAuthSetupFn', 'POST', { setup: proposed })).toMatchObject({ ok: true });
+    expect(await valueOf('saveAuthSetupFn', 'POST', { setup: proposed, expectedSetup: read })).toMatchObject({ ok: true });
   }, SCENARIO_TIMEOUT_MS);
 
   it('fills the three selectors of the automated login from the proposal', async () => {
@@ -528,13 +531,86 @@ describe('T43c: the entry check on the screens', () => {
     expect(opened).toBeDefined();
     // 別のタブ（認証の設定の画面）で、読む範囲のパスを変えて保存した。
     const elsewhere = { ...opened, auditPathPrefixes: ['/saved-home', '/saved-reports'] };
-    expect(await valueOf('saveAuthSetupFn', 'POST', { setup: elsewhere })).toMatchObject({ ok: true });
+    expect(await valueOf('saveAuthSetupFn', 'POST', { setup: elsewhere, expectedSetup: opened })).toMatchObject({ ok: true });
     await field.fill('/saved-home/other-tab');
     await page.getByRole('button', { name: LOCAL_UI_AUDIT_TEXT.start.submit }).click();
     await stopStartedAudit(page);
     expect((await valueOf<StoredView>('getAuthSetupFn', 'GET', { profileId: SAVED_PROFILE })).stored?.setup)
       .toEqual({ ...elsewhere, excludedPaths: ['/saved-home/other-tab'] });
   }, SCENARIO_TIMEOUT_MS);
+
+  // N06: 認証の設定の画面（タブ A）を開いた後に、開始の画面（タブ B）で読まないパスを変えて保存した（プロファイルの改訂は進まない）。タブ A で別の欄を直して
+  // 保存しても、タブ B の読まないパスを開いた時の古い値に戻さない（保存せずに理由と読み込み直しのボタンを出し、読み込み直した後の保存は通る）。
+  it('does not put back the excluded paths saved from the audit start screen when the auth setup screen opened before saves', async () => {
+    type StoredView = { stored: { setup: { excludedPaths: readonly string[]; auditPathPrefixes: readonly string[] } } | null };
+    const storedSetup = async () => (await valueOf<StoredView>('getAuthSetupFn', 'GET', { profileId: SAVED_PROFILE })).stored?.setup;
+    const setupText = LOCAL_UI_AUTH_TEXT.setup;
+    const field = (page: Page, label: string): Locator => page.getByLabel(label, { exact: true });
+    // タブ A: 認証の設定の画面を開く。
+    const tabA = await openPage(`/auth-setup/${SAVED_PROFILE}`);
+    await openAuthSetupAdvancedSettings(tabA, UI_TIMEOUT_MS);
+    await tabA.getByTestId('auth-setup-form').waitFor({ timeout: UI_TIMEOUT_MS });
+    const opened = await storedSetup();
+    expect(opened).toBeDefined();
+    const addedPaths = [...(opened?.excludedPaths ?? []), '/saved-home/n06-tab-b'];
+    // タブ B: 開始の画面で、読まないパスを変えて始める（保存は通る）。
+    const tabB = await openPage(`/start/${SAVED_PROFILE}`);
+    await openAdvancedSettings(tabB, 'start-advanced-settings', UI_TIMEOUT_MS);
+    await tabB.getByTestId('start-excluded-paths').fill(addedPaths.join('\n'));
+    await tabB.getByRole('button', { name: LOCAL_UI_AUDIT_TEXT.start.submit }).click();
+    await stopStartedAudit(tabB);
+    expect((await storedSetup())?.excludedPaths).toEqual(addedPaths);
+    // タブ A: 別の欄（読む範囲のページ）を直して保存する。
+    await field(tabA, setupText.auditPathPrefixes).fill('/saved-home\n/saved-n06');
+    await tabA.getByRole('button', { name: setupText.save }).click();
+    await tabA.locator('[data-testid="auth-setup-saved"], [data-testid="auth-setup-rejection"]').first().waitFor({ timeout: UI_TIMEOUT_MS });
+    const rejection = tabA.getByTestId('auth-setup-rejection');
+    expect(await rejection.count()).toBe(1);
+    expect(await rejection.getAttribute('data-reason')).toBe('AUTH_SETUP_CHANGED');
+    expect(await rejection.textContent()).toBe(AUTH_SETUP_STORE_REJECTION_DESCRIPTIONS.AUTH_SETUP_CHANGED.description);
+    expect(await storedSetup()).toEqual({ ...opened, excludedPaths: addedPaths });
+    // 読み込み直すと、今の読まないパスが欄に入り、直した保存は通る（タブ B の読まないパスは残る）。
+    await tabA.getByRole('button', { name: LOCAL_UI_TEXT.reload }).click();
+    await openAuthSetupAdvancedSettings(tabA, UI_TIMEOUT_MS);
+    await expect.poll(() => field(tabA, setupText.excludedPaths).inputValue(), { timeout: UI_TIMEOUT_MS }).toBe(addedPaths.join('\n'));
+    await field(tabA, setupText.auditPathPrefixes).fill('/saved-home\n/saved-n06');
+    await tabA.getByRole('button', { name: setupText.save }).click();
+    await tabA.getByTestId('auth-setup-saved').waitFor({ timeout: UI_TIMEOUT_MS });
+    expect(await storedSetup()).toEqual({ ...opened, excludedPaths: addedPaths, auditPathPrefixes: ['/saved-home', '/saved-n06'] });
+  });
+
+  // N06: 開始の画面を開いた後に、別の保存が読まないパスを変えた。開始の画面で読まないパスを変えて始めても、その変更を開いた時の一覧で置き換えない（保存せず、
+  // 始めず、欄に理由を出す）。
+  it('does not replace the excluded paths changed by another save after the audit start screen opened', async () => {
+    type StoredView = { stored: { setup: Record<string, unknown> & { excludedPaths: readonly string[] } } | null };
+    const storedSetup = async () => (await valueOf<StoredView>('getAuthSetupFn', 'GET', { profileId: SAVED_PROFILE })).stored?.setup;
+    const page = await openPage(`/start/${SAVED_PROFILE}`);
+    await openAdvancedSettings(page, 'start-advanced-settings', UI_TIMEOUT_MS);
+    const field = page.getByTestId('start-excluded-paths');
+    const opened = await storedSetup();
+    expect(opened).toBeDefined();
+    expect(await field.inputValue()).toBe((opened?.excludedPaths ?? []).join('\n'));
+    // 別の保存が、読まないパスを替えた（プロファイルの改訂は進まない）。
+    const elsewhere = { ...opened, excludedPaths: [...(opened?.excludedPaths ?? []), '/saved-home/n06-elsewhere'] };
+    expect(await saveAuthSetupRequestInStore(root, { setup: elsewhere })).toMatchObject({ ok: true });
+    const jobsBefore = (await valueOf<readonly unknown[]>('listAuditJobsFn', 'GET')).length;
+    // 開始の画面で、開いた時の一覧に 1 つ足して始める。
+    await field.fill([...(opened?.excludedPaths ?? []), '/saved-home/n06-start'].join('\n'));
+    await page.getByRole('button', { name: LOCAL_UI_AUDIT_TEXT.start.submit }).click();
+    const outcome = await Promise.race([
+      page.getByText(LOCAL_UI_AUTH_TEXT.start.excludedPathsRejected).waitFor({ timeout: UI_TIMEOUT_MS }).then(() => 'REJECTED', () => 'TIMEOUT'),
+      page.waitForURL(/\/jobs\/[a-z0-9-]+$/u, { timeout: UI_TIMEOUT_MS }).then(() => 'STARTED', () => 'TIMEOUT'),
+    ]);
+    if (outcome === 'STARTED') {
+      // 誤って始まったジョブは、後の場面のために止める。
+      await stopStartedAudit(page);
+    }
+    expect(outcome).toBe('REJECTED');
+    await page.getByText(AUTH_SETUP_STORE_REJECTION_DESCRIPTIONS.AUTH_SETUP_CHANGED.description).waitFor({ timeout: UI_TIMEOUT_MS });
+    expect(page.url()).toBe(`${started().origin}/start/${SAVED_PROFILE}`);
+    expect((await valueOf<readonly unknown[]>('listAuditJobsFn', 'GET')).length).toBe(jobsBefore);
+    expect(await storedSetup()).toEqual(elsewhere);
+  });
 
   it('does not fill the auth setup with the proposal when a setup is saved', async () => {
     await runEntryCheck(SAVED_PROFILE);

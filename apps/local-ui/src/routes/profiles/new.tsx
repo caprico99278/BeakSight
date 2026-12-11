@@ -1,9 +1,10 @@
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router';
 import { useServerFn } from '@tanstack/react-start';
-import { AUDIT_JOB_START_REJECTION_DESCRIPTIONS, LOCAL_UI_TEXT } from '../../../../../src/presentation/messages.js';
+import { LOCAL_UI_TEXT } from '../../../../../src/presentation/messages.js';
 import { PageFrame } from '../../components/PageFrame';
 import { EMPTY_PROFILE_FORM, ProfileForm, profileCreateInputOf } from '../../components/ProfileForm';
-import { closedListReason, settleServerFunction } from '../../display/server-function-outcome';
+import { isAuditJobStartRejection, type AuditJobStartRejection } from '../../display/audit-job-start-rejection';
+import { settleServerFunction } from '../../display/server-function-outcome';
 import type { AuditJobStartView } from '../../server/audit-job-functions';
 import { startEntryCheckFn } from '../../server/entry-check-functions';
 import { createProfileFn, targetConfigCandidatesFn } from '../../server/profile-functions';
@@ -12,9 +13,6 @@ export const Route = createFileRoute('/profiles/new')({
   loader: () => targetConfigCandidatesFn(),
   component: NewProfilePage,
 });
-
-/** 入口の確かめの開始を拒む理由（閉じた一覧。鍵は文言のカタログと同じ）。 */
-const isEntryCheckRejection = closedListReason(AUDIT_JOB_START_REJECTION_DESCRIPTIONS);
 
 /**
  * プロファイルの登録（設計書 4.7）。T43b（Task 43 の設計書 4.2）: 既定は、開始の URL から対象の設定のファイルを決める（作成の入力に開始の URL と
@@ -46,21 +44,21 @@ function NewProfilePage() {
           onSave={(values) => create({ data: profileCreateInputOf(values) })}
           onSaved={async (view) => {
             const { profile } = view.detail;
-            const toProfile = (entryCheckNotStarted?: Extract<AuditJobStartView, { ok: false }>['reason'] | 'REQUEST_FAILED') => navigate({
+            const toProfile = (entryCheckNotStarted?: AuditJobStartRejection['reason'] | 'REQUEST_FAILED') => navigate({
               to: '/profiles/$profileId',
               params: { profileId: profile.profileId },
               search: { saved: 'created', ...(entryCheckNotStarted === undefined ? {} : { entryCheckNotStarted }) },
             });
-            const outcome = await settleServerFunction<Extract<AuditJobStartView, { ok: true }>, Extract<AuditJobStartView, { ok: false }>['reason']>(
+            const outcome = await settleServerFunction<Extract<AuditJobStartView, { ok: true }>, AuditJobStartRejection>(
               startEntryCheck({ data: { profileId: profile.profileId, expectedRevision: profile.revision, thenStartAudit: true } }),
-              isEntryCheckRejection,
+              isAuditJobStartRejection,
             );
             switch (outcome.kind) {
               case 'ACCEPTED':
                 await navigate({ to: '/jobs/$jobId', params: { jobId: outcome.result.jobId } });
                 return;
               case 'REJECTED':
-                await toProfile(outcome.reason);
+                await toProfile(outcome.rejection.reason);
                 return;
               default:
                 await toProfile(outcome.kind);

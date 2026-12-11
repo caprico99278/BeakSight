@@ -54,6 +54,23 @@ interface SegmentBox {
   readonly y: number;
   readonly width: number;
   readonly height: number;
+  /** REV-375 の I-1: 対象がスクロールの箱で、箱の中身の部分（中身の左上からの位置）なら、中身の左上が箱の左上に来るスクロールの位置（箱も動かす）。 */
+  readonly contentStart?: RawOffset;
+}
+
+/** 要素のスクロールの位置。 */
+interface RawOffset {
+  readonly scrollLeft: number;
+  readonly scrollTop: number;
+}
+
+/** スクロールの箱の中身（大きさ、左上の位置、箱と外側の箱・viewport のいちばん小さい幅と高さ）。 */
+interface RawContent {
+  readonly width: number;
+  readonly height: number;
+  readonly start: RawOffset;
+  readonly boxWidth: number;
+  readonly boxHeight: number;
 }
 
 interface RawMeasure {
@@ -70,6 +87,10 @@ interface RawMeasure {
   readonly coveredPointCount?: number;
   readonly overlayPresent?: boolean;
   readonly control?: { readonly interactive: boolean; readonly enabled: boolean };
+  /** REV-375 の I-1: 押下で変わった部分が、箱より大きい中身を持つスクロールの箱なら、その中身。 */
+  readonly content?: RawContent;
+  /** 押下で変わった部分だけ: いちばん外側のスクロールの箱（中身を持つ対象なら、自分も数える）が、画面に全部入っているか（箱の中を動かすだけで、部分が画面に入る）。 */
+  readonly boxInView?: boolean;
 }
 
 interface RawState {
@@ -113,6 +134,27 @@ function measureReader(R: StandardReaders, { targets, insetPx, controlSelector }
   const root = R.documentProperty<Element | null>('scrollingElement') ?? R.documentProperty<Element>('documentElement');
   const body = R.documentProperty<HTMLElement | null>('body');
   const separateBody = body !== null && body !== root ? body : null;
+  /** スクロールの箱 `element` の中身（文書の根・body と、動かせる余りが 1px までの箱はなし）。 */
+  const contentOf = (element: Element, boxWidth: number, boxHeight: number): RawContent | undefined => {
+    if (element === root || element === body || element === R.documentProperty<Element>('documentElement') || !R.isScrollableBox(element)) return undefined;
+    const style = window.getComputedStyle(element);
+    const number = (name: string): number => R.standardGetter<number>(Element.prototype, name)(element);
+    const roomOf = (overflow: string, size: 'Width' | 'Height'): number =>
+      (['auto', 'scroll', 'overlay'].includes(overflow) ? Math.max(0, number(`scroll${size}`) - number(`client${size}`)) : 0);
+    const roomX = roomOf(style.overflowX, 'Width');
+    const roomY = roomOf(style.overflowY, 'Height');
+    if (roomX <= 1 && roomY <= 1) return undefined;
+    // 始めの端が右・下の箱（右から左の書字、逆の順に並べる flex）では、位置は 0 から負へ動く。
+    const flex = style.display === 'flex' || style.display === 'inline-flex' ? style.flexDirection : '';
+    const fromRight = (style.direction === 'rtl') !== (flex === 'row-reverse');
+    return {
+      width: number('clientWidth') + roomX,
+      height: number('clientHeight') + roomY,
+      start: { scrollLeft: fromRight ? -roomX : 0, scrollTop: flex === 'column-reverse' ? -roomY : 0 },
+      boxWidth: Math.min(boxWidth, number('clientWidth')),
+      boxHeight: Math.min(boxHeight, number('clientHeight')),
+    };
+  };
   const measures = targets.map(({ spec, segment }): RawMeasure => {
     const elements = spec.selectors.map(resolve);
     const elementRects = elements.map((element) => (element === null ? null : boxOf(element)));
@@ -130,10 +172,16 @@ function measureReader(R: StandardReaders, { targets, insetPx, controlSelector }
     const left0 = Math.max(...rects.map((rect) => rect.left));
     const top0 = Math.max(...rects.map((rect) => rect.top));
     const whole = rectOf(left0, top0, Math.max(left0, Math.min(...rects.map((rect) => rect.right))), Math.max(top0, Math.min(...rects.map((rect) => rect.bottom))));
+    const own = clientBoxOf(first);
+    const contentStart = segment?.contentStart;
+    const originLeft = contentStart === undefined ? whole.left : own.left + contentStart.scrollLeft - R.standardGetter<number>(Element.prototype, 'scrollLeft')(first);
+    const originTop = contentStart === undefined ? whole.top : own.top + contentStart.scrollTop - R.standardGetter<number>(Element.prototype, 'scrollTop')(first);
     const rect = segment === null
       ? whole
-      : rectOf(whole.left + segment.x, whole.top + segment.y, whole.left + segment.x + segment.width, whole.top + segment.y + segment.height);
-    let clip = rectOf(0, 0, viewportWidth, viewportHeight);
+      : rectOf(originLeft + segment.x, originTop + segment.y, originLeft + segment.x + segment.width, originTop + segment.y + segment.height);
+    let clip = contentStart === undefined
+      ? rectOf(0, 0, viewportWidth, viewportHeight)
+      : rectOf(Math.max(0, own.left), Math.max(0, own.top), Math.min(viewportWidth, own.right), Math.min(viewportHeight, own.bottom));
     let boxWidth = viewportWidth;
     let boxHeight = viewportHeight;
     for (const ancestor of R.scrollAncestorsOf(first)) {
@@ -177,8 +225,13 @@ function measureReader(R: StandardReaders, { targets, insetPx, controlSelector }
         && Element.prototype.checkVisibility.call(overlay, { visibilityProperty: true, opacityProperty: true })
         && Math.min(overlayBox.right, viewportWidth) > Math.max(overlayBox.left, 0)
         && Math.min(overlayBox.bottom, viewportHeight) > Math.max(overlayBox.top, 0);
+    const content = spec.purpose === 'OPENED_STATE' ? contentOf(first, boxWidth, boxHeight) : undefined;
+    const outerBox = [...(content === undefined ? [] : [first]), ...(spec.purpose === 'OPENED_STATE' ? R.scrollAncestorsOf(first) : [])].map(clientBoxOf).at(-1);
+    const boxInView = outerBox !== undefined && outerBox.left >= -1 && outerBox.top >= -1 && outerBox.right <= viewportWidth + 1 && outerBox.bottom <= viewportHeight + 1;
     return {
       found: true, rect, elementRects, lineRectCounts, visibleRect, boxWidth, boxHeight, hitTestPointCount: points.length, hitPointCount,
+      ...(content === undefined ? {} : { content }),
+      ...(spec.purpose === 'OPENED_STATE' ? { boxInView } : {}),
       ...(overlayPresent === undefined ? {} : {
         coveredPointCount,
         overlayPresent,
@@ -200,6 +253,8 @@ interface MoveArgument {
   readonly segment: SegmentBox | null;
   /** `TARGET` は対象を箱の中へ、`ONE_SCREEN` は文書を 1 画面分、`END` は末尾まで動かす。 */
   readonly position: Extract<RevealPosition, 'TARGET' | 'ONE_SCREEN' | 'END'>;
+  /** REV-375 2 回目の I-1: 部分が画面に全部入っていれば、文書を動かさない（文書を動かすと閉じる物を閉じない）。 */
+  readonly keepDocument?: boolean;
   readonly maxSelectorDepth: number;
 }
 
@@ -207,8 +262,9 @@ interface MoveArgument {
  * ページの中で、文書と、対象の最初の要素のスクロールの祖先を動かし、前と後の位置を返す（要素がなければ `null`）。`TARGET` は、祖先ごと（内から外）に対象の
  * 部分が箱の中に入る（箱に入る大きさなら中央、入らなければ左上をそろえる）まで動かし、最後に文書を動かす。`END` は、祖先と文書を下の端まで動かす。
  * `ONE_SCREEN` は、祖先を動かさず、文書だけを、対象の上端が画面の上端に来るまで（少なくとも 1 px、多くても 1 画面分）下へ動かす。
+ * 部分がスクロールの箱の中身の部分（`contentStart`）なら、いちばん内側の祖先として、箱自身も動かす。
  */
-function moveReader(R: StandardReaders, { spec, segment, position, maxSelectorDepth }: MoveArgument): FocusCheckScrollEvidence | null {
+function moveReader(R: StandardReaders, { spec, segment, position, keepDocument, maxSelectorDepth }: MoveArgument): FocusCheckScrollEvidence | null {
   const resolve = (selector: string): Element | null => {
     try {
       return Document.prototype.querySelector.call(document, selector);
@@ -230,6 +286,11 @@ function moveReader(R: StandardReaders, { spec, segment, position, maxSelectorDe
     const top = Math.max(...boxes.map((box) => box.top));
     const right = Math.max(left, Math.min(...boxes.map((box) => box.right)));
     const bottom = Math.max(top, Math.min(...boxes.map((box) => box.bottom)));
+    if (segment?.contentStart !== undefined) {
+      const x = left + R.standardGetter<number>(Element.prototype, 'clientLeft')(first) + segment.contentStart.scrollLeft - scrollLeftOf(first) + segment.x;
+      const y = top + R.standardGetter<number>(Element.prototype, 'clientTop')(first) + segment.contentStart.scrollTop - scrollTopOf(first) + segment.y;
+      return { left: x, top: y, right: x + segment.width, bottom: y + segment.height };
+    }
     return segment === null
       ? { left, top, right, bottom }
       : { left: left + segment.x, top: top + segment.y, right: left + segment.x + segment.width, bottom: top + segment.y + segment.height };
@@ -237,7 +298,7 @@ function moveReader(R: StandardReaders, { spec, segment, position, maxSelectorDe
   /** 部分を箱の中へ入れる量（入る大きさなら中央、入らなければ始めの端をそろえる）。 */
   const deltaOf = (start: number, end: number, boxStart: number, boxEnd: number): number =>
     (end - start <= boxEnd - boxStart ? (start + end) / 2 - (boxStart + boxEnd) / 2 : start - boxStart);
-  const ancestors = position === 'ONE_SCREEN' ? [] : R.scrollAncestorsOf(first);
+  const ancestors = position === 'ONE_SCREEN' ? [] : [...(segment?.contentStart === undefined ? [] : [first]), ...R.scrollAncestorsOf(first)];
   const documentBefore = documentPosition();
   const ancestorsBefore = ancestors.map((node) => ({ scrollLeft: scrollLeftOf(node), scrollTop: scrollTopOf(node) }));
   const scrollTo = Element.prototype.scrollTo as (this: Element, options: ScrollToOptions) => void;
@@ -272,16 +333,19 @@ function moveReader(R: StandardReaders, { spec, segment, position, maxSelectorDe
     window.scrollBy({ left: 0, top: Math.min(window.innerHeight, Math.max(1, region.top)), behavior: 'instant' });
   } else {
     const region = regionOf();
-    window.scrollBy({
-      left: deltaOf(region.left, region.right, 0, window.innerWidth),
-      top: deltaOf(region.top, region.bottom, 0, window.innerHeight),
-      behavior: 'instant',
-    });
+    const inScreen = region.left >= -1 && region.top >= -1 && region.right <= window.innerWidth + 1 && region.bottom <= window.innerHeight + 1;
+    if (keepDocument !== true || !inScreen) {
+      window.scrollBy({
+        left: deltaOf(region.left, region.right, 0, window.innerWidth),
+        top: deltaOf(region.top, region.bottom, 0, window.innerHeight),
+        behavior: 'instant',
+      });
+    }
   }
   return {
     document: { before: documentBefore, after: documentPosition() },
     ancestors: ancestors.map((node, index) => ({
-      selector: R.selectorOf(node, maxSelectorDepth),
+      selector: node === first ? spec.selectors[0] ?? '' : R.selectorOf(node, maxSelectorDepth),
       before: ancestorsBefore[index] ?? { scrollLeft: scrollLeftOf(node), scrollTop: scrollTopOf(node) },
       after: { scrollLeft: scrollLeftOf(node), scrollTop: scrollTopOf(node) },
     })),
@@ -332,7 +396,7 @@ const targetImageInclusionOf = (measure: RawMeasure, geometryOnly = false): Targ
   inclusionOfVisiblePart(measure.rect, measure.visibleRect, geometryOnly ? undefined : measure);
 
 /** 対象の矩形を、箱の大きさ（幅・高さ）の部分に分ける（箱に入れば分けない。部分の数は、矩形と箱の大きさで決まる）。 */
-export function revealSegmentsOf(rect: RectangleEvidence, boxWidth: number, boxHeight: number): readonly (SegmentBox | null)[] {
+export function revealSegmentsOf(rect: Pick<RectangleEvidence, 'width' | 'height'>, boxWidth: number, boxHeight: number): readonly (SegmentBox | null)[] {
   if ((rect.width <= boxWidth && rect.height <= boxHeight) || !(boxWidth > 0) || !(boxHeight > 0)) {
     return [null];
   }
@@ -355,6 +419,10 @@ export interface RevealAndCaptureOptions {
   readonly capture: RevealCapturePort<unknown>;
   /** 進みの見張りの口（ページの読み取りが返るたびに印を付ける）。 */
   readonly track?: (<T>(work: Promise<T>) => Promise<T>) | undefined;
+  /** DEF-375: 押下で変わった部分（`OPENED_STATE`）のうち、押した物の selector（ほかの表示に隠れただけなら、動かさずに捨てる）。 */
+  readonly pressedSelector?: string | undefined;
+  /** REV-375 2 回目の M-5: 押下で変わった部分のうち、画像に残せなかった物があるときに呼ぶ（1 つの対象・箱につき 1 回）。 */
+  readonly onOpenedPartMissing?: (() => void) | undefined;
 }
 
 const freezeMeasured = (
@@ -383,6 +451,17 @@ const freezeMeasured = (
   ...(segment === null ? {} : { segment: Object.freeze({ ...segment }) }),
 });
 
+/** 測った対象が、形では画面に全部入っているが、ほかの表示に隠れている（最前面でない）か。 */
+const isCoveredInView = (measured: RawMeasure | undefined): boolean =>
+  measured !== undefined && measured.hitTestPointCount > 0 && measured.hitPointCount === 0 && targetImageInclusionOf(measured, true) === 'INSIDE';
+
+/**
+ * REV-375 の M-3: 動かして撮っても、押下で変わった部分の証拠が増えないか。画像の中に何も見えない（見える部分がない）か、動かす前から画面の中の同じ物（状態の画像に
+ * ある）が、動かしてもほかの表示に隠れたまま（最前面でない）なら、撮らない。
+ */
+const addsNothing = (measured: RawMeasure, initial: RawMeasure | undefined): boolean =>
+  targetImageInclusionOf(measured, true) === 'OUTSIDE' || (measured.hitTestPointCount > 0 && measured.hitPointCount === 0 && isCoveredInView(initial));
+
 /** 1 つの位置で撮った結果（その画像に写る対象ごとの測り。撮る前に読めなくなったら `null`）。 */
 type Shot = readonly { readonly spec: RevealTargetSpec; readonly measured: RevealedTargetEvidence }[] | null;
 
@@ -398,6 +477,8 @@ export async function revealAndCapture(page: RevealPage, targets: readonly Revea
   const track = options.track ?? (<T>(work: Promise<T>): Promise<T> => work);
   const measure = (specs: readonly { readonly spec: RevealTargetSpec; readonly segment: SegmentBox | null }[]): Promise<RawState> =>
     track(page.evaluate(measureInPage, { targets: specs, insetPx: HIT_TEST_POINT_INSET_PX, controlSelector: CONTROL_SELECTOR }));
+  /** 画像に残せなかった対象（REV-375 2 回目の M-5: 押下で変わった部分だけを、呼ぶ側へ知らせる）。 */
+  const missing = new Set<RevealTargetSpec>();
   /**
    * `lead` の位置へ動かし、落ち着きを待って、`lead`（とまとめる候補 `group`）を測って撮り、元へ戻す。`whole` が真なら、候補を全部その画像の測りに入れる
    * （1 画面分・末尾の位置）。偽なら、全部が画像に入る候補だけを入れる（帯ごとにまとめる）。
@@ -414,10 +495,13 @@ export async function revealAndCapture(page: RevealPage, targets: readonly Revea
     const inPlace = position === 'TARGET' && segment === null && lead.purpose !== 'FIXED_ELEMENT_OCCLUSION' && initial !== undefined;
     const stay = (): Promise<FocusCheckScrollEvidence | null> => track(page.evaluate(stayInPage, { spec: lead }));
     const shownInPlace = inPlace && isShownInPlace(initial);
+    // 隠れている変わった部分は、文書を動かして見えるようにする（箱の中身の部分は、動かさない）。
+    const keepDocument = lead.purpose === 'OPENED_STATE' && (segment !== null || !isCoveredInView(initial));
     const scroll = shownInPlace
       ? await stay()
-      : await track(page.evaluate(moveInPage, { spec: lead, segment: segment?.box ?? null, position, maxSelectorDepth: MAX_SELECTOR_DEPTH }));
+      : await track(page.evaluate(moveInPage, { spec: lead, segment: segment?.box ?? null, position, keepDocument, maxSelectorDepth: MAX_SELECTOR_DEPTH }));
     if (scroll === null) {
+      missing.add(lead);
       return null;
     }
     try {
@@ -439,7 +523,10 @@ export async function revealAndCapture(page: RevealPage, targets: readonly Revea
         state = await measure(specs);
       }
       const [own, ...others] = state.measures;
-      if (own === undefined) {
+      if (own === undefined || (lead.purpose === 'OPENED_STATE' && addsNothing(own, initial))) {
+        if (!isCoveredInView(initial)) {
+          missing.add(lead);
+        }
         return null;
       }
       const shot = [{
@@ -452,18 +539,28 @@ export async function revealAndCapture(page: RevealPage, targets: readonly Revea
           shot.push({ spec: other, measured: freezeMeasured(other, taken.position, taken.scroll, measured, null) });
         }
       });
-      await options.capture(Object.freeze({
+      const image = await options.capture(Object.freeze({
         viewportWidth: state.viewportWidth,
         viewportHeight: state.viewportHeight,
         targets: Object.freeze(shot.map(({ measured }) => measured)),
       })).catch(() => null);
+      if (image === null) {
+        shot.forEach(({ spec }) => missing.add(spec));
+      }
       return shot;
     } finally {
       await track(page.evaluate(restoreInPage, { scroll })).catch(() => undefined);
     }
   };
-  /** 先頭から順に動かして撮り、同じ帯の候補を同じ 1 枚にまとめる（撮った対象の測りを返す）。 */
-  const shootBands = async (specs: readonly RevealTargetSpec[], split: boolean): Promise<RevealedTargetEvidence[]> => {
+  /**
+   * 先頭から順に動かして撮り、同じ帯の候補を同じ 1 枚にまとめる（撮った対象の測りを返す）。`near` を渡すと、まとめる候補をそれが真のものだけに絞る
+   * （枚ごとに残りの全部を測り直さない）。
+   */
+  const shootBands = async (
+    specs: readonly RevealTargetSpec[],
+    split: boolean,
+    near: (lead: RevealTargetSpec, other: RevealTargetSpec) => boolean = () => true,
+  ): Promise<RevealedTargetEvidence[]> => {
     const measuredAll: RevealedTargetEvidence[] = [];
     const pending = [...specs];
     for (let lead = pending.shift(); lead !== undefined; lead = pending.shift()) {
@@ -471,12 +568,13 @@ export async function revealAndCapture(page: RevealPage, targets: readonly Revea
       try {
         const first = (await measure([{ spec: current, segment: null }])).measures[0];
         if (first === undefined || first.rect === null) {
+          missing.add(current);
           continue;
         }
         const segments = split ? revealSegmentsOf(first.rect, first.boxWidth, first.boxHeight) : [null];
         for (const [index, box] of segments.entries()) {
           const shot = box === null
-            ? await shoot(current, null, 'TARGET', pending, false, first)
+            ? await shoot(current, null, 'TARGET', pending.filter((other) => near(current, other)), false, first)
             : await shoot(current, { box, index, count: segments.length }, 'TARGET', [], false);
           for (const { spec, measured } of shot ?? []) {
             measuredAll.push(measured);
@@ -487,9 +585,29 @@ export async function revealAndCapture(page: RevealPage, targets: readonly Revea
         }
       } catch {
         // 読めなくなった対象は飛ばす（ほかの対象と、後の段の証拠には影響させない）。
+        missing.add(current);
       }
     }
     return measuredAll;
+  };
+  /** REV-375 の I-1: スクロールの箱の、中身の全部を、箱の中を動かして撮る（今の位置の画像に全部は見えていない部分だけ）。 */
+  const shootContents = async (contents: readonly { readonly spec: RevealTargetSpec; readonly content: RawContent }[]): Promise<void> => {
+    for (const { spec, content } of contents) {
+      try {
+        const boxes = revealSegmentsOf(content, content.boxWidth, content.boxHeight)
+          .flatMap((box): readonly SegmentBox[] => (box === null ? [] : [{ ...box, contentStart: content.start }]));
+        const shown = await measure(boxes.map((segment) => ({ spec, segment })));
+        for (const [index, box] of boxes.entries()) {
+          const measured = shown.measures[index];
+          if (measured === undefined || !isShownInPlace(measured)) {
+            await shoot(spec, { box, index, count: boxes.length }, 'TARGET', [], false, measured);
+          }
+        }
+      } catch {
+        // 読めなくなった箱は飛ばす。
+        missing.add(spec);
+      }
+    }
   };
 
   await shootBands(targets.filter((spec) => spec.purpose === 'ELEMENT_OVERLAP'), true);
@@ -518,6 +636,42 @@ export async function revealAndCapture(page: RevealPage, targets: readonly Revea
       await shoot(lead, null, 'END', rest, true);
     } catch {
       // 読めなくなった覆いは飛ばす。
+    }
+  }
+  // DEF-375: 押下で変わった部分は、今の位置の画像に全部は見えていないものだけを撮る（指摘の対象の後。枚数が揺れても、指摘の対象の画像の番号を変えない）。
+  const all = targets.filter((spec) => spec.purpose === 'OPENED_STATE');
+  if (all.length === 0) {
+    return;
+  }
+  const here = await measure(all.map((spec) => ({ spec, segment: null }))).catch(() => null);
+  const measuredHere = new Map(all.map((spec, index) => [spec, here?.measures[index]]));
+  // 押した物がほかの表示に隠れただけなら、動かさずに捨てる（状態の画像に、その場所がある）。
+  const opened = all.filter((spec) => options.pressedSelector === undefined || spec.selectors[0] !== options.pressedSelector || !isCoveredInView(measuredHere.get(spec)));
+  // REV-375 の M-2: 同じ 1 枚に入りうる（初めの測りで、1 画面の中に一緒に収まる）対象だけを、まとめる候補として測る。
+  const near = (lead: RevealTargetSpec, other: RevealTargetSpec): boolean => {
+    const a = measuredHere.get(lead)?.rect ?? null;
+    const b = measuredHere.get(other)?.rect ?? null;
+    return here === null || (a !== null && b !== null
+      && Math.max(a.bottom, b.bottom) - Math.min(a.top, b.top) <= here.viewportHeight && Math.max(a.right, b.right) - Math.min(a.left, b.left) <= here.viewportWidth);
+  };
+  // REV-375 2 回目の I-1: 箱の中を動かすだけで画面に入る物を先に、文書を動かす物を後に撮る（文書を動かすと閉じる物がある）。
+  const keepsDocument = (spec: RevealTargetSpec): boolean => {
+    const measured = measuredHere.get(spec);
+    return measured?.boxInView === true && (measured.content !== undefined || !isCoveredInView(measured));
+  };
+  for (const phase of [opened.filter(keepsDocument), opened.filter((spec) => !keepsDocument(spec))]) {
+    await shootContents(phase.flatMap((spec) => {
+      const content = measuredHere.get(spec)?.content;
+      return content === undefined ? [] : [{ spec, content }];
+    }));
+    await shootBands(phase.filter((spec) => {
+      const measured = measuredHere.get(spec);
+      return measured === undefined || (measured.content === undefined && !isShownInPlace(measured));
+    }), true, near);
+  }
+  for (const spec of all) {
+    if (missing.has(spec)) {
+      options.onOpenedPartMissing?.();
     }
   }
 }
@@ -606,11 +760,6 @@ const IN_PAGE_KEYS = Object.freeze({
   between: '__beaksightScrollRegionBetween', arrowStop: '__beaksightScrollRegionArrowStop', scrollEnd: '__beaksightScrollRegionScrollEnd',
 });
 
-/** 要素のスクロールの位置。 */
-interface RawOffset {
-  readonly scrollLeft: number;
-  readonly scrollTop: number;
-}
 
 /** 領域を確かめる前の事実（ページの中で読み、Tab の起点にフォーカスを当てた後）。 */
 interface RawRegionPrepared {

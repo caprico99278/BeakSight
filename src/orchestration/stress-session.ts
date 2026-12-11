@@ -1,8 +1,7 @@
 import type { BrowserContext, Page } from 'playwright';
-import type { BrowserContextFactory } from '../browser/context-factory.js';
-import type { ResourceDeliveryRole } from '../browser/resource-delivery.js';
+import type { ResourceDeliveryRole } from '../safety/resource-delivery.js';
 import type { Viewport } from '../config/types.js';
-import type { PassiveStressSession, PassiveStressSessionFactory } from '../evidence/layout-collector.js';
+import type { PassiveStressSession } from '../evidence/layout-collector.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';
 import { closePassivePageAndContext, type PassiveSessionCloseFailure } from './passive-session-close.js';
 import {
@@ -10,14 +9,23 @@ import {
   passiveSessionOpenDeadlineAtMs,
   resolvePassiveSessionDeadlines,
   type PassiveSessionDeadlineOptions,
+  type PassiveSessionOpenFactory,
   type PassiveSessionOpenOptions,
   type ResolvedPassiveSessionDeadlines,
 } from './passive-session-open.js';
 
+/**
+ * 幅の走査の 1 つのセッション。P12: `close` の `onReleased` は factory の `closePassiveContext` へ渡す（閉じ終える前に、次の幅のセッションを始めてよい印。
+ * 認証つきの Context とポップアップの残る Context では呼ばれない）。
+ */
+export interface StressSession extends PassiveStressSession {
+  readonly close: (onReleased?: () => void) => Promise<void>;
+}
+
 /** 幅の走査のセッションを作る関数と、作ったセッションの Ledger の一覧。 */
 export interface StressSessionFactory {
   /** `collectStressLayout` に渡す、セッションを作る関数。 */
-  readonly createSession: PassiveStressSessionFactory;
+  readonly createSession: (viewport: Viewport) => Promise<StressSession>;
   /**
    * これまでに作ったセッションの Safety Ledger を、作った順に返す（凍結した複製）。
    * Page Auditor は、これを Safety の Evidence（scope は `PASSIVE`、ビューポートは Desktop）と、違反の集計に含める。
@@ -66,7 +74,7 @@ export interface StressSessionOptions {
  * 例外を投げるのは、factory がない場合（`TypeError`）と、注入した期限が不正な場合（`RangeError`）だけである。
  */
 export function createStressSessionFactory(
-  factory: BrowserContextFactory,
+  factory: PassiveSessionOpenFactory,
   options: StressSessionOptions = {},
 ): StressSessionFactory {
   if (typeof factory !== 'object' || factory === null) {
@@ -81,7 +89,7 @@ export function createStressSessionFactory(
   const openOptions: PassiveSessionOpenOptions = Object.freeze({ ...deadlines, role });
   const ledgers: SafetyLedger[] = [];
 
-  const createSession = async (viewport: Viewport): Promise<PassiveStressSession> => {
+  const createSession = async (viewport: Viewport): Promise<StressSession> => {
     const opened = await openPassiveSessionBeforeDeadline(
       factory,
       viewport,
@@ -115,22 +123,22 @@ export function createStressSessionFactory(
 }
 
 function createSessionHandle(
-  factory: BrowserContextFactory,
+  factory: PassiveSessionOpenFactory,
   context: BrowserContext,
   page: Page,
   deadlines: ResolvedPassiveSessionDeadlines,
-): PassiveStressSession {
+): StressSession {
   let closeStarted = false;
   return Object.freeze({
     page,
-    close: async (): Promise<void> => {
+    close: async (onReleased?: () => void): Promise<void> => {
       if (closeStarted) {
         throw new Error('Stress sweep session was already closed');
       }
       closeStarted = true;
       // 失敗は Context を閉じる処理のものだけ（0 件か 1 件。page は個別に閉じない。DEF-038）。Guard が Context を無効にして閉じた場合は、
       // Context は閉じ直さない。
-      const [failure] = await closePassivePageAndContext(factory, context, deadlines);
+      const [failure] = await closePassivePageAndContext(factory, context, deadlines, onReleased);
       if (failure !== undefined) {
         throw failure.error;
       }
@@ -140,7 +148,7 @@ function createSessionHandle(
 
 /** 作成の途中で失敗したセッションの Context を閉じ、元の失敗を投げる（閉じるのにも失敗したら両方をまとめる）。 */
 async function closeAfterFailure(
-  factory: BrowserContextFactory,
+  factory: PassiveSessionOpenFactory,
   context: BrowserContext,
   cause: unknown,
   deadlines: ResolvedPassiveSessionDeadlines,

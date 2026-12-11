@@ -71,7 +71,7 @@ export const DESTRUCTIVE_ACTION_URL_EXTRA_WORDS = Object.freeze(['sign_out', 'lo
 
 /**
  * REV-SD2 の I-2・M-5（設計者の判断 2026-11-16）: ログオフ・サインオフの英語の形（語の境界で比べる）。巡回の移る先の URL・リンクの文字・ボタンの操作の前の判定に
- * 当てる。監査の段の送信の扱いの危険な語（`DESTRUCTIVE_ACTION_URL_EXTRA_WORDS` を使う `src/orchestration/audit-send-options.ts`）には入れない（通信の層の一覧を
+ * 当てる。監査の段の送信の扱いの危険な語（`DESTRUCTIVE_ACTION_URL_EXTRA_WORDS` を使う `src/browser/audit-send-options.ts`）には入れない（通信の層の一覧を
  * 変えない）。
  */
 export const DESTRUCTIVE_ACTION_LOGOFF_WORDS = Object.freeze([
@@ -135,6 +135,32 @@ export const DESTRUCTIVE_ACTION_EXTRA_WORDS = Object.freeze([
   'opt out',
   'サインオフ',
 ] as const);
+
+/**
+ * 認証つきの読み取りの操作（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 6。B4）: 認証つきの Interaction が押さない確定の語
+ * （`src/discovery/destructive-action.ts` の `isCommitAction` だけが使う）。比べ方は危険な語と同じ（英語は語の境界）。送信・確定の語は、押す順の語
+ * （`DISCOVERY_SUBMIT_PRESS_WORDS`）を使うので重ねない。行や入力の窓を開く語（追加・編集・新規作成）と、閉じる・絞り込みの適用は入れない。
+ * 「にする」「に変更」「有効化」は、日本語の名詞の続く語（「公開中」「承認済み」）の後ろで状態を替える文言（「公開中にする」）に当てる。
+ */
+export const COMMIT_ACTION_WORDS = Object.freeze([
+  'save', 'send', 'confirm', 'publish', 'unpublish', 'approve', 'reject', 'decline', 'register', 'update', 'execute', 'enable', 'activate',
+  'pay', 'purchase', 'duplicate',
+  '保存', '公開', '承認', '申請', '提出', '登録', '更新', '却下', '差し戻', '差戻', '配信', '投稿', '購入', '決済', '支払', '実行', '複製', '有効化', 'にする', 'に変更',
+] as const);
+
+/** B4: 確定の日本語の語の直後がこの語なら、読むだけの名詞（「公開日」「送信先」「承認待ち」「申請一覧」）なので当てない（`DESTRUCTIVE_WORD_NOUN_SUFFIXES` に足して使う）。 */
+export const COMMIT_WORD_NOUN_SUFFIXES = Object.freeze([
+  '日', '者', '先', '元', '順', '名', '数', '件', '率', '待ち', '番号', '状態', '状況', '区分', '種別', '内容', '結果', '期間', '期限', '予定', 'ステータス', '前',
+] as const);
+
+/** B4: 確かめの枠（dialog）の中で、枠の操作を進める答えの語（枠の外では当てない）。 */
+export const COMMIT_CONFIRM_ANSWER_WORDS = Object.freeze(['ok', 'yes', 'continue', 'proceed', 'はい', '続行'] as const);
+
+/** B4: 名前のないアイコンだけのボタンで、確定の語（と押す順の語）に足して当てるアイコンの語。 */
+export const COMMIT_ICON_WORDS = Object.freeze(['floppy', 'paper plane'] as const);
+
+/** B4: 名前のないアイコンだけのボタンで、危険な語に足して当てるアイコンの語。 */
+export const DESTRUCTIVE_ICON_WORDS = Object.freeze(['bin', 'garbage'] as const);
 
 /**
  * AIW（ユーザーの判断 2026-11-20）: 操作の前の判定（`src/discovery/destructive-action.ts` の `isAiAction`）が、押す要素の名前に当てる AI の語。押すとサイトの

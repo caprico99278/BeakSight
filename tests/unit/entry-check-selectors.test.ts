@@ -10,6 +10,9 @@ import {
   cssStringOf,
   entryFieldSelectorOf,
   entrySelectorCandidatesOf,
+  hasRenderOrderIdPart,
+  isRenderOrderId,
+  maskRenderOrderIdParts,
   structuralSelectorOf,
   uniqueEntrySelectorOf,
   type EntrySelectorCheck,
@@ -119,6 +122,26 @@ describe('T43c: the selector candidates of one element', () => {
     for (const id of ['mainForm:region:username', 'form:repeat:0:name', 'user_r_name_', 'addr_R_1_x']) {
       expect(entrySelectorCandidatesOf({ tag: 'input', id, name: '', type: 'text' })[0], id).toBe(`#${cssIdentifierOf(id)}`);
     }
+  });
+
+  // DEF-335: 接頭・接尾（`-`・`:` で区切る）の付いた形は、候補の ID だけが使う別の問い。セレクタの案と指摘の丸めが使う判定は変わらない。
+  it('DEF-335: finds the render order form with a separated prefix or suffix, and no ordinary id', () => {
+    for (const id of [
+      ':r1:', ':R1aq:', '«r2»', '_r_3_', '_R_1d_', 'radix-:r1:', 'radix-:r1:-content-billing', 'radix-«r1»', 'radix-_r_15_', 'radix-_R_lt7hja_',
+      ':Rlt7hjabcd1H2:', 'radix-_R_lt7hjabcd1H2_', 'panel-:r3:', ':r1:-menu', 'accordion::r1::content:a', 'accordion:_r_1_:content', 'accordion:«r1»:content',
+    ]) {
+      expect(hasRenderOrderIdPart(id), id).toBe(true);
+    }
+    for (const id of [
+      '', 'panel', 'panel-1', 'tab2', 'radix-1', 'radix-content', 'user_r_name_', 'addr_R_1_x', 'sidebar_r_2_panel', 'section_r_1_', 'mainForm:region:username',
+      'form:repeat:0:name', 'form:r1:name', 'form:0:r1:name', 'list:r1', 'r1', '_r_1', ':r1', 'step-r1-panel', 'panel-:region:',
+    ]) {
+      expect(hasRenderOrderIdPart(id), id).toBe(false);
+    }
+    expect(['radix-:r1:', 'radix-_r_15_', 'radix-_R_lt7hja_'].map(isRenderOrderId)).toEqual([false, false, false]);
+    // I-2: 当たった部分だけを印に替え、前後の意味のある部分は残す（接頭が毎回変わる形は、接頭も）。
+    expect(['radix-:r1:-content-billing', 'accordion::r1::content:a', 'react-aria48-:r1:-tab', 'panel-1', ':r1:'].map((id) => maskRenderOrderIdParts(id, '*')))
+      .toEqual(['radix-*-content-billing', 'accordion:*:content:a', '*-tab', 'panel-1', '*']);
   });
 });
 

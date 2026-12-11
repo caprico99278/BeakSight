@@ -1,14 +1,15 @@
 /**
  * テストの組を流す起動の部品（TS-a。設計書 `doc/design/2026-10-24-beaksight-test-suite-tiers-design.md` 3.1）。
- * 使い方: `node tests/run-suite.mjs <safety|full|chromium-upgrade> [Vitest の引数...]`（npm の `test:safety`・`test:full` から呼ぶ。`chromium-upgrade` は
- * Chromium・Playwright の版を上げるときに流す）。
+ * 使い方: `node tests/run-suite.mjs <safety|full|chromium-upgrade|preship> [Vitest の引数...]`（npm の `test:safety`・`test:full`・`test:preship` から
+ * 呼ぶ。`chromium-upgrade` は Chromium・Playwright の版を上げるときに流す）。
  * TEST-TIME-A: `node tests/run-suite.mjs related [--list] [変えたファイル...]` は、変えたファイルに関係するテストだけを流す（下の `relatedSteps`）。
  *
  * - ファイルの一覧は `tests/suites.ts`、CLI の回と全部の組の環境変数は `tests/helpers/test-run-environment.ts` から読む（Node の型の取り除きで、
  *   そのまま読む）。scripts に書き写さない。
  * - 環境変数は、この部品が子のプロセスに渡す（`cross-env` などの依存を足さず、Git Bash と PowerShell の両方で同じに動く）。既定の Chromium の回では、
  *   呼び出した側に CLI の回の環境変数があっても外す（SLIM-B0: 両方の Chromium に広げる環境変数も、呼び出した側の値を外し、広げる回だけ渡す）。TS-b: 全部の組（`full`）は、どの回にも全部の組の環境変数（`BEAKSIGHT_TEST_TIER=full`。回数を
- *   重ねるテストを今の回数で流す）を渡す。`safety` は渡さない（呼び出した側の値を、そのまま子に渡す）。
+ *   重ねるテストを今の回数で流す）を渡す。`safety` は渡さない（呼び出した側の値を、そのまま子に渡す）。T04: CLI の project を足す環境変数は、
+ *   `full` のルートの回だけに渡し、ほかの回では呼び出した側の値を外す（`full` の CLI の回は、ルートの回の結合と同じ pool で流す）。
  * - 回を順に流し、途中の回が失敗しても残りの回を流す。終わりに回ごとの終了コードを出し、どれかが失敗すれば 1 で終わる。中断（Ctrl+C）の後は、
  *   次の回を始めない。
  * - 後ろに付けた引数は、どの回の Vitest にも渡す。`--outputFile=<path>`（`--outputFile.<reporter>=<path>` と、値を次の引数に置く形を含む）は、
@@ -25,9 +26,18 @@ import {
   CONTRACT_PATH_TEST_FILES,
   CONTRACT_PORT_TEST_FILES,
   SAFETY_TEST_FILES,
+  SLOW_BUILT_PRODUCT_TEST_FILES,
+  UNIT_ISOLATED_PROJECT_NAME,
+  UNIT_PROJECT_NAME,
 } from './suites.ts';
+import { batchesWithinCommandLine } from './related-selection.ts';
 import { changedFilesOf, selectRelatedTests } from './related-tests.mjs';
-import { BOTH_CHROMIUM_RUN_ENVIRONMENT, CLI_CHROMIUM_RUN_ENVIRONMENT, FULL_TEST_TIER_RUN_ENVIRONMENT } from './helpers/test-run-environment.ts';
+import {
+  BOTH_CHROMIUM_RUN_ENVIRONMENT,
+  CLI_CHROMIUM_RUN_ENVIRONMENT,
+  CLI_PROJECT_RUN_ENVIRONMENT,
+  FULL_TEST_TIER_RUN_ENVIRONMENT,
+} from './helpers/test-run-environment.ts';
 
 const REPOSITORY_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const VITEST_ENTRY = join(dirname(createRequire(import.meta.url).resolve('vitest/package.json')), 'vitest.mjs');
@@ -39,6 +49,9 @@ const CLI_RUN = { id: 'safety-cli', label: 'CLI の回（CLI の Chromium）', a
 const withEnvironment = (environment, steps) => steps.map((step) => ({ ...step, environment: { ...environment, ...step.environment } }));
 
 const SAFETY_DEFAULT_RUN = { id: 'safety-default', label: '安全の一覧（既定の Chromium）', args: [...SAFETY_TEST_FILES], environment: {} };
+
+/** ファイルを 1 本ずつ流す。結合の project は `maxWorkers` を自分の設定に持ち、CLI の `--maxWorkers` は届かないので、project に届くこの指定を使う。 */
+const ONE_BROWSER_AT_A_TIME = '--no-file-parallelism';
 
 /**
  * 組ごとの回（順に流す）。SLIM-B0: `safety` は、2 つの Chromium の組を両方に広げる（`BOTH_CHROMIUM_RUN_ENVIRONMENT`）。`full` は広げない（組は CLI の
@@ -56,9 +69,18 @@ const SUITES = {
     SAFETY_DEFAULT_RUN,
     CLI_RUN,
   ]),
+  // Q42（E-01）: 版を作るたびに流す「出す前の組」。速い組の全部と、安全の一覧と、安全の CLI の回と、本番のビルドの回。本番のビルドの回は、自分で
+  // 一時ビルドを作るので、先に `npm run build`・`build:ui` をしなくてよい。Chromium を起こす回は、本番の監査と同じ端末で流せるよう、ブラウザを同時に
+  // 1 本にする。Q44: 安全の一覧（既定の Chromium）を、速い組の後、CLI の回の前に流す。
+  preship: [
+    { id: 'unit', label: '速い組（unit・unit-isolated の project）', args: ['--project', UNIT_PROJECT_NAME, '--project', UNIT_ISOLATED_PROJECT_NAME], environment: {} },
+    { ...SAFETY_DEFAULT_RUN, args: [...SAFETY_DEFAULT_RUN.args, ONE_BROWSER_AT_A_TIME] },
+    { ...CLI_RUN, args: [...CLI_RUN.args, ONE_BROWSER_AT_A_TIME] },
+    { id: 'built-product', label: '本番のビルドの回（既定の Chromium）', args: [...SLOW_BUILT_PRODUCT_TEST_FILES, ONE_BROWSER_AT_A_TIME], environment: {} },
+  ],
   full: withEnvironment(FULL_TEST_TIER_RUN_ENVIRONMENT, [
-    { id: 'root', label: 'ルートの全部（unit・integration・heavy。既定の Chromium）', args: [], environment: {} },
-    CLI_RUN,
+    // T04: CLI の回の一覧は、ルートの回の cli の project（CLI の Chromium）で、結合と同じ pool で流す（前の別の回の CLI_RUN と同じファイル・環境変数）。
+    { id: 'root', label: 'ルートの全部（unit・integration・heavy は既定の Chromium、cli は CLI の Chromium）', args: [], environment: CLI_PROJECT_RUN_ENVIRONMENT },
     { id: 'ui', label: '画面のテスト', args: ['--config', UI_CONFIG], environment: {} },
   ]),
 };
@@ -92,7 +114,7 @@ function argumentsForStep(extra, stepId) {
 
 function environmentForStep(environment) {
   const merged = { ...process.env };
-  for (const name of [...Object.keys(CLI_CHROMIUM_RUN_ENVIRONMENT), ...Object.keys(BOTH_CHROMIUM_RUN_ENVIRONMENT)]) {
+  for (const name of [...Object.keys(CLI_CHROMIUM_RUN_ENVIRONMENT), ...Object.keys(BOTH_CHROMIUM_RUN_ENVIRONMENT), ...Object.keys(CLI_PROJECT_RUN_ENVIRONMENT)]) {
     delete merged[name];
   }
   return { ...merged, ...environment };
@@ -103,8 +125,28 @@ process.on('SIGINT', () => {
   interrupted = true;
 });
 
+/** 回の Vitest の引数（`files` は、選んだテストのファイル。`related` の回だけが持つ）。 */
+const vitestArgumentsOf = (step, extra) => [VITEST_ENTRY, step.command ?? 'run', ...step.args, ...(step.files ?? []), ...argumentsForStep(extra, step.id)];
+
+/**
+ * N15b: 選んだテストのファイルが多く、Vitest を起こす命令が Windows のコマンドの長さの上限を超えるときは、上限に収まる束に分けて、束ごとの回にする
+ * （順に流し、結果は束ごとに 1 行。どれかが落ちれば 1 で終わる）。収まるときは、回をそのまま使う。
+ */
+function splitByCommandLine(step, extra) {
+  if (step.files === undefined) {
+    return [step];
+  }
+  const batches = batchesWithinCommandLine([process.execPath, ...vitestArgumentsOf({ ...step, files: [] }, extra)], step.files);
+  return batches.length <= 1 ? [step] : batches.map((files, index) => ({
+    ...step,
+    id: `${step.id}-${index + 1}`,
+    label: `${step.label}（束 ${index + 1}/${batches.length}、${files.length} 件）`,
+    files,
+  }));
+}
+
 function runStep(step, extra) {
-  const args = [VITEST_ENTRY, step.command ?? 'run', ...step.args, ...argumentsForStep(extra, step.id)];
+  const args = vitestArgumentsOf(step, extra);
   return new Promise((resolvePromise) => {
     const child = spawn(process.execPath, args, { cwd: REPOSITORY_ROOT, env: environmentForStep(step.environment), stdio: 'inherit' });
     child.on('error', (error) => {
@@ -180,29 +222,32 @@ async function relatedSteps(args) {
   }
   const absolute = (paths) => paths.map((path) => resolve(REPOSITORY_ROOT, path).replaceAll('\\', '/'));
   const stepsOf = (id, label, group) => [
-    ...(group.root.length > 0 ? [{ id: `${id}-root`, label: `${label}（ルート。既定の Chromium）`, args: absolute(group.root), environment: {} }] : []),
-    ...(group.ui.length > 0 ? [{ id: `${id}-ui`, label: `${label}（画面）`, args: [...absolute(group.ui), '--config', UI_CONFIG], environment: {} }] : []),
+    ...(group.root.length > 0 ? [{ id: `${id}-root`, label: `${label}（ルート。既定の Chromium）`, args: [], files: absolute(group.root), environment: {} }] : []),
+    ...(group.ui.length > 0 ? [{ id: `${id}-ui`, label: `${label}（画面）`, args: ['--config', UI_CONFIG], files: absolute(group.ui), environment: {} }] : []),
   ];
   // SLIM-GROUP: 両方に広げる回では、選ばれた Chromium の版を上げるときの束も、遅い組のルートの回に足す。
   const slowGroup = bothChromium ? { root: [...selection.slow.root, ...selection.upgrade], ui: selection.slow.ui } : selection.slow;
-  const slowSteps = [...stepsOf('related-slow', '関係する遅い組', slowGroup), ...(cliFiles.length > 0 ? [{ ...CLI_RUN, id: 'related-cli', args: cliFiles }] : [])];
-  if (!runSlow) {
-    return stepsOf('related-fast', '関係する速い組', selection.fast);
+  const slowSteps = [...stepsOf('related-slow', '関係する遅い組', slowGroup), ...(cliFiles.length > 0 ? [{ ...CLI_RUN, id: 'related-cli', args: [], files: cliFiles }] : [])];
+  const steps = runSlow ? (bothChromium ? withEnvironment(BOTH_CHROMIUM_RUN_ENVIRONMENT, slowSteps) : slowSteps) : stepsOf('related-fast', '関係する速い組', selection.fast);
+  // N15: 0 件は、黙って通さず 1 行で出す（終了コードは 0。テストのないファイルだけの変更や、遅い組のない変更でも同じ形で使えるように）。
+  if (steps.length === 0) {
+    console.log(`[run-suite] related: ${runSlow ? '遅い組' : '速い組'}に選んだテストが 0 件なので、何も流していません。関係するテストがあるのに選ばれないときは、台帳（tests/component-test-ledger.ts）に足します。`);
   }
-  return bothChromium ? withEnvironment(BOTH_CHROMIUM_RUN_ENVIRONMENT, slowSteps) : slowSteps;
+  return steps;
 }
 
 const [suiteName, ...arguments_] = process.argv.slice(2);
 const isRelated = suiteName === 'related';
 const extra = isRelated ? arguments_.filter((argument) => argument.startsWith('--') && !RELATED_FLAGS.includes(argument)) : arguments_;
-const steps = isRelated ? await relatedSteps(arguments_) : SUITES[suiteName];
-if (steps === undefined) {
+const suiteSteps = isRelated ? await relatedSteps(arguments_) : SUITES[suiteName];
+if (suiteSteps === undefined) {
   console.error(`[run-suite] 組の名前が違います: ${suiteName ?? '(なし)'}（${[...Object.keys(SUITES), 'related'].join('・')} のどれか）`);
   process.exit(2);
 }
-if (steps.length === 0) {
+if (suiteSteps.length === 0) {
   process.exit(0);
 }
+const steps = suiteSteps.flatMap((step) => splitByCommandLine(step, extra));
 
 const results = [];
 for (const step of steps) {

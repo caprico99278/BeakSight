@@ -12,12 +12,12 @@
 //   `CREDENTIAL_PROTECTION_UNAVAILABLE` で拒む）。資格情報・上限の確かめも、ジョブの管理が開始の直前に行う。
 // - T28b（Task 28 の設計書 2 章のユーザーの判断 1、3 章の「モードの拡張」、4.5、10 章の 5）: 「どのモードで何を許すか」を、操作（ジョブの種類と、
 //   認証の設定・資格情報の保存）ごとの閉じた一覧（`PROFILE_OPERATION_POLICY`）にまとめた。書き込みのモード（`TEST_APPROVED_WRITE`）でも、認証の設定・
-//   資格情報・ログインの確かめ・操作の候補の発見（`DISCOVERY`）・READ の確かめ（`READ_CHECK`。定義の保存を含む）を、認証つきの読み取りの監査と
+//   資格情報・操作の候補の発見（`DISCOVERY`）・READ の確かめ（`READ_CHECK`。定義の保存を含む）を、認証つきの読み取りの監査と
 //   同じ条件で許す。認証つきの監査（`AUDIT`）は、書き込みのモードでは今までどおり許さない。ジョブの管理（`audit-job-manager.ts`）、認証の設定の
 //   検証（`auth-setup-policy.ts`）、画面の開始の確かめ（`audit-start-check.ts`）と出し分け（`labels.ts`）は、すべてこの判定を呼ぶ。
 //   拒む理由は、今までの判定の順（モード → 認証の方式）と同じ値になるように表で表す: 操作の行にモードがなければ `MODE_NOT_EXECUTABLE`、モードは
-//   あっても方式が一覧になければ `AUTH_STRATEGY_NOT_EXECUTABLE`（例: 公開の監査のログインの確かめは、モードは受けるが方式が `NONE` なので
-//   方式の理由。T26d-2 から変えない）。
+//   あっても方式が一覧になければ `AUTH_STRATEGY_NOT_EXECUTABLE`。
+// - Q55: ログインの確かめ（`LOGIN_CHECK`）は始める口を製品から外したので、操作の一覧から外した（ジョブの種類の一覧には、前に作った行を読むために残る）。
 // - MI-5（設計書 `2026-10-26-beaksight-minimal-input-ux-design.md` 3 章のユーザーの判断 1（2026-10-26。書き込みにも使うプロファイルで、読み取りの監査も
 //   できるようにする。プロファイルを 1 つにする）、4.5、5 章）: 認証つきの監査（`AUDIT`）を、書き込みのモードでもログインを使う方式で許す。監査のジョブの
 //   送信の扱いは、プロファイルのモードでなくジョブの種類で決まる（ワーカー・Run の流れ・Safety・Browser はモードを見ない）ので、書き込みのモードでも
@@ -28,7 +28,7 @@ import type { AuditJobStartRejectionReason } from './job/job-records.js';
 import type { WorkerJobKind } from './worker-protocol.js';
 
 /**
- * プロファイルに対する操作（T28b）。ジョブの種類（`WORKER_JOB_KINDS` と同じ値。監査、ログインの確かめ、操作の候補の発見、READ の確かめ）と、
+ * プロファイルに対する操作（T28b）。ジョブの種類（`WORKER_JOB_KINDS` のうち始められるもの。監査、操作の候補の発見、READ の確かめ）と、
  * 認証の設定の保存（`AUTH_SETUP`）、資格情報の保存と変更（`CREDENTIAL`）。READ の確かめの定義の保存は `READ_CHECK` に含める。
  * T28e fix round 1: 書き込みのシナリオ（`SCENARIO`。作成・変更・承認。書き込みの実行ではない）を足した。
  * T30e: 書き込みのジョブ（`WRITE_CREATE`。承認された CREATE の実行）を足した。
@@ -38,7 +38,6 @@ import type { WorkerJobKind } from './worker-protocol.js';
 export const PROFILE_OPERATIONS = deepFreeze(
   [
     'AUDIT',
-    'LOGIN_CHECK',
     'DISCOVERY',
     'READ_CHECK',
     'AUTH_SETUP',
@@ -64,20 +63,18 @@ const LOGIN_STRATEGIES = ['MANUAL_SESSION', 'AUTOMATED_LOGIN'] as const satisfie
  * `approvedTestOrigins` がすべて loopback のときだけ（`profile-policy.ts`）。
  */
 const LOGIN_OR_NO_LOGIN_STRATEGIES = [...LOGIN_STRATEGIES, NO_LOGIN_AUTH_STRATEGY] as const satisfies readonly AuthStrategy[];
-/** 自動ログインの方式だけ（ログインの確かめと資格情報）。 */
+/** 自動ログインの方式だけ（資格情報）。 */
 const AUTOMATED_LOGIN_ONLY = ['AUTOMATED_LOGIN'] as const satisfies readonly AuthStrategy[];
 
 /**
  * 操作ごとの、許すモードと、そのモードで許す認証の方式（T28b。閉じた一覧）。行にないモードは `MODE_NOT_EXECUTABLE`、行にあっても方式が
- * 一覧にない組み合わせは `AUTH_STRATEGY_NOT_EXECUTABLE`。書き込みのモードで許すのは、認証の設定・資格情報・ログインの確かめ・発見・READ の
+ * 一覧にない組み合わせは `AUTH_STRATEGY_NOT_EXECUTABLE`。書き込みのモードで許すのは、認証の設定・資格情報・発見・READ の
  * 確かめ（Task 28 の設計書 10 章の 5）と、書き込みのシナリオ（T28e fix round 1。書き込みのモードだけの操作。書き込みは実行しない）だけ。
  */
 export const PROFILE_OPERATION_POLICY: Readonly<Record<ProfileOperation, Readonly<Partial<Record<AuditMode, readonly AuthStrategy[]>>>>> = deepFreeze({
   // MI-5（ユーザーの判断 2026-10-26。プロファイルを 1 つにする）: 書き込みのモードでも、読み取りの監査を許す（監査のジョブは読み取りだけ）。
-  // NL-1: テストの 2 つのモードは、ログインしない方式（`NONE`）も受ける。認証の設定・資格情報・ログインの確かめの行には足さない（ログインをしない）。
+  // NL-1: テストの 2 つのモードは、ログインしない方式（`NONE`）も受ける。認証の設定・資格情報の行には足さない（ログインをしない）。
   AUDIT: { PUBLIC_PASSIVE: ['NONE'], TEST_AUTH_PASSIVE: LOGIN_OR_NO_LOGIN_STRATEGIES, TEST_APPROVED_WRITE: LOGIN_OR_NO_LOGIN_STRATEGIES },
-  // 公開の監査のプロファイルのログインの確かめは、方式の理由で拒む（T26d-2 から変えない）。
-  LOGIN_CHECK: { PUBLIC_PASSIVE: [], TEST_AUTH_PASSIVE: AUTOMATED_LOGIN_ONLY, TEST_APPROVED_WRITE: AUTOMATED_LOGIN_ONLY },
   DISCOVERY: { TEST_AUTH_PASSIVE: LOGIN_OR_NO_LOGIN_STRATEGIES, TEST_APPROVED_WRITE: LOGIN_OR_NO_LOGIN_STRATEGIES },
   READ_CHECK: { TEST_AUTH_PASSIVE: LOGIN_OR_NO_LOGIN_STRATEGIES, TEST_APPROVED_WRITE: LOGIN_OR_NO_LOGIN_STRATEGIES },
   AUTH_SETUP: { TEST_AUTH_PASSIVE: LOGIN_STRATEGIES, TEST_APPROVED_WRITE: LOGIN_STRATEGIES },
@@ -130,22 +127,6 @@ export const profileOperationRejectionOf = (operation: ProfileOperation, mode: u
 /** 操作を、そのモードと認証の方式のプロファイルで許すか（T28b）。 */
 export const isProfileOperationAllowed = (operation: ProfileOperation, mode: unknown, auth: unknown): boolean =>
   profileOperationRejectionOf(operation, mode, auth) === null;
-
-/** 今実行できる監査モード（公開の監査と、認証つきの読み取りの監査と、MI-5 から書き込みのモード。`PROFILE_OPERATION_POLICY` の `AUDIT` の行）。 */
-export const EXECUTABLE_AUDIT_MODES: readonly AuditMode[] = deepFreeze(Object.keys(PROFILE_OPERATION_POLICY.AUDIT) as AuditMode[]);
-
-/** 今実行できる監査モードか（一覧にない値、文字列でない値は偽）。 */
-export const isExecutableAuditMode = (mode: unknown): mode is AuditMode => strategiesOf('AUDIT', mode) !== undefined;
-
-/**
- * 今実行できるモードごとの、今実行できる認証の方式（T25d。`PROFILE_OPERATION_POLICY` の `AUDIT` の行）。公開の監査は認証なし、認証つきの読み取りの
- * 監査は手動のログインと自動ログイン（T26d-2。方式として実行できる。Windows だけであることは、ジョブの管理の開始の確かめで強制する）。MI-5: 書き込みの
- * モードも、認証つきの読み取りの監査と同じ方式。一覧にないモードは、どの方式でも実行できない。
- */
-export const EXECUTABLE_AUTH_STRATEGIES: Readonly<Partial<Record<AuditMode, readonly AuthStrategy[]>>> = PROFILE_OPERATION_POLICY.AUDIT;
-
-/** 今実行できるモードと認証の方式の組み合わせか（どちらかが一覧にない値なら偽）。プラットフォームを問わない。 */
-export const isExecutableAuthStrategy = (mode: unknown, auth: unknown): boolean => isProfileOperationAllowed('AUDIT', mode, auth);
 
 /**
  * 開始の前に、有効な認証の設定（`beaksight-auth-setup/3`）が要るモード（T25d。T28b で書き込みのモードを足した。`PROFILE_OPERATION_POLICY` の

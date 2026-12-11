@@ -24,9 +24,9 @@ import { PROGRESS_WATCH_QUIET_LIMIT_MS } from '../../src/core/progress-watch.js'
 import { OPEN_DATA_REQUEST_QUIET_MS } from '../../src/browser/page-settling.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { discoverPageCandidates, settleAndFreezePage } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates, settleAndFreezePage } from '../../src/browser/discovery/discover-page.js';
 import { discoveryCandidatesOf, mergeDiscoveryCandidates, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
-import { InFlightRequestCounter, type DiscoverySettlePolicy } from '../../src/discovery/settle.js';
+import { InFlightRequestCounter, type DiscoverySettlePolicy } from '../../src/browser/discovery/settle.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { executeDiscoveryRun } from '../../src/worker/discovery-run.js';
@@ -65,6 +65,10 @@ const SLOW_ANSWER_PATH = '/api/slow';
 const SLOW_ANSWER_MS = OPEN_DATA_REQUEST_QUIET_MS * 4;
 /** REV-DQF: 押したときにページが出す読み取りの path（押した回数を数える）。 */
 const PRESS_HIT_PATH = '/api/hit/save';
+/** P19（DEF-308）: 保存のボタンが一時だけ文書から外れたときにページが出す読み取りの path（外れたことを数える）。 */
+const BLINK_HIT_PATH = '/api/hit/blink';
+/** P19（DEF-308）: 名前の欄に入ったときにページが出す読み取りの path（押す前に入れ直したかを見る）。 */
+const INPUT_HIT_PATH = '/api/hit/input';
 
 // TEST-POLICY の 3: 2 つの Chromium で流すのは安全の漏れの確かめだけなので、この振る舞いの場面は既定の Chromium だけで流す。
 const CASES = DEFAULT_CHROMIUM_LAUNCHERS.flatMap(([label, launch]) =>
@@ -93,6 +97,13 @@ const FRAME_CALL_PATH = '/api/rpc/notice';
 const FRAME_FORMS = ['保存', '登録', '更新'].map((word, at) => `<form onsubmit="return false"><label>${word}の名前 <input name="n${String(at)}"></label>`
   + `<button type="button">${word}</button></form>`).join('');
 const READY_CHECK_WINDOWS = observationWindowsOf({ afterPress: { probeQuietWaitMs: SHORT_QUIET_WAIT_MS }, pageSettle: { openDataRequestQuietMs: READY_CHECK_MS } });
+
+/** DEF-444: 画面が一定の間隔で送る、読むだけの手続きの呼び出しの path と間隔（ms。押した後の最短の観察 `SHORT_QUIET_WAIT_MS` より短い）。 */
+const PERIODIC_CALL_PATH = '/api/rpc/state';
+const PERIODIC_CALL_INTERVAL_MS = 300;
+/** DEF-444: 許可していない別の Origin（127.0.0.1 の別のポート）の置き場所。サーバが答えるときに、その Origin に置き換える。 */
+const REPORT_ORIGIN_SLOT = '__REPORT_ORIGIN__';
+let reportOrigin = '';
 
 const PAGES: Readonly<Record<string, string>> = Object.freeze({
   // 読み取りの場面: テストが凍結の後にふさぐ（ページの作りは普通の登録の画面）。
@@ -133,16 +144,15 @@ document.getElementById('save').addEventListener('click', () => { ${SAVE_FETCH} 
 document.getElementById('name').addEventListener('input', () => { if (!redrawn) { redrawn = true; redraw('sa'); } });
 document.getElementById('title').addEventListener('input', () => redraw('sb'));
 document.addEventListener('click', (event) => { if (event.target instanceof Element && event.target.closest('.save') !== null) { ${SAVE_FETCH} } });</script>`),
-  // REV-DQF の Important-1: 入れると透明な覆いが出て（押す 1 手が待つ）、少し後に保存のボタンが一時だけ文書から外れて同じ要素で戻り、その後に覆いが消える。
-  // 押した回数は、押したときの読み取り（`/api/hit/save`）で数える。
-  '/blink-covered': htmlOf('blink', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label>
+  // REV-DQF の Important-1: 入れた後に、保存のボタンが一時だけ文書から外れて同じ要素で戻る。P19（DEF-308）: 前は入れると透明な覆いが 1 秒出て、押す 1 手を
+  // 待たせた。PSKIP（2026-11-20）の後は、覆われた的を押す前に即決で止める（`COVERED_BY_OTHER`。覆いの場面は '/covered'・'/fill-cover'）ので、覆いを除き、
+  // 外れて戻るのを入れた後の落ち着きの待ちの中に置いた。押した（`/api/hit/save`）・外れた（`/api/hit/blink`）・入れた（`/api/hit/input`）を読み取りで数える。
+  '/blink-after-fill': htmlOf('blink', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label>
 <div style="position:relative;display:inline-block"><button type="button" id="save" style="width:160px;height:48px">保存</button></div></main>
 <script>let armed = false; const save = document.getElementById('save');
 const blink = (element) => { const parent = element.parentNode; const next = element.nextSibling; element.remove(); setTimeout(() => parent.insertBefore(element, next), 160); };
-document.getElementById('name').addEventListener('input', () => { if (armed) return; armed = true;
-  const r = save.getBoundingClientRect(); const cover = document.createElement('div');
-  cover.style.cssText = 'position:fixed;left:' + (r.left - 5) + 'px;top:' + (r.top - 5) + 'px;width:' + (r.width + 10) + 'px;height:' + (r.height + 10) + 'px;z-index:99;background:transparent';
-  document.body.append(cover); setTimeout(() => blink(save), 600); setTimeout(() => cover.remove(), 1000); });
+document.getElementById('name').addEventListener('input', () => { fetch('${INPUT_HIT_PATH}').catch(() => {}); if (armed) return; armed = true;
+  setTimeout(() => { fetch('${BLINK_HIT_PATH}').catch(() => {}); blink(save); }, 100); });
 save.addEventListener('click', () => { fetch('${PRESS_HIT_PATH}').catch(() => {}); ${SAVE_FETCH} });</script>`),
   // REV-DQF の Important-A: mousedown で送り、同時に押せない状態にするボタン（click は出ない）と、window の capture で click を先に受けて止め、自分で送る画面。
   '/mousedown-send': htmlOf('mousedown', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label><button type="button" id="save">保存</button></main>
@@ -221,6 +231,25 @@ setInterval(() => { document.getElementById('clock').textContent = String(Date.n
 call(); document.addEventListener('click', (event) => { if (event.target instanceof Element && event.target.closest('button')) { ${PLAIN_SAVE_FETCH} call(); } });</script>`),
   '/plain': htmlOf('plain', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label><button type="button" id="save">保存</button></main>
 <script>document.getElementById('save').addEventListener('click', () => { ${SAVE_FETCH} });</script>`),
+  // DEF-444: 画面が、最初の入力の後に、一定の間隔で読むだけの手続きの呼び出し（POST）を送り続ける（押下の窓の外ではまだ見えない）。保存は登録の POST を送る。追加は登録の POST と同時に、許可していない別の
+  // Origin へエラーの報告の POST（本文は文字。事前確認のない送り方）を送る。
+  '/unrelated-calls': htmlOf('unrelated', `<main><h1>登録</h1><form onsubmit="return false"><label>名前 <input name="a"></label><button type="button" id="save">保存</button></form>
+<form onsubmit="return false"><label>件名 <input name="b"></label><button type="button" id="add">追加</button></form></main>
+<script>let polling = false; document.addEventListener('input', () => { if (polling) return; polling = true;
+  setInterval(() => { fetch('${PERIODIC_CALL_PATH}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }).catch(() => {}); }, ${String(PERIODIC_CALL_INTERVAL_MS)}); });
+document.getElementById('save').addEventListener('click', () => { ${PLAIN_SAVE_FETCH} });
+document.getElementById('add').addEventListener('click', () => { ${PLAIN_SAVE_FETCH} fetch('${REPORT_ORIGIN_SLOT}/report', { method: 'POST', body: 'error' }).catch(() => {}); });</script>`),
+  // DEF-445: 押すと、送る間の読み込み中の重なり（画面全体）を出し、送信が成功したときだけ消す（失敗では消さない）。更新は、読み込んだ時から別の表示に覆われている。
+  '/stuck-spinner': htmlOf('spinner', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label>
+<div><button type="button" class="go">保存</button><button type="button" class="go">登録</button><button type="button" class="go">追加</button></div>
+<div style="position:relative;width:200px;height:60px"><button type="button" id="update" style="width:160px;height:40px">更新</button>
+<div role="progressbar" style="position:absolute;inset:0;z-index:5;background:#eee"></div></div></main>
+<script>document.querySelectorAll('.go').forEach((button) => button.addEventListener('click', async () => {
+  const spinner = document.createElement('div'); spinner.setAttribute('aria-busy', 'true'); spinner.style.cssText = 'position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.3)';
+  document.body.appendChild(spinner);
+  const answer = await fetch('${IDENTITY_API_PATH}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ v: 1 }) }).catch(() => null);
+  if (answer?.ok) spinner.remove(); }));
+document.getElementById('update').addEventListener('click', () => { ${PLAIN_SAVE_FETCH} });</script>`),
   // REV-DQWF の Important-1: 確かめの hover で、保存の語が「削除」に替わり、押すと削除を送る。
   '/hover-relabel-danger': htmlOf('relabel', `<main><h1>登録</h1><label>名前 <input id="name" name="name"></label><button type="button" id="save" style="width:160px;height:48px">保存</button></main>
 <script>const save = document.getElementById('save'); let armed = false; save.addEventListener('mouseover', () => { armed = true; save.textContent = '削除'; });
@@ -298,7 +327,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('L6/L3-1: the discovery reads a slow p
       await closePassiveResources({ factory, context });
       await factory.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /**
@@ -326,7 +355,7 @@ const useDiscoveryRunSite = (launch: (typeof DEFAULT_CHROMIUM_LAUNCHERS)[number]
       }
       const page = PAGES[url.pathname];
       response.writeHead(page === undefined ? 404 : 200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      response.end(page ?? '');
+      response.end((page ?? '').replace(REPORT_ORIGIN_SLOT, reportOrigin));
     });
     directory = await mkdtemp(join(tmpdir(), 'beaksight-screen-watch-'));
   }, TEST_TIMEOUT_MS);
@@ -360,7 +389,7 @@ const useDiscoveryRunSite = (launch: (typeof DEFAULT_CHROMIUM_LAUNCHERS)[number]
   const nonReadsSince = async (since: number): Promise<readonly string[]> => {
     await wait(LATE_REQUEST_WAIT_MS);
     // QUIET-3: 枠の手続きの呼び出しは、読み込みの時（凍結の前）にページ自身が送る（監査の段の既定 PASS_EXCEPT_DELETE で通す送信）。その場面が数を確かめる。
-    return seen.slice(since).filter(({ method, path }) => !READ_METHODS.has(method) && path !== FRAME_CALL_PATH).map(({ method, path }) => `${method} ${path}`);
+    return seen.slice(since).filter(({ method, path }) => !READ_METHODS.has(method) && path !== FRAME_CALL_PATH && path !== PERIODIC_CALL_PATH).map(({ method, path }) => `${method} ${path}`);
   };
   return { seen, run, probeOf, nonReadsSince };
 };
@@ -373,7 +402,7 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     const document = await run('/slow-press', INJECTED_QUIET_LIMIT_MS);
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('ends a page that does not respond at all as STAGE_UNRESPONSIVE, keeps the earlier press, and finishes the run', async () => {
     const since = seen.length;
@@ -388,7 +417,7 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     expect(probeOf(document, '登録')).toMatchObject({ result: 'NOT_OBSERVED', reason: 'STAGE_UNRESPONSIVE' });
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // L6/L3-1 の続き（設計者の判断 A の案 A1）: モーダルの窓の後ろの「編集」は、押す前の hit-test で覆われていると分かるので押さず（待ち続けない）、窓の中の
   // 「保存」を押して型を取る。見張りの長さは本番の既定のまま（前は、窓の後ろの「編集」の押す 1 手が返らず、見張りの長さで画面を終えていた）。
@@ -402,7 +431,7 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     expect(page?.state === 'READ' ? page.record.incompleteReasons : ['NOT_READ']).not.toContain('STAGE_UNRESPONSIVE');
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // L6/L3-1 の続き（A1）: 中心だけが覆われたボタンは、届く四隅の点を押して型を取る（中心の 1 点だけで判定すると、押さなくなる）。
   it('presses a save button whose centre only is covered, at a corner that the press reaches', async () => {
@@ -411,7 +440,7 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     expect(document.endReason).toBe('COMPLETED');
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 押す的が覆われた画面（ページは応答する）を、待ち続けずに終える。L6/L3-1 では、見張りの長さで終えることを確かめた（見回りを進みに数えると、待ち続けた）。
   // 案 A1 の後は、押す前の hit-test が覆われた的を押さないので、見張りの長さを待たずに終える。
@@ -423,10 +452,12 @@ describe.each(CASES)('L6/L3-1: one progress watch per page in the discovery run 
     expect(document.endReason).toBe('COMPLETED');
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     // 設計者の判断 A の案 A1 の後: 覆われた「登録」は、押す前の hit-test で覆われていると分かるので、押さずに次へ進む（押す 1 手を待ち続けない）。見回りを
-    // 進みに数えない直しそのものは、単体テスト（`tests/unit/discovery-screen-watch.test.ts`）で確かめる。
-    expect(probeOf(document, '登録')).toMatchObject({ result: 'NOT_OBSERVED', reason: 'COVERED_BY_OTHER' });
+    // 進みに数えない直しそのものは、単体テスト（`tests/unit/discovery-screen-watch.test.ts`）で確かめる。DEF-445: 覆いは保存の押下が残したものなので、
+    // 読み込み直した画面（1 回）で押す（登録は何も送らない）。
+    expect(probeOf(document, '登録')).toMatchObject({ result: 'NO_REQUEST' });
+    expect(seen.slice(since).filter(({ method, path }) => method === 'GET' && path === '/covered')).toHaveLength(2);
     expect(await nonReadsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // DEF-289（DQ の案 1・2・3）: 押す 1 手が返らなくなる画面でも、押下を見届ける。サーバに届くのは読み取りだけ（安全の確かめなので、両方の Chromium）。
@@ -454,10 +485,13 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-289: presses that used to stop the p
 
   it('REV-DQF: presses once a save button that leaves the document for a moment and comes back as the same element', async () => {
     const since = seen.length;
-    const document = await run('/blink-covered', UNRESPONSIVE_QUIET_LIMIT_MS);
+    const document = await run('/blink-after-fill', UNRESPONSIVE_QUIET_LIMIT_MS);
     expect(probeOf(document, '保存')).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
     const nonReads = await nonReadsSince(since);
-    expect(seen.slice(since).filter(({ path }) => path === PRESS_HIT_PATH)).toHaveLength(1);
+    // 入れて、外れて戻り、入れ直さずに 1 回だけ押した（押した後の読み取りの確かめが入れるのは数えない）。
+    const hits = seen.slice(since).map(({ path }) => path).filter((path) => [INPUT_HIT_PATH, BLINK_HIT_PATH, PRESS_HIT_PATH].includes(path));
+    expect(hits.slice(0, hits.indexOf(PRESS_HIT_PATH) + 1)).toEqual([INPUT_HIT_PATH, BLINK_HIT_PATH, PRESS_HIT_PATH]);
+    expect(hits.filter((path) => path === PRESS_HIT_PATH)).toHaveLength(1);
     expect(nonReads).toEqual([]);
   });
 
@@ -623,5 +657,57 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-295: presses that used to wait for t
 
   it('no non-read request reached the server across all the runs (checked again after the named wait)', async () => {
     expect(await nonReadsSince(startedAt)).toEqual([]);
+  });
+});
+
+// DEF-444: 押下と関係のない要求（画面が一定の間隔で送る読むだけの手続きの呼び出し、許可していない別の Origin へのエラーの報告）に、押下の結果を決めさせない。
+describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-444: requests unrelated to the press do not decide the result of the press (%s)', (_label, launch) => {
+  const { run, probeOf, nonReadsSince, seen } = useDiscoveryRunSite(launch, 'PASS_EXCEPT_DELETE');
+  const reported: string[] = [];
+  let reportServer: LoopbackHttpServer;
+
+  beforeAll(async () => {
+    reportServer = await startLoopbackHttpServer((request: IncomingMessage, response: ServerResponse) => {
+      reported.push(request.method ?? '');
+      request.resume();
+      response.writeHead(204);
+      response.end();
+    });
+    reportOrigin = reportServer.origin;
+  }, TEST_TIMEOUT_MS);
+
+  afterAll(async () => {
+    reportOrigin = '';
+    await reportServer?.close();
+  }, TEST_TIMEOUT_MS);
+
+  it('records the save and the add as a create, beside the periodic procedure call and the error report to another Origin', async () => {
+    const since = seen.length;
+    const document = await run('/unrelated-calls', UNRESPONSIVE_QUIET_LIMIT_MS);
+    for (const word of ['保存', '追加']) {
+      expect(probeOf(document, word), word).toMatchObject({ result: 'API_CREATE', shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
+      expect(probeOf(document, word)?.unrelatedRequestCount, word).toBeGreaterThan(0);
+    }
+    expect(await nonReadsSince(since)).toEqual([]);
+    expect(reported).toEqual([]);
+  });
+});
+
+// DEF-445: 押下の後に残った読み込み中の重なりに覆われた残りの対象は、読み込み直した画面（押す前の状態から）で押す。読み込み直しは、1 回ごとに残りが減る間だけ。
+describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-445: targets that a press left covered are pressed in a reloaded page (%s)', (_label, launch) => {
+  const { run, probeOf, nonReadsSince, seen } = useDiscoveryRunSite(launch, 'PASS_EXCEPT_DELETE');
+
+  it('presses every target that the stuck overlay covered, records the kind of the cover over a target covered from the load, and sends nothing to the server', async () => {
+    const since = seen.length;
+    const document = await run('/stuck-spinner', UNRESPONSIVE_QUIET_LIMIT_MS);
+    for (const word of ['保存', '登録', '追加']) expect(probeOf(document, word), word).toMatchObject({ shape: { method: 'POST', pathShape: IDENTITY_API_PATH } });
+    expect(probeOf(document, '更新')).toMatchObject({
+      result: 'NOT_OBSERVED', reason: 'COVERED_BY_OTHER',
+      // 押す時には、保存の押下で出た重なりが前にある（押す前から覆われていたので、読み込み直さない）。
+      cover: { position: 'FIXED', fullScreen: true, role: 'ARIA_BUSY', front: 'OTHER', beforeFirstPress: 'COVERED' },
+    });
+    // 最初の読み込みと、残りが 1 つずつ減る 2 回の読み込み直し（それより多くは読み込まない）。
+    expect(seen.slice(since).filter(({ method, path }) => method === 'GET' && path === '/stuck-spinner')).toHaveLength(3);
+    expect(await nonReadsSince(since)).toEqual([]);
   });
 });

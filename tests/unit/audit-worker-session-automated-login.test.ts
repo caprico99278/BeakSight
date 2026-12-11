@@ -2,7 +2,6 @@
 // 段と、偽の中核で確かめる（本物の子 process・Chromium・fixture のサーバでの端から端は `audit-worker-automated-login-fork.test.ts`）。
 // - `AUDIT` で自動ログイン: 自動ログインの段だけを行い（手動のログインの段を呼ばない）、成功なら `AUTHENTICATED`（成功の結果）を送って、状態を
 //   監査に渡す。
-// - `LOGIN_CHECK`: 自動ログインの段だけを行い、結果を送って終える（中核を呼ばない。`FINISHED` を送らない。成功の終了コード 0）。
 // - 成功以外: `AUTOMATED_LOGIN_FAILED`（閉じた一覧の結果、送信、`Retry-After` の期限、理由のコード）と `FAILED`（結果）を送り、監査を始めない。
 //   **手動のログインの段へ切り替えない。** 止める要求は `AUTH_RESULT_UNKNOWN` と観測した送信で、終了コード 5。
 // - SHA-256 は、ジョブの種類と自動ログインの指定も含めて求め直す（違えば `AUTH_SETUP_CHANGED`。ログインしない）。
@@ -11,8 +10,8 @@
 //   同じものを渡す（ワーカーの側では待たない。待つのは Run Coordinator の読み込みの前）。
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AuditRunDependencies, AuditRunObserver, AuditRunOptions, AuditRunOutcome } from '../../src/cli/audit-run.js';
-import { CONFIG_ERROR_EXIT_CODE, EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import type { AuditRunDependencies, AuditRunObserver, AuditRunOptions, AuditRunOutcome } from '../../src/orchestration/audit-run.js';
+import { CONFIG_ERROR_EXIT_CODE, EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import {AUTOMATED_LOGIN_MAX_LOGIN_ATTEMPTS, type AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import type { AuthenticatedState } from '../../src/control/auth/authenticated-state.js';
@@ -35,12 +34,15 @@ import {
   type AuditWorker,
   type WorkerAutomatedLoginStageRequest,
   type WorkerChannel,
+  type WorkerDiscoveryRunObserver,
 } from '../../src/worker/audit-worker-session.js';
 import { runLoginStage } from '../../src/worker/authenticated-login.js';
 import { runAutomatedLoginStage, type AutomatedLoginStageResult } from '../../src/worker/automated-login.js';
 import { LOGIN_BROWSER_LAUNCH_REFUSED } from '../../src/worker/login-stage-checks.js';
 import type { DiscoveryRunOutcome, DiscoveryRunRequest } from '../../src/worker/discovery-run.js';
+import type { ReadCheckRunOutcome, ReadCheckRunRequest } from '../../src/worker/read-check-run.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const TARGET_CONFIG_PATH = 'local/targets/example-auto.json';
@@ -121,6 +123,8 @@ interface Run {
   /** 監査の中核が呼ばれた時刻（`Date.now()`）。 */
   readonly auditCalledAt: readonly number[];
   readonly discoveryRequests: readonly DiscoveryRunRequest[];
+  /** PERF-07 の R5: READ の確かめの流れに渡された指定（`executeReadCheck` を渡したときだけ）。 */
+  readonly readCheckRequests: readonly ReadCheckRunRequest[];
 }
 
 /** `runWorker` の省略できる指定（DEF-102 fix）。 */
@@ -128,13 +132,17 @@ interface RunWorkerOptions {
   /** 設定のページの読み込みの最小の間隔（ms。既定は `createTestConfig` の 0）。 */
   readonly minNavigationIntervalMs?: number;
   /** 発見の流れの偽物（`DISCOVERY` の `START` に使う）。 */
-  readonly executeDiscovery?: (request: DiscoveryRunRequest) => Promise<DiscoveryRunOutcome>;
+  readonly executeDiscovery?: (request: DiscoveryRunRequest, observer: WorkerDiscoveryRunObserver) => Promise<DiscoveryRunOutcome>;
   /** RB-6: 監査の中核の偽物（省略すると、すぐに `ranOutcome`）。`call` は 1 から。 */
   readonly audit?: (call: number, observer: AuditRunObserver) => Promise<AuditRunOutcome>;
+  /** PERF-06 L3: 監査の中核に渡された依存を受ける（段の持ち越しを記録する口）。 */
+  readonly onAuditRun?: (dependencies: AuditRunDependencies) => void;
   /** RB-6: ワーカーが送ったメッセージの受け手（親の返事を送る口を受ける）。 */
   readonly onSent?: (message: WorkerToParentMessage, emit: (value: unknown) => void) => void;
   /** RB-6: まとめて実行の段の流れ（READ の確かめ）を渡す（呼ばれない偽物）。 */
   readonly chainFlows?: true;
+  /** PERF-07 の R5: READ の確かめの流れの偽物（`chainFlows` より先に使う）。 */
+  readonly executeReadCheck?: (request: ReadCheckRunRequest) => Promise<ReadCheckRunOutcome>;
 }
 
 const workers: AuditWorker[] = [];
@@ -169,6 +177,7 @@ async function runWorker(
   const auditCalledAt: number[] = [];
   const auditOptions: AuditRunOptions[] = [];
   const discoveryRequests: DiscoveryRunRequest[] = [];
+  const readCheckRequests: ReadCheckRunRequest[] = [];
   let manualCalls = 0;
   const config = {
     ...createTestConfig(ORIGIN, '/admin', options.minNavigationIntervalMs === undefined ? {} : { crawl: { minNavigationIntervalMs: options.minNavigationIntervalMs } }),
@@ -184,19 +193,26 @@ async function runWorker(
     executeAuditRun: (_config, dependencies, runOptions, observer) => {
       auditCalledAt.push(Date.now());
       auditRuns.push(dependencies);
+      options.onAuditRun?.(dependencies);
       auditOptions.push(runOptions);
       return options.audit?.(auditRuns.length, observer) ?? Promise.resolve(ranOutcome);
     },
     ...(executeDiscovery === undefined
       ? {}
       : {
-        executeDiscovery: (request: DiscoveryRunRequest) => {
+        executeDiscovery: (request: DiscoveryRunRequest, observer: WorkerDiscoveryRunObserver) => {
           discoveryRequests.push(request);
-          return executeDiscovery(request);
+          return executeDiscovery(request, observer);
         },
       }),
     ...(options.chainFlows === true ? { executeReadCheck: () => Promise.reject(new Error('not used')) } : {}),
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    ...(options.executeReadCheck === undefined ? {} : {
+      executeReadCheck: (request: ReadCheckRunRequest) => {
+        readCheckRequests.push(request);
+        return options.executeReadCheck?.(request) ?? Promise.reject(new Error('not used'));
+      },
+    }),
+    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK },
     runLoginStage: () => {
       manualCalls += 1;
       return Promise.resolve({ kind: 'AUTH_SETUP_REQUIRED' });
@@ -211,7 +227,7 @@ async function runWorker(
   workers.push(worker);
   emit(start);
   const exitCode = await worker.exited;
-  return { sent, exitCode, stageRequests, manualCalls, auditRuns, auditOptions, auditCalledAt, discoveryRequests };
+  return { sent, exitCode, stageRequests, manualCalls, auditRuns, auditOptions, auditCalledAt, discoveryRequests, readCheckRequests };
 }
 
 const meaningful = (run: Run): WorkerToParentMessage[] => run.sent.filter(({ type }) => type !== 'HEARTBEAT' && type !== 'READY');
@@ -241,19 +257,6 @@ describe('audit worker session (T26d-2): the automated login', () => {
     expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
   });
 
-  it('ends a successful LOGIN_CHECK without the audit core, without FINISHED, with the exit code 0 (the state is discarded)', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async () => ({ kind: 'AUTHENTICATED', state: STATE }));
-
-    expect(run.manualCalls).toBe(0);
-    expect(run.auditRuns).toEqual([]);
-    expect(meaningful(run).map(({ type }) => type)).toEqual(['AUTH_STATE']);
-    expect(authStatesOf(run)).toEqual([
-      { state: 'AUTHENTICATED', automatedLogin: { result: 'SUCCEEDED', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null } },
-    ]);
-    expect(run.exitCode).toBe(EXIT_CODES.COMPLETE);
-    expect(JSON.stringify(run.sent)).not.toContain('sid');
-  });
-
   it.each([
     ['INVALID_CREDENTIALS (sent)', { kind: 'INVALID_CREDENTIALS', submitted: 'YES', retryAfterUntil: null },
       { result: 'INVALID_CREDENTIALS', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null }],
@@ -265,17 +268,15 @@ describe('audit worker session (T26d-2): the automated login', () => {
       { result: 'AUTH_RESULT_UNKNOWN', submitted: 'UNKNOWN', retryAfterUntil: null, formInvalidReason: null }],
     ['CREDENTIAL_UNAVAILABLE (not sent)', { kind: 'CREDENTIAL_UNAVAILABLE', submitted: 'NO', retryAfterUntil: null },
       { result: 'CREDENTIAL_UNAVAILABLE', submitted: 'NO', retryAfterUntil: null, formInvalidReason: null }],
-  ] as const)('sends AUTOMATED_LOGIN_FAILED with %s and FAILED, and never falls back to the manual login (AUDIT and LOGIN_CHECK)', async (_name, result, report) => {
-    for (const jobKind of ['AUDIT', 'LOGIN_CHECK'] as const) {
-      const run = await runWorker(startOf(jobKind), async () => result as AutomatedLoginStageResult);
-      expect(run.manualCalls, jobKind).toBe(0);
-      expect(run.auditRuns, jobKind).toEqual([]);
-      expect(authStatesOf(run), jobKind).toEqual([{ state: 'AUTOMATED_LOGIN_FAILED', automatedLogin: report }]);
-      expect(failedReasonsOf(run), jobKind).toEqual([report.result]);
-      expect(meaningful(run).map(({ type }) => type), jobKind).toEqual(['AUTH_STATE', 'FAILED']);
-      expect(run.exitCode, jobKind).toBe(FAILURE_EXIT_CODE);
-      expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok), jobKind).toBe(true);
-    }
+  ] as const)('sends AUTOMATED_LOGIN_FAILED with %s and FAILED, and never falls back to the manual login', async (_name, result, report) => {
+    const run = await runWorker(startOf('AUDIT'), async () => result as AutomatedLoginStageResult);
+    expect(run.manualCalls).toBe(0);
+    expect(run.auditRuns).toEqual([]);
+    expect(authStatesOf(run)).toEqual([{ state: 'AUTOMATED_LOGIN_FAILED', automatedLogin: report }]);
+    expect(failedReasonsOf(run)).toEqual([report.result]);
+    expect(meaningful(run).map(({ type }) => type)).toEqual(['AUTH_STATE', 'FAILED']);
+    expect(run.exitCode).toBe(FAILURE_EXIT_CODE);
+    expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
   });
 
   it('sends UNSUPPORTED_AUTH_STATE with the successful result when the login succeeded without a state', async () => {
@@ -289,7 +290,7 @@ describe('audit worker session (T26d-2): the automated login', () => {
   });
 
   it('ends a stopped automated login with AUTH_RESULT_UNKNOWN and the observed submission, the exit code 5 and no FAILED', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async (request, emit) => {
+    const run = await runWorker(startOf('AUDIT'), async (request, emit) => {
       emit({ protocol: WORKER_PROTOCOL_VERSION, type: 'STOP', force: false });
       expect(request.signal.aborted).toBe(true);
       return { kind: 'STOPPED', submitted: 'NO' };
@@ -302,7 +303,7 @@ describe('audit worker session (T26d-2): the automated login', () => {
   });
 
   it('refuses to log in when the digest does not include the same job kind (AUTH_SETUP_CHANGED)', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK', 'AUDIT'), async () => ({ kind: 'AUTHENTICATED', state: STATE }));
+    const run = await runWorker(startOf('AUDIT', 'DISCOVERY'), async () => ({ kind: 'AUTHENTICATED', state: STATE }));
     expect(run.stageRequests).toEqual([]);
     expect(run.manualCalls).toBe(0);
     expect(failedReasonsOf(run)).toEqual(['AUTH_SETUP_CHANGED']);
@@ -314,7 +315,7 @@ describe('audit worker session (T26d-2): the automated login', () => {
 // 載せる（親が試しを 2 回と数える）。応答があった回は、印を載せない（今どおり）。
 describe('audit worker session (DEF-099 fix round 1): the response after the login submission', () => {
   it('reports an unanswered submission with the mark', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async () =>
+    const run = await runWorker(startOf('AUDIT'), async () =>
       ({ kind: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null, responseAfterSubmission: false }));
     expect(authStatesOf(run)).toEqual([{
       state: 'AUTOMATED_LOGIN_FAILED',
@@ -324,7 +325,7 @@ describe('audit worker session (DEF-099 fix round 1): the response after the log
   });
 
   it('reports a stopped stage after an unanswered submission with the mark', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async () => ({ kind: 'STOPPED', submitted: 'YES', responseAfterSubmission: false }));
+    const run = await runWorker(startOf('AUDIT'), async () => ({ kind: 'STOPPED', submitted: 'YES', responseAfterSubmission: false }));
     expect(authStatesOf(run)).toEqual([{
       state: 'AUTOMATED_LOGIN_FAILED',
       automatedLogin: { result: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null, responseAfterSubmission: false },
@@ -332,7 +333,7 @@ describe('audit worker session (DEF-099 fix round 1): the response after the log
   });
 
   it('does not add the mark for an answered submission', async () => {
-    const run = await runWorker(startOf('LOGIN_CHECK'), async () => ({ kind: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null }));
+    const run = await runWorker(startOf('AUDIT'), async () => ({ kind: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null }));
     expect(authStatesOf(run)).toEqual([{
       state: 'AUTOMATED_LOGIN_FAILED',
       automatedLogin: { result: 'AUTH_RESULT_UNKNOWN', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null },
@@ -377,6 +378,145 @@ describe('audit worker session (DEF-200): signing in again in the chained audit'
       .toEqual(['AUTHENTICATED', 'SESSION_LOST', 'AUTHENTICATED']);
     expect(run.exitCode).toBe(EXIT_CODES.COMPLETE);
     expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
+  });
+});
+
+// PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章・8 章）: 操作のさがしの段の `NEXT_STAGE` の `laneLogin` で、段を始める前に今の
+// 自動ログインの部品で 2 本目のログインを 1 回する（段の pacer で）。成功なら状態を操作のさがしに渡し（系列 2 の始めの状態。値は IPC に出さない）、失敗しても段を
+// 終えず P=1（`P1_LANE_LOGIN_FAILED`）で続ける。
+describe('audit worker session (PERF-06 L3): the lane login at the start of the discovery stage', () => {
+  const LANE_STATE: AuthenticatedState = Object.freeze({
+    cookies: [{ name: 'sid', value: 'lane-secret-value', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }],
+    origins: [],
+  }) as unknown as AuthenticatedState;
+  const NAVIGATION = { lastNavigationStartedAtMs: null, stageEndedAtMs: 0, minIntervalMs: 0 };
+  const discovered: DiscoveryRunOutcome = {
+    kind: 'RAN', runId: RUN_ID, runDirectory: resolve(OUTPUT_DIRECTORY, RUN_ID), runStatus: 'COMPLETE', exitCode: EXIT_CODES.COMPLETE,
+    summary: { pagesRead: 1, pagesNotRead: 0, candidates: 0 }, endReason: 'COMPLETED',
+  };
+  const laneRun = (second: AutomatedLoginStageResult): Promise<Run> => runWorker(
+    { ...startOf('AUDIT'), chain: { stages: ['AUDIT', 'DISCOVERY', 'READ_CHECK'] } },
+    async () => (stageCalls++ === 0 ? { kind: 'AUTHENTICATED', state: STATE } : second),
+    {
+      chainFlows: true,
+      executeDiscovery: async (_request, observer) => {
+        // L5 の確かめのふり（2 回呼んでも親へは 1 回だけ）。
+        observer.onFirstLaneChecked?.(true);
+        observer.onFirstLaneChecked?.(true);
+        return discovered;
+      },
+      audit: async () => ({ ...ranOutcome, summary: { incompleteReasons: [] } as unknown as RunSummaryView }),
+      onAuditRun: (dependencies) => dependencies.stageCarry?.record({ latestState: STATE, serviceRequestWindowMs: [], navigation: NAVIGATION }),
+      onSent: (message, emit) => {
+        if (message.type === 'FINISHED') {
+          finished += 1;
+          setImmediate(() => emit(finished === 1
+            ? { protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-discovery', jobKind: 'DISCOVERY', laneLogin: true }
+            : { protocol: WORKER_PROTOCOL_VERSION, type: 'CHAIN_END' }));
+        }
+      },
+    },
+  );
+  let stageCalls = 0;
+  let finished = 0;
+  afterEach(() => {
+    stageCalls = 0;
+    finished = 0;
+  });
+
+  it('signs in once more with the stage pacer and hands the state to the discovery, without the value in the messages', async () => {
+    const run = await laneRun({ kind: 'AUTHENTICATED', state: LANE_STATE });
+
+    expect(run.stageRequests).toHaveLength(2);
+    expect(run.discoveryRequests).toHaveLength(1);
+    const request = run.discoveryRequests[0] as DiscoveryRunRequest & { readonly laneLoginSeed?: unknown };
+    expect(request.laneLoginSeed).toStrictEqual({ kind: 'SEEDED', state: LANE_STATE });
+    expect(request.authentication.initialState).not.toBe(LANE_STATE);
+    expect(run.stageRequests[1]?.navigationPacer).toBe(request.navigationPacer);
+    expect(authStatesOf(run).map((value) => (value as { state: string }).state)).toEqual(['AUTHENTICATED', 'AUTHENTICATED']);
+    expect(JSON.stringify(run.sent)).not.toContain('lane-secret-value');
+    expect(run.exitCode).toBe(EXIT_CODES.COMPLETE);
+    expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
+  });
+
+  it('keeps the discovery stage running with P=1 when the lane login fails (no FAILED, P1_LANE_LOGIN_FAILED)', async () => {
+    const run = await laneRun({ kind: 'INVALID_CREDENTIALS', submitted: 'YES', retryAfterUntil: null });
+
+    expect(run.discoveryRequests).toHaveLength(1);
+    expect((run.discoveryRequests[0] as DiscoveryRunRequest & { readonly laneLoginSeed?: unknown }).laneLoginSeed)
+      .toStrictEqual({ kind: 'P1_LANE_LOGIN_FAILED' });
+    expect(authStatesOf(run)).toEqual([
+      { state: 'AUTHENTICATED', automatedLogin: expect.anything() },
+      { state: 'AUTOMATED_LOGIN_FAILED', automatedLogin: expect.objectContaining({ result: 'INVALID_CREDENTIALS', submitted: 'YES' }) },
+    ]);
+    expect(failedReasonsOf(run)).toEqual([]);
+    expect(meaningful(run).filter(({ type }) => type === 'LANE_CHECKED')).toEqual([expect.objectContaining({ firstLaneAlive: true })]);
+    expect(run.exitCode).toBe(EXIT_CODES.COMPLETE);
+    expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
+  });
+});
+
+// PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: 操作のさがしの段が 2 系列の状態を持ち越し、親が READ の段の `NEXT_STAGE` に
+// 印（`laneSeries`）を付けたときだけ、READ の確かめに 2 系列の状態を渡す（新しいログインはしない。値は IPC に出さない）。印か持ち越しのどちらかがなければ 1 系列。
+describe('audit worker session (PERF-07 R5): the two series carried over to the READ check stage', () => {
+  const seriesState = (value: string): AuthenticatedState => Object.freeze({
+    cookies: [{ name: 'sid', value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }],
+    origins: [],
+  }) as unknown as AuthenticatedState;
+  const FIRST = seriesState('series-one-secret');
+  const SECOND = seriesState('series-two-secret');
+  const NAVIGATION = { lastNavigationStartedAtMs: null, stageEndedAtMs: 0, minIntervalMs: 0 };
+  const READ_CHECKS = [{
+    readCheckId: 'read-1', readCheckRevision: 1, targetPage: { origin: ORIGIN, path: '/admin/search' },
+    definition: { targetIdentityDigest: `sha256:${'c'.repeat(64)}`, parameters: { q: 'x' }, expectations: [{ kind: 'ROW_COUNT_AT_LEAST', count: 1 }] },
+  }];
+  const readOutcome: ReadCheckRunOutcome = {
+    kind: 'RAN', runId: RUN_ID, runDirectory: resolve(OUTPUT_DIRECTORY, RUN_ID), runStatus: 'COMPLETE', exitCode: EXIT_CODES.COMPLETE,
+    summary: { checks: 1, executed: 1, searchChecks: 0, searchCheckErrors: 0 }, endReason: 'COMPLETED',
+  };
+  const chainRun = (options: { readonly carryBoth: boolean; readonly marked: boolean }): Promise<Run> => {
+    let finished = 0;
+    return runWorker(
+      { ...startOf('AUDIT'), chain: { stages: ['AUDIT', 'DISCOVERY', 'READ_CHECK'] } },
+      async () => ({ kind: 'AUTHENTICATED', state: STATE }),
+      {
+        executeDiscovery: async (request) => {
+          request.stageCarry?.record({
+            latestState: SECOND, serviceRequestWindowMs: [], navigation: NAVIGATION, ...(options.carryBoth ? { laneSeries: { first: FIRST, second: SECOND } } : {}),
+          });
+          return {
+            kind: 'RAN', runId: RUN_ID, runDirectory: resolve(OUTPUT_DIRECTORY, RUN_ID), runStatus: 'COMPLETE', exitCode: EXIT_CODES.COMPLETE,
+            summary: { pagesRead: 1, pagesNotRead: 0, candidates: 0 }, endReason: 'COMPLETED',
+          };
+        },
+        executeReadCheck: async () => readOutcome,
+        audit: async () => ({ ...ranOutcome, summary: { incompleteReasons: [] } as unknown as RunSummaryView }),
+        onAuditRun: (dependencies) => dependencies.stageCarry?.record({ latestState: STATE, serviceRequestWindowMs: [], navigation: NAVIGATION }),
+        onSent: (message, emit) => {
+          if (message.type !== 'FINISHED') return;
+          finished += 1;
+          setImmediate(() => emit(finished === 1
+            ? { protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-discovery', jobKind: 'DISCOVERY' }
+            : finished === 2
+              ? { protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-read', jobKind: 'READ_CHECK', readChecks: READ_CHECKS, ...(options.marked ? { laneSeries: true } : {}) }
+              : { protocol: WORKER_PROTOCOL_VERSION, type: 'CHAIN_END' }));
+        },
+      },
+    );
+  };
+  const seedOf = (run: Run): unknown => (run.readCheckRequests[0] as (ReadCheckRunRequest & { readonly laneSeriesSeed?: unknown }) | undefined)?.laneSeriesSeed;
+
+  it('hands both series to the READ check only with the mark and the carried series, without the values in the messages', async () => {
+    const both = await chainRun({ carryBoth: true, marked: true });
+    expect(both.readCheckRequests).toHaveLength(1);
+    expect(seedOf(both)).toStrictEqual({ first: FIRST, second: SECOND });
+    // 2 つ目からのログインはない（1 回の Run のログインは今どおり）。
+    expect(both.stageRequests).toHaveLength(1);
+    expect(JSON.stringify(both.sent)).not.toContain('series-one-secret');
+    expect(JSON.stringify(both.sent)).not.toContain('series-two-secret');
+    expect(both.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
+    expect(seedOf(await chainRun({ carryBoth: true, marked: false }))).toBeUndefined();
+    expect(seedOf(await chainRun({ carryBoth: false, marked: true }))).toBeUndefined();
   });
 });
 

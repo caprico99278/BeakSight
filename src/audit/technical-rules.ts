@@ -10,14 +10,13 @@ import type {
   NetworkEvidence,
   NetworkRequestEvidence,
   NetworkResponseEvidence,
-  RequestOriginFlags,
 } from '../core/evidence-types.js';
 import { isGuardBlockedPageError } from '../core/guard-page-exceptions.js';
 import type { FindingFingerprintIdentityField } from '../core/ids.js';
 import { compareCodeUnits, normalizeWhitespace } from '../core/text.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
+import { normalizeUrl } from '../core/normalize-url.js';
 import { DUPLICATE_ELEMENT_ID_TEXT, listText } from '../presentation/messages.js';
-import { findingClassKeyOf } from './finding-grouping-keys.js';
+import { findingClassKeyOf, linkTargetKeyOf, pagePlaceKeysOf } from './finding-grouping-keys.js';
 import { classifiedHttpErrorsOf, errorDisplayOfRecords } from './http-error-classes.js';
 import type { AuditRule, FindingDraft, PageRuleInput, RulePlainMessageOwner } from './rule.js';
 import {
@@ -27,6 +26,7 @@ import {
   distinctSorted,
   evidenceOfType,
   isHttpStatusInRange,
+  isMainFrameNavigation,
   type HttpStatusRange,
 } from './rule-helpers.js';
 
@@ -115,10 +115,6 @@ class DetectionGroups<TFact> {
   }
 }
 
-/** メインフレームのナビゲーション（iframe の文書、サブリソース、フレームの分からないものは除く）。 */
-const isMainFrameNavigation = (flags: RequestOriginFlags): boolean =>
-  flags.isNavigationRequest && flags.isMainFrame === true;
-
 const formatStatus = (response: NetworkResponseEvidence): string =>
   response.statusText.length > 0 ? `${response.status} ${response.statusText}` : String(response.status);
 
@@ -152,6 +148,8 @@ const detectMainFrameStatus = (
   return groups.toDetections((url, statuses) => ({
     message: `ページのナビゲーションの応答が HTTP ステータス ${listText(distinctSorted(statuses))} でした（URL: ${url}）。`,
     identityFields: [{ name: 'url', value: url }],
+    // R12-U4: このページへのリンクの指摘（`BROKEN_INTERNAL_LINK`）と同じ行き先の鍵（行き先はページの URL。応答の URL はリダイレクトの先のことがある）。
+    linkKeys: [linkTargetKeyOf(input.pageUrl)],
   }));
 };
 
@@ -534,11 +532,13 @@ const DUPLICATE_ELEMENT_ID = defineRule({
     return groups.toDetections((id, duplicates) => {
       // RVP-5: その id を参照する要素が、どの記録でも 0 なら、文にその事実を書き、確信度を下げる区分の鍵を付ける（前の版の記録は今どおり）。
       const unreferenced = duplicates.every(({ referenceCount }) => referenceCount === 0);
+      // R12-U6: 要素の置き場所の鍵（前の版の記録は置き場所がないので、鍵なし）。
+      const linkKeys = [...(unreferenced ? [findingClassKeyOf('UNREFERENCED_ID')] : []), ...pagePlaceKeysOf(duplicates.flatMap(({ places = [] }) => places))];
       return {
         message: `同じ id「${id}」を持つ要素が ${Math.max(...duplicates.map(({ count }) => count))} 個あります。`
           + (unreferenced ? DUPLICATE_ELEMENT_ID_TEXT.unreferencedNote : ''),
         identityFields: [{ name: 'elementId', value: id }],
-        ...(unreferenced ? { linkKeys: [findingClassKeyOf('UNREFERENCED_ID')] } : {}),
+        ...(linkKeys.length > 0 ? { linkKeys } : {}),
       };
     });
   },
@@ -576,25 +576,30 @@ const INVALID_CANONICAL_URL = defineRule({
 // FORM
 // ---------------------------------------------------------------------------------------------------------------
 
-/** action 属性がないか空の form。form は送信しない。form の位置（文書の中の順番）で区別する。 */
+/**
+ * action 属性が空の値（空白だけを含む）の form。form は送信しない。form の位置（文書の中の順番）で区別する。
+ * R12-U3: 属性のない form は HTML の決まりで正しい書き方（送り先は今の文書の URL）なので作らない。前の版の記録は、属性なしも `''` で書いているので、
+ * 空の値として扱う（前と同じ）。
+ */
 const FORM_WITHOUT_ACTION = defineRule({
   ruleId: 'FORM_WITHOUT_ACTION',
   category: 'FORM',
   severity: 'INFO',
   // AUD-6（S-09）: 事実の記録の文（送れるかは確かめていないので、送れないとは書かない）。
-  plainMessage: '入力の欄のまとまりに、送り先の指定がありません（事実の記録です。送るとどうなるかは確かめていません）。',
+  plainMessage: '入力の欄のまとまりの送り先の指定が空のため、送り先は今の画面になります。'
+    + '事実の記録で、送るとどうなるかは確かめていません。',
   detect: (input) => {
     const groups = new DetectionGroups<string>();
     for (const record of evidenceOfType(input, 'dom')) {
       record.payload.forms.forEach((form, formIndex) => {
-        if (isBlank(form.action)) {
+        if (form.action !== null && isBlank(form.action)) {
           groups.add(String(formIndex), record.evidenceId, form.method);
         }
       });
     }
     return groups.toDetections((formIndex, methods) => ({
-      message: `action 属性がないか空の form があります（文書の中で ${Number(formIndex) + 1} 番目の form、`
-        + `method: ${listText(distinctSorted(methods))}）。事実の記録で、form は送信していません。`,
+      message: `action 属性が空の form があります（文書の中で ${Number(formIndex) + 1} 番目の form、`
+        + `method: ${listText(distinctSorted(methods))}）。送り先は今の文書の URL になります（HTML の決まり）。事実の記録で、送信の結果は確かめていません。`,
       identityFields: [{ name: 'formIndex', value: formIndex }],
     }));
   },

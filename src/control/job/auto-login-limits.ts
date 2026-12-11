@@ -1,6 +1,6 @@
 // 自動ログインの上限の判定の唯一の owner（Task 26 の設計書 3 章の「ロックを誘発しない上限」、4.5、10 章の 4。T26c）。純粋な関数だけ。
 // - 名前つきの定数（ユーザー承認済み）: 1 回のジョブでログインの POST は 1 回だけ、自動ログインどうしの最小の間隔 5 分（プロファイルごと）、
-//   24 時間の上限 10 回（プロファイルごと。成功を含む。試し始めた記録で数える）、`Retry-After` の上限 24 時間、結果を待つ時間 30 秒。
+//   24 時間の上限 20 回（PERF-06 で 10 回から。プロファイルごと。成功を含む。試し始めた記録で数える）、`Retry-After` の上限 24 時間、結果を待つ時間 30 秒。
 // - 数え方: 最小の間隔は、最後に試し始めた時刻から（記録の時刻は秒の単位）。24 時間の上限は、今から 24 時間の窓（今より 24 時間前の時刻は
 //   窓の外）の中の、試し始めた記録の数。`Retry-After` は、記録された期限のうち最も遅いもの。
 // - 止めている間は `AUTO_LOGIN_HELD`（次に始められる時刻はない。人が画面で解くまで）。解いた後も、最小の間隔と `Retry-After` は守る
@@ -15,8 +15,6 @@ import { DAY_MS, MINUTE_MS } from '../../core/time-units.js';
 import { dateOfCompactUtcTimestamp, formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
 import type { AuditJobStartRejectionReason } from './job-records.js';
 
-export { AUTO_LOGIN_MAX_RETRY_AFTER_MS, AUTO_LOGIN_RESULT_TIMEOUT_MS, retryAfterUntilOf } from '../auth/automated-login-timing.js';
-
 /** 1 回のジョブで送ってよいログインの POST の数（認証の設定の版 2 の自動ログインの回数と同じ）。 */
 export const AUTO_LOGIN_MAX_LOGIN_POSTS_PER_JOB = AUTOMATED_LOGIN_MAX_LOGIN_ATTEMPTS;
 
@@ -26,8 +24,11 @@ export const AUTO_LOGIN_MIN_INTERVAL_MS = 5 * MINUTE_MS;
 /** 回数の上限を数える窓の長さ（ms）。 */
 export const AUTO_LOGIN_DAILY_WINDOW_MS = DAY_MS;
 
-/** 窓の中で試し始めてよい回数の上限（プロファイルごと。成功を含む）。 */
-export const AUTO_LOGIN_DAILY_MAX_ATTEMPTS = 10;
+/**
+ * 窓の中で試し始めてよい回数の上限（プロファイルごと。成功を含む）。PERF-06 の操作のさがしの 2 本目のログインで 1 回の Run のログインが
+ * 2 回になるので、1 日に回せる Run の数を保つため 10 回から 20 回にした（2026-11-26 ユーザー「20 回でよい」）。
+ */
+export const AUTO_LOGIN_DAILY_MAX_ATTEMPTS = 20;
 
 /** 上限の判定に要る、試しの記録 1 件（管理データの `auto_login_attempts` の行から。日時は UTC の 14 桁）。 */
 export interface AutoLoginAttemptForLimits {
@@ -54,7 +55,6 @@ export const AUTO_LOGIN_LIMIT_REJECTION_REASONS = Object.freeze([
   'AUTO_LOGIN_HELD',
   'AUTO_LOGIN_RATE_LIMITED',
 ] as const satisfies readonly AuditJobStartRejectionReason[]);
-export type AutoLoginLimitRejectionReason = (typeof AUTO_LOGIN_LIMIT_REJECTION_REASONS)[number];
 
 /** 上限の判定の結果。拒むときは、次に始められる時刻（UTC の 14 桁。止めているときは `null`）。 */
 export type AutoLoginLimitDecision =

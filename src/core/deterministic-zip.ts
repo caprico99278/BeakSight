@@ -6,6 +6,8 @@
  * - fflate の `zipSync` を使い、各項目の時刻を固定の値にする。同じ入力からは、時計と時間帯によらず、同じバイト列を作る。
  * - 項目は、渡した順に並べる（fflate は、オブジェクトの鍵の順に並べる。鍵は文字列のパスなので、挿入の順のまま）。同じパスを 2 回渡すと、後の項目で
  *   前の項目を黙って置き換えないよう、`RangeError` を投げる。パスが安全な形かどうかは、呼び出し側が確かめる。
+ * - パスが `.png` で終わる項目は、deflate せずに格納する（level 0。Q10）。PNG は既に縮んでいて deflate しても大きさがほぼ変わらず、CPU の時間だけを
+ *   使うため。level は入力だけで決まるので、決定論は保たれる。ほかの項目は、今までどおり既定の level で deflate する。
  * - 目録の 1 件（パス、バイト数、sha256）は `zipFileRecordsOf` で求める（sha256 の書式は `createSha256FingerprintOfBytes`）。
  */
 import { zipSync, type Zippable } from 'fflate';
@@ -31,14 +33,17 @@ export interface ZipFileRecord {
  */
 export const ZIP_ENTRY_MODIFIED_AT = '1980-01-01T00:00:00';
 
-/** 項目を渡した順に並べた、決定論の ZIP のバイト列。同じパスが 2 回あれば `RangeError`。 */
+/** deflate せずに格納する項目のパスの末尾（既に縮んでいる画像）。 */
+const STORED_ENTRY_PATH_SUFFIX = '.png';
+
+/** 項目を渡した順に並べた、決定論の ZIP のバイト列。`.png` の項目は格納し、ほかは deflate する。同じパスが 2 回あれば `RangeError`。 */
 export const deterministicZipOf = (entries: readonly ZipEntry[]): Uint8Array => {
   const zippable: Zippable = {};
   for (const { path, bytes } of entries) {
     if (Object.hasOwn(zippable, path)) {
       throw new RangeError(`a ZIP entry path is given twice: ${JSON.stringify(path)}`);
     }
-    zippable[path] = bytes;
+    zippable[path] = path.endsWith(STORED_ENTRY_PATH_SUFFIX) ? [bytes, { level: 0 }] : bytes;
   }
   return zipSync(zippable, { mtime: ZIP_ENTRY_MODIFIED_AT });
 };

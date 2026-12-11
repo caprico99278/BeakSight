@@ -2,7 +2,7 @@
  * 表示の側が Playwright を読み込まないことの Architecture Gate（BN-c の fix。発見事項 1。設計書 `2026-09-23-beaksight-task-14-17-pipeline-report-cli-design.md`
  * 6.1.8 の「レポートは Playwright を読み込まない」）。
  * - `src/report/**` の各ファイルから、実行時に読み込む import（型だけの import はたどらない）を `src/` の中でたどった先に、Playwright のパッケージ
- *   （`playwright`、`playwright-core`、`@playwright/*`、`@axe-core/playwright`）が現れない。Playwright を読むモジュール（例: `src/browser/playwright-errors.ts`）を
+ *   （`playwright`、`playwright-core`、`@playwright/*`、`@axe-core/playwright`）が現れない。Playwright を読むモジュール（例: `src/safety/playwright-errors.ts`）を
  *   経由して届く場合も、たどった道（`<始まり> -> … -> playwright`）で違反にする。
  * - 判定は、`fs`、正規表現、文字列の走査だけ（`source-scan.ts` の共通の部品 `findTransitiveForbiddenReferences`）。`src/**` の読み込みは、このファイルの
  *   読み込み時に 1 回だけ。1 秒以内に終える。

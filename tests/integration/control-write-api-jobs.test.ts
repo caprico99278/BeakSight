@@ -19,21 +19,16 @@ import { actionApiSummaryOf } from '../../src/control/actions/action-api-summary
 import { readWriteResult } from '../../src/control/actions/write-result-facts.js';
 import { approvalExternalFactsOf } from '../../src/control/approval-external-facts.js';
 import type { ScenarioApiSpec } from '../../src/control/approval/scenario-contracts.js';
-import {
-  approveScenario,
-  createScenario,
-  readExecutionGrant,
-  readScenario,
-  readScenarioApprovalStatus,
-} from '../../src/control/approval/scenario-store.js';
+import { createScenario, readExecutionGrant, readScenario } from '../../src/control/approval/scenario-store.js';
+import { approveForCheck } from '../../src/control/approval/update-autodraft.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import {type AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import { saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
 import type { AuditJobManager } from '../../src/control/job/audit-job-manager.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
-import { createStartingJob, recordLoginCheckFinished, type AuditJobView } from '../../src/control/job/job-store.js';
-import { chainWriteWorkerValues, runWriteChain } from '../helpers/chain-write-support.js';
+import type { AuditJobView } from '../../src/control/job/job-store.js';
+import { chainWriteWorkerValues, recordFinishedDiscoveryJob, runWriteChain } from '../helpers/chain-write-support.js';
 import { createReadCheck } from '../../src/control/job/read-check-store.js';
 import { saveAuthSetup } from '../../src/control/store/auth-setup-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
@@ -256,10 +251,9 @@ const prepareApprovedApiScenario = async (): Promise<void> => {
     throw new Error(`the profile was not created: ${JSON.stringify(profile)}`);
   }
   expect(saveAuthSetup(database, SETUP, { resolveContext: resolveTestContext })).toMatchObject({ ok: true });
-  expect(createStartingJob(database, {
-    jobId: DISCOVERY_JOB_ID, jobKind: 'DISCOVERY', profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
-  }, () => null)).toEqual({ ok: true });
-  expect(recordLoginCheckFinished(database, DISCOVERY_JOB_ID, 0, DISCOVERED_AT)).toBe(true);
+  recordFinishedDiscoveryJob(database, {
+    profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, outputDirectory: resolve(workDirectory, OUTPUT_DIRECTORY), document: DISCOVERY, at: DISCOVERED_AT,
+  });
   recordDiscoveryCandidates(database, {
     profileId: PROFILE_ID, jobId: DISCOVERY_JOB_ID, at: DISCOVERED_AT,
     entries: mergeDiscoveryCandidates([CANDIDATE]).map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(DISCOVERY),
@@ -321,11 +315,8 @@ const prepareApprovedApiScenario = async (): Promise<void> => {
   if (external === null) {
     throw new Error('the external facts are not available');
   }
-  const status = readScenarioApprovalStatus(database, SCENARIO_ID, external, dateOfCompactUtcTimestamp(APPROVED_AT));
-  expect(approveScenario(database, {
-    scenarioId: SCENARIO_ID, expectedRevision: saved.attachment.scenario.revision, expectedApprovalDigest: status?.approvalDigest ?? '',
-    receiptId: 'receipt-api', external, at: APPROVED_AT,
-  })).toMatchObject({ ok: true });
+  // Q19b（D-02）: 承認は、一覧のチェックの保存と同じ口（人の規則は、推した規則に替えてから承認する）。
+  expect(approveForCheck(database, [SCENARIO_ID], external, () => APPROVED_AT)).toEqual({ ok: true });
 };
 
 beforeEach(async () => {

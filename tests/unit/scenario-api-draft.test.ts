@@ -7,8 +7,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { BROWSER_SUPPLIED_HEADER_NAMES } from '../../src/core/api-request-shape.js';
 import {
-  BROWSER_SUPPLIED_HEADER_NAMES,
   SCENARIO_API_FIELD_IDENTITY_KINDS,
   SCENARIO_API_METHODS,
   SCENARIO_API_RECORD_ID_SOURCES,

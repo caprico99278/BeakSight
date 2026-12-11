@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FAILURE_EXIT_CODE, SUCCESS_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { FAILURE_EXIT_CODE, SUCCESS_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { MIN_CONTROL_NODE_VERSION } from '../../src/control/environment/control-environment.js';
 import { runSetupLocal, type SetupLocalResult } from '../../src/control/setup-local.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';

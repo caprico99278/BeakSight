@@ -16,9 +16,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { executeAuditRun, type AuditRunDependencies, type AuditRunObserver } from '../../src/cli/audit-run.js';
-import { RUN_UNAVAILABLE_EXIT_CODE } from '../../src/cli/exit-codes.js';
-import { joinLines } from '../../src/cli/output.js';
+import { executeAuditRun, type AuditRunDependencies, type AuditRunObserver } from '../../src/orchestration/audit-run.js';
+import { RUN_UNAVAILABLE_EXIT_CODE } from '../../src/core/exit-codes.js';
+import { joinLines } from '../../src/core/output-stream.js';
 import { runAuditCommand } from '../../src/cli/run-command.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { runArtifactDirectory } from '../../src/core/artifact-layout.js';
@@ -32,6 +32,7 @@ import { auditRun, FIXTURE_ORIGIN } from '../helpers/audit-run-fixture.js';
 import { captureCliOutput } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { TYPESCRIPT_SOURCE_RESOLVE_HOOK } from '../helpers/typescript-source-hook.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /**
  * 印を持てたかを決められない場面（`UNAVAILABLE`。止まる側）を作る差し替え。`cause` が `undefined` なら本物の `acquireRunExclusion` のまま
@@ -172,8 +173,7 @@ function fakeDependencies(run: FakeRun = async () => auditRun()): {
     created,
     dependencies: {
       launchBrowser: failingLaunch,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       createRunCoordinator: (dependencies) => {
         created.push(dependencies);
         const session = dependencies.checkpointSession as RunCheckpointSession;
@@ -338,7 +338,7 @@ describe('executeAuditRun: the exclusion of the output directory', () => {
   it('does not start the checkpoint session when it cannot tell whether it holds the exclusion (fail-closed)', async () => {
     const config = newConfig();
     exclusionFailure.cause = new Error('the exclusion cannot be made');
-    const { dependencies } = fakeDependencies(async ({ session }) => {
+    const { dependencies, created } = fakeDependencies(async ({ session }) => {
       const runDirectory = runArtifactDirectory(config.output.directory, createRunId(20261009000000));
       await mkdir(runDirectory, { recursive: true });
       await expect(session.start(runDirectory, { mode: 'NEW_RUN' })).rejects.toThrow('the exclusion cannot be made');
@@ -346,7 +346,10 @@ describe('executeAuditRun: the exclusion of the output directory', () => {
     });
 
     try {
-      expect((await executeAuditRun(config, dependencies, { startNew: false })).kind).toBe('RAN');
+      const handover = { requested: () => false, taken: () => undefined };
+      expect((await executeAuditRun(config, { ...dependencies, handover }, { startNew: false })).kind).toBe('RAN');
+      // SWAP-2 B2: 保存を始められない Run には、引き継ぎの口を渡さない。
+      expect(created.map((given) => given.handover)).toEqual([undefined]);
     } finally {
       exclusionFailure.cause = undefined;
     }

@@ -9,7 +9,7 @@
 import type { Page } from 'playwright';
 import type { IncompleteReasonCode } from '../core/contracts.js';
 import type { FocusCheckEvidence, LayoutEvidence } from '../core/evidence-types.js';
-import { documentGoneOf } from '../discovery/discover-page.js';
+import { documentGoneOf } from '../browser/discovery/discover-page.js';
 import type { SafetyLedgerSnapshot } from '../safety/safety-ledger.js';
 
 const SAFETY_VIOLATION_ABORT: Extract<IncompleteReasonCode, 'SAFETY_VIOLATION_ABORT'> = 'SAFETY_VIOLATION_ABORT';
@@ -18,12 +18,12 @@ const PAGE_CLOSED: Extract<IncompleteReasonCode, 'PAGE_CLOSED'> = 'PAGE_CLOSED';
 /**
  * DEF-247: 幅の session を閉じる口を、1 回だけ閉じる形にする（何度呼んでも、最初の閉じる処理の結果を返す）。幅を早く終える所（C・見張りが終えた幅）と、collector の
  * 後片付けの両方が呼ぶ。閉じるのは、その幅の session の口（factory が持ち主として Context ごと閉じる。page だけを閉じると、Guard が印のない session の切れを
- * 違反 `CDP_SESSION_DETACHED` にする）。
+ * 違反 `CDP_SESSION_DETACHED` にする）。P12: `onReleased` は、最初の呼び出しのものだけを閉じる口へ渡す。
  */
-export function stressWidthSessionCloser(close: () => Promise<void>): () => Promise<void> {
+export function stressWidthSessionCloser(close: (onReleased?: () => void) => Promise<void>): (onReleased?: () => void) => Promise<void> {
   let closing: Promise<void> | null = null;
-  return () => {
-    closing ??= close();
+  return (onReleased) => {
+    closing ??= close(onReleased);
     return closing;
   };
 }

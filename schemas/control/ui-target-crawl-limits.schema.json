@@ -1,6 +1,6 @@
 {
   "$id": "urn:beaksight:schema:control:ui-target-crawl-limits:1",
-  "description": "Local UI Server Function input (T44d; Task 44 design P2-1): check (GET) or save (POST) the three crawl limits of the target configuration a profile points to (crawl.maxPages, crawl.maxRuntimeMs, crawl.minNavigationIntervalMs). expectedTargetConfigDigest is the targetConfigDigestOf value of the file the screen read. The ranges are not bound here: the server checks them with the same rules as validateConfig and returns the problems by field. L14: maxPages and maxRuntimeMs are present only when the user chose them (absent means no limit; the server removes them from the file).",
+  "description": "Local UI Server Function input (T44d; Task 44 design P2-1): check (GET) or save (POST) the three crawl limits of the target configuration a profile points to (crawl.maxPages, crawl.maxRuntimeMs, crawl.minNavigationIntervalMs). expectedTargetConfigDigest is the targetConfigDigestOf value of the file the screen read. The ranges are not bound here: the server checks them with the same rules as validateConfig and returns the problems by field. L14: maxPages and maxRuntimeMs are present only when the user chose them (absent means no limit; the server removes them from the file). S1b: sampling is present only when the user chose to read one page under each place (absent means ALL; the server removes crawl.sampling from the file). The paths are the rows as entered; the server turns them into paths and checks them. S3: sampling is { mode: TEMPLATE } without paths when the user chose to audit one page of each template in full.",
   "type": "object",
   "additionalProperties": false,
   "required": ["profileId", "expectedTargetConfigDigest", "limits"],
@@ -14,7 +14,26 @@
       "properties": {
         "maxPages": { "type": "number" },
         "maxRuntimeMs": { "type": "number" },
-        "minNavigationIntervalMs": { "type": "number" }
+        "minNavigationIntervalMs": { "type": "number" },
+        "sampling": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode", "paths"],
+              "properties": {
+                "mode": { "const": "PATHS" },
+                "paths": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["mode"],
+              "properties": { "mode": { "const": "TEMPLATE" } }
+            }
+          ]
+        }
       }
     }
   }

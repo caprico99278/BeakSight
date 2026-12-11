@@ -41,7 +41,7 @@ import type { CandidateFieldType } from '../../core/candidate-field-types.js';
 export const ACTION_RUN_SCHEMA_VERSION = 'action-run-schema/1.2';
 
 /** PL-6a: 前の版 1.1 の印（読み手は受ける。書き手は書かない）。 */
-export const ACTION_RUN_PREVIOUS_SCHEMA_VERSION = 'action-run-schema/1.1';
+const ACTION_RUN_PREVIOUS_SCHEMA_VERSION = 'action-run-schema/1.1';
 
 /**
  * `action-run.json` の読み手が受ける版（T40c。スキーマの `schemaVersion` の enum と同じ）。LG-4（テストの組の設計書 3.7.3）: 前の版 1.0 は捨てた。PL-6a: 1.1
@@ -62,7 +62,9 @@ export type ActionRunSchemaVersion = (typeof ACTION_RUN_READABLE_SCHEMA_VERSIONS
  */
 /** 照合まで済んだ結果（`ACTION_RESULTS` の値の名前つきの定数。PRE42-CC 組 1b の N4-8d: ほかのファイルは、ここから読む）。 */
 export const VERIFIED_ACTION_RESULT = 'VERIFIED';
-export const ACTION_RESULTS = Object.freeze([VERIFIED_ACTION_RESULT, 'PARTIAL', 'BLOCKED', 'UNKNOWN', 'FAILED'] as const);
+/** 送ったが結果が分からない結果（RS5: 一覧の行で、ほかの確かめられなかった結果と分けて出す）。 */
+export const UNKNOWN_ACTION_RESULT = 'UNKNOWN';
+export const ACTION_RESULTS = Object.freeze([VERIFIED_ACTION_RESULT, 'PARTIAL', 'BLOCKED', UNKNOWN_ACTION_RESULT, 'FAILED'] as const);
 export type ActionResult = (typeof ACTION_RESULTS)[number];
 
 /**
@@ -383,7 +385,7 @@ export const actionRunPrecheckDetailOf = (
  * - `CHANGED_OTHERWISE`: そのほかの一致しない欄がある（副作用の疑い）。
  * - `UNDETERMINED`: 更新の後の画面を読めない・照合できない欄がある。
  */
-export const FORM_UPDATE_POSTCHECKS = Object.freeze(['UPDATED', 'UNCHANGED', 'CHANGED_OTHERWISE', 'UNDETERMINED'] as const);
+const FORM_UPDATE_POSTCHECKS = Object.freeze(['UPDATED', 'UNCHANGED', 'CHANGED_OTHERWISE', 'UNDETERMINED'] as const);
 export type FormUpdatePostcheck = (typeof FORM_UPDATE_POSTCHECKS)[number];
 
 // ---------------------------------------------------------------------------------------------------------------

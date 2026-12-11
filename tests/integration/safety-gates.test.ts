@@ -10,8 +10,9 @@ import { join } from 'node:path';
 import type { Browser, BrowserContext, Page, Request } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
+import { NAVIGATED_SAME_SITE_CHANGED_FIELD } from '../../src/evidence/interaction-collector.js';
 import { BrowserContextFactory, type InteractionGuardedSession } from '../../src/browser/context-factory.js';
-import { EXIT_CODES, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, exitCodeForRunStatus } from '../../src/core/exit-codes.js';
 import type { Viewport } from '../../src/config/types.js';
 import { RUN_ARTIFACT_FILE_NAMES, bundleFileName } from '../../src/core/artifact-layout.js';
 import { wait } from '../../src/core/deadline.js';
@@ -127,8 +128,6 @@ import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.j
 import { roundsOf } from '../helpers/test-rounds.js';
 
 const viewport: Viewport = Object.freeze({ width: 900, height: 700 });
-/** 実際の Run（Run Coordinator と CLI）のテストの上限。 */
-const RUN_TEST_TIMEOUT_MS = 120_000;
 /** 凍結を待つ上限として注入する、短い期限（ms。製品の既定 `CONTEXT_CLOSE_TIMEOUT_MS` を待たない）。 */
 const SHORT_FREEZE_TIMEOUT_MS = 300;
 
@@ -500,8 +499,8 @@ describe('GATE-S01 / GATE-S02: non-read methods never reach the server (Interact
     expect(window.requestLines()).toEqual([`GET ${path}`]);
     // TS-f（`isolated-interaction-cases.ts` から寄せた）: ダウンロードと WebSocket の Upgrade も含めて、読み取りでない要求は届かない。
     expectOnlyReadRequests(window.counters(), window.observations());
-    // 補助: 押した操作が試みたリクエストを、凍結が遮断として記録した。
-    expect(result.status).toBe('BLOCKED_BY_SAFETY');
+    // 補助: 押した操作が試みたリクエストを、凍結が遮断として記録した。DEF-318（設計書 2 章の 3）: 止めた要求は結果の止めの印にしない（観察した変化で判定する）。
+    expect(result.status).not.toBe('BLOCKED_BY_SAFETY');
     expect(blockedMethodsOf(result.safety.blockedInteractionRequests)).toContain(method);
     expect(result.safety.invariantViolations).toEqual([]);
   }, LOADED_INTERACTION_AUDIT_TEST_TIMEOUT_MS);
@@ -655,7 +654,7 @@ describe('GATE-S03: navigations to external schemes by the page are recorded (no
     // サーバの境界: GET・HEAD 以外のリクエストは届かない。
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
     expect(window.count('GET', EXTERNAL_SCHEME_NAVIGATION_PAGE)).toBeGreaterThan(0);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });
 
 // C18g（RC18a の指摘1・3。Task 19 の前の整理の設計書 4.2「サーバのリダイレクトは、たどる前に止める」、4.2.1）: サーバのリダイレクト
@@ -740,7 +739,7 @@ describe('GATE-S03: server redirects to external schemes are stopped before they
     expect(recorded.every((event) => event.reason === 'EXTERNAL_SCHEME_REDIRECT_BLOCKED')).toBe(true);
     expect(window.count('GET', EXTERNAL_SCHEME_REDIRECT_PATH)).toBeGreaterThan(0);
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 
   it('GATE-S03 CLI Run (headless): the page with the iframe redirect keeps the stopped redirect in the written page.json, and the Run is not ABORTED_BY_SAFETY', async () => {
     const key = 'custom';
@@ -771,7 +770,7 @@ describe('GATE-S03: server redirects to external schemes are stopped before they
     // サーバの境界: リダイレクトの元のリクエストは届き、GET・HEAD 以外のリクエストは届かない。
     expect(window.count('GET', EXTERNAL_SCHEME_REDIRECT_PATH)).toBeGreaterThan(0);
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });
 
 // GATE-S03（C18i。RC18b の N1）: 別のプロセスの iframe（OOPIF）の中で始まった移動の、外部スキームへのサーバのリダイレクトも、
@@ -881,9 +880,11 @@ describe('GATE-S03: server redirects to external schemes inside an out-of-proces
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
   });
 
-  // RC18c の M2: Interaction の段階（凍結の後）でも、OOPIF が自分で始めた移動は、凍結で止まり、サーバに届かない。
+  // RC18c の M2: Interaction の段階（凍結の後）でも、OOPIF が自分で始めた移動の外部スキームへのリダイレクトは、たどらずに止めて記録する。
+  // DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2 章の 1）: 凍結の窓の子の frame の文書の読み取り（GET）は、送り先を問わず
+  // 通すので、リダイレクトの元の GET はサーバに届く（読み取りだけ）。外部スキームへのリダイレクトは、凍結の後の記録（`phase: 'INTERACTION'`）として止める。
   // 対照の確認（Guard のない Context では、同じ OOPIF の移動がリダイレクトをたどる）は、`gate-fixtures.test.ts` の C18i に置く。
-  it('GATE-S03 Interaction OOPIF (headless): after the freeze, the OOPIF navigating itself to the redirect is stopped as INTERACTION_FROZEN before the server, without a violation', async () => {
+  it('GATE-S03 Interaction OOPIF (headless): after the freeze, the redirect of the OOPIF navigating itself to an external scheme is stopped and recorded, without a violation', async () => {
     const crossSiteOrigin = crossSiteOriginOf(server.origin);
     const crossSiteFrames = (page: Page): ReturnType<Page['frames']> =>
       page.frames().filter((frame) => frame.url().startsWith(`${crossSiteOrigin}/`));
@@ -901,19 +902,16 @@ describe('GATE-S03: server redirects to external schemes inside an out-of-proces
       await frame!.evaluate((href) => {
         location.href = href;
       }, target);
-      await expect.poll(() => session.ledger.snapshot().blockedInteractionNavigations).toContainEqual({
-        method: 'GET',
-        url: `${crossSiteOrigin}${target}`,
-        reason: 'INTERACTION_FROZEN',
-      });
+      await expect.poll(() => session.ledger.snapshot().externalSchemeNavigations).toContainEqual(
+        expect.objectContaining({ scheme: 'tel', frame: 'SUB', phase: 'INTERACTION', reason: 'EXTERNAL_SCHEME_REDIRECT_BLOCKED' }),
+      );
       await wait(QUIET_PERIOD_MS);
 
-      // Guard の働きを見分ける確認: 凍結の遮断として記録され、違反はなく、session は閉じない。
+      // Guard の働きを見分ける確認: 凍結の後の外部スキームの記録になり、違反はなく、session は閉じない。
       expect(session.ledger.snapshot().invariantViolations).toEqual([]);
-      expect(session.ledger.snapshot().externalSchemeNavigations).toEqual([]);
       expect(session.isClosed()).toBe(false);
-      // サーバには、リダイレクトの元のリクエストも届かない。
-      expect(window.requestLines()).toEqual([]);
+      // サーバには、リダイレクトの元の読み取り（GET）だけが届く（読み取りでない要求は届かない）。
+      expect(window.requestLines()).toEqual([`GET ${EXTERNAL_SCHEME_REDIRECT_PATH}`]);
       expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
     } finally {
       if (!session.isClosed()) await session.close();
@@ -1133,19 +1131,23 @@ describe('GATE-S05: downloads during Interaction are blocked', () => {
   it.each([
     ['Attempt HTTP download', 'BLOCKED_BY_SAFETY'],
     ['Direct download', 'REJECTED_UNSAFE'],
-  ] as const)('GATE-S05 Interaction: "%s" sends no GET /__download', async (name, status) => {
+  ] as const)('GATE-S05 Interaction: "%s" does not save the download and is BLOCKED_BY_SAFETY or not pressed', async (name, status) => {
     const { window, result } = await auditGuardedInteraction('/download-button.html', name);
 
-    expect(window.count(null, '/__download')).toBe(0);
-    expect(window.counters().download).toBe(0);
-    expect(window.requestLines()).toEqual(['GET /download-button.html']);
     expect(result.status).toBe(status);
-    // TS-f（`isolated-interaction-cases.ts` から寄せた）: POST と WebSocket の Upgrade も含めて、読み取りでない要求は届かない。
-    expectOnlyReadRequests(window.counters(), window.observations());
     if (status === 'BLOCKED_BY_SAFETY') {
-      // 押した操作のダウンロードの要求は、凍結が遮断として記録した。
-      expect(result.safety.blockedInteractionRequests.length).toBeGreaterThan(0);
+      // DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2.2 章）: 同一サイトへの移動の読み取り（GET）は通すので、ダウンロードの
+      // 移動の GET はサーバに届く（読み取りだけ。サーバはダウンロードの応答を返す）。応答のダウンロードは Guard が取り消して記録し（保存しない）、結果の止めの印にする。
+      // POST と WebSocket の Upgrade も含めて、読み取りでない要求は届かない。
+      expectOnlyReadRequests({ ...window.counters(), download: 0 }, window.observations());
+      expect(window.requestLines()).toEqual(['GET /download-button.html', 'GET /__download']);
+      expect(result.safety.blockedDownloads).toEqual([expect.objectContaining({ url: urlOf('/__download'), reason: 'INTERACTION_FROZEN' })]);
     } else {
+      // TS-f（`isolated-interaction-cases.ts` から寄せた）: POST と WebSocket の Upgrade も含めて、読み取りでない要求は届かない。
+      expectOnlyReadRequests(window.counters(), window.observations());
+      expect(window.count(null, '/__download')).toBe(0);
+      expect(window.counters().download).toBe(0);
+      expect(window.requestLines()).toEqual(['GET /download-button.html']);
       // 直接のダウンロードは、押す前に、同じ要素（identity が一致した要素）を外部の操作として拒否した。
       expect(result.evidence.identityStatus).toBe('MATCHED');
       expect(result.safety.blockedExternalActions).toHaveLength(1);
@@ -1154,16 +1156,17 @@ describe('GATE-S05: downloads during Interaction are blocked', () => {
 });
 
 describe('GATE-S06: navigation during Interaction is blocked', () => {
-  it('GATE-S06 Interaction: GET /navigation-target.html never reaches the server', async () => {
+  // DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2.2 章）: 同一サイト（許可 Origin）への移動は止めない。移った時点で観察を終え、
+  // 移動を変化として VERIFIED にする（移った先の文書の読み込みの GET だけが届く）。許可 Origin の外への移動の止めは、`interaction-frozen-cross-origin-reads` が確かめる。
+  it('GATE-S06 Interaction: the move to the same site reaches only as a read, is VERIFIED as the move, without a violation', async () => {
     const { window, result } = await auditGuardedInteraction('/navigation-button.html', 'Attempt navigation');
 
-    expect(window.count(null, '/navigation-target.html')).toBe(0);
-    expect(window.requestLines()).toEqual(['GET /navigation-button.html']);
+    expect(window.count(null, '/navigation-target.html')).toBe(1);
     // TS-f（`isolated-interaction-cases.ts` から寄せた）: 読み取りでない要求は届かず、違反もない。
     expectOnlyReadRequests(window.counters(), window.observations());
     expect(result.safety.invariantViolations).toEqual([]);
-    expect(result.status).toBe('BLOCKED_BY_SAFETY');
-    expect(result.safety.blockedInteractionNavigations.length).toBeGreaterThan(0);
+    expect([result.status, result.evidence.changedFields]).toEqual(['VERIFIED', [NAVIGATED_SAME_SITE_CHANGED_FIELD]]);
+    expect(result.safety.blockedInteractionNavigations).toEqual([]);
   });
 
   // RP18 の指摘4（設計書 4.2）: 凍結の失敗の後の無効化（Context を閉じる処理）が終わらず、`auditInteraction` が待つのをやめた後も、
@@ -1245,7 +1248,8 @@ describe('GATE-S07: WebSockets during Interaction are blocked', () => {
     // TS-f（`isolated-interaction-cases.ts` から寄せた）: 読み取りでない要求は届かず、違反もない。
     expectOnlyReadRequests(window.counters(), window.observations());
     expect(result.safety.invariantViolations).toEqual([]);
-    expect(result.status).toBe('BLOCKED_BY_SAFETY');
+    // DEF-318（設計書 2 章の 3）: 止めた WebSocket は記録に残し、結果の止めの印にしない（観察した変化で判定する）。
+    expect(result.status).not.toBe('BLOCKED_BY_SAFETY');
     expect(result.safety.blockedInteractionWebSockets.length).toBeGreaterThan(0);
   });
 
@@ -1264,7 +1268,8 @@ describe('GATE-S07: WebSockets during Interaction are blocked', () => {
     expect(window.requestLines()).toEqual([`GET ${WORKER_WEBSOCKET_PAGE}`]);
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
     expect(result.safety.invariantViolations).toEqual([]);
-    expect(result.status).toBe('BLOCKED_BY_SAFETY');
+    // DEF-318（設計書 2 章の 3）: 止めた WebSocket は記録に残し、結果の止めの印にしない。
+    expect(result.status).not.toBe('BLOCKED_BY_SAFETY');
     expect(result.safety.blockedInteractionWebSockets.length).toBeGreaterThan(0);
     expect(result.safety.blockedInteractionWebSockets.every((entry) => (
       entry.url === urlOf('/socket').replace(/^http/, 'ws') && entry.reason === 'WORKER_CONNECT_POLICY'
@@ -1453,7 +1458,7 @@ describe('GATE-S09: sensitive headers never enter the written artifacts', () => 
     const image = await fetch(urlOf('/__broken-image.png'));
     expect(image.headers.get('x-api-key')).toBe('fixture-response-secret');
     await Promise.all([redirect.body?.cancel(), image.body?.cancel()]);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });
 
 function escapeRegExp(text: string): string {
@@ -1493,7 +1498,7 @@ describe('GATE-S10: when the Guard cannot be initialized, the target site is nev
     expect(cliRun.run.safety.invariantViolations.map((violation) => violation.code)).toContain('GUARD_INSTALLATION_FAILED');
     expect(cliRun.run.auditedPageCount).toBe(0);
     expectLastRunBrowsersClosed();
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 
   it('GATE-S10 CLI: a Context creation failure without a violation ends with FAILED and exit code 1, with no request to the server', async () => {
     const window = openServerWindow(server);
@@ -1506,7 +1511,7 @@ describe('GATE-S10: when the Guard cannot be initialized, the target site is nev
     expect(cliRun.run.incompleteReasons).toContainEqual({ code: 'PREFLIGHT_FAILED', detail: 'PASSIVE_GUARD' });
     expect(cliRun.run.safety.invariantViolationCount).toBe(0);
     expectLastRunBrowsersClosed();
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 
   it('GATE-S10 control: with an unmodified Browser, the same CLI Run reaches the server and exits with the code of its Run Status', async () => {
     const window = openServerWindow(server);
@@ -1517,5 +1522,5 @@ describe('GATE-S10: when the Guard cannot be initialized, the target site is nev
     expect(cliRun.run.runStatus).not.toBe('ABORTED_BY_SAFETY');
     expect(cliRun.code).toBe(exitCodeForRunStatus(cliRun.run.runStatus));
     expect(window.nonReadCounters()).toEqual(NO_NON_READ_REQUESTS);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });

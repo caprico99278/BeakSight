@@ -93,7 +93,7 @@ export interface LooseLabelForm {
 }
 
 /** 書き方をそろえた形を作る（純粋な関数）。 */
-export function looseLabelFormOf(text: string): LooseLabelForm {
+function looseLabelFormOf(text: string): LooseLabelForm {
   const folded = foldNfkcCase(text);
   const numbers = [...folded.matchAll(/\p{Nd}+/gu)].map(([digits]) => digits.replace(/^0+(?=\d)/u, ''));
   const letters = folded.replace(/\p{Nd}+|[\s\p{P}\p{S}]+/gu, '');

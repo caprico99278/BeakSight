@@ -20,6 +20,8 @@
  *     各部の README の冒頭に「全 N 部のうち第 k 部」と書く。
  *   - ZIP の中の JSON の画像のパスは、部のどれかに入れたものだけにする。`page.json` は一次の証拠なので書き換えない。
  *   - 作る時点で、全部の部の JSON の `pages/…` の参照が「どれかの部にある」か「欠けの一覧にある」ことを確かめ、違えば作るのを失敗させる（fail-closed）。
+ *     Q11 の候補 4: 確かめるのは、BeakSight が書いた参照の欄（ファイルの種類ごとの位置）の値だけ。サイト由来の値（題名・リンク・画像の `src`・Finding の
+ *     文言など）は、参照の形をしていても参照として扱わない（`referenceFieldValuesOf`）。
  * - AUD-1c: 表示用モデルが発表の前の確かめ（`missingArtifactCount` が `null` でない）を持つなら、欠けた参照は読まずに `ARTIFACT_FILE_NOT_FOUND` にする。欠けの数は
  *   `manifest.json` の `missingArtifactCount` に書く。
  * - `run.json`、`page.json`、`visible-text.txt`、スクリーンショットは、書き出し済みのファイルを `readArtifactFile` で読み、そのまま入れる（組み立て
@@ -27,6 +29,9 @@
  *   に書く。Run Status は変えない（決めるのは `deriveRunStatus` だけで、バンドルの前に確定している）。
  * - `page.json` を入れるのは、指摘の `evidence` の `path` と `pointer` を、ZIP の中だけでたどれるようにするためである（REC-4: Evidence の索引は置かない）
  *   （上位の設計書 第19章「`evidenceRef` で一次証跡へ追跡可能にする」。設計書 6.1.11）。
+ * - Q49: 同じバイト列の画像（sha256 が同じ。測る段の値で決め、読み直さない）は、部に詰める順で最初のものだけを ZIP に入れ、2 つ目からは
+ *   `manifest.json` の `sameContentFiles`（パスと、中身を入れたパス `sameAs`）に書く。JSON の画像のパスは元のまま（`page.json` も書き換えない）で、
+ *   manifest を引けば中身にたどれる。欠けの一覧には入れない（欠けではない）。参照の確かめでは、`sameContentFiles` のパスを「説明のある参照」にする。
  * - 部に詰める順（AUD-1b の順に、page.json を先に足した）: 各ページの `page.json`（パスの順）、`visible-text.txt`（パスの順）、`VIEWPORT` の指摘に関係するもの、`VIEWPORT` の最終の試行の残り、`FULL_PAGE` の指摘に
  *   関係するもの、`FULL_PAGE` の最終の試行の残り、再試行の前の試行の残り（それぞれパスの順）。1 つの部の大きさの目安は `CHATGPT_BUNDLE_PART_SIZE_BYTES`（中身の
  *   バイト数の和。目安を超える 1 つのファイルは、1 つの部に入れる）。各部の中の並びは、種類の順、パスの順。部の大きさの目安は `manifest.json` の `partSizeBytes`。
@@ -42,6 +47,7 @@
  *   読む前に `RangeError` を投げる。
  */
 import { distinctSorted } from '../audit/rule-helpers.js';
+import { RULE_UNAVAILABLE_INFORMATION_TABLE } from '../audit/rule-verification-basis.js';
 import {
   PAGES_ARTIFACT_DIRECTORY,
   PAGE_ARTIFACT_FILE_NAMES,
@@ -63,7 +69,7 @@ import {
 } from '../core/contracts.js';
 import { deterministicZipOf, zipFileRecordsOf, type ZipFileRecord } from '../core/deterministic-zip.js';
 import type { ScreenshotCaptureType } from '../core/evidence-types.js';
-import { isPositiveSafeInteger } from '../core/guards.js';
+import { isPositiveSafeInteger, isRecord } from '../core/guards.js';
 import { createSha256FingerprintOfBytes } from '../core/ids.js';
 import { CHATGPT_BUNDLE_PART_SIZE_BYTES } from '../core/limits.js';
 import {
@@ -86,6 +92,8 @@ import {
   KEY_ACTION_TEXT,
   PAGE_COVERAGE_ITEMS,
   RUN_SUMMARY_TEXT,
+  UNAVAILABLE_INFORMATION_CODES,
+  UNAVAILABLE_INFORMATION_TEXT,
   cliCountText,
   cliFieldText,
   countWithDetailsText,
@@ -93,8 +101,8 @@ import {
   listText,
 } from '../presentation/messages.js';
 import {
+  isPageArtifactReferencePath,
   measureArtifactFileOrNull,
-  pageArtifactReferencePathsIn,
   readArtifactFileOrNull,
   type ArtifactReferenceView,
   type BundleArtifactFiles,
@@ -104,7 +112,7 @@ import {
 import type { FindingImageRegionView } from '../core/finding-image-regions.js';
 import type { FindingView, ReasonView, ReportViewModel, RuleDigestView, ScreenshotView } from './view-model.js';
 
-export type { BundleArtifactFiles, ReadArtifactFile } from './artifact-references.js';
+export type { ReadArtifactFile } from './artifact-references.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // 定数と型
@@ -146,8 +154,17 @@ export type { BundleArtifactFiles, ReadArtifactFile } from './artifact-reference
  * （`byOutcome` の `FRONT_WINDOW_COVERED`）と、Tab の確かめのない指摘の数（`findingsWithoutSequentialTab`）を足し、README.md の読み方を直したので、2.3 にした。
  * FRET（設計書 `2026-11-24-beaksight-dialog-focus-return-design.md` 1.4）: `summary.json` の `focusChecks` に、窓を開くボタンの確かめの数（`dialogFocus`。
  * 「押す物なし」の画面の数を含む）を足し、README.md にその読み方を足したので、2.4 にした。
+ * Q49（DEF-427 の続き）: 同じ中身の画像を 1 回だけ入れ、`manifest.json` に `sameContentFiles` を足し、`pages.json` の画面ごとに題（`title`）・指摘の
+ * ファイルの場所（`findingFilePath`）・リンクで移れる画面（`linksTo`）を、`links.json` のリンクごとに行き先の画面（`targetPageId`）を足し、README.md の冒頭を
+ * 問いごとに開くファイルの案内にし、各部の README に部の中身（ファイルの種類ごとの数とページの範囲）を足したので、2.5 にした。
+ * R12-U4: `links.json` のリンクごとにアンカーの文字（`anchorText`）と置き場所の全部（`occurrences`）を、指摘ごとに指す `links.json` の行（`links`）を足し、
+ * README.md の `links.json` の読み方を直したので、2.6 にした。
+ * R12-U2: 指摘の `verification.unavailableInformation`（BeakSight では取れない情報の符号の一覧。Rule ごとの表の Rule の指摘だけ）と、README.md に符号ごとの
+ * 説明の表を足したので、2.7 にした。
+ * R12-U5・R12-U6: page.json の性能の内訳・レイアウトの移動の欄と、要素のページの中の置き場所（`links.json` の `occurrences` の `place`、指摘の `pagePlace` の鍵、
+ * `finding-groups.json` の `pagePlaces`）と、README.md にその読み方を足したので、2.8 にした。
  */
-export const CHATGPT_BUNDLE_SCHEMA_VERSION = 'chatgpt-bundle/2.4';
+export const CHATGPT_BUNDLE_SCHEMA_VERSION = 'chatgpt-bundle/2.8';
 
 /**
  * ZIP の中で、このファイルが作るファイルの名前（`run.json` は、Run のディレクトリと同じ `RUN_ARTIFACT_FILE_NAMES.run`）。T44i: 読み方の案内（`readme`。
@@ -212,6 +229,17 @@ export interface ChatGptBundleFileRecord extends ZipFileRecord {
   readonly part: number;
 }
 
+/**
+ * Q49: 同じ中身の画像の、ZIP に入れなかった 2 つ目からの 1 件（`manifest.json` の `sameContentFiles[]`）。`files` に足さず別の一覧にするのは、`files` を
+ * 「ZIP に実際にある項目」のままにして、各項目の大きさと sha256 で中身を確かめられるようにするため。
+ */
+export interface ChatGptBundleSameContentFile {
+  /** 元のパス（`page.json`・`pages.json`・指摘のファイルが指すパス）。 */
+  readonly path: string;
+  /** 同じバイト列で、ZIP に入れたファイルのパス（`files` にある）。 */
+  readonly sameAs: string;
+}
+
 /** `manifest.json` の中身（第 1 部にだけ入る）。 */
 export interface ChatGptBundleManifest {
   readonly bundleSchemaVersion: typeof CHATGPT_BUNDLE_SCHEMA_VERSION;
@@ -225,6 +253,8 @@ export interface ChatGptBundleManifest {
   readonly partSizeBytes: number | null;
   /** `manifest.json` を除く、全部の部のすべてのファイル（部の順、各部の ZIP の中の順。各部の `README.md` を含む）と、入っている部の番号。 */
   readonly files: readonly ChatGptBundleFileRecord[];
+  /** Q49: 同じ中身のため ZIP に入れなかった画像（ZIP の中の順: 種類の順、パスの順）。 */
+  readonly sameContentFiles: readonly ChatGptBundleSameContentFile[];
   /** ファイルがなかったもの（`run.json`、`page.json`、`visible-text.txt`、スクリーンショットの順。それぞれパスの順）。 */
   readonly omittedFiles: readonly ChatGptBundleOmittedFile[];
   /** AUD-1c: 発表の前の確かめで見つからなかったファイルの数（表示用モデルの `missingArtifactCount`。確かめていなければ `null`）。 */
@@ -288,7 +318,7 @@ type FindingGroupIds = ReadonlyMap<FindingId, string>;
  * スクリーンショットのパス（AUD-1a: ZIP に入れたものだけ）と、入る候補群の ID（REC-4）。
  */
 const findingEntry = (
-  { finding, evidence, screenshots, verification, imageRegion }: FindingView,
+  { finding, evidence, screenshots, verification, imageRegion, linkRows }: FindingView,
   included: IncludedPaths,
   groupIds: FindingGroupIds,
 ): object => ({
@@ -304,6 +334,8 @@ const findingEntry = (
   // AUD-3d: 指摘の画像の参照と対象の領域の矩形（表示用モデルの値の写し）。画像のパスは、ZIP に入れたものだけ（入れなかった画像は `null`。欠けの一覧にある）。
   imageRegion: includedImageRegion(imageRegion, included),
   groupId: groupIds.get(finding.findingId) ?? null,
+  // R12-U4: この指摘が指す `links.json` の行（表示用モデルの値の写し。リンクの行き先のない指摘は空）。
+  links: linkRows.map((row) => ({ path: CHATGPT_BUNDLE_FILE_NAMES.links, pointer: `/links/${row}` })),
 });
 
 /** AUD-3d: 指摘の画像の参照の写し（画像のパスは ZIP に入れたものだけ。入れなかった画像は `null`）。 */
@@ -421,6 +453,19 @@ const markdownTable = (
 ];
 
 
+/** R12-U2: BeakSight では取れない情報の符号の表（符号の一覧の順。Rule は Rule ごとの表の順）。 */
+const unavailableInformationTable = (): readonly string[] =>
+  markdownTable(
+    CHATGPT_BUNDLE_GUIDE_TEXT.unavailableInformationColumns,
+    ['left', 'left', 'left', 'left'],
+    UNAVAILABLE_INFORMATION_CODES.map((code) => [
+      markdownCode(code),
+      UNAVAILABLE_INFORMATION_TEXT[code].information,
+      UNAVAILABLE_INFORMATION_TEXT[code].reason,
+      [...RULE_UNAVAILABLE_INFORMATION_TABLE].filter(([, codes]) => codes.includes(code)).map(([ruleId]) => markdownCode(ruleId)).join('・'),
+    ]),
+  );
+
 const categoryLabel = (category: FindingCategory): string => FINDING_CATEGORY_CATALOG[category].label;
 
 /** Rule ごとの要約の、件数のある severity の名前（表示の順。数え直さず、要約の件数を読むだけ）。 */
@@ -452,12 +497,83 @@ function blockRelationLines(model: ReportViewModel): readonly string[] {
   ];
 }
 
+/** Q49: 各部の README の「この部の中身」の、ファイルの種類（ZIP の中と同じ順）。 */
+const PART_CONTENT_KINDS = Object.freeze(['FINDING_FILE', 'PAGE_JSON', 'VISIBLE_TEXT', 'VIEWPORT', 'FULL_PAGE', 'RETRY'] as const);
+type PartContentKind = (typeof PART_CONTENT_KINDS)[number];
+
+/** Q49: 参照のファイルの、「この部の中身」の種類（再試行の前の試行の画像は撮り方を問わず 1 つ。幅・確かめ直し・フォーカスの画像は見える範囲の画像）。 */
+const partContentKindOf = (reference: ArtifactReferenceView): PartContentKind => {
+  if (reference.kind !== 'SCREENSHOT') {
+    return reference.kind;
+  }
+  if (reference.retryAttempt !== null) {
+    return 'RETRY';
+  }
+  return reference.captureType === 'FULL_PAGE' ? 'FULL_PAGE' : 'VIEWPORT';
+};
+
+/** Q49: 部に入れた 1 つのファイルの種類と、ページ（ページに属さない指摘のファイルは `null`）。 */
+interface PartContentItem {
+  readonly kind: PartContentKind;
+  readonly pageId: PageId | null;
+}
+
+/**
+ * Q49: 「この部の中身」の節の本文（種類ごとの、ファイルの数・ページの数・表示用モデルのページの順で最初と最後のページ）。ページごとのファイルがない部は、その 1 文。
+ */
+function partContentLines(items: readonly PartContentItem[], pageOrder: ReadonlyMap<PageId, number>): readonly string[] {
+  const text = CHATGPT_BUNDLE_GUIDE_TEXT;
+  const rows = PART_CONTENT_KINDS.flatMap((kind) => {
+    const ofKind = items.filter((item) => item.kind === kind);
+    if (ofKind.length === 0) {
+      return [];
+    }
+    const pages = [...new Set(ofKind.flatMap(({ pageId }) => (pageId === null ? [] : [pageId])))]
+      .sort((left, right) => (pageOrder.get(left) ?? 0) - (pageOrder.get(right) ?? 0));
+    const first = pages[0];
+    const last = pages.at(-1);
+    return [[
+      text.partContentKinds[kind],
+      formatInteger(ofKind.length),
+      formatInteger(pages.length),
+      first === undefined ? text.partContentNoPage : markdownCode(first),
+      last === undefined ? text.partContentNoPage : markdownCode(last),
+    ]];
+  });
+  return rows.length === 0
+    ? [text.partContentEmpty]
+    : [text.partContentIntro, '', ...markdownTable(text.partContentColumns, ['left', 'right', 'right', 'left', 'left'], rows)];
+}
+
+/**
+ * Q49: 問いごとに開くファイルの表（読む側がサイトの中身と、BeakSight が確かめていないことを、入口から短い手数で引けるように）。判断の基準は書かない
+ * （BeakSight が持つのは事実と証拠で、判断は読む側がする）。
+ */
+function questionGuideLines(): readonly string[] {
+  const text = CHATGPT_BUNDLE_GUIDE_TEXT;
+  const names = CHATGPT_BUNDLE_FILE_NAMES;
+  const files = {
+    manifest: markdownCode(names.manifest),
+    summary: markdownCode(names.summary),
+    pages: markdownCode(names.pages),
+    links: markdownCode(names.links),
+    keyActions: markdownCode(names.keyActions),
+    pageJson: markdownCode(`${PAGES_ARTIFACT_DIRECTORY}/${text.pageIdPlaceholder}/${PAGE_ARTIFACT_FILE_NAMES.page}`),
+  };
+  return [
+    text.questionIntro,
+    '',
+    ...markdownTable(text.questionColumns, ['left', 'left'], text.questions.map(({ question, answer }) => [question, answer(files)])),
+  ];
+}
+
 /**
  * T44i（Task 44 の設計書 6 章の 2026-10-22 の行の C）: 読み方の案内（`README.md`。日本語の Markdown）。文言は `CHATGPT_BUNDLE_GUIDE_TEXT` の 1 か所、
  * 名前は表示カタログから取る。件数は、表示用モデルの値を書くだけ（数え直さない）。URL・`targetId`・`startUrl`・Finding の文は書かない。LF で区切り、末尾に
- * LF を 1 つ付ける。AUD-1d: 第 1 部の案内。冒頭（題の次）に「全 N 部のうち第 1 部」を書く。
+ * LF を 1 つ付ける。AUD-1d: 第 1 部の案内。冒頭（題の次）に「全 N 部のうち第 1 部」を書く。Q49: Run の状態の次に、問いごとに開くファイルの表、読む順、
+ * この部の中身と同じ中身の画像の示し方、件数の表を置き、長い注記は後ろに置く。
  */
-function guideMarkdown(model: ReportViewModel, partCount: number): string {
+function guideMarkdown(model: ReportViewModel, partCount: number, partContent: readonly string[], sameContentFileCount: number): string {
   const text = CHATGPT_BUNDLE_GUIDE_TEXT;
   const names = CHATGPT_BUNDLE_FILE_NAMES;
   const { summary } = model;
@@ -511,6 +627,11 @@ function guideMarkdown(model: ReportViewModel, partCount: number): string {
     ...(model.overview.pageScope === null ? [] : [HTML_REPORT_TEXT.overview.checkedScreensOnly(formatInteger(model.overview.pageScope.pageCount)), '']),
     text.incompletePagesNote(markdownCode(names.summary)),
     '',
+    // Q49: 冒頭は、問いごとに開くファイルの案内（長い注記は後ろ）。
+    `## ${text.questionHeading}`,
+    '',
+    ...questionGuideLines(),
+    '',
     `## ${text.readingOrderHeading}`,
     '',
     text.readingOrderIntro,
@@ -526,6 +647,25 @@ function guideMarkdown(model: ReportViewModel, partCount: number): string {
     `5. ${text.readingOrder.evidence(pageJsonName)}`,
     '',
     text.otherFiles(markdownCode(names.manifest), markdownCode(RUN_ARTIFACT_FILE_NAMES.run)),
+    '',
+    // Q49: この部の中身と、同じ中身の画像の示し方。
+    `## ${text.partContentHeading}`,
+    '',
+    ...partContent,
+    '',
+    text.sameContentNote(markdownCode(names.manifest), formatCount(sameContentFileCount)),
+    '',
+    `## ${text.categoryHeading}`,
+    '',
+    ...markdownTable(
+      text.categoryColumns,
+      ['left', 'left', 'right'],
+      summary.findingCountsByCategory.map((entry) => [categoryLabel(entry.category), markdownCode(entry.category), formatInteger(entry.count)]),
+    ),
+    '',
+    `## ${text.ruleHeading}`,
+    '',
+    ...ruleSection,
     '',
     // REC-4: page.json 2.0 の短い形の読み方。
     `## ${text.pageRecordHeading}`,
@@ -546,18 +686,6 @@ function guideMarkdown(model: ReportViewModel, partCount: number): string {
     `## ${text.repetitionHeading}`,
     '',
     text.repetitionNote(pageFindingsName, markdownCode(names.findingsByRule)),
-    '',
-    `## ${text.categoryHeading}`,
-    '',
-    ...markdownTable(
-      text.categoryColumns,
-      ['left', 'left', 'right'],
-      summary.findingCountsByCategory.map((entry) => [categoryLabel(entry.category), markdownCode(entry.category), formatInteger(entry.count)]),
-    ),
-    '',
-    `## ${text.ruleHeading}`,
-    '',
-    ...ruleSection,
     '',
     `## ${text.safetyHeading}`,
     '',
@@ -586,6 +714,11 @@ function guideMarkdown(model: ReportViewModel, partCount: number): string {
     '',
     text.verificationNote,
     '',
+    // R12-U2: BeakSight では取れない情報の符号ごとの説明と、その符号を持つ Rule（値は指摘のファイルの `verification.unavailableInformation` にある）。
+    text.unavailableInformationNote,
+    '',
+    ...unavailableInformationTable(),
+    '',
     text.webVitalsCoverageNote,
     '',
     // AUD-8: 色差の「測定できない」の読み方（値は summary.json にある）。
@@ -612,11 +745,20 @@ function guideMarkdown(model: ReportViewModel, partCount: number): string {
     // AUD-6b: リンクごとの確かめの状態の読み方（値は links.json にある）。
     text.linkChecksNote,
     '',
+    // R12-U6: 要素のページの中の置き場所の読み方（値は links.json・page.json・findings.json・finding-groups.json にある）。
+    text.pagePlaceNote,
+    '',
     // AUD-6c: 性能の値の観測の範囲の読み方（値は summary.json にある）。
     text.performanceObservationsNote,
     '',
+    // R12-U5: 性能の内訳・network の timing・レイアウトの移動・測った条件の読み方（値は summary.json・page.json にある）。
+    text.performanceBreakdownNote,
+    '',
     // COV-4 の区切り 3: 操作で開いた状態の監査の読み方（値は summary.json・page.json にある）。
     text.openedStatesNote,
+    '',
+    // R12-U3: Mobile で確かめ直さなかった操作の候補の読み方（値は page.json にある）。
+    text.mobileInteractionNote,
     '',
     // 設計者の判断 2026-11-11: 同じ口のくり返しをまとめた記録の読み方（値は summary.json・page.json にある）。
     text.repeatedReadsNote,
@@ -641,8 +783,8 @@ function guideMarkdown(model: ReportViewModel, partCount: number): string {
   return `${lines.join('\n')}\n`;
 }
 
-/** AUD-1d: 第 2 部以降の読み方の案内（題、「全 N 部のうち第 k 部」、この部の中身と、一覧のある所）。 */
-function partGuideMarkdown(partNumber: number, partCount: number): string {
+/** AUD-1d: 第 2 部以降の読み方の案内（題、「全 N 部のうち第 k 部」、一覧のある所。Q49: この部の中身の表）。 */
+function partGuideMarkdown(partNumber: number, partCount: number, partContent: readonly string[]): string {
   const text = CHATGPT_BUNDLE_GUIDE_TEXT;
   const lines: readonly string[] = [
     `# ${text.title}`,
@@ -650,6 +792,11 @@ function partGuideMarkdown(partNumber: number, partCount: number): string {
     text.partOf(formatInteger(partCount), formatInteger(partNumber)),
     '',
     text.laterPartNote(markdownCode(CHATGPT_BUNDLE_FILE_NAMES.readme), markdownCode(CHATGPT_BUNDLE_FILE_NAMES.manifest)),
+    '',
+    // Q49: この部に入っているページの範囲と、ファイルの種類の内訳。
+    `## ${text.partContentHeading}`,
+    '',
+    ...partContent,
   ];
   return `${lines.join('\n')}\n`;
 }
@@ -666,10 +813,17 @@ const screenshotEntries = (screenshots: readonly ScreenshotView[], included: Inc
 /**
  * `pages.json`: 表示用モデルの `pages`（理由の説明を除く）。REC-4: 指摘の ID の一覧は持たず、件数だけ（指摘は、ページごとの指摘のファイルにある）。再試行の前の
  * 試行の Evidence は ID で参照する（記録は、そのページの page.json にある）。AUD-1a: スクリーンショットは、ZIP に入れたものだけ（外したものは
- * `manifest.json` の `omittedFiles` にある）。
+ * `manifest.json` の `omittedFiles` にある）。Q49: 画面ごとに、指摘のファイルの場所（`findingFilePath`。指摘のない画面は `null`）と、リンクで移れる画面
+ * （`linksTo`。`links.json` の、この画面から出るリンクの `targetPageId` を、リンクの順に重ねずに並べたもの）を足す（どちらも表示用モデルの値の写し）。
  */
-const pagesView = (model: ReportViewModel, included: IncludedPaths): object =>
-  model.pages.map(({
+const pagesView = (model: ReportViewModel, included: IncludedPaths, findingFilePaths: ReadonlyMap<PageId, string>): object => {
+  const linksTo = new Map<PageId, Set<PageId>>();
+  for (const { sourcePageId, targetPageId } of model.linkChecks.links) {
+    if (targetPageId !== null) {
+      linksTo.set(sourcePageId, (linksTo.get(sourcePageId) ?? new Set()).add(targetPageId));
+    }
+  }
+  return model.pages.map(({
     findings: _findings,
     mainFindingIds: _mainFindingIds,
     excludedFindingIds: _excludedFindingIds,
@@ -681,6 +835,8 @@ const pagesView = (model: ReportViewModel, included: IncludedPaths): object =>
     ...page
   }) => ({
     ...page,
+    findingFilePath: findingFilePaths.get(page.pageId) ?? null,
+    linksTo: [...(linksTo.get(page.pageId) ?? [])],
     incompleteReasons: reasonCodes(incompleteReasons),
     viewports: viewports.map((viewport) => ({ ...viewport, incompleteReasons: reasonCodes(viewport.incompleteReasons) })),
     screenshots: screenshotEntries(screenshots, included),
@@ -690,6 +846,7 @@ const pagesView = (model: ReportViewModel, included: IncludedPaths): object =>
       screenshots: screenshotEntries(attemptScreenshots, included),
     })),
   }));
+};
 
 /**
  * 部に詰める順の、撮り方ごとの優先度（小さいほど先。AUD-1b の順）。`Record` なので、撮り方を加えると、ここの書き漏れが型のエラーになる。
@@ -743,12 +900,115 @@ type ArtifactOutcome =
 
 const utf8Decoder = new TextDecoder('utf-8');
 
+/** 部の JSON が、確かめられない（JSON として読めないか、参照の欄の形が違う）ときの `Error`。 */
+const uncheckableJsonError = (path: string): Error => new Error(`a JSON file in the bundle cannot be read to check its references: ${path}`);
+
+/** 参照の欄を読む JSON の値の項目（なければ、確かめられないので `Error`）。 */
+function jsonField(value: unknown, key: string, path: string): unknown {
+  if (!isRecord(value) || !Object.hasOwn(value, key)) {
+    throw uncheckableJsonError(path);
+  }
+  return value[key];
+}
+
+/** 参照の欄を読む JSON の値の、一覧の項目（一覧でなければ、確かめられないので `Error`）。 */
+function jsonArrayField(value: unknown, key: string, path: string): readonly unknown[] {
+  const field = jsonField(value, key, path);
+  if (!Array.isArray(field)) {
+    throw uncheckableJsonError(path);
+  }
+  return field;
+}
+
+/** 参照の欄を読む JSON の値が一覧であること（一覧でなければ、確かめられないので `Error`）。 */
+function jsonArray(value: unknown, path: string): readonly unknown[] {
+  if (!Array.isArray(value)) {
+    throw uncheckableJsonError(path);
+  }
+  return value;
+}
+
+/** 指摘のファイルと `findings-by-rule.json` の、3 つの一覧の名前（本体・外した指摘・初めの表示だけ）。 */
+const FINDING_LIST_NAMES = Object.values(FINDING_FILE_LISTS);
+
+/** 書き出し済みの `page.json` の参照の欄: スクリーンショットの Evidence の `payload.relativePath`（BeakSight が撮った画像のパス）。 */
+const pageRecordReferenceValues = (parsed: unknown, path: string): readonly unknown[] =>
+  jsonArrayField(parsed, 'evidence', path)
+    .filter((record) => jsonField(record, 'type', path) === 'screenshot')
+    .map((record) => jsonField(jsonField(record, 'payload', path), 'relativePath', path));
+
+/** `pages.json`（`pagesView`）の参照の欄: `pageJsonPath`・`visibleTextPath`、スクリーンショットと再試行の前の試行のスクリーンショットの `relativePath`。 */
+const pagesJsonReferenceValues = (parsed: unknown, path: string): readonly unknown[] =>
+  jsonArray(parsed, path).flatMap((page) => [
+    jsonField(page, 'pageJsonPath', path),
+    jsonField(page, 'visibleTextPath', path),
+    ...jsonArrayField(page, 'screenshots', path).map((screenshot) => jsonField(screenshot, 'relativePath', path)),
+    ...jsonArrayField(page, 'retryAttempts', path).flatMap((attempt) =>
+      jsonArrayField(attempt, 'screenshots', path).map((screenshot) => jsonField(screenshot, 'relativePath', path))),
+  ]);
+
+/** 指摘のファイル（`findingFileView`）の参照の欄: 各指摘の Evidence の `path`、`screenshotPaths`、指摘の画像の `relativePath`。 */
+const findingFileReferenceValues = (parsed: unknown, path: string): readonly unknown[] =>
+  FINDING_LIST_NAMES.flatMap((list) => jsonArrayField(parsed, list, path).flatMap((entry) => {
+    const imageRegion = jsonField(entry, 'imageRegion', path);
+    return [
+      ...jsonArrayField(entry, 'evidence', path).map((evidence) => jsonField(evidence, 'path', path)),
+      ...jsonArrayField(entry, 'screenshotPaths', path),
+      ...(imageRegion === null ? [] : [jsonField(imageRegion, 'relativePath', path)]),
+    ];
+  }));
+
+/** `findings-by-rule.json`（`findingsByRuleView`）の参照の欄: 各要約の例の `screenshotPaths`。 */
+const findingsByRuleReferenceValues = (parsed: unknown, path: string): readonly unknown[] =>
+  FINDING_LIST_NAMES.flatMap((list) => jsonArrayField(parsed, list, path).flatMap((digest) =>
+    jsonArrayField(digest, 'examples', path).flatMap((example) => jsonArrayField(example, 'screenshotPaths', path))));
+
+/** 参照の欄を持たない、部の JSON（中身はサイト由来の値を含みうるが、BeakSight はここに `pages/…` の参照を書かない）。 */
+const JSON_FILES_WITHOUT_REFERENCES: ReadonlySet<string> = new Set([
+  RUN_ARTIFACT_FILE_NAMES.run,
+  CHATGPT_BUNDLE_FILE_NAMES.summary,
+  CHATGPT_BUNDLE_FILE_NAMES.findingFiles,
+  CHATGPT_BUNDLE_FILE_NAMES.findingGroups,
+  CHATGPT_BUNDLE_FILE_NAMES.links,
+  CHATGPT_BUNDLE_FILE_NAMES.measurementTags,
+  CHATGPT_BUNDLE_FILE_NAMES.keyActions,
+]);
+
 /**
- * AUD-1a（fail-closed）: 部の JSON（`file`）の `pages/…` の参照が、どれかの部にあるか（`placed`）、欠けの一覧にあるか（`omitted`）を確かめる。説明のない参照が
- * あれば、そのパスを示して `Error` を投げる（作るのを失敗させる）。JSON として読めないファイル（書き出し済みの `page.json` などが壊れている）も、確かめられない
- * ので失敗させる。JSON でないファイルは確かめない。
+ * Q11 の候補 4: 部の JSON の、BeakSight が書いた参照の欄の値（ファイルの種類ごとの位置から読む）。サイト由来の値（題名・リンク・画像の `src`・Finding の
+ * 文言など）は、参照の形をしていても読まない。種類の分からない JSON は、確かめられないので `Error`。
  */
-function assertReferencesExplained(file: BundleFile, placed: ReadonlySet<string>, omitted: ReadonlySet<string>): void {
+function referenceFieldValuesOf(path: string, parsed: unknown, findingFilePaths: ReadonlySet<string>): readonly unknown[] {
+  if (path === CHATGPT_BUNDLE_FILE_NAMES.pages) {
+    return pagesJsonReferenceValues(parsed, path);
+  }
+  if (path === CHATGPT_BUNDLE_FILE_NAMES.findingsByRule) {
+    return findingsByRuleReferenceValues(parsed, path);
+  }
+  if (findingFilePaths.has(path)) {
+    return findingFileReferenceValues(parsed, path);
+  }
+  // 部に入る JSON の参照は `page.json` だけ（`visible-text.txt` と画像は JSON でない）。
+  if (isPageArtifactReferencePath(path)) {
+    return pageRecordReferenceValues(parsed, path);
+  }
+  if (JSON_FILES_WITHOUT_REFERENCES.has(path)) {
+    return [];
+  }
+  throw new Error(`the reference fields of a JSON file in the bundle are not known: ${path}`);
+}
+
+/**
+ * AUD-1a（fail-closed）: 部の JSON（`file`）の参照の欄（`referenceFieldValuesOf`）の `pages/…` の参照が、どれかの部にあるか（`placed`）、欠けの一覧にあるか
+ * （`omitted`）を確かめる。説明のない参照があれば、そのパスを示して `Error` を投げる（作るのを失敗させる）。JSON として読めないファイル（書き出し済みの
+ * `page.json` などが壊れている）と、参照の欄の形が違うファイルも、確かめられないので失敗させる。JSON でないファイルは確かめない。
+ */
+function assertReferencesExplained(
+  file: BundleFile,
+  findingFilePaths: ReadonlySet<string>,
+  placed: ReadonlySet<string>,
+  omitted: ReadonlySet<string>,
+): void {
   if (!file.path.endsWith('.json')) {
     return;
   }
@@ -756,9 +1016,10 @@ function assertReferencesExplained(file: BundleFile, placed: ReadonlySet<string>
   try {
     parsed = JSON.parse(utf8Decoder.decode(file.bytes)) as unknown;
   } catch {
-    throw new Error(`a JSON file in the bundle cannot be read to check its references: ${file.path}`);
+    throw uncheckableJsonError(file.path);
   }
-  const unexplained = pageArtifactReferencePathsIn(parsed).filter((path) => !placed.has(path) && !omitted.has(path));
+  const references = new Set(referenceFieldValuesOf(file.path, parsed, findingFilePaths).filter(isPageArtifactReferencePath));
+  const unexplained = [...references].filter((path) => !placed.has(path) && !omitted.has(path));
   if (unexplained.length > 0) {
     throw new Error(`${file.path} refers to files that are neither in the bundle nor in omittedFiles: ${unexplained.join(', ')}`);
   }
@@ -945,6 +1206,26 @@ async function prepareBundleParts(
     outcomes.set(reference.path, await measureOutcome(reference.path, reference.missing));
   }
   const included: IncludedPaths = new Set([...outcomes].filter(([, outcome]) => outcome.kind === 'included').map(([path]) => path));
+  // Q49: 同じバイト列の画像は、詰める順で最初のもの（指摘に関係するものが先）だけを入れる。2 つ目からは、中身を入れたパスを引く（測った sha256 で決める）。
+  const sameAsOf = new Map<string, string>();
+  const firstPathOfContent = new Map<string, string>();
+  for (const reference of packed) {
+    const outcome = outcomes.get(reference.path);
+    if (reference.kind !== 'SCREENSHOT' || outcome?.kind !== 'included') {
+      continue;
+    }
+    const first = firstPathOfContent.get(outcome.measured.sha256);
+    if (first === undefined) {
+      firstPathOfContent.set(outcome.measured.sha256, reference.path);
+    } else {
+      sameAsOf.set(reference.path, first);
+    }
+  }
+  /** ZIP に入れる、書き出し済みのファイルの測った結果（欠けたものと、同じ中身の 2 つ目からは `undefined`）。 */
+  const storedOf = (path: string): MeasuredArtifactFile | undefined => {
+    const outcome = outcomes.get(path);
+    return outcome?.kind === 'included' && !sameAsOf.has(path) ? outcome.measured : undefined;
+  };
   const omittedFiles: ChatGptBundleOmittedFile[] = [];
   if (runOutcome.kind === 'omitted') {
     omittedFiles.push({ path: RUN_ARTIFACT_FILE_NAMES.run, evidenceIds: [], reason: runOutcome.reason });
@@ -958,6 +1239,7 @@ async function prepareBundleParts(
 
   // 2. 第 1 部（入口）の、バンドルが組み立てる JSON と run.json（manifest と README を除く。REC-4: 指摘のファイルと page.json は 3. で詰める）。
   const findingFilePlans = findingFilePlansOf(viewModel);
+  const findingFilePathOfPage = new Map(findingFilePlans.flatMap(({ pageId, path }) => (pageId === null ? [] : [[pageId, path] as const])));
   const jsonFiles: PlannedBundleFile[] = [
     ...(runOutcome.kind === 'included' ? [{ path: RUN_ARTIFACT_FILE_NAMES.run, measured: runOutcome.measured }] : []),
     { path: CHATGPT_BUNDLE_FILE_NAMES.summary, bytes: artifactJsonBytes(summaryView(viewModel)) },
@@ -965,7 +1247,7 @@ async function prepareBundleParts(
     { path: CHATGPT_BUNDLE_FILE_NAMES.findingFiles, bytes: artifactJsonBytes(findingFilesView(findingFilePlans)) },
     // AUD-9c: 候補群（表示用モデルの値。数え直さない。REC-4: 指摘の ID の一覧は除く）。
     { path: CHATGPT_BUNDLE_FILE_NAMES.findingGroups, bytes: artifactJsonBytes(findingGroupsView(viewModel)) },
-    { path: CHATGPT_BUNDLE_FILE_NAMES.pages, bytes: artifactJsonBytes(pagesView(viewModel, included)) },
+    { path: CHATGPT_BUNDLE_FILE_NAMES.pages, bytes: artifactJsonBytes(pagesView(viewModel, included, findingFilePathOfPage)) },
     { path: CHATGPT_BUNDLE_FILE_NAMES.links, bytes: artifactJsonBytes(viewModel.linkChecks) },
     // BS-1: 計測のタグの一覧（表示用モデルの値の写し。数え直さない）。
     { path: CHATGPT_BUNDLE_FILE_NAMES.measurementTags, bytes: artifactJsonBytes(viewModel.summary.measurementTags) },
@@ -993,8 +1275,8 @@ async function prepareBundleParts(
   const packedSizes = [
     ...findingFiles.map((file) => file.record.byteLength),
     ...packed.flatMap((reference) => {
-      const outcome = outcomes.get(reference.path);
-      return outcome?.kind === 'included' ? [outcome.measured.byteLength] : [];
+      const stored = storedOf(reference.path);
+      return stored === undefined ? [] : [stored.byteLength];
     }),
   ];
   if (partSizeBytes !== null && packedSizes.length > 0 && packedSizes.reduce((sum, size) => sum + size, used) > partSizeBytes) {
@@ -1013,18 +1295,34 @@ async function prepareBundleParts(
     place(file.path, file.record.byteLength);
   }
   for (const reference of packed) {
-    const outcome = outcomes.get(reference.path);
-    if (outcome?.kind === 'included') {
-      place(reference.path, outcome.measured.byteLength);
+    const stored = storedOf(reference.path);
+    if (stored !== undefined) {
+      place(reference.path, stored.byteLength);
     }
   }
   const partCount = partNumber;
+
+  // Q49: 各部の README の「この部の中身」（ページごとのファイルの種類と、ページ）。
+  const contentOfPart: PartContentItem[][] = Array.from({ length: partCount }, () => []);
+  for (const { pageId, path } of findingFilePlans) {
+    contentOfPart[(partOfPath.get(path) ?? 0) - 1]?.push({ kind: 'FINDING_FILE', pageId });
+  }
+  for (const reference of references) {
+    const part = partOfPath.get(reference.path);
+    if (part !== undefined) {
+      contentOfPart[part - 1]?.push({ kind: partContentKindOf(reference), pageId: reference.pageId });
+    }
+  }
+  const pageOrder = new Map(viewModel.pages.map(({ pageId }, index) => [pageId, index]));
+  const partContent = (index: number): readonly string[] => partContentLines(contentOfPart[index] ?? [], pageOrder);
 
   // 4. 各部のファイル（README、第 1 部は JSON、各部の指摘のファイル、page.json・visible-text.txt・画像は種類の順・パスの順）。
   const partFiles: PlannedBundleFile[][] = Array.from({ length: partCount }, (_, index) => [
     {
       path: CHATGPT_BUNDLE_FILE_NAMES.readme,
-      bytes: utf8Encoder.encode(index === 0 ? guideMarkdown(viewModel, partCount) : partGuideMarkdown(index + 1, partCount)),
+      bytes: utf8Encoder.encode(index === 0
+        ? guideMarkdown(viewModel, partCount, partContent(index), sameAsOf.size)
+        : partGuideMarkdown(index + 1, partCount, partContent(index))),
     },
     ...(index === 0 ? jsonFiles : []),
   ]);
@@ -1036,18 +1334,20 @@ async function prepareBundleParts(
   }
   for (const reference of references) {
     const part = partOfPath.get(reference.path);
-    const outcome = outcomes.get(reference.path);
-    if (part !== undefined && outcome?.kind === 'included') {
-      partFiles[part - 1]?.push({ path: reference.path, measured: outcome.measured });
+    const stored = storedOf(reference.path);
+    if (part !== undefined && stored !== undefined) {
+      partFiles[part - 1]?.push({ path: reference.path, measured: stored });
     }
   }
 
   // 5. 説明のない参照がないことを、部の順に確かめる（AUD-1a。書き出し済みの JSON は 1 つずつ読んで捨てる。MEM-2: 部を作る前に終える）。
-  const placed = new Set(partFiles.flat().map(({ path }) => path));
+  //    Q49: 同じ中身のため入れなかった画像は、manifest の `sameContentFiles` で中身にたどれるので、説明のある参照にする（欠けには数えない）。
+  const placed = new Set([...partFiles.flat().map(({ path }) => path), ...sameAsOf.keys()]);
   const omitted = new Set(omittedFiles.map(({ path }) => path));
+  const findingFilePaths = new Set(findingFiles.map(({ path }) => path));
   for (const planned of partFiles.flat()) {
     if (planned.path.endsWith('.json')) {
-      assertReferencesExplained(await bundleFileOf(files, planned), placed, omitted);
+      assertReferencesExplained(await bundleFileOf(files, planned), findingFilePaths, placed, omitted);
     }
   }
 
@@ -1061,6 +1361,10 @@ async function prepareBundleParts(
     partCount,
     partSizeBytes,
     files: partFiles.flatMap((planned, index) => plannedFileRecordsOf(planned).map((record) => ({ ...record, part: index + 1 }))),
+    sameContentFiles: references.flatMap(({ path }) => {
+      const sameAs = sameAsOf.get(path);
+      return sameAs === undefined ? [] : [{ path, sameAs }];
+    }),
     omittedFiles,
     missingArtifactCount: viewModel.missingArtifactCount,
   };

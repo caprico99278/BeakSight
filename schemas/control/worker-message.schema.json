@@ -12,6 +12,7 @@
     { "$ref": "#/$defs/loginRegistered" },
     { "$ref": "#/$defs/loginRegistrationSkipped" },
     { "$ref": "#/$defs/reloginStage" },
+    { "$ref": "#/$defs/handover" },
     { "$ref": "#/$defs/ready" },
     { "$ref": "#/$defs/runStarted" },
     { "$ref": "#/$defs/progress" },
@@ -23,10 +24,11 @@
     { "$ref": "#/$defs/failed" },
     { "$ref": "#/$defs/writeRecheckRequest" },
     { "$ref": "#/$defs/writeSubmission" },
-    { "$ref": "#/$defs/credentialSaved" }
+    { "$ref": "#/$defs/credentialSaved" },
+    { "$ref": "#/$defs/laneChecked" }
   ],
   "$defs": {
-    "protocol": { "const": "beaksight-worker-message/10" },
+    "protocol": { "const": "beaksight-worker-message/14" },
     "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
     "path": { "type": "string", "minLength": 1, "maxLength": 1024 },
     "runId": { "type": "string", "pattern": "^RUN-[0-9]{6,}$" },
@@ -45,6 +47,10 @@
         "previousNavigationAtMs": {
           "description": "DEF-180 (protocol 5): the time (epoch ms) when the previous worker that read the same site (any allowed origin of the target configuration) ended. A plain number, not a secret. The worker passes it to its navigation pacer as the previous navigation and keeps the minimum navigation interval from it before the first navigation. Omitted means no wait.",
           "$ref": "#/$defs/count"
+        },
+        "resumeRunId": {
+          "description": "SWAP-2 B2 (protocol 12): the Run to continue. Only for the audit job with startNew false (checked by worker-protocol.ts). When that Run cannot be continued, the worker starts no new Run, does not change the checkpoint and ends.",
+          "$ref": "#/$defs/runId"
         },
         "authentication": { "$ref": "#/$defs/startAuthentication" },
         "readChecks": {
@@ -69,7 +75,7 @@
           "maxLength": 256
         },
         "chain": {
-          "description": "FM2d: the stage sequence of the chained run (one login, then the stages in one worker). The closed list of the sequences and the first stage being the job kind are checked by worker-protocol.ts. Only with the authentication.",
+          "description": "FM2d: the stage sequence of the chained run (one login, then the stages in one worker). The closed list of the sequences and the first stage being the job kind (or, with finishedAuditRunDirectory, a later stage) are checked by worker-protocol.ts. Only with the authentication.",
           "type": "object",
           "additionalProperties": false,
           "required": ["stages"],
@@ -84,6 +90,22 @@
               "type": "integer",
               "minimum": 1,
               "maximum": 9007199254740991
+            },
+            "finishedAuditRunDirectory": {
+              "description": "RS1 (version 13): the Run directory (relative to the output directory, separated by /) of the finished audit stage when the stopped chain goes on after it. Only when the job kind is a later stage of the sequence (checked by worker-protocol.ts). The worker starts at that stage and gives the Run to the next discovery stage as the audit stage before it.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024
+            },
+            "discoveryResume": {
+              "description": "RS2 (version 14): the Run of the stopped discovery stage that the next start goes on with (relative to the output directory, separated by /), and the discovery jobs of the same chain whose checkpoint the worker may use. Only when the job kind is DISCOVERY (checked by worker-protocol.ts). When the checkpoint cannot be used, the worker starts a new Run.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["runDirectory", "previousJobIds"],
+              "properties": {
+                "runDirectory": { "type": "string", "minLength": 1, "maxLength": 1024 },
+                "previousJobIds": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" } }
+              }
             },
             "checkedScreenPages": {
               "description": "WSO (version 9): the screens that the audit stage reads in the inspection of the checked screens only (origin and path; no query). Required together with the audit stage only sequence and writeStages, and allowed only with them (checked by worker-protocol.ts). The worker reads only these screens and does not follow links to other screens.",
@@ -535,6 +557,17 @@
         "failureCode": { "anyOf": [{ "$ref": "#/$defs/credentialSaveFailureCode" }, { "type": "null" }] }
       }
     },
+    "laneChecked": {
+      "description": "PERF-06 L3: in a discovery stage with the lane login, whether the first work of the first auth series was alive by the current session loss checks (worker to parent, once after RUN_STARTED). The parent decides with it whether to hold the auto login after a lane login that was sent but did not succeed. Never a value.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "type", "firstLaneAlive"],
+      "properties": {
+        "protocol": { "$ref": "#/$defs/protocol" },
+        "type": { "const": "LANE_CHECKED" },
+        "firstLaneAlive": { "type": "boolean" }
+      }
+    },
     "credentialSaveFailureCode": {
       "description": "OP-L (L2): why the worker could not write the received credential (WORKER_CREDENTIAL_SAVE_FAILURE_CODES). Never a value.",
       "enum": ["CREDENTIAL_PROFILE_ID_INVALID", "CREDENTIAL_ORIGIN_INVALID", "CREDENTIAL_VALUE_EMPTY", "CREDENTIAL_VALUE_TOO_LONG", "CREDENTIAL_VALUE_TOO_SHORT", "CREDENTIAL_VALUE_MALFORMED", "CREDENTIAL_CHANGE_EMPTY", "CREDENTIAL_ALREADY_EXISTS", "CREDENTIAL_MISSING", "CREDENTIAL_STALE", "CREDENTIAL_FILE_INVALID", "CREDENTIAL_READ_FAILED", "CREDENTIAL_PLATFORM_UNSUPPORTED", "CREDENTIAL_STORAGE_UNSAFE", "CREDENTIAL_REPLACE_FAILED", "CREDENTIAL_DELETE_FAILED", "PROTECTION_UNAVAILABLE", "PROTECTION_FAILED", "PROTECTION_TIMEOUT", "PROTECTION_INPUT_INVALID", "CREDENTIAL_SAVE_UNAVAILABLE", "CREDENTIAL_SAVE_FAILED"]
@@ -555,6 +588,14 @@
         "jobKind": { "enum": ["DISCOVERY", "READ_CHECK", "WRITE_CREATE", "WRITE_UPDATE"] },
         "readChecks": { "type": "array", "items": { "$ref": "#/$defs/startReadCheck" } },
         "searchChecks": { "$ref": "#/$defs/startSearchChecks" },
+        "laneLogin": {
+          "description": "PERF-06 L4: the discovery stage may send the second login of its own lane once (only true; DISCOVERY only). The parent sets it only after the auto login limits and the preflight passed and it created the job row with the auto login attempt.",
+          "const": true
+        },
+        "laneSeries": {
+          "description": "PERF-07 R5: the READ check stage may use the two auth series carried over from the discovery stage just before (only true; READ_CHECK only; no values). The worker uses them only when the discovery stage decided P2 with both series alive. No new login.",
+          "const": true
+        },
         "write": {
           "description": "OP-2: the write specification of a write stage of the chained run (the same shape as the START write; required for the write stages only). The parent issued, consumed and recorded the grant of this stage before it sent it.",
           "oneOf": [{ "$ref": "#/$defs/startWrite" }, { "$ref": "#/$defs/startApiWrite" }]
@@ -579,6 +620,17 @@
           "type": "string",
           "pattern": "^sha256:[a-f0-9]{64}$"
         }
+      }
+    },
+    "handover": {
+      "description": "SWAP-2 B2 (protocol 12): stop the audit stage at a page boundary and hand it over to a worker of a new version (parent to worker). The worker accepts it only when jobId is the job of its current audit stage, and ignores it otherwise.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["protocol", "type", "jobId"],
+      "properties": {
+        "protocol": { "$ref": "#/$defs/protocol" },
+        "type": { "const": "HANDOVER" },
+        "jobId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" }
       }
     },
     "chainEnd": {
@@ -707,10 +759,49 @@
                 "otherOrigins": { "$ref": "#/$defs/count" }
               }
             },
+            "pageWork": {
+              "description": "Optional (DEF-332): only in the progress of the audit. The work time (ms, without the wait for the commit) of the pages finished in this execution, their number, and the work time so far of every page in progress.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["finishedWorkMs", "finishedPages", "inProgressMs"],
+              "properties": {
+                "finishedWorkMs": { "$ref": "#/$defs/count" },
+                "finishedPages": { "$ref": "#/$defs/count" },
+                "inProgressMs": { "type": "array", "items": { "$ref": "#/$defs/count" } }
+              }
+            },
             "currentPageUrl": {
               "description": "L0: the URL of the page the audit just started (only in the progress sent when a page starts; URL-LEN: never truncated).",
               "type": "string",
               "minLength": 1
+            },
+            "finishing": {
+              "description": "Optional (D436): only in the progress of the audit after the work on the pages. The step of the finishing work (RECORD: writing the run record; REPORT: the report and the bundle, with the written and total bundle parts once the parts are decided).",
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["step"],
+                  "properties": { "step": { "const": "RECORD" } }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["step"],
+                  "properties": {
+                    "step": { "const": "REPORT" },
+                    "bundleParts": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["written", "total"],
+                      "properties": {
+                        "written": { "$ref": "#/$defs/count" },
+                        "total": { "$ref": "#/$defs/count" }
+                      }
+                    }
+                  }
+                }
+              ]
             }
           }
         }
@@ -1091,13 +1182,17 @@
         "discovery": { "$ref": "#/$defs/discoverySummary" },
         "readCheck": { "$ref": "#/$defs/readCheckSummary" },
         "entryCheck": { "$ref": "#/$defs/entryCheckSummary" },
+        "handedOver": {
+          "description": "SWAP-2 B2 (protocol 12): the audit stopped at a page boundary for the handover to a worker of a new version. Only true, for the outcome kind RAN with the reason RUN_INTERRUPTED in incompleteReasonCodes (checked by worker-protocol.ts).",
+          "const": true
+        },
         "incompleteReasonCodes": {
           "description": "FM2d: the incomplete reason codes of a stage of the chained run (codes only; no detail, no URL; INCOMPLETE_REASON_CODES of src/core/contracts.ts). Only for the outcome kind RAN.",
           "type": "array",
-          "maxItems": 47,
+          "maxItems": 48,
           "uniqueItems": true,
           "items": {
-            "enum": ["DEADLINE_EXCEEDED", "EVALUATION_FAILED", "PAGE_CLOSED", "NAVIGATION_FAILED", "DOM_READINESS_FAILED", "SCROLL_TARGET_UNRESOLVED", "SCROLL_NOT_ADVANCED", "INNER_SCROLL_CONTAINER_NOT_TRAVERSED", "INNER_SCROLL_SCAN_LIMIT_REACHED", "SCROLL_TARGET_UNSTABLE", "POSITION_NOT_AT_ORIGIN", "LAYOUT_COMPARISON_LIMIT_REACHED", "RESOURCE_LIMIT_REACHED", "INVALID_BROWSER_DATA", "PAGE_NAVIGATION_LIMIT_REACHED", "PAGE_SUBRESOURCE_LIMIT_REACHED", "NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED", "DOCUMENT_LEFT_DURING_AUDIT", "DOWNLOAD_RESPONSE", "PREFLIGHT_FAILED", "RUN_DIRECTORY_UNAVAILABLE", "SAFETY_INVARIANT_VIOLATION", "SAFETY_LEDGER_TRUNCATED", "UNHANDLED_FAILURE", "MAX_PAGES_REACHED", "MAX_DEPTH_REACHED", "MAX_RUNTIME_REACHED", "REQUIRED_ARTIFACT_INVALID", "EXECUTION_INCOMPLETE", "REQUIRED_WORK_SKIPPED", "REQUIRED_WORK_BLOCKED", "REQUIRED_WORK_TIMED_OUT", "REQUIRED_WORK_NOT_OBSERVED", "REQUIRED_WORK_NOT_VERIFIED", "REQUIRED_WORK_FAILED", "COLLECTOR_INCOMPLETE", "RULE_EVALUATION_FAILED", "PAGE_CRASHED", "SAFETY_VIOLATION_ABORT", "CHECKPOINT_WRITE_FAILED", "RUN_INTERRUPTED", "SITE_UNAVAILABLE", "AUTH_SESSION_LOST", "SERVICE_REQUEST_LIMIT_REACHED", "STAGE_UNRESPONSIVE", "STAGE_NEVER_QUIET", "SAME_CONTENT_AS_EARLIER_PAGE"]
+            "enum": ["DEADLINE_EXCEEDED", "EVALUATION_FAILED", "PAGE_CLOSED", "NAVIGATION_FAILED", "DOM_READINESS_FAILED", "SCROLL_TARGET_UNRESOLVED", "SCROLL_NOT_ADVANCED", "INNER_SCROLL_CONTAINER_NOT_TRAVERSED", "INNER_SCROLL_SCAN_LIMIT_REACHED", "SCROLL_TARGET_UNSTABLE", "POSITION_NOT_AT_ORIGIN", "LAYOUT_COMPARISON_LIMIT_REACHED", "RESOURCE_LIMIT_REACHED", "INVALID_BROWSER_DATA", "PAGE_NAVIGATION_LIMIT_REACHED", "PAGE_SUBRESOURCE_LIMIT_REACHED", "NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED", "DOCUMENT_LEFT_DURING_AUDIT", "DOWNLOAD_RESPONSE", "PREFLIGHT_FAILED", "RUN_DIRECTORY_UNAVAILABLE", "SAFETY_INVARIANT_VIOLATION", "SAFETY_LEDGER_TRUNCATED", "UNHANDLED_FAILURE", "MAX_PAGES_REACHED", "MAX_DEPTH_REACHED", "MAX_RUNTIME_REACHED", "REQUIRED_ARTIFACT_INVALID", "EXECUTION_INCOMPLETE", "REQUIRED_WORK_SKIPPED", "REQUIRED_WORK_BLOCKED", "REQUIRED_WORK_TIMED_OUT", "REQUIRED_WORK_NOT_OBSERVED", "REQUIRED_WORK_NOT_VERIFIED", "REQUIRED_WORK_FAILED", "COLLECTOR_INCOMPLETE", "RULE_EVALUATION_FAILED", "PAGE_CRASHED", "SAFETY_VIOLATION_ABORT", "CHECKPOINT_WRITE_FAILED", "RUN_INTERRUPTED", "SITE_UNAVAILABLE", "AUTH_SESSION_LOST", "SERVICE_REQUEST_LIMIT_REACHED", "STAGE_UNRESPONSIVE", "STAGE_NEVER_QUIET", "SAME_CONTENT_AS_EARLIER_PAGE", "SAME_TEMPLATE_AS_EARLIER_PAGE"]
           }
         }
       }

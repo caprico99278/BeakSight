@@ -22,10 +22,11 @@ import type { Viewport } from '../../src/config/types.js';
 import type { EvidenceRecordFor, PageAuditOutcome } from '../../src/core/contracts.js';
 import { wait } from '../../src/core/deadline.js';
 import type { BlockedInteractionRequestEvent, NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectDomEvidence } from '../../src/evidence/dom-collector.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
-import { PageAuditor, type PageAuditCollectors } from '../../src/orchestration/page-auditor.js';
+import { PageAuditor } from '../../src/orchestration/page-auditor.js';
+import type { PageAuditCollectors } from '../../src/orchestration/page-audit/audit-ports.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { overrideBrowser } from '../helpers/browser-proxies.js';
 import { BOTH_CHROMIUM_LAUNCHERS, closeTestContexts } from '../helpers/chromium.js';
@@ -33,6 +34,8 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { TEST_FACTORY_OPTIONS, createTestConfig } from '../helpers/test-config.js';
 import { LOOPBACK_TEST_CERTIFICATE, LOOPBACK_TEST_KEY, TEST_BROWSER_IGNORE_CERTIFICATE_ERRORS_ARGS } from '../helpers/tls-test-certificate.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 
 const VIEWPORT: Viewport = Object.freeze({ width: 1280, height: 800 });
@@ -42,8 +45,6 @@ const PAGE_DONE_TIMEOUT_MS = 15_000;
 const LATE_DELIVERY_SETTLE_MS = 1_000;
 /** 直接の CONNECT の答えを待つ上限（ms）。期限ではなく、確かめのための余裕である（中継の知らせの待ちより長い）。 */
 const CONNECT_ANSWER_TIMEOUT_MS = 15_000;
-/** 1 つの場面の期限（ms）。 */
-const SCENARIO_TIMEOUT_MS = 90_000;
 /** 1×1 の PNG。 */
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
 
@@ -196,8 +197,6 @@ const STRESS_WIDTHS = [320, 768];
 const PAGE_LOADS = 2 + 2;
 /** DEF-209: 読み込みの間隔（ms）。中継が知らせのない CONNECT を待つ時間より長くする（待つ間に張った接続は、知らせが来ないまま拒まれる）。 */
 const NAVIGATION_INTERVAL_MS = EGRESS_TUNNEL_ADMISSION_WAIT_MS + 1_500;
-/** DEF-209・DEF-215 の場面の期限（ms）。 */
-const AUDIT_TIMEOUT_MS = 120_000;
 
 /** DEF-209・DEF-215: 要求の記録つきの https の仮のサーバ（どの path にも、アイコンつきのページを返す。ブラウザ自身の favicon の要求は出ない）。 */
 async function startRecordingHttpsServer(received: string[]): Promise<LoopbackHttpServer> {
@@ -289,11 +288,11 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-125: the egress proxy admits CONNECT
       const contextFactory = new BrowserContextFactory(browser, config, () => new SafetyLedger(), { ...TEST_FACTORY_OPTIONS, navigationPacer });
       factories.push(contextFactory);
       const auditor = new PageAuditor({
+        observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
         contextFactory,
         config,
         allocator,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         screenshotRootDirectory,
         navigationPacer,
         safetyViolationRecorded: () => false,
@@ -352,7 +351,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-125: the egress proxy admits CONNECT
     // 拒んだ CONNECT の記録は残らない（ふだんの読み込みの CONNECT も拒まれない）。
     expect(tunnelRecords.filter((line) => line.includes(`127.0.0.1:${site?.servers.U.port ?? ''}`))).toEqual([]);
     expect(violations).toEqual([]);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   // RB-4b: WebRTC の TURN の TCP を中継で拒む場面は外した（凍結しない Context では WebRTC を止めず、サイトの外の宛先への CONNECT も通すため。ユーザーの
   // 判断 2026-11-15）。止める先がないので、別の所の確かめはない（凍結しうる Context の WebRTC の止めは、初期化のスクリプトで残る）。
@@ -375,7 +374,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-125: the egress proxy admits CONNECT
     expect(connectRecordsOf(audited.outcome)).toEqual([]);
     expect(safetyRuleIdsOf(audited)).toEqual([]);
     expect(received).toEqual(Array.from({ length: PAGE_LOADS }, () => `GET ${AUDIT_PAGE_PATH}`));
-  }, AUDIT_TIMEOUT_MS);
+  });
 
   // DEF-215: 中継が CONNECT の受け入れで拒んだ、要求の前の接続（Guard が通した要求がまだない宛先へ、Chromium が先に張ろうとした接続）は、拒否の動きと記録
   // （`CONNECT`・`GUARD_BYPASS_EGRESS`）はそのままに印 `preRequestConnection` を付け、読み取り以外の送信の遮断の指摘にしない。要求の前の接続は、Desktop の
@@ -411,5 +410,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('DEF-125: the egress proxy admits CONNECT
     // 許可の外の Origin には何も届かず、サイトに届いたのは読み込みの分だけ。
     expect(otherReceived).toEqual([]);
     expect(received).toEqual(Array.from({ length: PAGE_LOADS }, () => `GET ${AUDIT_PAGE_PATH}`));
-  }, AUDIT_TIMEOUT_MS);
+  });
 });

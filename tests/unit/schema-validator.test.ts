@@ -57,7 +57,7 @@ import {
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { escapeJsonPointerSegment } from '../../src/core/json-pointer.js';
 import { createSchemaValidatorRegistry, describeSchemaError, schemaIssuePointerOf } from '../../src/core/schema-validator.js';
-import { discoverLinks } from '../../src/crawl/discover-links.js';
+import { discoverLinks } from '../../src/browser/discover-links.js';
 import { collectAccessibilityEvidence } from '../../src/evidence/accessibility-collector.js';
 import { collectFocusChecks } from '../../src/evidence/focus-check-collector.js';
 import { ConsoleCollector } from '../../src/evidence/console-collector.js';
@@ -974,6 +974,21 @@ describe('validateArtifact', () => {
     await expect(validateArtifact('audit', validAudit)).resolves.toEqual({ ok: true });
   });
 
+  // SWAP-3: どの実行で読んだか（page）と、その実行の版（run）。どちらも任意。
+  it('accepts the execution index of a page and the build of an execution, and rejects other forms', async () => {
+    const runWith = (buildId: unknown) => ({ ...validRun, executions: [{ ...validRun.executions[0], buildId }] });
+    for (const schemaVersion of ['page-schema/1.1', 'page-schema/2.0']) {
+      await expect(validateArtifact('page', { ...validPage, schemaVersion, executionIndex: 1 })).resolves.toEqual({ ok: true });
+    }
+    await expect(validateArtifact('run', runWith('0f'.repeat(32)))).resolves.toEqual({ ok: true });
+    for (const executionIndex of [-1, 0.5, '0', null]) {
+      await expect(validateArtifact('page', { ...validPage, executionIndex })).resolves.toMatchObject({ ok: false });
+    }
+    for (const buildId of ['0f', 'G'.repeat(64), null]) {
+      await expect(validateArtifact('run', runWith(buildId))).resolves.toMatchObject({ ok: false });
+    }
+  });
+
   // 設計者の判断 2026-11-11: network の記録は、同じ口の成功した読み取りのくり返しをまとめた記録（`repeatedReads`）を持てる（ない記録も、今までどおり読める）。
   it('accepts the network Evidence with the repeated reads, and rejects a repeated read without its count', async () => {
     const repeated = {
@@ -1008,10 +1023,11 @@ describe('validateArtifact', () => {
 
   // R2（中断した Run の再開の設計書 4.2）: 再開のための保存の2つのスキーマ（`state.json` とページの保存）を、スキーマの名前の
   // 閉じた一覧に加えた。保存の内容の詳しい検査は `tests/unit/run-checkpoint.test.ts` にある。
+  // Q41: `state.json` は、読める版の閉じた一覧（1.0 と 2.0）を持つので、違う版の誤りの文は一覧の形になる。
   it.each([
-    ['checkpoint', 'checkpoint-schema/1.0'],
-    ['checkpoint-page', 'checkpoint-page-schema/1.1'],
-  ] as const)('validates %s artifacts with their own schema', async (schemaName, schemaVersion) => {
+    ['checkpoint', 'checkpoint-schema/1.0', '/schemaVersion must be equal to one of the allowed values'],
+    ['checkpoint-page', 'checkpoint-page-schema/1.1', '/schemaVersion must be equal to constant'],
+  ] as const)('validates %s artifacts with their own schema', async (schemaName, schemaVersion, versionError) => {
     await expect(validateArtifact(schemaName, {})).resolves.toMatchObject({
       ok: false,
       errors: expect.arrayContaining(['/ must include schemaVersion']),
@@ -1019,7 +1035,7 @@ describe('validateArtifact', () => {
     await expect(validateArtifact(schemaName, { schemaVersion })).resolves.toMatchObject({ ok: false });
     await expect(validateArtifact(schemaName, validPage)).resolves.toMatchObject({
       ok: false,
-      errors: expect.arrayContaining(['/schemaVersion must be equal to constant']),
+      errors: expect.arrayContaining([versionError]),
     });
   });
 
@@ -2804,8 +2820,10 @@ describe('createSchemaValidatorRegistry and describeSchemaError', () => {
     expect(escapeJsonPointerSegment('~/~1')).toBe('~0~1~01');
   });
 
-  it('uses the strict mode (an unknown keyword is a schema error)', () => {
-    expect(() => createSchemaValidatorRegistry([{ ...twoRequiredSchema, unknownKeyword: true }])).toThrow(/unknown keyword/u);
+  // P03: コンパイルは、その検証関数を初めて呼んだ時（起動の時に全部をコンパイルしない）。
+  it('uses the strict mode (an unknown keyword is a schema error when the validator is first used)', () => {
+    const validate = createSchemaValidatorRegistry([{ ...twoRequiredSchema, unknownKeyword: true }]).validatorFor(twoRequiredSchema.$id);
+    expect(() => validate({})).toThrow(/unknown keyword/u);
   });
 
   it('throws a RangeError for a schema id that was not registered', () => {

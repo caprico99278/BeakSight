@@ -6,9 +6,10 @@
 import type { Page } from 'playwright';
 import { PROGRESS_WATCH_QUIET_LIMIT_MS, watchProgress } from '../core/progress-watch.js';
 import { observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
-import { openEndedStageDeadline } from '../orchestration/stage-deadline.js';
+import { openEndedStageDeadline } from '../core/stage-deadline.js';
 import { attachPageProgressSignals } from './page-progress-signals.js';
 import { waitForPageSettled, type DataActivity } from './page-settling.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /**
  * ログインのフォームを読む・値を入れる・送る、それぞれの時間の上限（ms）。L12b（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6.2 の判断 7）: ログインの
@@ -67,7 +68,7 @@ export async function waitForPageQuietAfterPress(
     try {
       await waitForPageSettled(page, {
         // 期限の数を必ず受け取る部品なので、切らない値（L1 の共通の部品 `openEndedStageDeadline`）を渡す。
-        deadlineAtMs: openEndedStageDeadline(Date.now()),
+        deadlineAtMs: openEndedStageDeadline(SYSTEM_CLOCK.now()),
         pollIntervalMs,
         stableWindowMs: quietWindowMs,
         openDataRequestQuietMs: quietWindowMs,
@@ -152,17 +153,4 @@ export const valueChangeKindOf = (expected: string, actual: string): WriteInputV
 export interface WriteInputFieldFacts {
   readonly type: string | null;
   readonly attributes: readonly WriteInputFieldAttribute[] | null;
-}
-
-/**
- * 失敗の記録（値と、値の長さは持たない）。`reason` は、それぞれの部品の理由の語（`API_WRITE_INPUT_REASONS`・`WRITE_FORM_REASONS`）。
- * `fieldPosition` は、入れる欄の順（API は指定の `fields`、form は送る欄の名前）の 0 から。分からなければ null。
- */
-export interface WriteInputFailure {
-  readonly stage: WriteInputFailureStage;
-  readonly reason: string;
-  readonly fieldPosition: number | null;
-  readonly fieldType: string | null;
-  readonly fieldAttributes: readonly WriteInputFieldAttribute[] | null;
-  readonly valueChange: WriteInputValueChange | null;
 }

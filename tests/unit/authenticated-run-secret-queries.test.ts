@@ -8,9 +8,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { executeAuditRun, type AuditRunDependencies, type AuditRunOutcome } from '../../src/cli/audit-run.js';
-import { CONFIG_ERROR_EXIT_CODE } from '../../src/cli/exit-codes.js';
-import { classifyCliFailure } from '../../src/cli/failure.js';
+import { executeAuditRun, type AuditRunDependencies, type AuditRunOutcome } from '../../src/orchestration/audit-run.js';
+import { CONFIG_ERROR_EXIT_CODE } from '../../src/core/exit-codes.js';
+import { classifyCliFailure } from '../../src/orchestration/run-failure.js';
 import { ConfigError } from '../../src/config/config-error.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
@@ -40,6 +40,7 @@ import { startAuditWorker, type AuditWorker, type WorkerChannel } from '../../sr
 import { runCli } from '../../src/cli/main.js';
 import { captureCliOutput } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 /** 秘密の目印（誤りの文の URL の query に入れる仮の値）。 */
@@ -106,8 +107,7 @@ describe('T25f round 1 (1): an authenticated Run does not keep a secret query pa
         throw new Error('not launched');
       },
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: 'unused-output',
     };
     expect(() => new RunCoordinator({ ...base, config: configWith(['token']), authentication })).toThrow(ConfigError);
@@ -133,8 +133,7 @@ describe('T25f round 1 (1): an authenticated Run does not keep a secret query pa
           launched += 1;
           throw new Error('not launched');
         },
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
       },
     });
     expect(code).toBe(CONFIG_ERROR_EXIT_CODE);
@@ -232,8 +231,7 @@ async function runWorker(input: {
       launched += 1;
       throw new Error('not launched');
     },
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
   };
   const worker = startAuditWorker({
     channel,

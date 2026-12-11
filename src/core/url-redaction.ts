@@ -4,7 +4,7 @@
 //   percent-encode のし直しをしない）。認証つきの Run の秘密に見える名前の伏せ方（`src/safety/redact.ts` の `redactUrlSecrets`。T25f）は、この部品に
 //   名前の判定を渡して使う（T35c で、そこにあった組の扱いをここへ移した。振る舞いは変えない）。
 // - 承認したサービスの Origin の URL の伏せ方（`redactServiceOriginUrl`）: path の値に見える区切りを伏せ（`src/core/url-path-redaction.ts` の
-//   `redactValueLikePathSegments`）、query の値をすべて伏せる（名前は残す）。T35R-fix（T35R の M-3）: fragment の値も伏せる（`&` で区切った組ごとに、
+//   `redactValueLikePathSegments`）、query の値をすべて伏せる（名前は残す。N10: `=` のない組は組そのものを伏せる）。T35R-fix（T35R の M-3）: fragment の値も伏せる（`&` で区切った組ごとに、
 //   `name=value` は値を、`=` のない組は組そのものを伏せる）。成果物の書き手が、認証つきの Run で承認したサービスの Origin の URL に使う。
 // - T35R-fix（T35R の M-2）: WebSocket の URL（`ws://`・`wss://`）を、Origin を比べるために http(s) の URL として読む形（`asHttpSchemeUrl`。
 //   `ws` は `http`、`wss` は `https`。ホストとポートはそのまま）。Origin の照合は、呼び出し側が今の照合の owner で行う。
@@ -46,8 +46,8 @@ const redactQueryPair = (pair: string, shouldRedactValue: (name: string, value: 
   return shouldRedactValue(name, pair.slice(separator + NAME_VALUE_SEPARATOR.length)) ? `${name}${NAME_VALUE_SEPARATOR}${REDACTED}` : pair;
 };
 
-/** URL（絶対でも相対でもよい）の query の、`shouldRedactValue`（名前と書かれたままの値）に当たる組の値を伏せる（ファイルの先頭の説明）。 */
-export function redactUrlQueryValues(url: string, shouldRedactValue: (name: string, value: string) => boolean): string {
+/** URL の query（最初の `?` から、その後の最初の `#`（なければ終わり）まで）の組ごとに `mapPair` を通す（区切りと fragment は書かれたまま残す）。 */
+const mapUrlQueryPairs = (url: string, mapPair: (pair: string) => string): string => {
   const queryStart = url.indexOf(QUERY_START);
   const fragmentStart = url.indexOf(FRAGMENT_START);
   if (queryStart < 0 || (fragmentStart >= 0 && fragmentStart < queryStart)) {
@@ -57,20 +57,28 @@ export function redactUrlQueryValues(url: string, shouldRedactValue: (name: stri
   const query = url.slice(queryStart + QUERY_START.length, queryEnd);
   const redactedQuery = query
     .split(QUERY_PAIR_SEPARATORS)
-    .map((part, index) => (index % SPLIT_PAIR_PERIOD === 0 ? redactQueryPair(part, shouldRedactValue) : part))
+    .map((part, index) => (index % SPLIT_PAIR_PERIOD === 0 ? mapPair(part) : part))
     .join('');
   return `${url.slice(0, queryStart + QUERY_START.length)}${redactedQuery}${url.slice(queryEnd)}`;
+};
+
+/** URL（絶対でも相対でもよい）の query の、`shouldRedactValue`（名前と書かれたままの値）に当たる組の値を伏せる（ファイルの先頭の説明）。 */
+export function redactUrlQueryValues(url: string, shouldRedactValue: (name: string, value: string) => boolean): string {
+  return mapUrlQueryPairs(url, (pair) => redactQueryPair(pair, shouldRedactValue));
 }
 
 /** query の値をすべて伏せる名前の判定（承認したサービスの Origin の URL）。 */
 const EVERY_QUERY_NAME = (): boolean => true;
 
-/** fragment の 1 組。`name=value` は値を伏せ（空の値はそのまま）、`=` のない空でない組は組そのものを伏せる。 */
-const redactFragmentPair = (pair: string): string => {
+/**
+ * 値をすべて伏せる URL（承認したサービスの Origin の URL・記録した要求の URL）の、query と fragment の 1 組。`name=value` は `shouldRedactValue` に当たる
+ * 値を伏せ（空の値はそのまま）、`=` のない空でない組は組そのものを伏せる（N10: `?<メールアドレス>` の形の値を残さない。query と fragment で同じ扱い）。
+ */
+const redactEveryValuePair = (pair: string, shouldRedactValue: (name: string, value: string) => boolean): string => {
   if (pair.length === 0) {
     return pair;
   }
-  return pair.includes(NAME_VALUE_SEPARATOR) ? redactQueryPair(pair, EVERY_QUERY_NAME) : REDACTED;
+  return pair.includes(NAME_VALUE_SEPARATOR) ? redactQueryPair(pair, shouldRedactValue) : REDACTED;
 };
 
 /** URL の fragment（最初の `#` の後）の値を伏せる（`#` がなければ、そのまま）。 */
@@ -81,7 +89,7 @@ const redactFragmentValues = (url: string): string => {
   }
   const fragment = url.slice(fragmentStart + FRAGMENT_START.length)
     .split(FRAGMENT_PAIR_SEPARATORS)
-    .map((part, index) => (index % SPLIT_PAIR_PERIOD === 0 ? redactFragmentPair(part) : part))
+    .map((part, index) => (index % SPLIT_PAIR_PERIOD === 0 ? redactEveryValuePair(part, EVERY_QUERY_NAME) : part))
     .join('');
   return `${url.slice(0, fragmentStart + FRAGMENT_START.length)}${fragment}`;
 };
@@ -111,5 +119,5 @@ export function redactServiceOriginUrl(url: string, keptQueryValue: ((name: stri
     ? url
     : `${url.slice(0, pathStart)}${redactValueLikePathSegments(url.slice(pathStart, pathEnd))}${url.slice(pathEnd)}`;
   const shouldRedact = keptQueryValue === null ? EVERY_QUERY_NAME : (name: string, value: string): boolean => !keptQueryValue(name, value);
-  return redactFragmentValues(redactUrlQueryValues(withPath, shouldRedact));
+  return redactFragmentValues(mapUrlQueryPairs(withPath, (pair) => redactEveryValuePair(pair, shouldRedact)));
 }

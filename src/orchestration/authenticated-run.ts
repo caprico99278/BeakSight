@@ -2,7 +2,7 @@
 // 2026-10-10 の Blocker の行。T25c）。監査の本体の側の、平らなデータと関数だけで、`src/control/` を読まない（Task 22 の Gate）。
 // - 指定の形と検査（`RunAuthentication`、`assertRunAuthentication`）。
 // - factory に渡す指定（`authenticatedContextOptions`。絞り込みの関数に、許可 Origin を包む）。
-// - 認証つきの Run の有効な設定（`authenticatedRunConfig`。Interaction を行わないことを `audit.interactions: false` で記録する。4.7）。
+// - 認証つきの Run の有効な設定（`authenticatedRunConfig`・`effectiveRunConfigOf`。Interaction を行わないことを `audit.interactions: false` で記録する。4.7）。
 // - 読み込みの事前の判定（`isRunNavigationBlocked`。CCX-10）: 点検の範囲の判定（`src/safety/request-policy.ts` の `isOutsideAuditScope`・`isAuditExcludedUrl`）に、
 //   許可 Origin と `auditExclusions` を渡し、あわせてセッションの切れの path を見る。止める範囲は引数で選ぶ
 //   （`AUDIT_EXCLUSION`: 監査の段の除外だけ。巡回の候補の除外。`ANY_BLOCK`: 許可 Origin の外も。READ の確かめの事前の判定
@@ -12,7 +12,7 @@
 //   その理由（`AUTH_SESSION_LOST_SKIP_REASON`、`authSessionLostReason`）。DF-3: 確かめる時機の一覧（`SESSION_LOSS_CHECK_POINTS`）と、時機を付けて
 //   判定を呼ぶ補助（`sessionLostUrlAt`。Page Auditor とワーカーの 1 画面の読み込みは、これを通す）。
 // - 認証つきの Run の設定の確かめ（`secretAllowedQueryParameters`。T25f round 1）: `crawl.allowedQueryParameters` に、URL の伏せ字の一覧
-//   （伏せ字の owner の `isSecretUrlQueryParameterName`）に当たる名前があれば、監査を始めない（`assertRunAuthentication` から呼ぶ）。
+//   （正規化と伏せ字の判定 `isSecretUrlQueryName`）に当たる名前があれば、監査を始めない（`assertRunAuthentication` から呼ぶ）。
 // 秘密（Cookie と localStorage の値）は、ここで読まず、誤りの文にも入れない。
 import type { Page, Request } from 'playwright';
 import {
@@ -26,6 +26,7 @@ import {
 import { isMainFrameNavigationRequest } from '../browser/main-frame-load.js';
 import { ConfigError } from '../config/config-error.js';
 import type { AuditConfig } from '../config/types.js';
+import { AUDIT_SEND_POLICIES, type AuditSendPolicyName } from '../core/audit-send-policy.js';
 import type { IncompleteReason, IncompleteReasonCode } from '../core/contracts.js';
 import {
   SESSION_LOSS_KEY_CHANGES,
@@ -41,15 +42,15 @@ import {
   type SessionLossStorageKeyChange,
   type SessionLossStorageKind,
 } from '../core/evidence-types.js';
-import { isRecord } from '../core/guards.js';
+import { isRecord, isStringArray } from '../core/guards.js';
 import { createSha256Fingerprint } from '../core/ids.js';
 import { saturatingIncrement } from '../core/saturating-count.js';
 import { sortedKeysJsonOf } from '../core/sorted-keys-json.js';
-import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import { crawlUrlHasDestructiveWord } from '../discovery/destructive-action.js';
 import { loginObservedQueryOf, newStorageKeyShapesOf } from '../discovery/login-observation.js';
 import { recordedRequestPathOf } from '../safety/login-stage-blocked-requests.js';
-import { isSecretUrlQueryParameterName } from '../safety/redact.js';
+import { isSecretUrlQueryName } from '../core/secret-query-names.js';
 import {
   NOTIFICATION_DISMISSAL_BLOCK_REASON,
   isAuditExcludedUrl,
@@ -59,6 +60,7 @@ import {
 } from '../safety/request-policy.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';
 import type { RunCheckpointAuthentication } from './run-checkpoint.js';
+import { authenticatedRunConfig } from '../core/effective-config-comparison.js';
 
 /**
  * 認証つきの Run の指定（`RunCoordinatorDependencies.authentication`）。呼び出し側（ワーカー。T25d）が、ログインの段の後に作る。
@@ -142,16 +144,13 @@ export function authSessionLostReason(detail: string): IncompleteReason {
   return Object.freeze({ code: AUTH_SESSION_LOST_CODE, detail });
 }
 
-const isStringArray = (value: unknown): value is readonly string[] =>
-  Array.isArray(value) && value.every((item) => typeof item === 'string');
-
 /**
- * 設定の `crawl.allowedQueryParameters` のうち、URL の伏せ字の一覧に当たる名前（伏せ字の owner の `isSecretUrlQueryParameterName`。T25f round 1）。
+ * 設定の `crawl.allowedQueryParameters` のうち、URL の伏せ字の名前（正規化で捨てる名前と同じ `isSecretUrlQueryName`。T25f round 1、DEF-435）。
  * 認証つきの Run では、成果物と保存に書く URL の、これらの値を伏せる。巡回の記録（ページの URL）に、これらの名前を残すと、伏せ字の後の保存から
  * 再開できず、伏せ字で別のページが同じに見えるので、認証つきの Run では受けない（`assertRunAuthentication`）。並びは設定のまま。
  */
 export function secretAllowedQueryParameters(config: Pick<AuditConfig, 'crawl'>): readonly string[] {
-  return config.crawl.allowedQueryParameters.filter((name) => isSecretUrlQueryParameterName(name));
+  return config.crawl.allowedQueryParameters.filter((name) => isSecretUrlQueryName(name));
 }
 
 /**
@@ -246,14 +245,65 @@ export function authenticatedContextOptions(authentication: RunAuthentication): 
   });
 }
 
-/**
- * 認証つきの Run の有効な設定（Task 25 の設計書 4.7 と、変更履歴の 2026-10-10 の Blocker の行の (1)）。Interaction（クリックによる操作の
- * 確かめ）を行わないことを、`audit.interactions: false` で記録する（`run.json` の `effectiveConfig`。ページの結果を PARTIAL にしない）。
- * ほかの項目（速さの上限を含む）は変えない。入力は変えない。
- */
-export function authenticatedRunConfig(config: AuditConfig): AuditConfig {
-  return { ...config, audit: { ...config.audit, interactions: false } };
+/** PERF-AUTH T8: 点検の段の並列度を決める事実（`pageWorkParallelismOf`）。 */
+export interface PageWorkParallelismFacts {
+  /** 依存の注入で求めた並列度（`RunCoordinatorDependencies.pageWorkParallelism`。正の整数。利用者の口は PERF-09）。 */
+  readonly requested: number;
+  /** 認証つきの Run の指定（公開監査は null）。 */
+  readonly authentication: Pick<RunAuthentication, 'automatedRelogin' | 'auditStage'> | null;
+  /** この段でログインし直した回数（`RunCoordinatorDependencies.automaticRelogin.count`。省略は 0）。 */
+  readonly automaticReloginCount: number;
+  /** 実効の監査の段の送信の扱い（`auditSendPolicyOf`）。 */
+  readonly auditSendPolicy: AuditSendPolicyName;
+  /** Run の pacer がレーンの口を持つか（refresh のゲートの包みと止めの制御に要る）。 */
+  readonly lanePacer: boolean;
+  /** DEF-338: 段の持ち主を作る口が渡されたか（`RunCoordinatorDependencies.openTabContextOwner`。テストだけ。本番の入口は渡さない）。 */
+  readonly tabOwnerGiven: boolean;
 }
+
+/** PERF-AUTH T8: 点検の段の並列度と、認証つきの段の持ち主（`TabContextOwner`）を使うか。 */
+export interface PageWorkParallelism {
+  readonly parallelism: number;
+  readonly tabOwner: boolean;
+}
+
+const SERIAL_PAGE_WORKS: PageWorkParallelism = Object.freeze({ parallelism: 1, tabOwner: false });
+
+/**
+ * PERF-AUTH T8（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 4 章・5 章。PERF-04 5 章の更新）: 点検の段の並列度の適格の唯一の判定。
+ * - 求めた並列度が 1、または送信の扱いが `READ_ONLY`・`PASS_EXCEPT_DELETE` でなければ 1（今の道）。
+ * - 公開監査は求めた並列度（Context ごとの今の道）。
+ * - 認証つきは、自動ログインし直しが使える・スクリプトで送るログイン（`auditStage` あり）・この段でまだログインし直していない・pacer がレーンの口を持つ、の
+ *   すべてを満たすときだけ、求めた並列度で段の持ち主のタブを使う。満たさなければ 1（手動ログインと、ログインし直しの後の段を含む）。
+ * - DEF-338（設計者の判断の案 C）: 認証つきの点検は並び 1。レーンごとの間隔では、2 つのタブの読み込みが重なり、鍵の更新が二重になってセッションが切れるため。タブの
+ *   並列の部品は残し（DEF-339）、持ち主を作る口を渡したとき（テスト）だけ使う。
+ * 端末のメモリの条件（70% 未満）の口は PERF-09。
+ */
+export function pageWorkParallelismOf(facts: PageWorkParallelismFacts): PageWorkParallelism {
+  const { requested, authentication } = facts;
+  if (requested < 2 || !AUDIT_SEND_POLICIES.includes(facts.auditSendPolicy)) {
+    return SERIAL_PAGE_WORKS;
+  }
+  if (authentication === null) {
+    return Object.freeze({ parallelism: requested, tabOwner: false });
+  }
+  const eligible = facts.tabOwnerGiven
+    && authentication.automatedRelogin === true
+    && authentication.auditStage !== undefined
+    && facts.automaticReloginCount === 0
+    && facts.lanePacer;
+  return eligible ? Object.freeze({ parallelism: requested, tabOwner: true }) : SERIAL_PAGE_WORKS;
+}
+
+// RS1: 認証つきの Run の有効な設定（`authenticatedRunConfig`）は、ジョブの管理も使うので `src/core/effective-config-comparison.ts` に移した（同じ名前で公開し直す）。
+export { authenticatedRunConfig };
+
+/**
+ * Run の有効な設定を決める唯一の口（A-08）。認証つきの Run（`authentication` あり）は `authenticatedRunConfig`、公開監査は設定のまま。Run Coordinator が保存する
+ * 有効な設定と、再開の比べ（`executeAuditRun`）が、同じ値を使う。
+ */
+export const effectiveRunConfigOf = (config: AuditConfig, authentication: RunAuthentication | undefined): AuditConfig =>
+  authentication === undefined ? config : authenticatedRunConfig(config);
 
 /**
  * 読み込みの事前の判定で止める範囲（閉じた一覧。CCX-10）。

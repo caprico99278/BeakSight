@@ -8,10 +8,10 @@
 // 例の値は、匿名の値（`example.com`、`example.invalid`）だけを使う。
 import { describe, expect, it } from 'vitest';
 import { runSummaryLines } from '../../src/cli/output.js';
-import { summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
+import { summarizeRunSafety } from '../helpers/run-safety-summary.js';
 import { formatCount } from '../../src/presentation/format.js';
 import { AUDIT_SEND_TEXT } from '../../src/presentation/messages.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { auditRun, runSummary } from '../helpers/audit-run-fixture.js';
 import {

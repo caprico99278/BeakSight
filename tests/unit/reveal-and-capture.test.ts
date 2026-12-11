@@ -1,11 +1,13 @@
 // EV-2（設計書 `doc/design/2026-11-16-beaksight-finding-evidence-design.md` 3.2）: 対象まで動かして撮る部品の、ブラウザを使わない決め方。
 // - 画像に入ったか（全部・一部・入らない）と、分けて撮る部分（終わりは部分の数という構造の事実）。
 // - 固定の枠の覆いの区分（末尾でも隠れる・スクロールで避けられる・初めの位置だけ）。
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { occlusionRevealOutcomeOf } from '../../src/audit/fixed-overlap-classes.js';
 import type { RevealedTargetEvidence } from '../../src/core/evidence-types.js';
 import { combinedInclusion, inclusionOfVisiblePart, isShownInPlace, vanishedByMove } from '../../src/core/target-image-inclusion.js';
-import { revealSegmentsOf } from '../../src/evidence/reveal-and-capture.js';
+import {
+  DIALOG_CHECK_KEYS, pressDialogCheckKey, pressSequentialTabKey, revealSegmentsOf, type KeyboardRevealPage,
+} from '../../src/evidence/reveal-and-capture.js';
 
 const rect = (left: number, top: number, width: number, height: number) => ({ x: left, y: top, top, left, width, height, right: left + width, bottom: top + height });
 
@@ -61,5 +63,24 @@ describe('EV-2: the cover measured after moving', () => {
     const goneUnseen = { covered: 0, hit: 0, overlay: false };
     expect(occlusionRevealOutcomeOf(measured('TARGET', covered), measured('ONE_SCREEN', goneUnseen), measured('END', goneUnseen))).toBe('HIDDEN_AT_END');
     expect(occlusionRevealOutcomeOf(measured('TARGET', covered), measured('ONE_SCREEN', covered), undefined)).toBeNull();
+  });
+});
+
+// EV-4・FRET: キーを押す口は、一覧のキーだけを押す（一覧の外のキーは押さずに拒む）。
+describe('EV-4: the keys the reveal presses', () => {
+  const pageOf = (pressed: string[]): KeyboardRevealPage => ({ keyboard: { press: async (key: string) => { pressed.push(key); } } }) as unknown as KeyboardRevealPage;
+
+  it('presses only the listed keys', async () => {
+    expectTypeOf<Parameters<typeof pressDialogCheckKey>[1]>().toEqualTypeOf<(typeof DIALOG_CHECK_KEYS)[number]>();
+    const pressed: string[] = [];
+    for (const key of DIALOG_CHECK_KEYS) await pressDialogCheckKey(pageOf(pressed), key);
+    await pressSequentialTabKey(pageOf(pressed));
+    expect(pressed).toEqual(['Enter', 'Escape', 'Tab']);
+  });
+
+  it('refuses a key outside the lists without pressing it', async () => {
+    const pressed: string[] = [];
+    await expect((async () => pressDialogCheckKey(pageOf(pressed), 'a' as never))()).rejects.toThrow(RangeError);
+    expect(pressed).toEqual([]);
   });
 });

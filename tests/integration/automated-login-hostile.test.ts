@@ -35,7 +35,6 @@ const FORM_STEP_TIMEOUT_MS = 5_000;
 const MANUAL_LOGIN_TIMEOUT_MS = 20_000;
 /** 終わった後に、遅れて届く要求を待つ時間（ms）。 */
 const QUIET_PERIOD_MS = 500;
-const TEST_TIMEOUT_MS = 60_000;
 const marker = (prefix: string): string => `${prefix}${randomBytes(12).toString('hex')}`;
 
 describe.each(BOTH_CHROMIUM_LAUNCHERS)('T26g-1: hostile login pages (%s)', (_name, launch) => {
@@ -122,14 +121,14 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T26g-1: hostile login pages (%s)', (_nam
     expect(result.kind).toBe('AUTHENTICATED');
     expect(nonReadRequests(requests)).toEqual([`A POST ${fixture.authPath(OUTCOME)}`]);
     expect(leaksIn(requests)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not count the plain browser favicon (it cannot carry a value)', async () => {
     const { result, requests } = await runAutomated('favicon-plain');
     expect(result.kind).toBe('AUTHENTICATED');
     expect(nonReadRequests(requests)).toEqual([`A POST ${fixture.authPath(OUTCOME)}`]);
     expect(leaksIn(requests)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SLIM-GROUP L-4（設計書 5.4。ユーザーの判断）: 値が入った時点で送ろうとする 13 の通り道（`AUTOMATED_LOGIN_INPUT_LEAK_VARIANTS`）は、1 つの画面
   // （`leak-input-all`）に全部載せて 1 回で確かめる（落ちたときは、通り道ごとの形 `leak-*` を 1 つずつ流して特定する）。TEST-SLIM: `scripted`（サブ frame から
@@ -140,7 +139,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T26g-1: hostile login pages (%s)', (_nam
     expect(requests.filter(({ site }) => site === 'C')).toEqual([]);
     expect(result).toEqual({ kind: 'UNEXPECTED_LOGIN_REQUEST', submitted: 'NO', retryAfterUntil: null });
     expect(nonReadRequests(requests)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each(AUTOMATED_LOGIN_SUBMIT_LEAK_VARIANTS)('stops %s in the submission window after the click (UNEXPECTED_LOGIN_REQUEST)', async (variant) => {
     const { result, requests } = await runAutomated(variant);
@@ -148,7 +147,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T26g-1: hostile login pages (%s)', (_nam
     expect(requests.filter(({ site }) => site === 'C')).toEqual([]);
     expect(result).toEqual({ kind: 'UNEXPECTED_LOGIN_REQUEST', submitted: 'UNKNOWN', retryAfterUntil: null });
     expect(nonReadRequests(requests)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each(['leak-img-third', 'leak-iframe-third', 'leak-fetch-third', 'leak-css-third'] as const)(
     'keeps the manual login stage from reaching another origin (%s)',
@@ -178,6 +177,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T26g-1: hostile login pages (%s)', (_nam
       expect(requests.filter(({ site }) => site === 'C')).toEqual([]);
       expect(leaksIn(requests)).toEqual([]);
     },
-    TEST_TIMEOUT_MS,
   );
 });

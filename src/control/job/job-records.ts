@@ -5,7 +5,6 @@
 // ここの一覧には値を後ろに足してよい。
 import { AUTOMATED_LOGIN_FAILURE_RESULTS, type AutomatedLoginFailureResult } from '../auth/automated-login-results.js';
 import { CREDENTIAL_CHANGE_KINDS } from '../credentials/credential-store.js';
-import { MINUTE_MS } from '../../core/time-units.js';
 import {
   AUDIT_JOB_STATES,
   FAILED_AUDIT_JOB_STATE,
@@ -30,7 +29,8 @@ import {
 /**
  * ジョブの種類（`jobs.job_kind`。Task 26 の設計書 4.5。T26c）。どちらも、画面全体で同時に 1 つだけ。
  * - `AUDIT`: 監査（Task 24・25 の監査。自動ログインのプロファイルでは、自動ログインの段の後に監査へ進む）。
- * - `LOGIN_CHECK`: ログインの検証（自動ログインの段だけを行い、結果を記録して終わる。Run を作らない）。
+ * - `LOGIN_CHECK`: ログインの検証（自動ログインの段だけを行い、結果を記録して終わった。Run を作らない）。Q55: 始める口を製品から外した。前の版が作った
+ *   行を読むために一覧に残す。
  * - `DISCOVERY`・`READ_CHECK`: 操作の候補の発見と READ の確かめ（Task 27 の設計書 4.6。T27c で一覧に足した。始める口は T27d・T27e で作る）。
  * 既定の値を持たない（作る側が必ず明示する。設計書の変更履歴の「Blocker: T26c」の行の (1)）。
  * T26d-2: ワーカーも同じ一覧を `START` で使うので、定義は IPC の契約（`WORKER_JOB_KINDS`）に移し、ここはその一覧そのものを公開する（定義は 1 か所）。
@@ -226,13 +226,6 @@ export const AUDIT_JOB_HEARTBEAT_TIMEOUT_MS = WORKER_HEARTBEAT_INTERVAL_MS * AUD
 /** 見張りが確かめる間隔（ms。合図の間隔と同じ）。 */
 export const AUDIT_JOB_WATCHDOG_INTERVAL_MS = WORKER_HEARTBEAT_INTERVAL_MS;
 
-/**
- * DEF-143（設計書 `2026-10-20-beaksight-worker-heartbeat-heavy-steps-design.md` 4 章の判断）: ワーカーが「Run の終わり」の段の知らせ（`RUN_FINALIZING`）を
- * 送った後の、`HEARTBEAT` が来ない時間の上限（ms。15 分）。その段（集計・成果物の書き出し・止めたときの片付け）は、大きな Run では main thread を長く
- * 占め、その間は合図を送れない（実テスト環境の 139 ページ・168 MB で 20 秒を超えた）。過ぎたら、今と同じく止めて `INTERRUPTED`（`WORKER_UNRESPONSIVE`）。
- * ワーカーの process の終わりは、この上限によらず、すぐ見つける。
- */
-export const AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS = 15 * MINUTE_MS;
 
 /**
  * DEF-143: 見張りの回の遅れの上限（ms。途絶えの上限の半分）。見張りの間隔より、この量を超えて遅れた回は、親自身の main thread が止まっていたとみなし、

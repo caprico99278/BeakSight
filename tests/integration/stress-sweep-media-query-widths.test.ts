@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
@@ -17,8 +17,9 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 3 * 60_000;
 
 const RESOURCES: Readonly<Record<string, { readonly type: string; readonly body: string }>> = Object.freeze({
   '/responsive': {
@@ -86,11 +87,11 @@ const sweptWidthsOf = async (path: string): Promise<readonly number[] | null> =>
   const root = await mkdtemp(join(tmpdir(), 'beaksight-media-query-widths-'));
   temporaryDirectories.push(root);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory: root,
     navigationPacer: createTestNavigationPacer(config),
     safetyViolationRecorded: () => false,
@@ -105,9 +106,9 @@ describe('L14: the stress sweep adds the widths on both sides of a media query b
   it('sweeps both sides of the boundaries of a style element and a linked stylesheet', async () => {
     // SWR: 広い順に回す。
     expect(await sweptWidthsOf('/responsive')).toEqual([1101, 1100, 700, 699]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('adds no width to a page without media queries', async () => {
     expect(await sweptWidthsOf('/plain')).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

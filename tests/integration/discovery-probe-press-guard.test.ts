@@ -9,8 +9,8 @@ import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { wait } from '../../src/core/deadline.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { probeDiscoveredSubmissions } from '../../src/interaction/submission-probe.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
@@ -19,7 +19,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { fastRunConfig } from '../helpers/run-harness.js';
 import { PROBE_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 60_000;
 /** 押した後に静まるまで待つ時間（ms。テストの値）。 */
 const QUIET_WAIT_MS = 500;
 /** 全部の場面の後に、遅れて届く要求を待つ時間（ms）。 */
@@ -141,7 +140,7 @@ describe.each(CASES)('FIX-237 fix round 2: the press-time check of the submissio
     const probe = await probeOnce(kind);
     expect(probe?.reason).not.toBe('PRESS_FAILED');
     expect(probe && 'shape' in probe ? probe.shape : null).toMatchObject({ method: 'POST', pathShape: API_PATH });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not record the shape when the page moves the save button to another form at the press', async () => {
     const probe = await probeOnce('moveToOtherForm');
@@ -149,10 +148,10 @@ describe.each(CASES)('FIX-237 fix round 2: the press-time check of the submissio
     // して読み直し、form b の中の保存を押した記録（2 段目以降）が残りうる（その記録が止めた押下を並びに持たないことは DEF-249）。
     expect(probe && 'shape' in probe ? probe.shape?.pathShape : null).not.toBe(API_PATH);
     expect(probe?.reason === 'PRESS_FAILED' || (probe?.stage?.number ?? 1) >= 2).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('after all the cases, no request that is not a read reached the server', async () => {
     await wait(LATE_DELIVERY_SETTLE_MS);
     expect(nonReads).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

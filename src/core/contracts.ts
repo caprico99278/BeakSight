@@ -19,6 +19,9 @@ import type {
   ScrollEvidence,
   SessionLossEvidence,
 } from './evidence-types.js';
+import type { InternalTroubleCode } from './safety-violation-dispositions.js';
+// A-06: 実行の終わり方は、ジョブの終わり方の語彙からの読み替え（型だけの import。`job-end-reasons.ts` はこのファイルの値を使う）。
+import type { JobEndReason } from './job-end-reasons.js';
 // 型だけの import（実行時の依存はない。`status.ts` は、このファイルの型と値を使う）。
 import type { RunStatusInput } from './status.js';
 import type { RunPages } from './run-page-store.js';
@@ -244,6 +247,12 @@ export const INCOMPLETE_REASON_CODES = Object.freeze([
    * まだ見ていない数に入れず、時間切れの再開の読み直しの候補にもしない。判定は `isSameContentSkipReason`、`src/core/status.ts`）。
    */
   'SAME_CONTENT_AS_EARLIER_PAGE',
+  /**
+   * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 型が同じ見本を詳しく点検したので、そのビューポートを
+   * 始めなかった（Mobile の `SKIPPED` の理由。`detail` は見本のページの ID）。`SAME_CONTENT_AS_EARLIER_PAGE` と同じく、途中で止まった理由ではない（判定は
+   * `isSameContentSkipReason`）。
+   */
+  'SAME_TEMPLATE_AS_EARLIER_PAGE',
 ] as const);
 export type IncompleteReasonCode = (typeof INCOMPLETE_REASON_CODES)[number];
 
@@ -613,6 +622,11 @@ export interface ViewportAuditResult {
   readonly notificationHandling?: ViewportNotificationHandlingRecord;
   /** AUD-2d: 落ち着いた後の確かめ直しの表（収集をしなかったビューポートと、前の Run の記録にはない）。 */
   readonly recheck?: ViewportRecheckRecord;
+  /**
+   * R12-U3: Mobile で見つけた操作の候補のうち、Desktop の同じページに同じ候補があったので、Mobile で確かめ直さなかった数（L5 の N5。
+   * `mobileOnlyInteractionCandidates`）。Mobile で候補を見つけたビューポートだけが持つ（Desktop と、前の Run の記録にはない）。
+   */
+  readonly interactionCandidatesSameAsDesktop?: number;
 }
 
 export interface PageAuditResult {
@@ -640,10 +654,29 @@ export interface PageAuditResult {
    * 形の digest。任意の項目）。題名の重なりを、同じ画面の別のデータと分けるために Cross-page rule が読む。作れなかったページと、前の書き手の page.json は持たない。
    */
   readonly templateKey?: string;
+  /**
+   * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: Desktop の DOM から作った型の印（`TEMPLATE` の Run で、
+   * 作れたときだけ持つ。任意の項目）。型ごとの見本は、この印で決める（`templateSampleAmong`）。
+   */
+  readonly templateMark?: string;
+  /**
+   * D437（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 型の印の元の骨組みの文（`readPageFrame`。`templateMark` と同じときだけ持つ。任意の項目）。
+   * 印が分かれた理由を記録から確かめるため。ページの要約とバンドルには入れない。
+   */
+  readonly templateFrame?: string;
+  /**
+   * SWAP-3（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 3 章）: この結果を作った実行（`RunSummary.executions` の添字。0 から。任意の項目）。付けるのは
+   * Run Coordinator の確定の 1 か所だけ（読み直しは採った方）。読んでいないページ（SKIPPED）と、前の書き手の page.json は持たない。
+   */
+  readonly executionIndex?: number;
 }
 
-/** DUP: しっかり点検しなかったページの深さの閉じた一覧（`LIGHT` は軽い点検、`SAME` は点検を省いた）。 */
-export const PAGE_SAMENESS_DEPTHS = Object.freeze(['LIGHT', 'SAME'] as const);
+/**
+ * DUP: しっかり点検しなかったページの深さの閉じた一覧（`LIGHT` は軽い点検、`SAME` は点検を省いた）。DEF-403（設計書
+ * `2026-12-02-beaksight-def-403-same-family-pages-design.md`）: `FAMILY` は、同じ親の下の同じ作りの 1 件目に、幅の走査とフォーカスの確かめを任せた。
+ * 設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3: `TEMPLATE_REPRESENTED` は、同じ型の見本で代表した（型の確かめだけ）。
+ */
+export const PAGE_SAMENESS_DEPTHS = Object.freeze(['LIGHT', 'SAME', 'FAMILY', 'TEMPLATE_REPRESENTED'] as const);
 export type PageSamenessDepth = (typeof PAGE_SAMENESS_DEPTHS)[number];
 
 /** DUP: 同じ作りの表（巡回の保存の `pageReferences`）に入れる、点検を終えたページの深さの閉じた一覧（しっかり点検した・軽い点検）。 */
@@ -653,8 +686,30 @@ export type PageReferenceDepth = (typeof PAGE_REFERENCE_DEPTHS)[number];
 /** DUP: 軽い点検にしたか、点検を省いたページの記録。 */
 export interface PageSamenessRecord {
   readonly depth: PageSamenessDepth;
-  /** `LIGHT` は同じ作りのしっかり点検したページ、`SAME` は表示の中身が同じ点検したページのページの ID。 */
+  /**
+   * `LIGHT` は同じ作りの、`FAMILY` は同じ家族のしっかり点検したページ、`SAME` は表示の中身が同じ点検したページ、`TEMPLATE_REPRESENTED` は同じ型の見本の
+   * ページの ID。
+   */
   readonly sameAs: PageId;
+}
+
+/**
+ * 似た画面を見本だけ読む（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 場所ごとの、見本で代表した行き先（読んでいない画面の URL。見つけた順）。
+ * 巡回の記録（`CrawlFrontier`）が決めた結果で、リンクの確かめと報告は、これを使う（判定し直さない）。
+ */
+export interface RunPagesRepresentedBySample {
+  readonly path: string;
+  readonly urls: readonly string[];
+}
+
+/**
+ * 同じ型の画面は 1 件だけ詳しく点検する（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3）: 型ごとの見本のページと、それで代表したページの数
+ * （`RunSummary.templateSamples`。見本を記録した順）。
+ */
+export interface RunTemplateSample {
+  readonly samplePageId: PageId;
+  readonly sampleUrl: string;
+  readonly representedPages: number;
 }
 
 /** DUP: 軽い点検にしたページと、点検を省いたページの数（`RunSummary.pageSamenessCounts`）。 */
@@ -830,9 +885,14 @@ export interface RunSafetySummary {
   readonly frameClassificationFailureCount?: number;
   readonly readNavigationFailureCount?: number;
   readonly externalSchemeNavigationCount?: number;
+  /**
+   * Q12（B-08）・DEF-418: 内部の不調（記録して続けたもの。確かめの後片付けの不調を含む）の、コードごとの数（Ledger の snapshot の `ownerCleanupAnomalies` の
+   * 記録の和。違反でない記録。起きたコードだけ、コード単位の順。飽和）。新しい Run は必ず持つ。任意の項目で、持たない古い `run.json` は不調 0 と読む。
+   */
+  readonly ownerCleanupAnomaliesByCode?: Readonly<Partial<Record<InternalTroubleCode, number>>>;
 }
 
-/** AS-b: `run.json` の `safety.auditSend`（扱いと通した数。値は持たない）。集計は `summarizeRunSafety` の 1 か所。 */
+/** AS-b: `run.json` の `safety.auditSend`（扱いと通した数。値は持たない）。集計は `RunSafetyTotals`（`src/orchestration/run-aggregation.ts`）の 1 か所。 */
 export interface RunAuditSendSummary {
   readonly policy: AuditSendPolicyName;
   /** 通した読み取りでない要求の総数（Ledger の snapshot の `passedAuditSendRequests.count` の合計）。 */
@@ -973,6 +1033,19 @@ export interface DiscoveredPagesSplit {
 }
 
 /**
+ * DEF-332: 点検の、画面の作業の時間（ms）。1 画面の作業の時間は、その画面を始めてから読み終えるまで（論理の順の確定を待つ時間を入れない）。どの値も、この実行の分だけ
+ * （再開の前の分を入れない）。残り時間の見積もり（画面のサーバの `progressRemainingMs`）が使う。
+ */
+export interface RunProgressPageWork {
+  /** 読み終えた画面（EV-5 の読み直しを含む）の作業の時間の合計。 */
+  readonly finishedWorkMs: number;
+  /** 読み終えた画面の数。 */
+  readonly finishedPages: number;
+  /** 読み終えて（確定して）いない画面ごとの、今までの作業の時間（確定を待つ画面は、止まった値。読み直しを除く）。 */
+  readonly inProgressMs: readonly number[];
+}
+
+/**
  * 実行中の進み具合の事実（サイトへの負荷の制御の設計書 4.8）。Run Coordinator が、ページの監査が1つ終わるたびに（`markFinished` と
  * Link からの発見の後に）組み立て、注入された受け手（`RunCoordinatorDependencies.onProgress`）に渡す。JSON にできる、凍結した値。
  * 表示の側は、この値を書式にかけるだけで、数え直したり計算したりしない。run.json には書かない（最後の記録は `RunSummary.load`）。
@@ -1002,13 +1075,31 @@ export interface RunProgressReport {
   readonly requests: RunLoadRequests;
   /** 区分ごとの、直近の1分に終わった要求の件数（`LoadMeter.recentPerMinute()`）。 */
   readonly recentPerMinute: RunLoadRecentPerMinute;
+  /** DEF-332: 画面の作業の時間（点検だけ。操作さがし・見るだけの確かめ・前の版の記録は持たない（項目がない））。 */
+  readonly pageWork?: RunProgressPageWork;
   /**
    * L0（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 今監査を始めたページの URL。ページを始めた知らせ
    * （`RunCoordinatorDependencies.onPageStarted`）だけが持つ（止まったページが、最後の進み具合の記録に残るようにするため）。ページを終えた後の
    * 進み具合と、発見・READ の確かめの進み具合は持たない（項目がない）。認証つきの Run では伏せ字（`redactUrlSecrets`）の後の値。
    */
   readonly currentPageUrl?: string;
+  /**
+   * D436（設計書 `2026-10-26-beaksight-plain-ui-design.md` 13 章の 11 の「まとめの段」）: 全ページの点検を終えた後の、終わりの処理の今の段（点検だけ。
+   * ワーカーが、最後の進み具合にこの項目を足して送る。表示のためだけで、run.json と成果物には書かない）。ページの作業の間は持たない（項目がない）。
+   */
+  readonly finishing?: RunFinishingProgress;
 }
+
+/**
+ * D436: 終わりの処理の段。`RECORD`: ページの作業の終わり（Browser を閉じる段の前）から、結果の記録（`run.json` など）を書き終えるまで。`REPORT`: その後、
+ * 作業の終わりまで（表示用モデル・報告の HTML・まとめファイルの準備と部）。
+ */
+export type RunFinishingStep = 'RECORD' | 'REPORT';
+
+/** D436: 終わりの処理の今の段。`REPORT` は、まとめファイルの部の数が決まった後、書き終えた部の数と全部の数（`bundleParts`）を持つ。 */
+export type RunFinishingProgress =
+  | { readonly step: 'RECORD' }
+  | { readonly step: 'REPORT'; readonly bundleParts?: { readonly written: number; readonly total: number } };
 
 /** クロールの上限に達したか。 */
 export interface CrawlLimitState {
@@ -1086,6 +1177,16 @@ export interface RunSummary {
    * DUP: 同じ作りの 2 つ目以降として、軽い点検にしたページと、点検を省いたページの数（任意の項目。どちらかが 1 以上のときだけ持つ。前の書き手の `run.json` にもない）。
    */
   readonly pageSamenessCounts?: RunPageSamenessCounts;
+  /**
+   * 似た画面を見本だけ読む: 場所ごとの、見本で代表した行き先（任意の項目。1 件以上あるときだけ持つ。場所は代表した行き先を最初に見つけた順）。進み具合の分母
+   * （`discoveredPageCount`）とページの数には入らない。
+   */
+  readonly pagesRepresentedBySample?: readonly RunPagesRepresentedBySample[];
+  /**
+   * 同じ型の画面は 1 件だけ詳しく点検する: 型ごとの見本と、代表したページの数（任意の項目。`TEMPLATE` の Run で、見本が 1 件以上あるときだけ持つ）。代表した
+   * ページも開くので、進み具合の分母とページの数に入る。
+   */
+  readonly templateSamples?: readonly RunTemplateSample[];
   /** サイトへの負荷の記録（サイトへの負荷の制御の設計書 4.5）。PREFLIGHT の失敗などで早く終わった Run にも入れる。 */
   readonly load: RunLoad;
   /**
@@ -1188,6 +1289,12 @@ export const RUN_CHECKPOINT_STATES = Object.freeze(['IN_PROGRESS', 'STOPPED', 'F
 export type RunCheckpointState = (typeof RUN_CHECKPOINT_STATES)[number];
 
 /**
+ * 再開のための保存（`checkpoint/state.json`）の、読める `schemaVersion` の閉じた一覧（スキーマの enum と一致させるため、ここに置く）。前（1.0）は
+ * 巡回の記録を丸ごと持つ版、後（2.0。書く版）は巡回の記録を journal（`checkpoint/frontier.jsonl`）に置ける版（中断した Run の再開の設計書 4.3.3。Q41）。
+ */
+export const RUN_CHECKPOINT_READABLE_SCHEMA_VERSIONS = Object.freeze(['checkpoint-schema/1.0', 'checkpoint-schema/2.0'] as const);
+
+/**
  * 1回の実行（起動）の終わり方の閉じた一覧（中断した Run の再開の設計書 4.8）。実行の途中は、終わり方を `null` にする。
  * 値の一覧は、スキーマ（`schemas/checkpoint.schema.json` の実行の記録の `endReason`）の enum と一致させるため、ここに置く
  * （共通部品台帳 2.2。R2 の Blocker B2）。
@@ -1203,18 +1310,21 @@ export type RunCheckpointState = (typeof RUN_CHECKPOINT_STATES)[number];
  * - `STOPPED_BY_SERVICE_REQUEST_LIMIT`: スクリプトで送るログインの監査の Run で、承認したサービスの Origin への要求の上限（理由
  *   `SERVICE_REQUEST_LIMIT_REACHED`）に届いて止まった（Task 35 の設計書 3.4。T35c。サイトの不調で止めた前例と同じ形）。再開できる（再開の実行は、
  *   新しい上限で数える）。既存の値の表示の順を変えないよう、一覧の最後に加えた。
+ * A-06: 意味はジョブの終わり方の語彙（`src/core/job-end-reasons.ts` の `JOB_END_REASONS`）の語と同じ。成果物の文字列は版を上げずに残すので、語彙からの
+ * 読み替えの表（`RUN_EXECUTION_END_REASON_OF`。表の順が一覧の順）で持つ。
  */
-export const RUN_EXECUTION_END_REASONS = Object.freeze([
-  'COMPLETED',
-  'STOPPED_BY_RUNTIME_LIMIT',
-  'STOPPED_BY_SIGNAL',
-  'STOPPED_BY_SAFETY_VIOLATION',
-  'STOPPED_BY_SITE_UNAVAILABLE',
-  'INTERRUPTED_ABNORMALLY',
-  'STOPPED_BY_AUTH_SESSION_LOST',
-  'STOPPED_BY_SERVICE_REQUEST_LIMIT',
-] as const);
-export type RunExecutionEndReason = (typeof RUN_EXECUTION_END_REASONS)[number];
+const RUN_EXECUTION_END_REASON_OF = Object.freeze({
+  COMPLETED: 'COMPLETED',
+  MAX_RUNTIME_REACHED: 'STOPPED_BY_RUNTIME_LIMIT',
+  STOPPED: 'STOPPED_BY_SIGNAL',
+  SAFETY_VIOLATION: 'STOPPED_BY_SAFETY_VIOLATION',
+  SITE_UNAVAILABLE: 'STOPPED_BY_SITE_UNAVAILABLE',
+  INTERRUPTED_ABNORMALLY: 'INTERRUPTED_ABNORMALLY',
+  AUTH_SESSION_LOST: 'STOPPED_BY_AUTH_SESSION_LOST',
+  SERVICE_REQUEST_LIMIT_REACHED: 'STOPPED_BY_SERVICE_REQUEST_LIMIT',
+} as const satisfies { readonly [Reason in JobEndReason]?: string });
+export type RunExecutionEndReason = (typeof RUN_EXECUTION_END_REASON_OF)[keyof typeof RUN_EXECUTION_END_REASON_OF];
+export const RUN_EXECUTION_END_REASONS: readonly RunExecutionEndReason[] = Object.freeze(Object.values(RUN_EXECUTION_END_REASON_OF));
 
 /**
  * `run.json` の、終えた1回の実行（起動）の記録（中断した Run の再開の設計書 4.8。R4b2。`RunSummary.executions` の項目）。
@@ -1233,6 +1343,11 @@ export interface RunExecution {
    * その時点のログインし直しの回数（段ごとに 1 から）。ほかの実行と、前の版の `run.json` は持たない（任意）。新しい終わり方の値は足さない。
    */
   readonly automaticRelogin?: RunExecutionAutomaticRelogin;
+  /**
+   * SWAP-3（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 3 章）: この実行が動いていた版の ID（`src/core/build-versions.ts`。任意）。版のフォルダの外で
+   * 動いた実行と、前の版の `run.json` は持たない。報告（HTML・CLI・`summary.json`）には出さない。再開の版の照らしには使わない。
+   */
+  readonly buildId?: string;
 }
 
 /** DEF-200: 段ごとのログインし直しの回数の上限（1 回の段で 2 回まで。自動ログインの全体の上限は別に守る）。 */

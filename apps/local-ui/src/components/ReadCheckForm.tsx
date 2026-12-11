@@ -17,7 +17,7 @@ import {
   TEXT_CONTAINS_EXPECTATION_KIND,
 } from '../../../../src/core/read-check-expectation-kinds.js';
 import { READ_CHECK_EXPECTATION_KIND_CATALOG, sortByDisplayOrder } from '../../../../src/presentation/catalog.js';
-import { formatCount, formatInteger } from '../../../../src/presentation/format.js';
+import { formatInteger } from '../../../../src/presentation/format.js';
 import {
   LOCAL_UI_READ_CHECK_TEXT,
   LOCAL_UI_TEXT,
@@ -25,9 +25,15 @@ import {
   listText,
 } from '../../../../src/presentation/messages.js';
 import { readCheckExpectationKindDisplay } from '../display/labels';
+import { closedListRejection, settleServerFunction } from '../display/server-function-outcome';
 import type { ReadCheckCandidateView, ReadCheckFormView, ReadCheckSaveView } from '../server/read-check-functions';
 import { FieldFrame } from './FieldFrame';
 import { Notice } from './Notice';
+import { RequestFailedNotice } from './RequestFailedNotice';
+
+/** READ の確かめの定義の保存を拒んだ結果。読み方は共通の部品（`settleServerFunction`。D-03）。 */
+type ReadCheckSaveRejection = Extract<ReadCheckSaveView, { ok: false }>;
+const isReadCheckSaveRejection = closedListRejection<ReadCheckSaveRejection['reason'], ReadCheckSaveRejection>(READ_CHECK_DEFINITION_REJECTION_DESCRIPTIONS);
 
 const text = LOCAL_UI_READ_CHECK_TEXT;
 
@@ -122,7 +128,8 @@ export function ReadCheckForm({ target, form, initial, onSave, onSaved, onReload
   );
   const [nextKey, setNextKey] = useState(expectations.length);
   const [saving, setSaving] = useState(false);
-  const [rejection, setRejection] = useState<Extract<ReadCheckSaveView, { ok: false }> | null>(null);
+  const [rejection, setRejection] = useState<ReadCheckSaveRejection | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   const [pagePath, setPagePath] = useState(target.kind === 'PAGE' ? target.initialPath : '');
   const candidate = target.kind === 'CANDIDATE' ? target.candidate : null;
   const pagePathErrors = rejection === null
@@ -145,6 +152,7 @@ export function ReadCheckForm({ target, form, initial, onSave, onSaved, onReload
       onSubmit={(event) => {
         event.preventDefault();
         setSaving(true);
+        setRequestFailed(false);
         const sent = Object.fromEntries(
           (candidate?.fields ?? []).flatMap((field) => {
             const value = parameters[field.name] ?? '';
@@ -154,13 +162,12 @@ export function ReadCheckForm({ target, form, initial, onSave, onSaved, onReload
         const definition: ReadCheckDefinitionInput = candidate === null
           ? { targetPagePath: pagePath, parameters: {}, expectations: expectations.map(expectationOf) }
           : { targetIdentityDigest: candidate.identityDigest, parameters: sent, expectations: expectations.map(expectationOf) };
-        void onSave(definition)
-          .then((result) => {
-            if (result.ok) {
-              setRejection(null);
+        void settleServerFunction<Extract<ReadCheckSaveView, { ok: true }>, ReadCheckSaveRejection>(onSave(definition), isReadCheckSaveRejection)
+          .then((outcome) => {
+            setRejection(outcome.kind === 'REJECTED' ? outcome.rejection : null);
+            setRequestFailed(outcome.kind === 'REQUEST_FAILED');
+            if (outcome.kind === 'ACCEPTED') {
               onSaved();
-            } else {
-              setRejection(result);
             }
           })
           .finally(() => setSaving(false));
@@ -181,6 +188,7 @@ export function ReadCheckForm({ target, form, initial, onSave, onSaved, onReload
           </div>
         </Notice>
       )}
+      {requestFailed ? <RequestFailedNotice testId="read-check-form-request-failed" /> : null}
 
       {target.kind === 'PAGE' ? (
         <fieldset className="field-group" data-testid="read-check-page">

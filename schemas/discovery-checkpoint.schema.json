@@ -1,6 +1,6 @@
 {
   "$id": "urn:beaksight:schema:discovery-checkpoint:1.0",
-  "description": "DEF-200 (doc/design/2026-11-04-beaksight-login-session-design.md 3.4): the state of a discovery job written after each page (checkpoint/discovery-state.json in the Run directory), so that the job signed in again after a lost sign-in continues the same Run without reading the read pages again. COV-2 (doc/design/2026-11-09-beaksight-coverage-by-state-design.md 3.2): version 2.0 holds the recursive coverage queue (CoverageQueue.snapshot in src/discovery/coverage-queue.ts; redacted URLs only, the pressed pairs and the closed chains); version 1.0 is no longer read (the continuation stops). The writer passes it through the URL secret redaction of the artifacts. It holds the facts of discovery.json only (no credential, token, cookie, input value or option label); the pages are the page entries of the discovery schema, referenced and not copied. A file of another Run, another job, another auth setup or another target configuration is not used.",
+  "description": "DEF-200 (doc/design/2026-11-04-beaksight-login-session-design.md 3.4): the state of a discovery job written after each page (checkpoint/discovery-state.json in the Run directory), so that the job signed in again after a lost sign-in continues the same Run without reading the read pages again. COV-2 (doc/design/2026-11-09-beaksight-coverage-by-state-design.md 3.2): version 2.0 holds the recursive coverage queue (CoverageQueue.snapshot in src/discovery/coverage-queue.ts; redacted URLs only, the pressed pairs and the closed chains); version 1.0 is no longer read (the continuation stops). The writer passes it through the URL secret redaction of the artifacts. It holds the facts of discovery.json only (no credential, token, cookie, input value or option label); the pages are the page entries of the discovery schema, referenced and not copied. A file of another Run, another job, another auth setup or another target configuration is not used. Q54a (C-12; the same form as doc/design/2026-10-01-beaksight-resumable-run-design.md 4.3.3): version 3.0 does not hold coverage, readPages, unreadReasons, excluded and uncountedStateIds; they are the replay of checkpoint/discovery-state.jsonl (src/core/checkpoint-journal.ts) up to journal.length bytes, whose SHA-256 is journal.sha256 (the lines after it are not read). A 2.0 file holds them whole and is still read.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -10,16 +10,32 @@
     "authenticationSha256",
     "targetConfigSha256",
     "startedAt",
-    "coverage",
     "allocator",
-    "readPages",
-    "unreadReasons",
-    "excluded",
-    "uncountedStateIds",
     "crawledPages"
   ],
+  "if": { "required": ["journal"], "properties": { "journal": true } },
+  "then": {
+    "properties": { "schemaVersion": { "const": "discovery-checkpoint-schema/3.0" } },
+    "not": {
+      "anyOf": [
+        { "required": ["coverage"], "properties": { "coverage": true } },
+        { "required": ["readPages"], "properties": { "readPages": true } },
+        { "required": ["unreadReasons"], "properties": { "unreadReasons": true } },
+        { "required": ["excluded"], "properties": { "excluded": true } },
+        { "required": ["uncountedStateIds"], "properties": { "uncountedStateIds": true } }
+      ]
+    }
+  },
+  "else": {
+    "required": ["coverage", "readPages", "unreadReasons", "excluded", "uncountedStateIds"],
+    "properties": { "coverage": true, "readPages": true, "unreadReasons": true, "excluded": true, "uncountedStateIds": true }
+  },
   "properties": {
-    "schemaVersion": { "const": "discovery-checkpoint-schema/2.0" },
+    "schemaVersion": { "enum": ["discovery-checkpoint-schema/2.0", "discovery-checkpoint-schema/3.0"] },
+    "journal": {
+      "description": "Q54a (C-12): version 3.0 only. The part of checkpoint/discovery-state.jsonl that this state uses (its length in bytes and the SHA-256 of that part).",
+      "$ref": "urn:beaksight:schema:checkpoint:1.0#/properties/frontierJournal"
+    },
     "runId": { "$ref": "urn:beaksight:schema:run:1.0#/properties/runId" },
     "jobId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,63}$" },
     "authenticationSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
@@ -95,6 +111,10 @@
       "minItems": 1,
       "uniqueItems": true,
       "items": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+    },
+    "safetyViolationDetected": {
+      "description": "Optional (RS2b; doc/design/2026-12-10-beaksight-resume-all-stages-design.md D4): the job found an event against the safety rules (the same name and meaning as progress.safetyViolationDetected of the audit checkpoint). Written at the first save after the violation is found, before the other saves of that page. A marked file is not continued (the start decision and the worker both refuse it). Absent when there is none.",
+      "const": true
     }
   },
   "$defs": {

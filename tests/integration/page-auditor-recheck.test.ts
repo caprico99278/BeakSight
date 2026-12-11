@@ -21,7 +21,7 @@ import { findingImageRegionIndexOf } from '../../src/core/finding-image-regions.
 import { readPngPixels } from '../helpers/png-pixels.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
@@ -30,24 +30,26 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
-import { PRODUCTION_OBSERVATION_WINDOWS } from '../../src/core/observation-windows.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 3 * 60_000;
+/** Page Auditor に差し込む観察の窓（テストの短い一式）。下の画面の遅れと間隔は、この一式の値から決める（窓との比は本番の窓のときと同じ）。 */
+const WINDOWS = TEST_SHORT_AUDIT_OBSERVATION_WINDOWS;
 /** 遅れて返すデータの待ち（ms。開いた要求を「届いた」とみなす長さより短い）。 */
 const DATA_DELAY_MS = 1_500;
 const HEADING_RULE_ID = 'A11Y_PAGE_HAS_HEADING_ONE';
 /** 回転する告知の画面で、落ち着きの待ちが終わるまでの長さの上限（テストの確かめの値。数秒。反応なしの長さ 3 分より十分に短い）。 */
 const ROTATING_SETTLE_LIMIT_MS = 5_000;
 /** EV-3: 読み込み中の表示を見出しへ入れ替えるまでの長さ（落ち着きの静まりの窓の数倍。前の判定では、入れ替えの前に axe を流した）。 */
-const BUSY_DELAY_MS = PRODUCTION_OBSERVATION_WINDOWS.pageSettle.stableWindowMs * 8;
+const BUSY_DELAY_MS = WINDOWS.pageSettle.stableWindowMs * 8;
 /** DEF-283: 送り続ける画面の送る間隔（観測の間隔の 2 倍。観測の間に新しい口の要求が始まって終わる）。 */
-const SEND_INTERVAL_MS = PRODUCTION_OBSERVATION_WINDOWS.pageSettle.pollIntervalMs * 2;
+const SEND_INTERVAL_MS = WINDOWS.pageSettle.pollIntervalMs * 2;
 /** DEF-283: 切れ目のない鎖の 1 つの読みの長さ（3 つで、開いた要求の静まりの長さを超える）。 */
-const CHAIN_STEP_MS = PRODUCTION_OBSERVATION_WINDOWS.pageSettle.openDataRequestQuietMs / 2;
+const CHAIN_STEP_MS = WINDOWS.pageSettle.openDataRequestQuietMs / 2;
 /** REV-WSO（DEF-283 の直しの後退）: 中身が変わらないまま続く長い鎖の 1 歩の長さと、表示を出し入れする鎖の 1 歩の長さ・歩の間。 */
-const LONG_CHAIN_STEP_MS = (PRODUCTION_OBSERVATION_WINDOWS.pageSettle.openDataRequestQuietMs * 2) / 5;
-const TOGGLE_STEP_MS = (PRODUCTION_OBSERVATION_WINDOWS.pageSettle.openDataRequestQuietMs * 3) / 10;
-const TOGGLE_GAP_MS = (PRODUCTION_OBSERVATION_WINDOWS.pageSettle.pollIntervalMs * 3) / 2;
+const LONG_CHAIN_STEP_MS = (WINDOWS.pageSettle.openDataRequestQuietMs * 2) / 5;
+const TOGGLE_STEP_MS = (WINDOWS.pageSettle.openDataRequestQuietMs * 3) / 10;
+const TOGGLE_GAP_MS = (WINDOWS.pageSettle.pollIntervalMs * 3) / 2;
 const SPINNER = '<div id="sp" role="progressbar" aria-label="読み込み中" style="width: 40px; height: 40px; background: #ccc"></div>';
 /** `steps` 歩の鎖（新しい口を 1 歩 `stepMs` で順に読む）の後に、見出しと本文を入れる。 */
 const chainPage = (steps: number, stepMs: number, spinner: boolean): string => `${head('chain')}<body>${spinner ? SPINNER : '<div id="sp"></div>'}<div id="app"></div><script>`
@@ -218,11 +220,11 @@ const audit = async (
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory: root,
     navigationPacer: createTestNavigationPacer(config),
     safetyViolationRecorded: () => false,
+    observationWindows: WINDOWS,
     ...(progressWatchQuietLimitMs === undefined ? {} : { progressWatchQuietLimitMs }),
   });
   const outcome = await auditor.audit(normalized(`${origin}${path}`, config), allocator.allocatePageId());
@@ -261,7 +263,7 @@ describe('AUD-2b: waits for the data that arrives late into a fixed-height skele
       const dom = outcome.result.evidence.find((record) => record.viewport === viewport && record.type === 'dom');
       expect((dom?.payload as { readonly headings: readonly { readonly text: string }[] }).headings.map(({ text }) => text)).toEqual(['届いた見出し']);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-2d: the recheck after the page settled', () => {
@@ -276,7 +278,7 @@ describe('AUD-2d: the recheck after the page settled', () => {
       // 見出しを読み直した: 後から出た見出しは `LATE`。
       expect(recheck?.headings).toEqual([{ level: 1, text: '見出し', state: 'LATE' }]);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AUD-2d の直し: 確かめ直しで新しく出た問題も、`LATE` の印つきで Finding にする（見落とさないため）。
   it('makes a LATE finding for the element that appears after the first axe run', async () => {
@@ -295,7 +297,7 @@ describe('AUD-2d: the recheck after the page settled', () => {
     // 採番は重ならない。
     const ids = outcome.result.findings.map(({ findingId }) => findingId);
     expect(new Set(ids).size).toBe(ids.length);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AUD-2b の直し: 1 秒ごとに文字が入れ替わる告知のある画面でも、落ち着きの判定と確かめ直しの待ちが、数秒で終わる（反応なしの長さまで待たない）。
   it('finishes the settling and the recheck in a few seconds with a rotating notice', async () => {
@@ -309,7 +311,7 @@ describe('AUD-2d: the recheck after the page settled', () => {
       expect(record.recheck?.settling).toMatchObject({ status: 'SETTLED', watchEnd: null });
       expect(record.recheck?.settling?.elapsedMs, viewport).toBeLessThan(ROTATING_SETTLE_LIMIT_MS);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('marks the heading finding PERSISTENT when the page never has a heading', async () => {
     const outcome = await audit('/no-heading');
@@ -319,7 +321,7 @@ describe('AUD-2d: the recheck after the page settled', () => {
       // EV-3: 完成した画面の本当の欠けは、保留にしない。
       expect(holdReasonsOf(outcome, viewport), viewport).toEqual([null]);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /** そのビューポートの見出しの指摘の、保留の理由（表示用モデルの値）。 */
@@ -391,7 +393,7 @@ describe('AUD-2e: the recheck runs all the axe rules and the layout rules', () =
     }
     const ids = outcome.result.findings.map(({ findingId }) => findingId);
     expect(new Set(ids).size).toBe(ids.length);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('makes a LATE layout finding for a fixed cover that appears after the first pass', async () => {
     const outcome = await audit('/late-overlay');
@@ -402,7 +404,7 @@ describe('AUD-2e: the recheck runs all the axe rules and the layout rules', () =
     }
     const ids = outcome.result.findings.map(({ findingId }) => findingId);
     expect(new Set(ids).size).toBe(ids.length);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // 確かめ直しの段でも viewport の画像を撮り、確かめ直しの layout から出た指摘（`LATE`）は、その画像を参照する（後から出た覆いが写っている）。
   it('takes the viewport image at the recheck, and points the LATE layout finding at it', async () => {
@@ -431,7 +433,7 @@ describe('AUD-2e: the recheck runs all the axe rules and the layout rules', () =
       }
       expect(readPngPixels(artifactFilePath(lastScreenshotRoot, first.payload.relativePath)).rgbAt(...center), viewport).not.toEqual(COVER_RGB);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('marks the layout finding PERSISTENT when the fixed cover is always there', async () => {
     const outcome = await audit('/persistent-overlay');
@@ -442,5 +444,5 @@ describe('AUD-2e: the recheck runs all the axe rules and the layout rules', () =
       expect(evidenceOfFinding(outcome, viewport, OCCLUSION_RULE_ID, 'PERSISTENT')).toMatchObject({ type: 'layout', viewport });
       expect(evidenceOfFinding(outcome, viewport, OCCLUSION_RULE_ID, 'PERSISTENT')?.capture?.phase).not.toBe('recheck');
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });

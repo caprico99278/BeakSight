@@ -12,6 +12,7 @@ import {
   ContextConstructionError,
   type InteractionGuardedSession,
 } from '../../src/browser/context-factory.js';
+import type { WorkContextFactory } from '../../src/browser/work-context-factory.js';
 import type { AuditConfig, Viewport } from '../../src/config/types.js';
 import type {
   EvidenceRecord,
@@ -23,18 +24,22 @@ import type {
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { discoverInteractionCandidates } from '../../src/interaction/discover-candidates.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor, type PageAuditorDependencies } from '../../src/orchestration/page-auditor.js';
-import { SafetyLedger } from '../../src/safety/safety-ledger.js';
+import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
+import { createAuditRunSafetyLedger } from '../../src/safety/safety-ledger.js';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
 import { browserOpeningPageAfterNewContext } from '../helpers/browser-opening-page.js';
+import { browserSharedForRun } from '../helpers/browser-proxies.js';
+import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const AUDIT_TEST_TIMEOUT_MS = 180_000;
 /** L1: テストの進みの見張りの反応なしの長さ（ms）。 */
 const TEST_PROGRESS_QUIET_LIMIT_MS = 5_000;
 /** 幅の走査・performance・accessibility・スクリーンショットをしない設定（Interaction の段階を確かめるテストを速くする）。 */
@@ -79,7 +84,8 @@ class CountingFactory extends BrowserContextFactory {
   readonly #wrapSession: WrapSession;
 
   constructor(config: AuditConfig, wrapSession: WrapSession = (session) => session, targetBrowser: Browser = browser) {
-    super(targetBrowser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS);
+    // DEF-418: 点検の Run と同じ Ledger（内部の不調を記録して続ける）。
+    super(targetBrowser, config, createAuditRunSafetyLedger, TEST_FACTORY_OPTIONS);
     this.#wrapSession = wrapSession;
   }
 
@@ -130,11 +136,11 @@ async function auditFixture(pathname: string, options: AuditOptions = {}): Promi
   const screenshotRootDirectory = await mkdtemp(join(tmpdir(), 'beaksight-page-auditor-interaction-'));
   temporaryDirectories.push(screenshotRootDirectory);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: factory,
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     // 省略した場合は、本番と同じ部品で、設定の間隔（`createTestConfig` では 0）の pacer を渡す（L2。本番では Run Coordinator が
     // Run で1つ作る）。
@@ -206,6 +212,9 @@ describe('PageAuditor Interaction stage on a page with an aria-expanded toggle',
     expect(safetyOf(outcome, 'desktop', 'PASSIVE')).toHaveLength(1);
     // session は、設定の Desktop のビューポートで作る（L5 の N5: Mobile は Desktop と同じ候補を押し直さない）。
     expect(factory.interactionViewports).toEqual(Array.from({ length: desktopInteractionCount }, () => config.viewports.primaryDesktop));
+    // R12-U3: Mobile で確かめ直さなかった候補の数は、Mobile のビューポートの記録にある。
+    expect(result.viewports.mobile.interactionCandidatesSameAsDesktop).toBe(1);
+    expect(result.viewports.desktop).not.toHaveProperty('interactionCandidatesSameAsDesktop');
 
     expect(result.viewports.desktop).toMatchObject({ status: 'AUDITED', incompleteReasons: [] });
     expect(result.status).toBe('AUDITED');
@@ -214,7 +223,7 @@ describe('PageAuditor Interaction stage on a page with an aria-expanded toggle',
     });
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor Interaction stage on a page whose candidates are all excluded (4.3.1)', () => {
@@ -222,8 +231,8 @@ describe('PageAuditor Interaction stage on a page whose candidates are all exclu
     const { outcome, factory, remainingContextCount } = await auditFixture(EXCLUSIONS_PAGE);
     const { result } = outcome;
 
-    // 除外される候補も、呼び出しの前に取り除かずに、すべて auditInteraction に渡す。
-    expect(factory.interactionViewports).toHaveLength(3);
+    // 除外される候補も、取り除かずに記録する。DEF-314: どの候補も Passive の記録で決まる理由（送信・外への作用・ダウンロード）なので、読み込み直さない。
+    expect(factory.interactionViewports).toHaveLength(0);
     const interactions = evidenceOf(outcome, 'interaction', 'desktop');
     expect(interactions.map((record) => record.payload.status)).toEqual(['REJECTED_UNSAFE', 'REJECTED_UNSAFE', 'REJECTED_UNSAFE']);
     // C18n: 除外の理由は、Evidence の理由のコードにもなる（詳細はない）。Safety の記録の理由と同じ値である。
@@ -258,7 +267,7 @@ describe('PageAuditor Interaction stage on a page whose candidates are all exclu
     expect(result.viewports.desktop).toMatchObject({ status: 'AUDITED', incompleteReasons: [] });
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor Interaction stage budget (4.5.7)', () => {
@@ -284,7 +293,7 @@ describe('PageAuditor Interaction stage budget (4.5.7)', () => {
       incompleteReasons: [{ code: 'COLLECTOR_INCOMPLETE', detail: 'interaction-discovery:CANDIDATE_LIMIT_REACHED' }],
     });
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // C14x（R14r2 の Minor-2、設計書 4.5.7）: 候補の発見は Passive の page で行うので、ページの期限で見放す。発見が終わらない場合も、
@@ -292,8 +301,6 @@ describe('PageAuditor Interaction stage budget (4.5.7)', () => {
 // 戻らないので、このテストはテストの時間の上限で失敗する。
 describe('PageAuditor Interaction candidate discovery that never finishes (R14r2 Minor-2)', () => {
   const OVERALL_PAGE_TIMEOUT_MS = 6_000;
-  /** 見放す時刻を渡さない誤りを、全体の時間の上限より十分に早く、失敗として検出するためのテストの時間の上限。 */
-  const NEVER_FINISHING_DISCOVERY_TEST_TIMEOUT_MS = OVERALL_PAGE_TIMEOUT_MS * 8;
   /** SLIM-GROUP: この場面の反応なしの長さ（ms。終わらない発見が 2 回とも、この長さで戻る。ほかの場面は `TEST_PROGRESS_QUIET_LIMIT_MS`）。 */
   const NEVER_FINISHING_QUIET_LIMIT_MS = 1_000;
 
@@ -329,15 +336,19 @@ describe('PageAuditor Interaction candidate discovery that never finishes (R14r2
     // ビューポートごとに、反応なしの長さで戻る（Desktop と Mobile の 2 回）。
     expect(elapsedMs).toBeLessThan(NEVER_FINISHING_QUIET_LIMIT_MS * 3 + 5_000);
     await expectPageSchema(outcome);
-  }, NEVER_FINISHING_DISCOVERY_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
-  it('tries close() once on the session of InteractionOwnerCleanupError, records interaction:cleanup, and skips the rest', async () => {
+  // auditInteraction の後片付けの close の回数。
+  const OWNER_CLOSE_ATTEMPTS = 2;
+  // B-04: 手放した直後の 1 回で閉じきれなかった Context は、ページの終わりに閉じ直す（Context を残さない。`auditFixture` が確かめる）。
+  it.each([
+    { name: 'the one try right after it', closesOnCall: OWNER_CLOSE_ATTEMPTS + 1 },
+    { name: 'the retry at the end of the page', closesOnCall: OWNER_CLOSE_ATTEMPTS + 2 },
+  ])('closes the session of InteractionOwnerCleanupError by $name, records interaction:cleanup, and skips the rest', async ({ closesOnCall }) => {
     let closeCalls = 0;
-    // auditInteraction の後片付けでは、close() を呼んでも閉じない（終端に達しない）偽の session。
-    // auditInteraction が回数を使い切って InteractionOwnerCleanupError を投げた後の close() だけ、本当に閉じる。
-    const OWNER_CLOSE_ATTEMPTS = 2;
+    // auditInteraction の後片付けでは、close() を呼んでも閉じない（終端に達しない）偽の session。`closesOnCall` 回目の close() から、本当に閉じる。
     const { outcome, factory, remainingContextCount } = await auditFixture(MANY_TOGGLES_PAGE, {
       wrapSession: (session) => ({
         page: session.page,
@@ -346,7 +357,7 @@ describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
         activateInteractionFreeze: () => session.activateInteractionFreeze(),
         close: async () => {
           closeCalls += 1;
-          if (closeCalls > OWNER_CLOSE_ATTEMPTS) {
+          if (closeCalls >= closesOnCall) {
             await session.close();
           }
         },
@@ -354,8 +365,8 @@ describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
     });
     const { result } = outcome;
 
-    // auditInteraction の2回に、Page Auditor の1回を足した回数だけ呼ばれる。
-    expect(closeCalls).toBe(OWNER_CLOSE_ATTEMPTS + 1);
+    // 閉じ終えるまで呼ばれ、閉じた後は呼ばれない。
+    expect(closeCalls).toBe(closesOnCall);
     // 残りの候補は監査しない。
     expect(factory.interactionViewports).toHaveLength(1);
     expect(evidenceOf(outcome, 'interaction', 'desktop')).toHaveLength(0);
@@ -363,15 +374,77 @@ describe('PageAuditor Interaction owner cleanup failure (4.5.8)', () => {
     expect(result.viewports.desktop.incompleteReasons).toEqual([
       { code: 'COLLECTOR_INCOMPLETE', detail: `interaction:cleanup:remaining=${MANY_TOGGLES_CANDIDATE_COUNT - 1}` },
     ]);
-    // エラーが保持する Safety の snapshot を、Evidence と違反の集計に含める。
+    // エラーが保持する Safety の snapshot を、Evidence に含める。DEF-417: 後片付けの不調は違反の数に入れず（Run を止めない）、違反でない記録に残す。
+    const [interactionSafety] = safetyOf(outcome, 'desktop', 'INTERACTION');
     expect(safetyOf(outcome, 'desktop', 'INTERACTION')).toHaveLength(1);
-    expect(outcome.safety.invariantViolationCount).toBeGreaterThan(0);
-    expect(outcome.safety.invariantViolations.map((violation) => violation.code))
+    expect(outcome.safety.invariantViolationCount).toBe(0);
+    expect(interactionSafety?.payload.ownerCleanupAnomalies?.events.map(({ code }) => code))
       .toContain('INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED');
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
+
+  // Q56（B-04）: ページの終わりに閉じ直しても閉じきれない Context は、Run の終わり（Browser を閉じる所）に残らない。
+  it('leaves no Context in the browser after the Run when the session never closes', async () => {
+    const server = await startFixtureServer();
+    servers.push(server);
+    const outputDirectory = await mkdtemp(join(tmpdir(), 'beaksight-page-auditor-interaction-run-'));
+    temporaryDirectories.push(outputDirectory);
+    const interactionContexts: BrowserContext[] = [];
+    const openInteractionContexts = (): number => interactionContexts.filter((context) => testContextsOf(browser).includes(context)).length;
+    let openAtFinalizing: number | null = null;
+    await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
+      config: createTestConfig(server.origin, MANY_TOGGLES_PAGE, INTERACTION_ONLY),
+      // Run の終わりの Browser の close() は、Run が作った Context を閉じる（Browser の process は、この後のテストが使う）。
+      launchBrowser: async () => browserSharedForRun(browser),
+      createSafetyLedger: createAuditRunSafetyLedger,
+      clock: SYSTEM_CLOCK,
+      outputDirectory,
+      progressWatchQuietLimitMs: TEST_RUN_PROGRESS_QUIET_LIMIT_MS,
+      // Run の Page Auditor は、Interaction の session を作業の factory（`workContextFactory`）で作る。
+      createPageAuditor: ({ workContextFactory, ...dependencies }) => new PageAuditor({
+        ...dependencies,
+        workContextFactory: () => withUnclosableInteraction(requiredWorkContextFactory(workContextFactory)(), interactionContexts),
+      }),
+      onFinalizing: () => {
+        openAtFinalizing = openInteractionContexts();
+      },
+    }).run();
+
+    // 手放した Context は、ページの終わりの閉じ直しの後も、Run の終わりの段に入るまで開いていた。
+    expect(openAtFinalizing).toBeGreaterThan(0);
+    expect(testContextsOf(browser)).toHaveLength(0);
+  });
 });
+
+/** Run が Page Auditor に渡す作業の factory（渡さなければ、テストの前提が崩れたので止める）。 */
+function requiredWorkContextFactory(given: PageAuditorDependencies['workContextFactory']): () => WorkContextFactory {
+  if (given === undefined) {
+    throw new Error('the Run must pass its work context factory to the Page Auditor');
+  }
+  return given;
+}
+
+/**
+ * Interaction の session の close() が、呼んでも Context を閉じない（終端に達しない）factory の Proxy。作った session の Context を `opened` に足す。
+ * ほかのプロパティは本物の factory のもの（関数は本物に束縛する）。
+ */
+function withUnclosableInteraction<T extends Pick<WorkContextFactory, 'createInteractionSession'>>(real: T, opened: BrowserContext[]): T {
+  return new Proxy(real, {
+    get(target, property) {
+      if (property === 'createInteractionSession') {
+        return async (viewport: Viewport): Promise<InteractionGuardedSession> => {
+          const session = await target.createInteractionSession(viewport);
+          opened.push(session.page.context());
+          return { ...session, close: async () => undefined };
+        };
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value;
+    },
+  });
+}
 
 describe('PageAuditor Interaction stage failures', () => {
   it('records COLLECTOR_INCOMPLETE with interaction:<reason> when auditInteraction throws, and leaves no Context', async () => {
@@ -392,7 +465,7 @@ describe('PageAuditor Interaction stage failures', () => {
     });
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor Interaction safety summary', () => {
@@ -412,7 +485,7 @@ describe('PageAuditor Interaction safety summary', () => {
       { code: 'TEST_INJECTED_VIOLATION', message: 'injected interaction violation' })));
     // 違反は Evidence に含めない。
     expect(JSON.stringify(outcome.result)).not.toContain('TEST_INJECTED_VIOLATION');
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // RB-10: 設定で外したときに候補を探さないこと・Mobile で Desktop の候補を押し直さないこと・違反の後と上限の後に次の候補を始めない順（間隔の待ちを含む）は、
@@ -470,7 +543,7 @@ describe('PageAuditor Interaction Context construction failure (R14 I2)', () => 
       ],
     });
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   // P14f（R14r の Important-1）: Guard の取り付けに失敗し、Guard が Context を閉じた場合も、その Ledger を集計に含める。
   it('counts GUARD_INSTALLATION_FAILED of an Interaction session whose Guard closed the Context', async () => {
@@ -491,7 +564,7 @@ describe('PageAuditor Interaction Context construction failure (R14 I2)', () => 
       incompleteReasons: [{ code: 'COLLECTOR_INCOMPLETE', detail: 'interaction:EVALUATION_FAILED' }],
     });
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // P14e（R14 の m1、設計書 4.5.4）: 最後の Interaction の候補の処理中に Passive の page が crash した場合も、
@@ -528,15 +601,16 @@ describe('PageAuditor Passive page crash during the last Interaction candidate (
     ]);
     expect(outcome.result.viewports.mobile.status).toBe('AUDITED');
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // L3（サイトへの負荷の制御の設計書 3.1 の4、4.3）: 上限は、入れ子の押下（開いた状態から押し直す）も数える。上限・違反の順と間隔の待ちは偽の口の単体へ移した（RB-10）。
 describe('PageAuditor Interaction candidate limit per page (load control design 4.3)', () => {
   it('gives no interaction:limit reason when maxInteractionsPerPage equals the count of the presses', async () => {
     // 境界の値（上限 = 押す数）。上限は、入れ子の押下（開いた状態から押し直す）も数える。この画面では、最初の画面の 4 つと、最初に開いた状態（監査した状態）の
-    // 中の 4 つを押す（ほかの開いた状態は同じ構造なので、その中は押さない）。すべてを監査し、上限の理由は付かない。
-    const presses = MANY_TOGGLES_CANDIDATE_COUNT * 2;
+    // 中で、その状態を開いたボタンの 1 つを押す（ほかの開いた状態は同じ構造なので、その中は押さない）。DEF-331: 開いた状態の中のほかの 3 つは、最初の画面で
+    // 確かめたボタンで状態が変わらないので、押さず、上限にも数えない（前の期待は 4 + 4）。すべてを監査し、上限の理由は付かない。
+    const presses = MANY_TOGGLES_CANDIDATE_COUNT + 1;
     const { outcome, factory, remainingContextCount } = await auditFixture(MANY_TOGGLES_PAGE, {
       overrides: { ...INTERACTION_ONLY, crawl: { maxInteractionsPerPage: presses } },
     });
@@ -548,5 +622,5 @@ describe('PageAuditor Interaction candidate limit per page (load control design 
     expect(outcome.result.status).toBe('AUDITED');
     expect(remainingContextCount).toBe(0);
     await expectPageSchema(outcome);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });

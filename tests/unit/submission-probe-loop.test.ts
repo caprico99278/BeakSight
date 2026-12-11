@@ -7,9 +7,9 @@ import { createSha256Fingerprint } from '../../src/core/ids.js';
 import { observationWindowsOrProduction } from '../../src/core/observation-windows.js';
 import type { CandidateLocation, DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import { CoverageQueue } from '../../src/discovery/coverage-queue.js';
-import { probedCandidateIdentityDigestOf } from '../../src/discovery/discover-page.js';
+import { probedCandidateIdentityDigestOf } from '../../src/browser/discovery/discover-page.js';
 import type { DiscoveryReadPageRecord } from '../../src/discovery/discovery-result.js';
-import { submitterTextShapeOf, type ProbedCandidate } from '../../src/discovery/probe.js';
+import { submitterTextShapeOf, type ProbedCandidate } from '../../src/browser/discovery/probe.js';
 import { observedSubmissionProbeOf, type SubmissionProbeRecord } from '../../src/discovery/submission-probe-contracts.js';
 import {
   pressReadyOf,
@@ -39,7 +39,7 @@ const SENT: SubmissionProbeRecord = Object.freeze({ ...NO_REQUEST, result: 'API_
  * Safety の記録がこの文書を使うのをやめる・凍結が解ける。
  */
 type PressEffect = 'NO_REQUEST' | 'SENT' | 'EXTERNAL_SCHEME' | 'MOVE' | 'REVEAL' | 'NEXT_STATE' | 'SENT_NEXT_STATE' | 'TOGGLE' | 'UNUSABLE' | 'LOSE_FREEZE'
-  | 'NEVER_RETURNS' | 'AI_SENT' | 'NOT_READY_THEN_HIDDEN';
+  | 'NEVER_RETURNS' | 'AI_SENT' | 'NOT_READY_THEN_HIDDEN' | 'SENT_COVER';
 
 interface FakeButton {
   /** 文言（空はアイコンのボタン）。 */
@@ -51,7 +51,12 @@ interface FakeButton {
   readonly onPress?: PressEffect;
   /** 共通の枠のボタン（SLK-1）。 */
   readonly frame?: boolean;
+  /** DEF-445: 読み込んだ時から覆われている。 */
+  readonly covered?: boolean;
 }
+
+/** DEF-445: 偽の画面の覆いの事実（覆われた押下の結果に付ける）。 */
+const COVER_FACTS = Object.freeze({ position: 'FIXED', fullScreen: true, role: 'ARIA_BUSY', front: 'OTHER' } as const);
 
 /** ISKIP: 入力の確かめの欄（打つだけの文字の欄か、選べる欄。`frame` は共通の枠の鍵の元）。欄の識別は、種類・名前・選択肢の並び。 */
 interface FakeInput {
@@ -109,6 +114,8 @@ const fakePageOf = (buttons: readonly FakeButton[], options: {
   readonly location?: CandidateLocation;
   /** ISKIP: 入力の確かめの欄（確かめた欄を `checked` に記録する）。 */
   readonly inputs?: readonly FakeInput[];
+  /** DEF-445: 押下で出た覆い（`SENT_COVER`）が、押さずに読む hit-test までに消える（既定は消えない）。 */
+  readonly coverLifts?: boolean;
 } = {}) => {
   const location = options.location ?? LOCATION;
   const log: string[] = [];
@@ -124,6 +131,8 @@ const fakePageOf = (buttons: readonly FakeButton[], options: {
   let url = `${SAMPLE_ORIGIN}${location.path}`;
   const revealed = new Set<number>();
   const notReadyOnce = new Set<number>();
+  let pressCover = false;
+  const coveredNow = (id: number | undefined): boolean => pressCover || buttonOf(id)?.covered === true;
   const idOf =(index: number): number => index + 1;
   const buttonOf = (id: number | undefined): FakeButton | undefined => buttons[(id ?? 0) - 1];
   const inDocument = (): number[] => buttons.flatMap((button, index) => ((button.fromState ?? 0) <= state ? [index] : []));
@@ -184,6 +193,10 @@ const fakePageOf = (buttons: readonly FakeButton[], options: {
       aiSent = false;
       return { stop: () => aiSent };
     },
+    hitsNow: async (targets) => {
+      if (options.coverLifts === true) pressCover = false;
+      return new Map(targets.map(({ index, nodeId }) => [index, coveredNow(nodeId) ? { kind: 'COVERED' } : { kind: 'REACHABLE', position: undefined }] as const));
+    },
     replayStep: async () => {
       log.push('(replay)');
       return null;
@@ -194,6 +207,7 @@ const fakePageOf = (buttons: readonly FakeButton[], options: {
         return { kind: 'NOT_OBSERVED', reason: 'TARGET_NOT_FOUND', fields: NO_FIELDS, inputFields: [] };
       }
       if (button.onPress === 'EXTERNAL_SCHEME') return { kind: 'EXTERNAL_SCHEME' };
+      if (coveredNow(target.nodeId)) return { kind: 'NOT_OBSERVED', reason: 'COVERED_BY_OTHER', fields: NO_FIELDS, inputFields: [], cover: COVER_FACTS };
       if (button.onPress === 'NOT_READY_THEN_HIDDEN') {
         // PREADY: 1 回目は準備の確かめ（hover）が済まず、2 回目からは見えない（押していない）。
         const first = !notReadyOnce.has(target.nodeId ?? 0);
@@ -206,6 +220,10 @@ const fakePageOf = (buttons: readonly FakeButton[], options: {
       log.push(button.text === '' ? '(icon)' : button.text);
       switch (button.onPress ?? 'NO_REQUEST') {
         case 'SENT':
+          return observed(SENT);
+        case 'SENT_COVER':
+          // DEF-445: 送る間の重なりを出し、送信が止められたので消さない。
+          pressCover = true;
           return observed(SENT);
         case 'AI_SENT':
           // AIW の 4: 押下で AI の送信（path の AI の語・流し続ける答え）が出た。
@@ -304,6 +322,21 @@ describe('RB-13: the press loop of the submission probe (a fake port)', () => {
     expect(unusable.results).toEqual(['NO_REQUEST null', 'NOT_OBSERVED PAGE_CHANGED']);
     // 残りは、呼ぶ側が新しい Context で読み込み直して押す。
     expect(unusable.leftBehind).toEqual([1]);
+  });
+
+  it('DEF-445: sends to a reload the targets that a press left covered, not the one covered from the load, and records the kind of the cover', async () => {
+    const { results, log, leftBehind, probed } = await probe([{ text: '保存', onPress: 'SENT_COVER' }, { text: '登録' }, { text: '更新' }, { text: '適用', covered: true }]);
+    expect(log).toEqual(['保存']);
+    expect(results).toEqual(['API_CREATE null', 'NOT_OBSERVED PAGE_CHANGED', 'NOT_OBSERVED PAGE_CHANGED', 'NOT_OBSERVED COVERED_BY_OTHER']);
+    expect(leftBehind.sort()).toEqual([1, 2]);
+    expect(probed.candidates[3]?.submissionProbe?.cover).toEqual({ ...COVER_FACTS, beforeFirstPress: 'COVERED' });
+  });
+
+  it('DEF-445: presses without a reload the targets whose cover went away by the check before the end', async () => {
+    const { results, log, leftBehind } = await probe([{ text: '保存', onPress: 'SENT_COVER' }, { text: '登録' }, { text: '更新' }], {}, { coverLifts: true });
+    expect(log).toEqual(['保存', '登録', '更新']);
+    expect(results).toEqual(['API_CREATE null', 'NO_REQUEST null', 'NO_REQUEST null']);
+    expect(leftBehind).toEqual([]);
   });
 
   it('PREADY 2.2: does not send the target whose own readiness check failed to a reload for the hover residue', async () => {

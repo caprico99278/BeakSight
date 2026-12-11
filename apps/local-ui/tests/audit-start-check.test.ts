@@ -16,6 +16,11 @@ import type { CredentialMetadata } from '../../../src/control/credentials/creden
 import { decideAutoLoginStart } from '../../../src/control/job/auto-login-limits.js';
 import type { StoredAuthSetup } from '../../../src/control/store/auth-setup-store.js';
 import { createTestConfig } from '../../../tests/helpers/test-config.js';
+import { sampleAction, sampleField, sampleForm } from '../../../tests/unit/discovery-candidate-samples.js';
+import { classifyCandidate } from '../../../src/discovery/classify.js';
+import type { DiscoveryDocument } from '../../../src/discovery/discovery-result.js';
+import { computeCandidateDigests } from '../../../src/discovery/fingerprint.js';
+import { searchCheckPlanOf } from '../../../src/discovery/search-check-plan.js';
 import { auditStartCheckOf, startRejectionViewOf, type AuditStartCheckInput, type AutoLoginStartInputs } from '../src/server/audit-start-check';
 
 const TEST_ORIGIN = 'https://app.example.invalid';
@@ -219,7 +224,6 @@ describe('T26e: the automated login check of the start screen and the login chec
 
   it('has no blocker when the credential, the encryption and the limits allow the start', () => {
     expect(automated(ready)).toEqual({ blocker: null, errorCodes: [], authRequired: true, authSetupErrors: [], nextAllowedAt: null });
-    expect(automated(ready, { jobKind: 'LOGIN_CHECK' }).blocker).toBeNull();
   });
 
   it.each([
@@ -238,24 +242,17 @@ describe('T26e: the automated login check of the start screen and the login chec
   });
 
   // OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.3 の 2）: 「毎回手でログインする」の自動ログインのプロファイルは、手でログインするので、自動ログインの
-  // 開始の前の確かめと上限を当てない（ジョブの管理と同じ判定 `manualLoginEveryTimeApplies`）。ログインの確かめのジョブには、今どおり当てる。
+  // 開始の前の確かめと上限を当てない（ジョブの管理と同じ判定 `manualLoginEveryTimeApplies`）。
   it('does not apply the automated login checks when the profile logs in by hand every time (OP-1)', () => {
     const limit = decideAutoLoginStart({ attempts: [{ startedAt: '20261011085800', retryAfterUntil: null }], hold: null, now: NOW });
     const manualEveryTime = { ...automatedProfile, loginPreference: 'MANUAL_EVERY_TIME' } satisfies SiteProfile;
     expect(automated({ ...ready, limit }, { profile: manualEveryTime }).blocker).toBeNull();
     expect(automated({ ...ready, credential: null }, { profile: manualEveryTime }).blocker).toBeNull();
-    expect(automated({ ...ready, limit }, { profile: manualEveryTime, jobKind: 'LOGIN_CHECK' }).blocker).toBe('AUTO_LOGIN_RATE_LIMITED');
   });
 
   it('puts the auth setup and the profile checks before the automated login check', () => {
     expect(automated({ ...ready, credential: null }, { storedSetup: null }).blocker).toBe('AUTH_SETUP_MISSING');
     expect(automated({ ...ready, credential: null }, { context: undefined }).blocker).toBe('TARGET_CONFIG_UNAVAILABLE');
-  });
-
-  it('rejects a login check of a profile that does not use the automated login (AUTH_STRATEGY_NOT_EXECUTABLE)', () => {
-    expect(check({ jobKind: 'LOGIN_CHECK' }).blocker).toBe('AUTH_STRATEGY_NOT_EXECUTABLE');
-    expect(check({ jobKind: 'LOGIN_CHECK', profile: publicProfile, storedSetup: null }).blocker).toBe('AUTH_STRATEGY_NOT_EXECUTABLE');
-    expect(check({ jobKind: 'LOGIN_CHECK', status: 'RETIRED' }).blocker).toBe('PROFILE_RETIRED');
   });
 
   it('returns the next allowed time of a job manager rejection as ISO 8601, only for the limit reasons', () => {
@@ -320,12 +317,32 @@ describe('T28b: the start check of a write mode profile', () => {
       profile: writeAutomatedProfile, jobKind: 'AUDIT', storedSetup: stored({ setup: writeAutomatedSetup }), autoLogin: { ...ready, credential: null },
     }).blocker).toBe('CREDENTIAL_MISSING');
   });
+});
 
-  it('allows the login check of an automated login write mode profile only', () => {
-    expect(check({ profile: writeProfile, jobKind: 'LOGIN_CHECK' }).blocker).toBe('AUTH_STRATEGY_NOT_EXECUTABLE');
-    expect(check({ profile: writeAutomatedProfile, jobKind: 'LOGIN_CHECK', storedSetup: stored({ setup: writeAutomatedSetup }), autoLogin: ready }))
-      .toEqual({ blocker: null, errorCodes: [], authRequired: true, authSetupErrors: [], nextAllowedAt: null });
-    expect(check({ profile: writeAutomatedProfile, jobKind: 'LOGIN_CHECK', storedSetup: stored({ setup: writeAutomatedSetup }), autoLogin: { ...ready, credential: null } }).blocker)
-      .toBe('CREDENTIAL_MISSING');
+// D-11（Q34c。ユーザーの判断「画面をジョブの管理に合わせる」）: READ の確かめの「定義がない」は、ジョブの管理と同じく、人の定義と検索の確かめの組を
+// 合わせて数え、自動ログインの確かめの後に当てる。
+describe('D-11: the READ check blocker of the start screen is the one of the job manager', () => {
+  const writeProfile = { ...authProfile, mode: 'TEST_APPROVED_WRITE' } satisfies SiteProfile;
+  const searchForm = sampleForm({
+    page: { origin: TEST_ORIGIN, path: '/admin/items' }, formMethod: 'GET', action: sampleAction('/admin/items', [], TEST_ORIGIN), submitterText: '検索',
+    fields: [sampleField('q', 'search')],
+  });
+  const searchCandidate = {
+    ...searchForm, ...classifyCandidate(searchForm, { allowedOrigins: new Set([TEST_ORIGIN]) }), ...computeCandidateDigests(searchForm),
+  };
+  const latestDiscovery = {
+    pages: [{
+      url: `${TEST_ORIGIN}/admin/items`, state: 'READ', blockedRequests: 0,
+      record: { location: { origin: TEST_ORIGIN, path: '/admin/items' }, incompleteReasons: [], candidates: [searchCandidate] },
+    }],
+  } as unknown as DiscoveryDocument;
+
+  it('starts a READ check without a definition when the last discovery has search checks', () => {
+    expect(searchCheckPlanOf(latestDiscovery).combos.length).toBeGreaterThan(0);
+    expect(check({ profile: writeProfile, jobKind: 'READ_CHECK', readCheckDefinitionCount: 0, latestDiscovery }).blocker).toBeNull();
+  });
+
+  it('stops at the missing setup before the missing definitions', () => {
+    expect(check({ profile: writeProfile, jobKind: 'READ_CHECK', readCheckDefinitionCount: 0, storedSetup: null }).blocker).toBe('AUTH_SETUP_MISSING');
   });
 });

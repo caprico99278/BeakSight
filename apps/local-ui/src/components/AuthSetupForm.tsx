@@ -63,6 +63,7 @@ import {
   LOCAL_UI_TEXT,
 } from '../../../../src/presentation/messages.js';
 import { loginTransportDisplay } from '../display/labels';
+import { closedListRejection, settleServerFunction } from '../display/server-function-outcome';
 import { linesOf, textOfLines } from '../display/form-lines';
 import { proposedAuthSetupBodyOf, type AuthSetupBody } from '../../../../src/control/auth/auth-setup-proposal.js';
 import { entryProposalSelectorsOf, observedDraftFieldsOf } from '../display/entry-check-draft';
@@ -78,6 +79,11 @@ import type { AuthSetupSaveView } from '../server/auth-setup-functions';
 import { scriptLoginNoticesOf } from '../display/script-login-notices';
 import { FieldFrame } from './FieldFrame';
 import { Notice } from './Notice';
+import { RequestFailedNotice } from './RequestFailedNotice';
+
+/** 認証の設定の保存を拒んだ結果。読み方は共通の部品（`settleServerFunction`。D-03）。 */
+type AuthSetupSaveRejection = Extract<AuthSetupSaveView, { ok: false }>;
+const isAuthSetupSaveRejection = closedListRejection<AuthSetupSaveRejection['reason'], AuthSetupSaveRejection>(AUTH_SETUP_STORE_REJECTION_DESCRIPTIONS);
 
 /** 自動ログインの失敗の条件 1 つの欄の値（T26e）。 */
 export interface FailureConditionFormValues {
@@ -498,6 +504,7 @@ export function AuthSetupForm({
   const [values, setValues] = useState<AuthSetupFormValues>(initialValues);
   const [saving, setSaving] = useState(false);
   const [rejection, setRejection] = useState<RejectionDisplay | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   const errorsOf = (field: AuthSetupFormField): readonly string[] => rejection?.fieldErrors[field] ?? [];
   const change = <TKey extends keyof AuthSetupFormValues>(key: TKey, value: AuthSetupFormValues[TKey]): void => {
     setValues((current) => ({ ...current, [key]: value }));
@@ -599,12 +606,18 @@ export function AuthSetupForm({
         event.preventDefault();
         setSaving(true);
         setRejection(null);
-        void onSave(values)
-          .then((result) => {
-            if (result.ok) {
-              onSaved();
-            } else {
-              setRejection(rejectionDisplayOf(result, hiddenFields));
+        setRequestFailed(false);
+        void settleServerFunction<Extract<AuthSetupSaveView, { ok: true }>, AuthSetupSaveRejection>(onSave(values), isAuthSetupSaveRejection)
+          .then((outcome) => {
+            switch (outcome.kind) {
+              case 'ACCEPTED':
+                onSaved();
+                return;
+              case 'REJECTED':
+                setRejection(rejectionDisplayOf(outcome.rejection, hiddenFields));
+                return;
+              default:
+                setRequestFailed(true);
             }
           })
           .finally(() => setSaving(false));
@@ -615,13 +628,15 @@ export function AuthSetupForm({
           <p data-testid="auth-setup-rejection" data-reason={rejection.view.reason}>{rejectionText.description}</p>
           {rejection.formErrors.map((error) => <p key={error}>{error}</p>)}
           <p>{rejectionText.action}</p>
-          {rejection.view.reason === 'PROFILE_REVISION_CONFLICT' ? (
+          {/* N06: 別の保存で設定が変わったときも、読み込み直して今の内容から直せるようにする。 */}
+          {rejection.view.reason === 'PROFILE_REVISION_CONFLICT' || rejection.view.reason === 'AUTH_SETUP_CHANGED' ? (
             <div className="button-row">
               <button type="button" className="button" onClick={onReload}>{LOCAL_UI_TEXT.reload}</button>
             </div>
           ) : null}
         </Notice>
       ) : null}
+      {requestFailed ? <RequestFailedNotice testId="auth-setup-request-failed" /> : null}
 
       {destinationsLocked ? <p className="field-hint" data-testid="auth-setup-destination-locked">{text.destinationLockedNote}</p> : null}
       {destinationText('loginStartUrl', 'loginStartUrl', text.loginStartUrlHint)}

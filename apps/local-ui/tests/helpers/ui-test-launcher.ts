@@ -1,7 +1,7 @@
 /**
  * RB-7: 画面のテストの、画面のサーバの起動の入口（子の process で `node <このファイル> --port <番号> …` と動かす。Node の型の除去で実行する）。
  * - データの根は、この process の cwd（テストの一時のフォルダ）。監査のワーカーの入口は、その中の `TEST_WORKER_ENTRY`（`local-server.ts` が書く）。
- * - リポジトリのビルドの出力（`apps/local-ui/dist`、`dist`）を、写さずにそのまま使う。2 つ目の入口（`launcher-bridge.js`）に根と入口を入れてから、
+ * - リポジトリのビルドの出力（監査の本体と画面の今の版）を、写さずにそのまま使う。2 つ目の入口（`launcher-bridge.js`）に根と入口を入れてから、
  *   本番と同じ起動の部品の本体（`runLocalUiLauncher`）を呼ぶ（同じ URL の module なので、本体が読む 2 つ目の入口と同じ状態を共有する）。
  * - 製品の入口ではない（利用者の起動の手順にない。本番の起動の部品は根を入れない。Gate `local-ui-runtime-boundary`）。
  */

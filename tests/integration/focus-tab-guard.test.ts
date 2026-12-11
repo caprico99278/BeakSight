@@ -14,8 +14,8 @@ import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { AuditSendPolicyName } from '../../src/core/audit-send-policy.js';
 import type { PageAuditOutcome } from '../../src/core/contracts.js';
 import { wait } from '../../src/core/deadline.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
@@ -23,6 +23,8 @@ import { BOTH_CHROMIUM_LAUNCHERS, testContextsOf, useSharedRunBrowser, withoutBr
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 全部の後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
@@ -100,6 +102,7 @@ async function auditPage(
   const root = await mkdtemp(join(tmpdir(), 'beaksight-focus-tab-'));
   try {
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => {
         const ledger = new SafetyLedger();
         ledgers.push(ledger);
@@ -107,8 +110,7 @@ async function auditPage(
       }, { ...TEST_FACTORY_OPTIONS, navigationPacer, ...auditSendOptionsOf(config, []) }),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: root,
       navigationPacer,
       safetyViolationRecorded: () => false,

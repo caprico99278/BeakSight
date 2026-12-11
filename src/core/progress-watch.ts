@@ -15,6 +15,7 @@ import { collectorIncompleteReason } from './status.js';
 import { resolveTimeoutMs } from './deadline.js';
 import { PRODUCTION_OBSERVATION_WINDOWS } from './observation-windows.js';
 import type { IncompleteReason, IncompleteReasonCode, PageAuditStage } from './contracts.js';
+import { SYSTEM_CLOCK } from './clock.js';
 
 /**
  * 反応なしの長さ（ms）。最後の中身の進みから、この長さの間に中身の進みがなければ段を終える。
@@ -83,7 +84,7 @@ export async function watchProgress<T>(
   options: ProgressWatchOptions = {},
 ): Promise<WatchedOutcome<T>> {
   const quietLimitMs = resolveTimeoutMs(options.quietLimitMs, PROGRESS_WATCH_QUIET_LIMIT_MS);
-  const now = options.now ?? ((): number => Date.now());
+  const now = options.now ?? ((): number => SYSTEM_CLOCK.now());
   const runDeadlineAtMs = options.runDeadlineAtMs ?? null;
   const contentKinds = options.contentKinds ?? CONTENT_PROGRESS_SIGNAL_KINDS;
   const controller = new AbortController();

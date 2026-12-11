@@ -129,6 +129,23 @@ describe('AS-a: the audit send policy of the request policy (classifyPassiveRequ
       expect(decide(facts('POST', `${APP_ORIGIN}/api/save`), { auditSend: auditSend(), auditStage: auditStage(true) })).toEqual(PASSED);
     });
 
+    // AUTH-B1: 認証つきの Run の Isolated Interaction Context（`serviceOriginReadsOnly`）は、サービスの Origin へ、読み取りと token の更新の形だけを送る。
+    it('sends only the reads and the token refresh to the service Origin of a Context that only reads it', () => {
+      const policy: PassiveRequestPolicyOptions = { auditSend: auditSend(), auditStage: { ...auditStage(), serviceOriginReadsOnly: true } };
+      expect(decide(facts('GET', `${SERVICE_ORIGIN}/rest/v1/members`), policy))
+        .toEqual({ action: 'ALLOW', delivery: 'DIRECT', auditStageAdmission: { kind: 'SERVICE_ORIGIN_READ' } });
+      expect(decide(facts('POST', `${SERVICE_ORIGIN}${TOKEN_PATH}?grant_type=refresh_token`), policy)).toEqual(PASSED);
+      for (const blocked of [
+        facts('POST', `${SERVICE_ORIGIN}/rest/v1/rpc/get_members`),
+        facts('DELETE', `${SERVICE_ORIGIN}/rest/v1/members`),
+        facts('POST', `${SERVICE_ORIGIN}${TOKEN_PATH}?grant_type=password`),
+        facts('POST', `${SERVICE_ORIGIN}${TOKEN_PATH}?grant_type=refresh_token`, 'document', true, true),
+      ]) {
+        expect(decide(blocked, policy).action).toBe('BLOCK');
+      }
+      expect(decide(facts('POST', `${APP_ORIGIN}/api/save`), policy)).toEqual(PASSED);
+    });
+
   });
 });
 

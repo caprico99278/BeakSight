@@ -925,6 +925,14 @@ describe('DUPLICATE_ELEMENT_ID', () => {
     expect(of('used')?.message).not.toContain(DUPLICATE_ELEMENT_ID_TEXT.unreferencedNote);
     expect(hasLoweredFindingClass(of('used')?.groupingKeys ?? [])).toBe(false);
   });
+
+  it('R12-U6: keeps the places of the elements as the place keys, without changing the findings', () => {
+    const duplicates = findingsOf(evaluate([domRecord({
+      duplicateIds: [{ id: 'menu', count: 3, truncated: false, referenceCount: 1, places: ['FOOTER', 'HEADER', 'HEADER'] }],
+    })]), 'DUPLICATE_ELEMENT_ID');
+    expect(duplicates).toHaveLength(1);
+    expect(duplicates[0]?.groupingKeys?.filter(({ name }) => name === 'pagePlace').map(({ value }) => value)).toEqual(['HEADER', 'FOOTER']);
+  });
 });
 
 describe('INVALID_CANONICAL_URL', () => {
@@ -963,18 +971,18 @@ describe('INVALID_CANONICAL_URL', () => {
 // ---------------------------------------------------------------------------------------------------------------
 
 describe('FORM_WITHOUT_ACTION', () => {
-  it('action がない（空の）form で、事実の記録として INFO を作る', () => {
-    const findings = evaluate([domRecord({ forms: [form({ action: '', method: 'post' }), form()] })]);
+  it('action が空の値の form で、事実の記録として INFO を作る（前の版の記録の空の値も同じ）', () => {
+    const findings = evaluate([domRecord({ forms: [form({ action: ' ', method: 'post' }), form(), form({ action: '' })] })]);
     const forms = findingsOf(findings, 'FORM_WITHOUT_ACTION');
-    expect(forms).toHaveLength(1);
+    expect(forms).toHaveLength(2);
     expect(forms[0]).toMatchObject({ category: 'FORM', severity: 'INFO' });
     expect(forms[0]?.message).toContain('post');
     // AUD-6（S-09）: 利用者向けの文は事実の記録で、送れないとは書かない。
     expect(TECHNICAL_RULES.find(({ ruleId }) => ruleId === 'FORM_WITHOUT_ACTION')?.plainMessage).not.toMatch(/送れない|送られない|無効/u);
   });
 
-  it('action のある form では作らない', () => {
-    expect(findingsOf(evaluate([domRecord({ forms: [form({ action: '/contact' })] })]), 'FORM_WITHOUT_ACTION')).toEqual([]);
+  it('action のある form と、action の属性のない form では作らない', () => {
+    expect(findingsOf(evaluate([domRecord({ forms: [form({ action: '/contact' }), form({ action: null })] })]), 'FORM_WITHOUT_ACTION')).toEqual([]);
   });
 });
 

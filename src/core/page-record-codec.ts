@@ -246,7 +246,7 @@ function recheckBaseOf(evidence: readonly EvidenceRecord[], index: number): Evid
 }
 
 /** Evidence の並びを符号化する（並びと、layout・axe 以外の記録は変えない）。 */
-export function encodeEvidenceList(evidence: readonly EvidenceRecord[]): unknown[] {
+function encodeEvidenceList(evidence: readonly EvidenceRecord[]): unknown[] {
   return evidence.map((record, index) => {
     if (!isCodedType(record.type)) {
       return record;
@@ -262,7 +262,7 @@ export function encodeEvidenceList(evidence: readonly EvidenceRecord[]): unknown
 }
 
 /** `encodeEvidenceList` を戻す（1 回目の記録は、確かめ直しの記録より前にある）。 */
-export function decodeEvidenceList(encoded: readonly unknown[]): EvidenceRecord[] {
+function decodeEvidenceList(encoded: readonly unknown[]): EvidenceRecord[] {
   const decoded: EvidenceRecord[] = [];
   const byId = new Map<unknown, JsonRecord>();
   for (const item of encoded) {

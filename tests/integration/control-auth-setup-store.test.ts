@@ -395,3 +395,93 @@ describe('T34a: the auth setup version 3 in the store', () => {
     expect(rejection.errors.map(({ code }) => code)).toContain('AUTH_SETUP_SERVICE_ORIGIN_NOT_APPROVED');
   });
 });
+
+// N06: 画面が読んだ後に、別の保存（開始の画面の読まないパスの保存など。プロファイルの改訂は進まない）が設定を変えていたら、画面が読んだ文書から組み立てた
+// 全体の保存は、その変更を黙って古い値に戻さない（読んだ時点の設定 `expectedStored` を、書き込みのトランザクションの中で今の設定と照らす）。
+describe('N06: the save of a setup read before another save', () => {
+  const READ_EXCLUDED = ['/admin/logout'];
+  const ADDED_EXCLUDED = ['/admin/logout', '/admin/export'];
+
+  /** 画面が読んで、Server Function を通して送り返す値（凍結していない JSON の写し）。 */
+  const readByScreen = (opened: ControlDatabase): AuthSetup | null => {
+    const stored = getAuthSetup(opened, PROFILE_ID);
+    return stored === null ? null : JSON.parse(JSON.stringify(stored.setup)) as AuthSetup;
+  };
+
+  const saveReadAt = (opened: ControlDatabase, input: unknown, expectedStored: AuthSetup | null, resolveContext = resolveTestContext): AuthSetupStoreResult =>
+    saveAuthSetup(opened, input, { resolveContext, now: () => SAVED_AT, expectedStored });
+
+  it('rejects with AUTH_SETUP_CHANGED and keeps the excluded paths saved by another save in the same second', () => {
+    const opened = openPrepared();
+    expect(save(opened, setupFor(MIN_PROFILE_REVISION, { excludedPaths: READ_EXCLUDED })).ok).toBe(true);
+    // タブ A が設定を読む。
+    const readA = readByScreen(opened);
+    expect(readA?.excludedPaths).toEqual(READ_EXCLUDED);
+    // タブ B（開始の画面）が、今の設定の読まないパスだけを替えて保存する（改訂は進まない。保存の日時は同じ秒）。
+    const readB = readByScreen(opened);
+    expect(saveReadAt(opened, { ...readB, excludedPaths: ADDED_EXCLUDED }, readB).ok).toBe(true);
+    const afterB = rowsOf(opened);
+    // タブ A が、読んだ文書の別の欄を直して全体を保存する。
+    const rejection = rejectionOf(saveReadAt(opened, { ...readA, auditPathPrefixes: ['/admin/', '/reports/'] }, readA));
+    expect(rejection.reason).toBe('AUTH_SETUP_CHANGED');
+    expect(AUTH_SETUP_STORE_REJECTION_REASONS).toContain(rejection.reason);
+    expect(getAuthSetup(opened, PROFILE_ID)?.setup.excludedPaths).toEqual(ADDED_EXCLUDED);
+    expect(getAuthSetup(opened, PROFILE_ID)?.setup.auditPathPrefixes).toEqual(['/admin/']);
+    expect(rowsOf(opened)).toEqual(afterB);
+    expect(opened.connection.isTransaction).toBe(false);
+  });
+
+  it('rejects with AUTH_SETUP_CHANGED when another save lands after the validation and before the write', () => {
+    const opened = openPrepared();
+    expect(save(opened, setupFor(MIN_PROFILE_REVISION, { excludedPaths: READ_EXCLUDED })).ok).toBe(true);
+    const readA = readByScreen(opened);
+    let changed = false;
+    const changingResolver = (targetConfigPath: string): ReturnType<typeof resolveTestContext> => {
+      if (!changed) {
+        changed = true;
+        // 検証の文脈を用意する間（書き込みのトランザクションの外）に、別の保存が読まないパスを替えた。
+        const current = readByScreen(opened);
+        expect(saveReadAt(opened, { ...current, excludedPaths: ADDED_EXCLUDED }, current).ok).toBe(true);
+      }
+      return resolveTestContext(targetConfigPath);
+    };
+    const rejection = rejectionOf(saveReadAt(opened, { ...readA, maxLoginAttempts: 1 }, readA, changingResolver));
+    expect(rejection.reason).toBe('AUTH_SETUP_CHANGED');
+    expect(getAuthSetup(opened, PROFILE_ID)?.setup).toEqual(setupFor(MIN_PROFILE_REVISION, { excludedPaths: ADDED_EXCLUDED }));
+    expect(opened.connection.isTransaction).toBe(false);
+  });
+
+  it('rejects with AUTH_SETUP_CHANGED when the screen read no setup and another save created one', () => {
+    const opened = openPrepared();
+    const readA = readByScreen(opened);
+    expect(readA).toBeNull();
+    expect(save(opened, setupFor(MIN_PROFILE_REVISION, { excludedPaths: ADDED_EXCLUDED })).ok).toBe(true);
+    const rejection = rejectionOf(saveReadAt(opened, setupFor(MIN_PROFILE_REVISION, { excludedPaths: READ_EXCLUDED }), readA));
+    expect(rejection.reason).toBe('AUTH_SETUP_CHANGED');
+    expect(getAuthSetup(opened, PROFILE_ID)?.setup.excludedPaths).toEqual(ADDED_EXCLUDED);
+  });
+
+  it('saves as before when nothing changed after the screen read the setup (or read none)', () => {
+    const opened = openPrepared();
+    expect(readByScreen(opened)).toBeNull();
+    expect(saveReadAt(opened, setupFor(MIN_PROFILE_REVISION, { excludedPaths: READ_EXCLUDED }), null).ok).toBe(true);
+    const readA = readByScreen(opened);
+    const edited = { ...readA, auditPathPrefixes: ['/admin/', '/reports/'] };
+    const saved = saveReadAt(opened, edited, readA);
+    expect(saved.ok, JSON.stringify(saved)).toBe(true);
+    expect(getAuthSetup(opened, PROFILE_ID)?.setup).toEqual(edited);
+  });
+
+  it('keeps the reason of a credential destination change read from the latest setup', () => {
+    const opened = openPrepared();
+    expect(save(opened, setupFor(MIN_PROFILE_REVISION)).ok).toBe(true);
+    const readA = readByScreen(opened);
+    const rejection = rejectionOf(saveAuthSetup(opened, { ...readA, loginPostEndpoints: [{ origin: TEST_ORIGIN, path: '/admin/collect' }] }, {
+      resolveContext: resolveTestContext,
+      observedDestinationsOnly: { baselinesOf: () => [] },
+      expectedStored: readA,
+    }));
+    expect(rejection.reason).toBe('CREDENTIAL_DESTINATION_OBSERVED_ONLY');
+    expect(getAuthSetup(opened, PROFILE_ID)?.setup).toEqual(setupFor(MIN_PROFILE_REVISION));
+  });
+});

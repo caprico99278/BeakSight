@@ -2,11 +2,14 @@ import {
   INTERACTION_HREF_KINDS,
   type InteractionBoundingBoxEvidence,
   type InteractionCandidateEvidence,
+  type InteractionFormSubmissionEvidence,
   type InteractionHrefKindEvidence,
+  type InteractionIdentityOccurrence,
   type InteractionRejectionReasonEvidence,
 } from '../core/evidence-types.js';
 import { isNonNegativeSafeInteger } from '../core/guards.js';
 import { isSha256Fingerprint } from '../core/ids.js';
+import { classifyUrl } from '../core/admission-policy.js';
 
 /** Interaction の候補の `href` の種類。定義は `src/core/evidence-types.ts` に1か所だけ置く。 */
 export type InteractionHrefKind = InteractionHrefKindEvidence;
@@ -77,6 +80,16 @@ function validControlledState(
     && controlledVisible !== controlledHidden;
 }
 
+/** DEF-335: 同じ ID の中の順番（1 から数まで）と数（2 以上）。 */
+function validIdentityOccurrence({ position, count }: InteractionIdentityOccurrence): boolean {
+  return Number.isSafeInteger(position) && Number.isSafeInteger(count) && position >= 1 && count >= 2 && position <= count;
+}
+
+/** R12-U7: form の中のボタンの送り方の事実の形。 */
+function validFormSubmission({ method, action, sensitiveField, dangerousWords }: InteractionFormSubmissionEvidence): boolean {
+  return typeof method === 'string' && typeof action === 'string' && typeof sensitiveField === 'boolean' && typeof dangerousWords === 'boolean';
+}
+
 /**
  * 候補が形の契約を満たすか。L10（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4。INV-LIMITS の N3・N4）: 数と長さの上限（前は順番が `maxOrdinal` 99
  * 以下、属性の長さが `maxAttributeLength`・`maxTextLength`・`maxUrlLength` 以下）は撤廃した。数と長さでは拒まず、形（種類・印の形・矩形など）だけを見る。
@@ -107,6 +120,11 @@ function candidateIsWellFormed(candidate: InteractionCandidate): boolean {
     && typeof candidate.visible === 'boolean'
     && typeof candidate.destructiveAction === 'boolean'
     && (candidate.aiAction === undefined || typeof candidate.aiAction === 'boolean')
+    && (candidate.commitAction === undefined || typeof candidate.commitAction === 'boolean')
+    && (candidate.toggleAction === undefined || typeof candidate.toggleAction === 'boolean')
+    && (candidate.identityOccurrence === undefined || validIdentityOccurrence(candidate.identityOccurrence))
+    && (candidate.controlledContentDigest === undefined || candidate.controlledContentDigest === null || isSha256Fingerprint(candidate.controlledContentDigest))
+    && (candidate.formSubmission === undefined || (candidate.formAssociated && validFormSubmission(candidate.formSubmission)))
     && finiteRectangle(candidate.boundingBox, candidate.visible)
     && (candidate.href === null) === (candidate.hrefKind === 'NONE')
     && validControlledState(candidate.ariaControls, candidate.controlledVisible, candidate.controlledHidden);
@@ -149,6 +167,8 @@ const INTERACTION_REJECTION_LEDGER_RECORDS: Readonly<Record<InteractionRejection
     NAVIGATION_HREF: 'EXCLUDED_CANDIDATE',
     DESTRUCTIVE_ACTION_SKIPPED: 'EXCLUDED_CANDIDATE',
     AI_ACTION_SKIPPED: 'EXCLUDED_CANDIDATE',
+    COMMIT_ACTION_SKIPPED: 'EXCLUDED_CANDIDATE',
+    TOGGLE_ACTION_SKIPPED: 'EXCLUDED_CANDIDATE',
     EXTERNAL_ACTION: 'BLOCKED_EXTERNAL_ACTION',
     DOWNLOAD: 'BLOCKED_EXTERNAL_ACTION',
     DISABLED: 'NONE',
@@ -171,19 +191,71 @@ function reject(reason: InteractionRejectionReason): InteractionAdmission {
   return Object.freeze({ action: 'REJECT', reason });
 }
 
-export function classifyInteractionCandidate(candidate: InteractionCandidate): InteractionAdmission {
+/**
+ * B4（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 6）: Interaction の候補の選び方と判定の範囲。`PUBLIC` は公開の Run（今までの決まり）、
+ * `AUTHENTICATED` は認証つきの Run（読み取りの操作の候補を足し、確定の操作と切り替えを押さない）。発見・解決・読み取り・判定に同じ値を渡す。
+ */
+export type InteractionReadScope = 'PUBLIC' | 'AUTHENTICATED';
+
+/**
+ * R12-U7（ユーザーの判断 2026-12-11）: 公開の Run（ログインなし。書き込みの段はログインの Run だけにある）で、見るだけの GET の form のボタンを押してよい範囲。
+ * 作るのは Run の持ち主（`RunCoordinator`）だけで、ログインの Run と省略（`null`）は今までどおり form のボタンを押さない。
+ */
+export interface ReadOnlyFormPress {
+  /** 実効の送り先が入っていなければならない、許可した Origin。 */
+  readonly allowedOrigins: ReadonlySet<string>;
+}
+
+/**
+ * R12-U7: form の中のボタンを押してよいか（判定はここだけ）。次の全部を満たすときだけ真。押した後は今の凍結と Guard が読み取りでない要求を止める。
+ * - 公開の Run の範囲（`forms`）が渡されている。
+ * - 実効の method が GET（ボタンの `formmethod` を含む。不明・dialog・POST などは偽）。
+ * - 実効の送り先が、許可した Origin の中の http(s) の URL。
+ * - form に password・file の欄がなく、enctype が multipart でない。
+ * - form の中のボタンの語が、危険な語（削除・確定・AI）に当たらない（候補自身の削除・AI の印は、この後の判定が今どおり見る）。
+ */
+function readOnlyFormPressable(candidate: InteractionCandidate, forms: ReadOnlyFormPress | null): boolean {
+  const facts = candidate.formSubmission;
+  return forms !== null
+    && facts !== undefined
+    && facts.method === 'get'
+    && !facts.sensitiveField
+    && !facts.dangerousWords
+    && actionInAllowedOrigins(facts.action, forms.allowedOrigins);
+}
+
+/** R12-U7: 送り先が、許可した Origin の中の URL か（判定は `classifyUrl`。解析できない URL・http(s) でない URL・認証情報を含む URL は偽）。 */
+function actionInAllowedOrigins(action: string, allowedOrigins: ReadonlySet<string>): boolean {
+  const url = URL.parse(action);
+  return url !== null && classifyUrl(url, { allowedOrigins }).kind === 'INTERNAL_NAVIGABLE';
+}
+
+/**
+ * 候補を押してよいか。`AUTHENTICATED` は、認証つきの発見が付ける印（`commitAction`・`toggleAction`）のない候補を押さない（公開の発見の候補を取り違えない）。印が
+ * 真の候補は、範囲によらず押さない（公開の発見は印を付けないので、公開の Run の判定は変わらない）。
+ */
+export function classifyInteractionCandidate(
+  candidate: InteractionCandidate,
+  scope: InteractionReadScope = 'PUBLIC',
+  forms: ReadOnlyFormPress | null = null,
+): InteractionAdmission {
   try {
     if (!candidateIsWellFormed(candidate) || candidate.hrefKind === 'MALFORMED') {
       return reject('MALFORMED_CANDIDATE');
     }
+    if (scope !== 'PUBLIC' && (candidate.commitAction === undefined || candidate.toggleAction === undefined)) {
+      return reject('MALFORMED_CANDIDATE');
+    }
     const type = candidate.type?.toLowerCase() ?? null;
-    if (type === 'submit') {
+    // R12-U7: 公開の Run の、見るだけの GET の form のボタンは、送信もクリアも押す（欄は空のまま。ほかの判定は今どおり当てる）。
+    const readOnlyForm = scope === 'PUBLIC' && readOnlyFormPressable(candidate, forms);
+    if (type === 'submit' && !readOnlyForm) {
       return reject('SUBMISSION_CONTROL');
     }
-    if (type === 'reset') {
+    if (type === 'reset' && !readOnlyForm) {
       return reject('RESET_CONTROL');
     }
-    if (candidate.formAssociated) {
+    if (candidate.formAssociated && !readOnlyForm) {
       return reject('FORM_ASSOCIATED');
     }
     if (candidate.download) {
@@ -202,6 +274,13 @@ export function classifyInteractionCandidate(candidate: InteractionCandidate): I
     // AIW（ユーザーの判断 2026-11-20）: AI の操作は押さない（判定は候補を作るときの `isAiAction`）。
     if (candidate.aiAction === true) {
       return reject('AI_ACTION_SKIPPED');
+    }
+    // B4: 認証つきの Run の、確定の操作と切り替えは押さない（判定は候補を作るときの `isCommitAction` と切り替えの事実）。
+    if (candidate.commitAction === true) {
+      return reject('COMMIT_ACTION_SKIPPED');
+    }
+    if (candidate.toggleAction === true) {
+      return reject('TOGGLE_ACTION_SKIPPED');
     }
     if (candidate.disabled) {
       return reject('DISABLED');

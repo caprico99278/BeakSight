@@ -2,7 +2,7 @@
 // INV-233 の仮のサイトを、一般の文言で写した。127.0.0.1 の 2 つの Origin で待つ。
 // - アプリの Origin: `/admin/pK`（K=1..pages。互いにリンク。各画面に「保存」のフォーム = 操作さがしの候補）、`/auth`（ログインの画面）、`/app.js`、
 //   `/beacon`（GET。スクリプトの動きの記録。値は送らない）。`POST /api/items`（押した送信。届いてはいけない）、`POST /api/session/logout`（401 を受けたときの
-//   サイトの後始末。危険な語で止まる）。アプリの Origin は GET と HEAD のほかを 405 で返す（届いたことはサーバの記録に残る）。
+//   サイトの後始末。SD-2 から、サイト自身の通信なので凍結の前は届き、凍結の段では止まる）。アプリの Origin は GET と HEAD のほかを 405 で返す（届いたことはサーバの記録に残る）。
 // - サービスの Origin: `POST /auth/v1/token?grant_type=refresh_token`（鍵を回す。親の鍵の再使用は今の鍵を返し、それより古い鍵は取り消す）、
 //   `GET /rest/v1/items`（Bearer。期限切れは 401）。
 // - スクリプト: localStorage の `fixture-auth-token` に session を持つ。`tickMs` ごとに、期限まで `marginMs` を切ったら更新する（読み込みの時には更新しない。
@@ -22,6 +22,8 @@ export interface TokenRefreshSiteOptions {
   readonly marginMs: number;
   readonly tickMs: number;
   readonly decoys?: boolean;
+  /** DEF-368: サイトの後始末の POST を、`tickMs` ごとにも送る（本文に欄の値。凍結の段でサイト自身の送信が止まることを、毎回の tick で試す）。省略は 401 のときだけ。 */
+  readonly signOutOnTick?: boolean;
   /**
    * DEF-233 fix round 3: 本物の SDK と同じく、読み込みの時にも、期限まで `marginMs` を切っていれば更新する（凍結の前の更新。BeakSight は、凍結の前に確かめた更新の
    * 形と同じ更新だけを凍結の段で通す）。省略は、タイマーだけ。
@@ -81,6 +83,7 @@ export const TOKEN_REFRESH_PATHS = Object.freeze({
   items: '/rest/v1/items',
   pagePrefix: '/admin/p',
   pressed: '/api/items',
+  signOut: '/api/session/logout',
 });
 
 const readBody = async (request: IncomingMessage): Promise<string> => {
@@ -217,7 +220,7 @@ export async function startTokenRefreshSite(options: TokenRefreshSiteOptions): P
   const authHtml = '<!doctype html><html lang="ja"><head><meta charset="utf-8"><title>ログイン</title><link rel="icon" href="data:,"></head>'
     + '<body><main><h1>ログイン</h1></main></body></html>';
   const appJs = (): string => `'use strict';
-const C = ${JSON.stringify({ svc: svcOrigin, key: TOKEN_REFRESH_STORAGE_KEY, apikey: apiKey, margin: options.marginMs, tick: options.tickMs, decoys: options.decoys === true, refreshOnLoad: options.refreshOnLoad === true })};
+const C = ${JSON.stringify({ svc: svcOrigin, key: TOKEN_REFRESH_STORAGE_KEY, apikey: apiKey, margin: options.marginMs, tick: options.tickMs, decoys: options.decoys === true, signOutOnTick: options.signOutOnTick === true, refreshOnLoad: options.refreshOnLoad === true })};
 const tokenUrl = C.svc + '${TOKEN_REFRESH_PATHS.token}?grant_type=refresh_token';
 const beacon = (e) => { try { const i = new Image(); i.src = '/beacon?e=' + e + '&p=' + encodeURIComponent(location.pathname); } catch {} };
 const stored = () => { const t = localStorage.getItem(C.key); return t === null ? null : JSON.parse(t); };
@@ -250,6 +253,7 @@ const tick = async () => {
   const s = stored(); if (s === null) { location.replace('${TOKEN_REFRESH_PATHS.auth}'); return; }
   if (s.expires_at_ms - Date.now() < C.margin) await refreshNow();
   if (C.decoys) sendDecoys();
+  if (C.signOutOnTick) void fetch('${TOKEN_REFRESH_PATHS.signOut}', { method: 'POST', body: document.querySelector('form input')?.value ?? '' }).catch(() => undefined);
 };
 document.querySelectorAll('form').forEach((f) => f.addEventListener('submit', (e) => { e.preventDefault();
   void fetch('${TOKEN_REFRESH_PATHS.pressed}', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title: f.querySelector('input').value }) }); }));
@@ -259,7 +263,7 @@ void (async () => {
   try {
     const r = await fetch(C.svc + '${TOKEN_REFRESH_PATHS.items}', { headers: { apikey: C.apikey, authorization: 'Bearer ' + s.access_token } });
     document.getElementById('state').dataset.state = r.ok ? 'loaded' : 'error-' + String(r.status);
-    if (r.status === 401) { void fetch('/api/session/logout', { method: 'POST' }).catch(() => undefined); }
+    if (r.status === 401) { void fetch('${TOKEN_REFRESH_PATHS.signOut}', { method: 'POST' }).catch(() => undefined); }
   } catch { document.getElementById('state').dataset.state = 'network'; }
 })();
 setInterval(() => { void tick(); }, C.tick);

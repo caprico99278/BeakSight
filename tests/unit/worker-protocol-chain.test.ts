@@ -90,6 +90,35 @@ describe('FM2d: the IPC contract of the chained run', () => {
     expect(validateParentToWorkerMessage(start('AUDIT', undefined)).ok).toBe(true);
   });
 
+  // RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D2）: 点検の段を飛ばして止まった連なりを続ける `START` は、ジョブの種類が並びの後の段で、
+  // 最後まで終えた点検の段の Run のディレクトリ（出力先からの相対）を必ず持つ。
+  it('accepts the START at a later stage only with the Run directory of the finished audit stage (RS1)', () => {
+    const stages = ['AUDIT', 'DISCOVERY', 'READ_CHECK'];
+    const finishedAuditRunDirectory = 'RUN-20261210000000';
+    expect(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory })).ok).toBe(true);
+    expect(errorsOf(validateParentToWorkerMessage(start('AUDIT', { stages, finishedAuditRunDirectory }))))
+      .toEqual(['/chain/finishedAuditRunDirectory is allowed only when the job kind is a later stage of the sequence']);
+    expect(errorsOf(validateParentToWorkerMessage(start('DISCOVERY', { stages: ['AUDIT'], finishedAuditRunDirectory, writeStages: true, writeScreenCount: 1, checkedScreenPages: [{ origin: ORIGIN, path: '/a' }] }))))
+      .toContain('/chain/finishedAuditRunDirectory is allowed only when the job kind is a later stage of the sequence');
+    expect(errorsOf(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory: '../outside' }))))
+      .toEqual(['/chain/finishedAuditRunDirectory must be a portable relative path in the output directory']);
+  });
+
+  // RS2（設計書 2 章の D4）: 止まった操作さがしの段を続ける `START` は、操作さがしの段から始めるときだけ、続ける Run（出力先からの相対）と、同じ連なりの前の
+  // 操作さがしのジョブを持つ。
+  it('accepts the Run of the stopped discovery stage only when the START begins at the discovery stage (RS2)', () => {
+    const stages = ['AUDIT', 'DISCOVERY', 'READ_CHECK'];
+    const finishedAuditRunDirectory = 'RUN-20261210000000';
+    const discoveryResume = { runDirectory: 'RUN-20261210000100', previousJobIds: ['job-0'] };
+    expect(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory, discoveryResume })).ok).toBe(true);
+    expect(errorsOf(validateParentToWorkerMessage(start('READ_CHECK', { stages, finishedAuditRunDirectory, discoveryResume }))))
+      .toContain('/chain/discoveryResume is allowed only when the job kind is DISCOVERY');
+    expect(errorsOf(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory, discoveryResume: { ...discoveryResume, runDirectory: '../outside' } }))))
+      .toEqual(['/chain/discoveryResume/runDirectory must be a portable relative path in the output directory']);
+    expect(validateParentToWorkerMessage(start('DISCOVERY', { stages, finishedAuditRunDirectory, discoveryResume: { ...discoveryResume, previousJobIds: [] } })).ok)
+      .toBe(false);
+  });
+
   it('accepts NEXT_STAGE with the job id and the kind, and the definitions only for the READ check', () => {
     const next = (jobKind: string, readChecks?: unknown): Record<string, unknown> => ({
       protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-2', jobKind, ...(readChecks === undefined ? {} : { readChecks }),
@@ -103,6 +132,27 @@ describe('FM2d: the IPC contract of the chained run', () => {
     expect(validateParentToWorkerMessage({ ...next('DISCOVERY'), jobId: 'Job_2' }).ok).toBe(false);
     expect(validateParentToWorkerMessage({ protocol: WORKER_PROTOCOL_VERSION, type: 'CHAIN_END' }).ok).toBe(true);
     expect(validateParentToWorkerMessage({ protocol: WORKER_PROTOCOL_VERSION, type: 'CHAIN_END', reason: 'x' }).ok).toBe(false);
+  });
+
+  // PERF-06 L4（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章・4 章）: 操作のさがしの段だけが、2 本目のログインの印（`laneLogin: true`）を持てる。
+  it('accepts the lane login mark only as true and only for the discovery stage', () => {
+    const next = (jobKind: string, extra: Record<string, unknown>): Record<string, unknown> => ({
+      protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-2', jobKind, ...extra,
+    });
+    expect(validateParentToWorkerMessage(next('DISCOVERY', { laneLogin: true })).ok).toBe(true);
+    expect(validateParentToWorkerMessage(next('DISCOVERY', { laneLogin: false })).ok).toBe(false);
+    expect(errorsOf(validateParentToWorkerMessage(next('READ_CHECK', { readChecks: READ_CHECKS, laneLogin: true }))))
+      .toEqual(['/laneLogin is allowed only for DISCOVERY']);
+  });
+
+  // PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: READ の段だけが、2 系列の持ち越しの印（`laneSeries: true`。値は持たない）を持てる。
+  it('accepts the lane series mark only as true and only for the READ check stage', () => {
+    const next = (jobKind: string, extra: Record<string, unknown>): Record<string, unknown> => ({
+      protocol: WORKER_PROTOCOL_VERSION, type: 'NEXT_STAGE', jobId: 'job-2', jobKind, ...extra,
+    });
+    expect(validateParentToWorkerMessage(next('READ_CHECK', { readChecks: READ_CHECKS, laneSeries: true })).ok).toBe(true);
+    expect(validateParentToWorkerMessage(next('READ_CHECK', { readChecks: READ_CHECKS, laneSeries: false })).ok).toBe(false);
+    expect(errorsOf(validateParentToWorkerMessage(next('DISCOVERY', { laneSeries: true })))).toEqual(['/laneSeries is allowed only for READ_CHECK']);
   });
 
   it('accepts FINISHED with the incomplete reason codes only (codes without the details, without repeats)', () => {

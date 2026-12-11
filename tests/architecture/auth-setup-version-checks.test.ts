@@ -2,9 +2,8 @@
  * 後方互換を捨てた後の片づけの Gate（PRE42-CC 組 UI-K3。台帳の CC-114。LG-3b の報告）。
  * - (a) 認証の設定の型（`AuthSetup`）は版 3 だけ（`AuthSetupV3`）。いつも真になる版の確かめ（`setup.schemaVersion === AUTH_SETUP_SCHEMA_VERSION_3`・
  *   `!==`。左右どちらでも）を、`src/` と画面（`apps/local-ui/src/`）に書かない。読み取った文書の版の確かめは、スキーマ（管理データの検証）が行う。
- * - (b) `npm run build` は、`schemas` を `dist/schemas` に写す前に `dist/schemas` を消す（消した Schema を dist に残さない）。依存を足さず、Node の
- *   標準の `fs`（`rmSync`・`cpSync`）の 1 行で行う。PRE42-CC 組 Z: `tsc` の前に `dist` の全体を消す（消した src のファイルの出力を dist に残さない。
- *   `dist/schemas` も、その中で消える）。順は「`dist` を消す → `tsc` → `schemas` を写す」。
+ * - (b) `npm run build` は、消した src のファイルの出力と消した Schema を、出力に残さない（PRE42-CC 組 Z）。SWAP-1: 動いている版を消さないよう、出力を消す代わりに、
+ *   毎回新しく作った空のフォルダへ `tsc` → `schemas` の写しの順で作る（版ごとの置き場所 `builds/<buildId>/`）。
  * - 判定は、Node.js 標準の `fs`、正規表現、文字列の検索だけで行う（近似の検査。コメントは数えない）。1 秒以内に終える。
  */
 import { readFileSync } from 'node:fs';
@@ -24,18 +23,21 @@ const findVersionComparisons = (content: string): readonly string[] => {
   return VERSION_COMPARISONS.flatMap((pattern) => [...code.matchAll(pattern)].map((match) => match[0]));
 };
 
-/** (b) `package.json` の `build` の、写す前に消す形。 */
+/** (b) `package.json` の `build` と、その道具（SWAP-1）。 */
 const buildScriptOf = (): string => (JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string> }).scripts['build'] ?? '';
-const REMOVE_OPTIONS = String.raw`\s*,\s*\{\s*recursive:\s*true\s*,\s*force:\s*true\s*\}\s*\)`;
-const COMPILE = /\btsc\s+-p\s+tsconfig\.build\.json\b/u;
-const COPY_SCHEMAS = /\bcpSync\(\s*'schemas'\s*,\s*'dist\/schemas'/u;
-/** 組 Z: `dist` の全体を `tsc` の前に消し、`schemas` は `tsc` の後に写す。 */
-const removesBeforeCopy = (script: string): boolean => {
-  const removal = script.search(new RegExp(String.raw`\brmSync\(\s*'dist'${REMOVE_OPTIONS}`, 'u'));
-  const compile = script.search(COMPILE);
-  const copy = script.search(COPY_SCHEMAS);
-  return removal >= 0 && compile > removal && copy > compile;
+const BUILD_SCRIPT = 'node tools/build/build.mjs product';
+const BUILD_TARGETS_PATH = 'tools/build/build-targets.ts';
+const VERSION_STORE_PATH = 'tools/build/version-store.ts';
+const COMPILE = /'tsconfig\.build\.json',\s*'--outDir',\s*distDirectory\b/u;
+const COPY_SCHEMAS = /\bcpSync\([^;]*'schemas'[^;]*join\(distDirectory, 'schemas'\)/u;
+/** 組 Z・SWAP-1: 渡された出力先へ `tsc` を流し、その後に `schemas` を写す。作る側は何も消さない（動いている版を消さない）。 */
+const compilesBeforeCopy = (tool: string): boolean => {
+  const compile = tool.search(COMPILE);
+  return compile >= 0 && tool.search(COPY_SCHEMAS) > compile && !/\brm(?:Sync|dirSync)?\(/u.test(tool);
 };
+/** SWAP-1: 出力先は、毎回新しく作った空のフォルダの中の `dist`（前の出力の残りが混ざらない）。 */
+const producesIntoNewDirectory = (store: string): boolean =>
+  /\bmkdtempSync\(/u.test(store) && /\bproduce\(join\(staging, BUILD_OUTPUT_DIRECTORY_NAME\)\)/u.test(store);
 
 describe('Gate: the clean-up after dropping the old auth setup versions (PRE42-CC group UI-K3, CC-114)', () => {
   it('(a) writes no always-true comparison with AUTH_SETUP_SCHEMA_VERSION_3 in src and the local UI', () => {
@@ -46,8 +48,10 @@ describe('Gate: the clean-up after dropping the old auth setup versions (PRE42-C
     expect(stopwatch.elapsedMs()).toBeLessThan(MAX_GATE_MS);
   });
 
-  it('(b) removes dist before compiling, and copies the schemas after compiling in npm run build (PRE42-CC group Z)', () => {
-    expect(removesBeforeCopy(buildScriptOf()), buildScriptOf()).toBe(true);
+  it('(b) compiles into a new folder, and copies the schemas after compiling in npm run build (PRE42-CC group Z, SWAP-1)', () => {
+    expect(buildScriptOf()).toBe(BUILD_SCRIPT);
+    expect(compilesBeforeCopy(scanSource(readFileSync(BUILD_TARGETS_PATH, 'utf8')).code)).toBe(true);
+    expect(producesIntoNewDirectory(scanSource(readFileSync(VERSION_STORE_PATH, 'utf8')).code)).toBe(true);
   });
 
   it('detects the comparisons and the build script forms (detector self-check)', () => {
@@ -56,15 +60,15 @@ describe('Gate: the clean-up after dropping the old auth setup versions (PRE42-C
     expect(findVersionComparisons('if (AUTH_SETUP_SCHEMA_VERSION_3 === setup.schemaVersion) {}')).toHaveLength(1);
     expect(findVersionComparisons('const setup = { schemaVersion: AUTH_SETUP_SCHEMA_VERSION_3, profileId };')).toHaveLength(0);
     expect(findVersionComparisons('// setup.schemaVersion === AUTH_SETUP_SCHEMA_VERSION_3\nconst x = 1;')).toHaveLength(0);
-    const removeDist = "node -e \"import { rmSync } from 'node:fs'; rmSync('dist', { recursive: true, force: true });\"";
-    const copy = "node -e \"import { cpSync } from 'node:fs'; cpSync('schemas', 'dist/schemas', { recursive: true });\"";
-    expect(removesBeforeCopy(`${removeDist} && tsc -p tsconfig.build.json && ${copy}`)).toBe(true);
-    // 前の形（組 UI-K3）: `dist/schemas` だけを消す（消した src のファイルの出力が残る）。
-    expect(removesBeforeCopy("tsc -p tsconfig.build.json && node -e \"import { cpSync, rmSync } from 'node:fs'; "
-      + "rmSync('dist/schemas', { recursive: true, force: true }); cpSync('schemas', 'dist/schemas', { recursive: true });\"")).toBe(false);
-    expect(removesBeforeCopy(`tsc -p tsconfig.build.json && ${copy}`)).toBe(false);
-    // 順が違う: `tsc` の後に消す、写した後に消す。
-    expect(removesBeforeCopy(`tsc -p tsconfig.build.json && ${removeDist} && ${copy}`)).toBe(false);
-    expect(removesBeforeCopy(`tsc -p tsconfig.build.json && ${copy} && ${removeDist}`)).toBe(false);
+    const compile = "run([tsc, '-p', 'tsconfig.build.json', '--outDir', distDirectory]);";
+    const copy = "cpSync(join(root, 'schemas'), join(distDirectory, 'schemas'), { recursive: true });";
+    expect(compilesBeforeCopy(`${compile} ${copy}`)).toBe(true);
+    expect(compilesBeforeCopy(`${copy} ${compile}`)).toBe(false);
+    expect(compilesBeforeCopy(compile)).toBe(false);
+    // 出力先を決め打ちする、動いている出力を消す（前の形）。
+    expect(compilesBeforeCopy(`run([tsc, '-p', 'tsconfig.build.json', '--outDir', 'dist']); ${copy}`)).toBe(false);
+    expect(compilesBeforeCopy(`rmSync('dist', { recursive: true, force: true }); ${compile} ${copy}`)).toBe(false);
+    expect(producesIntoNewDirectory('const staging = mkdtempSync(prefix); await options.produce(join(staging, BUILD_OUTPUT_DIRECTORY_NAME));')).toBe(true);
+    expect(producesIntoNewDirectory("await options.produce(join(root, 'dist'));")).toBe(false);
   });
 });

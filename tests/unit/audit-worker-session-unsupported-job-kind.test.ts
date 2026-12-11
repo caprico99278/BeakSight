@@ -9,8 +9,8 @@
 // 読まず、ログインも監査もしない。
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AuditRunOutcome } from '../../src/cli/audit-run.js';
-import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import type { AuditRunOutcome } from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 import {AUTOMATED_LOGIN_MAX_LOGIN_ATTEMPTS, type AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import {
@@ -30,6 +30,7 @@ import type { RunSummaryView } from '../../src/report/view-model.js';
 import { WORKER_IMPLEMENTED_JOB_KINDS, startAuditWorker, type AuditWorker, type WorkerChannel } from '../../src/worker/audit-worker-session.js';
 import { createTestConfig } from '../helpers/test-config.js';
 import { sampleStartUpdateWrite, sampleStartWrite } from './worker-write-samples.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 const TARGET_CONFIG_PATH = 'local/targets/example-kind.json';
@@ -168,7 +169,7 @@ async function runWorker(start: Record<string, unknown>): Promise<Run> {
       calls.audit += 1;
       return Promise.resolve(ranOutcome);
     },
-    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: () => new Date(), now: () => Date.now() },
+    runDependencies: { launchBrowser: () => Promise.reject(new Error('not used')), clock: SYSTEM_CLOCK },
     runLoginStage: () => {
       calls.manualLogin += 1;
       return Promise.resolve({ kind: 'AUTH_SETUP_REQUIRED' });
@@ -191,13 +192,14 @@ async function runWorker(start: Record<string, unknown>): Promise<Run> {
 const meaningful = (run: Run): readonly WorkerToParentMessage[] => run.sent.filter(({ type }) => type !== 'HEARTBEAT' && type !== 'READY');
 
 describe('worker job kinds (T27c)', () => {
-  it('lists DISCOVERY and READ_CHECK after AUDIT and LOGIN_CHECK, and the worker implements all of them (T27d, T27e)', () => {
+  it('lists DISCOVERY and READ_CHECK after AUDIT and LOGIN_CHECK, and the worker implements them but not LOGIN_CHECK (T27d, T27e, Q55)', () => {
     // T30d: 書き込みのジョブ `WRITE_CREATE` を一覧に足した（ワーカーの対応は T30f。それまでは `JOB_KIND_NOT_SUPPORTED` で拒む。下の場合）。
     // T31e: 更新の書き込みのジョブ `WRITE_UPDATE` を一覧に足した（ワーカーの対応は T31g。それまでは `JOB_KIND_NOT_SUPPORTED` で拒む）。
     // T43c: 入口の確かめのジョブ `ENTRY_CHECK` を一覧の後ろに足した（ワーカーも対応する。流れが渡されていなければ拒む）。
     expect(WORKER_JOB_KINDS).toEqual(['AUDIT', 'LOGIN_CHECK', 'DISCOVERY', 'READ_CHECK', 'WRITE_CREATE', 'WRITE_UPDATE', 'ENTRY_CHECK']);
     // W-FIX: 書き込みの種類は、単独の `START` では受けない（まとめて実行の書き込みの段 `NEXT_STAGE` だけ。`audit-worker-session-chain.test.ts`）。
-    expect(WORKER_IMPLEMENTED_JOB_KINDS).toEqual(['AUDIT', 'LOGIN_CHECK', 'DISCOVERY', 'READ_CHECK', 'ENTRY_CHECK']);
+    // Q55: ログインの確かめ（`LOGIN_CHECK`）は、始める口と一緒にワーカーの対応も外した（種類の一覧には、前に作った行を読むために残る）。
+    expect(WORKER_IMPLEMENTED_JOB_KINDS).toEqual(['AUDIT', 'DISCOVERY', 'READ_CHECK', 'ENTRY_CHECK']);
     expect(Object.isFrozen(WORKER_IMPLEMENTED_JOB_KINDS)).toBe(true);
   });
 
@@ -235,6 +237,15 @@ describe('audit worker session (T27c): a START of a job kind the worker does not
     expect(run.exitCode).toBe(FAILURE_EXIT_CODE);
     expect(run.calls).toEqual({ loadConfig: 0, readTargetConfig: 0, manualLogin: 0, automatedLogin: 0, audit: 0 });
     expect(run.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
+  });
+
+  // Q55: ログインの確かめの `START`（自動ログインの指定つき）は、ログインせずに `JOB_KIND_NOT_SUPPORTED` で拒む（新しいログインの確かめは始まらない）。
+  it('rejects a LOGIN_CHECK START with the automated login: FAILED with JOB_KIND_NOT_SUPPORTED, no config, no login, no audit (Q55)', async () => {
+    const run = await runWorker(automatedStart('LOGIN_CHECK'));
+
+    expect(meaningful(run).flatMap((message) => (message.type === 'FAILED' ? [message.reason] : []))).toEqual([WORKER_JOB_KIND_NOT_SUPPORTED_REASON]);
+    expect(run.exitCode).toBe(FAILURE_EXIT_CODE);
+    expect(run.calls).toEqual({ loadConfig: 0, readTargetConfig: 0, manualLogin: 0, automatedLogin: 0, audit: 0 });
   });
 
   // T30d: 書き込みのジョブの単独の `START` は、設定を読まず、ログインも監査もせずに `JOB_KIND_NOT_SUPPORTED` で拒む（W-FIX: 書き込みの流れが渡されていても）。

@@ -863,7 +863,7 @@ export function edgeCaseAuditRun(): AuditRunResult {
   const finalDom = dom(3, PAGE_1, 'desktop', `${JAPANESE_TEXT}\n${HOSTILE_TEXT}`, { title: `日本語の題名 ${HOSTILE_STRINGS.scriptTag}` });
   const interactionEvidence = interaction(8, PAGE_1, 'NOT_VERIFIABLE', 'CHECK_NOT_COMPLETED', {
     accessibleName: `メニュー ${HOSTILE_STRINGS.attributeBreak}`,
-    reason: 'CANDIDATE_REDISCOVERY_INCOMPLETE',
+    reason: 'CANDIDATE_IDENTITY_NOT_REDISCOVERED',
     reasonDetail: HOSTILE_TEXT,
   });
   const safetyEvidence = safety(9, PAGE_1, 'desktop');
@@ -912,6 +912,71 @@ export function edgeCaseAuditRun(): AuditRunResult {
     ],
     findings: [...findings],
     statusInput: runStatusInput({ incompleteReasons: structuredClone(incompleteReasons), notVerifiedRequiredWork: 1 }),
+  };
+}
+
+/**
+ * 監査したサイトが持っていた、ページの成果物のパスと同じ形の文字列（合成。この Run にないページ `PAGE-000777` の、配置の owner が作る名前の形を一通り）。
+ * 先頭は page.json の形、2 番目は再試行の前の画像の形。
+ */
+export const SITE_STRINGS_SHAPED_LIKE_REFERENCES = Object.freeze([
+  'pages/PAGE-000777/page.json',
+  'pages/PAGE-000777/retry-1/desktop/viewport.png',
+  'pages/PAGE-000777/visible-text.txt',
+  'pages/PAGE-000777/desktop/viewport.png',
+  'pages/PAGE-000777/mobile/full-page.png',
+  'pages/PAGE-000777/revisit-1/desktop/viewport.png',
+  'pages/PAGE-000777/desktop/stress-320/viewport.png',
+  'pages/PAGE-000777/desktop/state-1/viewport.png',
+  'pages/PAGE-000777/desktop/recheck/viewport.png',
+  'pages/PAGE-000777/desktop/focus-1/viewport.png',
+  'pages/PAGE-000777/desktop/reveal-1/viewport.png',
+  'pages/PAGE-000777/desktop/part-2/full-page.png',
+] as const);
+
+/**
+ * `edgeCaseAuditRun` に、サイト由来の値として `SITE_STRINGS_SHAPED_LIKE_REFERENCES` を持たせた Run の見本。BeakSight が書く参照の欄（スクリーンショットの
+ * `relativePath` など）は変えない。
+ * - PAGE-000001 の最終の Desktop の DOM: 題名が先頭の文字列、画像の `src` が 2 番目の文字列。
+ * - PAGE-000001 の link の Evidence（足す）: 文字列ごとに 1 つのリンク（`rawHref`・`anchorText`・`title` がその文字列）。
+ * - Finding の 1 件目（PAGE-000001 の JAVASCRIPT）: 文言が先頭の文字列。
+ */
+export function siteStringsShapedLikeReferencesAuditRun(): AuditRunResult {
+  const base = edgeCaseAuditRun();
+  const [pageJsonShaped, retryShaped] = SITE_STRINGS_SHAPED_LIKE_REFERENCES;
+  const finalDomId = createEvidenceId('dom', 3);
+  const messageFindingId = createFindingId(1);
+  const links = record('link', 30, PAGE_1, 'desktop', {
+    links: SITE_STRINGS_SHAPED_LIKE_REFERENCES.map((value) => ({
+      sourcePageId: PAGE_1,
+      anchorText: value,
+      ariaLabel: null,
+      title: value,
+      rawHref: value,
+      normalized: { ok: true as const, url: fixtureUrl(`/${value}`) },
+      admission: { kind: 'INTERNAL_NAVIGABLE' as const, url: fixtureUrl(`/${value}`) },
+      truncated: false,
+    })),
+    omittedLinkCount: 0,
+  });
+  const withSiteStrings = (value: EvidenceRecord): EvidenceRecord =>
+    (value.evidenceId === finalDomId && value.type === 'dom'
+      ? {
+        ...value,
+        payload: {
+          ...value.payload,
+          title: pageJsonShaped,
+          images: [{ src: retryShaped, resolvedUrl: fixtureUrl(`/${retryShaped}`), alt: 'image', complete: true, naturalWidth: 1, naturalHeight: 1, truncated: false }],
+        },
+      }
+      : value);
+  const withMessage = (value: Finding): Finding => (value.findingId === messageFindingId ? { ...value, message: pageJsonShaped } : value);
+  return {
+    ...base,
+    pages: base.pages.map((value) => (value.pageId === PAGE_1
+      ? { ...value, evidence: [...value.evidence.map(withSiteStrings), links], findings: value.findings.map(withMessage) }
+      : value)),
+    findings: base.findings.map(withMessage),
   };
 }
 

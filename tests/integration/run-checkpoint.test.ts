@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
 import { artifactFilePath, checkpointArtifactRelativePath, runArtifactDirectory } from '../../src/core/artifact-layout.js';
 import type { AuditRunResult } from '../../src/core/contracts.js';
-import { summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
+import { summarizeRunSafety } from '../helpers/run-safety-summary.js';
 import {
   checkRunCheckpointConsistency,
   checkRunCheckpointPageConsistency,
@@ -29,6 +29,8 @@ import { ArtifactWriter } from '../../src/report/artifact-writer.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { createRunLauncher, expectOnlyReadRequests, fastRunConfig, readJson } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const RUN_TEST_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -54,6 +56,7 @@ function recordingStore(target: ArtifactWriter): RunCheckpointStore {
       storeCalls.push(`page ${page.pageId}`);
       return target.writeCheckpointPage(directory, page);
     },
+    appendCheckpointJournal: async (directory, from, lines) => target.appendCheckpointJournal(directory, from, lines),
     writeCheckpointState: async (directory, state) => {
       storeCalls.push(`state ${state.state} [${state.completedPageIds.join(',')}]`);
       await target.writeCheckpointState(directory, state);
@@ -87,14 +90,14 @@ beforeAll(async () => {
   server.resetCounters();
   server.resetRequestObservations();
   result = await auditRunArrayOf(await new RunCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config: fastRunConfig(server.origin, START_PATH),
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: () => {
       ledgerCount += 1;
       return new SafetyLedger();
     },
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     outputDirectory: workDirectory,
     checkpointSession: session,
   }).run());
@@ -124,7 +127,7 @@ describe('R4a: checkpoints of a new Run with the real ArtifactWriter (resumable 
       'state IN_PROGRESS []',
       ...pageIds.flatMap((pageId, index) => [`page ${pageId}`, `state IN_PROGRESS [${pageIds.slice(0, index + 1).join(',')}]`]),
     ]);
-    expect((await readdir(join(runDirectory, 'checkpoint'))).sort()).toEqual(['pages', 'state.json', 'state.prev.json']);
+    expect((await readdir(join(runDirectory, 'checkpoint'))).sort()).toEqual(['frontier.jsonl', 'pages', 'state.json', 'state.prev.json']);
     expect((await readdir(join(runDirectory, 'checkpoint', 'pages'))).sort()).toEqual(pageIds.map((pageId) => `${pageId}.json`).sort());
   });
 
@@ -183,8 +186,10 @@ describe('R4a: checkpoints of a new Run with the real ArtifactWriter (resumable 
 
     const finished = await readSavedCheckpoint();
     expect(finished.state).toEqual(finalState);
-    expect(await readJson(checkpointFile('previousState'))).toEqual(state);
-    expect((await readdir(join(runDirectory, 'checkpoint'))).sort()).toEqual(['pages', 'state.json', 'state.prev.json']);
+    // Q41: 途中の状態の保存は、巡回の記録を journal（`frontier.jsonl`）の位置で持つ（読んだ `state` は、journal から作り直した記録も持つ）。
+    const { frontier: _frontier, ...storedState } = state;
+    expect(await readJson(checkpointFile('previousState'))).toEqual(storedState);
+    expect((await readdir(join(runDirectory, 'checkpoint'))).sort()).toEqual(['frontier.jsonl', 'pages', 'state.json', 'state.prev.json']);
     expect(storeCalls.at(-1)).toBe(`state FINISHED [${state.completedPageIds.join(',')}]`);
   });
 });

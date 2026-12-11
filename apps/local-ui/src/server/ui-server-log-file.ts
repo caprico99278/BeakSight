@@ -28,7 +28,7 @@ import { localUiRepositoryRoot } from './control-store';
 const NOT_FOUND_CODE = 'ENOENT';
 
 /** `node:fs` の同期の読み書き（足すときと置き換えるときは、フォルダも作る）。 */
-export const nodeUiServerLogFiles: UiServerLogFiles = Object.freeze({
+const nodeUiServerLogFiles: UiServerLogFiles = Object.freeze({
   sizeOf: (path: string): number => {
     try {
       return statSync(path).size;

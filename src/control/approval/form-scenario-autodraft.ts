@@ -12,7 +12,7 @@
 //   期待（「作った値を含む」。緩めない）は、入れる値の決まりを付けた後に、実行のたびに値が変わる文字の欄で決める（`formAnswerReadStepOf`）。
 // - 決められないときは、下書きの時点で理由（`FORM_AUTO_DRAFT_GAPS`）を返す。作れる所までは作る。
 // - 副作用の確認の 4 項目は必ず偽（`UNCONFIRMED_SIDE_EFFECTS`）。上限と期限は契約の既定。
-import { isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import { externalDeliveryKindsOf } from '../data-rules/external-delivery-words.js';
 import type { CandidateFieldType, DiscoveryCandidate } from '../../discovery/candidate-contracts.js';
 import { READ_CANDIDATE_CLASSIFICATION } from '../../discovery/candidate-contracts.js';
@@ -35,6 +35,7 @@ import {
   autoDraftDefinitionChoiceOf,
   formAutoDraftRowsOf,
   formUpdateTemplatesOf,
+  writeScreenRowKeyOf,
   type AutoDraftDefinitionChoice,
   type AutoDraftDefinitionFact,
   type FormAutoDraftRow,
@@ -66,7 +67,6 @@ import {
 import {
   isUpdatePathBoundToLedger,
   validateScenarioDraft,
-  type ScenarioDraftContext,
   type ScenarioDraftError,
   type ScenarioDraftRejectionReason,
 } from './scenario-policy.js';
@@ -145,7 +145,7 @@ const PATH_SEPARATOR = '/';
  * 値を読めない秘密に見える名前の欄など、その画面で書き込みの手順を作れない欄の誤り（欄に結び付くが、候補を作れない理由にする）。作成の画面の候補を作れない
  * 理由（`formCandidateRejectionOf`）と同じ一覧。
  */
-export const FORM_UNUSABLE_SCREEN_REASONS: ReadonlySet<ScenarioDraftRejectionReason> = new Set([
+const FORM_UNUSABLE_SCREEN_REASONS: ReadonlySet<ScenarioDraftRejectionReason> = new Set([
   'SCENARIO_UPDATE_FORM_HAS_SECRET_LIKE_FIELD',
   'SCENARIO_UPDATE_FORM_HAS_SECRET_LIKE_STATE_FIELD',
   'SCENARIO_FORM_HAS_UNREADABLE_SECRET_FIELD',
@@ -199,7 +199,7 @@ const probeErrorsOf = (draft: unknown, candidate: DiscoveryCandidate): readonly 
  * 候補からフォームの形の書き込みの手順を作れない理由（送る欄なしの下書きの、候補の誤りの最初。作れるなら null）。欄ごとの誤り（送る欄に選ぶべき欄など）と、
  * 書き換えの指定の入力で直せる誤りは数えない。その画面で作れない欄の誤り（`FORM_UNUSABLE_SCREEN_REASONS`）は数える。
  */
-export const formCandidateRejectionOf = (profileId: string, candidate: DiscoveryCandidate): ScenarioDraftRejectionReason | null => {
+const formCandidateRejectionOf = (profileId: string, candidate: DiscoveryCandidate): ScenarioDraftRejectionReason | null => {
   const errors = probeErrorsOf(formScenarioProbeDraftOf(profileId, candidate, []), candidate);
   return errors.find((error) => FORM_UNUSABLE_SCREEN_REASONS.has(error.code))?.code
     ?? errors.find((error) => error.fieldName === null && error.readCheckId === null && !SCENARIO_UPDATE_INPUT_REASONS.has(error.code))?.code
@@ -235,7 +235,7 @@ const withoutTrailingSeparator = (path: string): string => path.replace(/\/+$/u,
  * 登録の ID の型（推測。根拠 `FORM_RECORD_ID_FROM_UPDATE_CANDIDATE`。なければ `FORM_RECORD_ID_FROM_CREATE_ACTION`）: 同じ表の書き換えの候補（送信先が同じ Origin で、送信先の型の `{id}` の前の path が登録の
  * 送信先の path）の、送信先の型と画面の型（同じなら 1 つ）。候補の順で最初の 1 つ。なければ null。
  */
-export const formRecordIdOf = (create: DiscoveryCandidate, candidates: readonly DiscoveryCandidate[]): DraftValue<FormRecordIdSpec> | null => {
+const formRecordIdOf = (create: DiscoveryCandidate, candidates: readonly DiscoveryCandidate[]): DraftValue<FormRecordIdSpec> | null => {
   const fromUpdate = formRecordIdFromUpdateOf(create, candidates);
   const action = create.action;
   if (fromUpdate !== null || action === null) {
@@ -286,7 +286,7 @@ const answerParameterOf = (candidate: DiscoveryCandidate): string | null =>
  * 答え合わせの候補（推測。根拠 `ANSWER_READ_FROM_SEARCH_CANDIDATE`）と、決められない理由。検索・一覧の候補（分類 `READ`、送信先が登録の送信先と同じ Origin）
  * のうち、送れる文字の欄を持つもの。送信先の path が登録の送信先の path と同じ候補を先に、ほかは候補の順。
  */
-export const formAnswerReadOf = (create: DiscoveryCandidate, candidates: readonly DiscoveryCandidate[]): {
+const formAnswerReadOf = (create: DiscoveryCandidate, candidates: readonly DiscoveryCandidate[]): {
   readonly answerRead: DraftValue<FormAnswerRead> | null;
   readonly gap: Extract<FormAutoDraftGap, 'ANSWER_READ_NO_CANDIDATE' | 'ANSWER_READ_NO_TEXT_FIELD'> | null;
 } => {
@@ -465,12 +465,22 @@ const sameTableCreateOf = (update: DiscoveryCandidate, candidates: readonly Disc
  * `NEEDS_CHANGED_FIELDS`）。台帳が送る欄は、同じ表の登録の候補の送る欄（登録はまだ保存していないので、作る登録と同じ決まり `formCreateFieldNamesOf`）。
  */
 const updatePlanOf = (input: AutoDraftPlanInput, row: FormAutoDraftRow): FormAutoDraftUpdatePlan => {
-  const reason = formCandidateRejectionOf(input.profileId, row.candidate);
+  const create = sameTableCreateOf(row.candidate, input.candidates);
+  return updatePlanWith(input.profileId, row, create, () => (create === null ? null : formCreateFieldNamesOf(input.profileId, create)));
+};
+
+/** 更新の行の計画（登録の候補と、登録が送る欄を渡す）。 */
+const updatePlanWith = (
+  profileId: string,
+  row: FormAutoDraftRow,
+  create: DiscoveryCandidate | null,
+  createFieldNames: () => readonly string[] | null,
+): FormAutoDraftUpdatePlan => {
+  const reason = formCandidateRejectionOf(profileId, row.candidate);
   if (reason !== null) {
     return { status: 'REJECTED', row, reason };
   }
-  const create = sameTableCreateOf(row.candidate, input.candidates);
-  const choice = formUpdateChangedFieldOf(input.profileId, row.candidate, create, create === null ? null : formCreateFieldNamesOf(input.profileId, create));
+  const choice = formUpdateChangedFieldOf(profileId, row.candidate, create, createFieldNames());
   return choice.kind === 'CHOSEN'
     ? {
       status: 'NEW', row, changedFieldNames: choice.changedFieldNames, keepFieldNames: choice.keepFieldNames, ground: choice.ground,
@@ -480,11 +490,32 @@ const updatePlanOf = (input: AutoDraftPlanInput, row: FormAutoDraftRow): FormAut
 };
 
 /**
+ * REV-WRITE1 の I-3・M-1: 登録 1 つ（保存したフォームの形の登録のシナリオ）に結ぶ更新の行の計画。登録の ID の取り方に結び付く更新の行だけを見て、登録で送った欄は、
+ * その登録の送る欄だけにする。既にあるシナリオは見ない（呼ぶ側が、その登録に結ぶ更新と照らす）。
+ */
+export const formUpdatePlansForCreateOf = (
+  input: Omit<AutoDraftPlanInput, 'scenarios'>,
+  create: { readonly evidence: DiscoveryCandidate; readonly fieldNames: readonly string[]; readonly recordId: ScenarioVerificationRecordId | null },
+): readonly FormAutoDraftUpdatePlan[] => {
+  const stale = isAutoDraftDiscoveryStale(input.context);
+  return formAutoDraftRowsOf(input.candidates).flatMap((row): readonly FormAutoDraftUpdatePlan[] => {
+    const templates = row.kind === UPDATE_SCENARIO_KIND ? formUpdateTemplatesOf(row.candidate) : null;
+    // ID の取り方のない登録は、番号が取れず更新の対象を選べない（どの更新にも結び付くとみなされるので、別の表の更新を作らない）。
+    if (templates === null || create.recordId === null || !isUpdatePathBoundToLedger(templates.actionPathTemplate, create.recordId)) {
+      return [];
+    }
+    return [stale ? { status: 'REJECTED', row, reason: STALE_REASON } : updatePlanWith(input.profileId, row, create.evidence, () => create.fieldNames)];
+  });
+};
+
+/**
  * フォームの形の下書きの計画（作る順: 登録が先、書き換えが後）。既にある行は作らない。発見の改訂が古ければ、どの行も作らない
  * （`SCENARIO_API_DISCOVERY_PROFILE_STALE`。API の形と同じ fail-closed）。凍結。
  */
 export const formAutoDraftPlanOf = (input: AutoDraftPlanInput): FormAutoDraftPlan => {
-  const rows = formAutoDraftRowsOf(input.candidates);
+  const { onlyCreateRowKey } = input;
+  const rows = formAutoDraftRowsOf(input.candidates).filter(({ kind, candidate }) => onlyCreateRowKey === undefined
+    || (kind === CREATE_SCENARIO_KIND && writeScreenRowKeyOf(candidate.identityDigest, null) === onlyCreateRowKey));
   const stale = isAutoDraftDiscoveryStale(input.context);
   const planOf = <Plan>(kind: string, make: (row: FormAutoDraftRow) => Plan) => rows.filter((row) => row.kind === kind)
     .map((row): Plan | { readonly status: 'EXISTING'; readonly row: FormAutoDraftRow; readonly scenarioId: string } | {

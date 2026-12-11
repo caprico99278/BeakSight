@@ -2,19 +2,19 @@
  * 開始の URL から作る対象の設定のファイルの案（Task 43 の設計書 4.2。T43b）。
  * - 純粋な関数と閉じた一覧だけを置く（`node:` の部品を読み込まない）。画面のブラウザ側（作成の欄の確かめと案）と、画面のサーバ（ファイルを作る前の
  *   確かめと中身の組み立て）の両方が使う。最後の判定は、サーバが `validateConfig`（`validate-config.ts`）で行う（ここでは写さない）。
- * - URL の判定の部品（http(s) か、userinfo を持つか、Origin の正規の形か）は、`validateConfig` と同じ `src/crawl/normalize-url.ts` の部品を使う。
+ * - URL の判定の部品（http(s) か、userinfo を持つか、Origin の正規の形か）は、`validateConfig` と同じ `src/core/normalize-url.ts` の部品を使う。
  *   fragment を持たないことは、認証の設定の URL の決まり（`auth-setup-policy.ts`）と同じ `src/core/url-fragment.ts` の `hasUrlFragment` で判定する。
  * - 作るファイルの中身は、`target.id`・`site`・負荷（`crawl`）・出力（`output`）。負荷は、最初の読み込みのための控えめな値
  *   （`GENERATED_TARGET_CRAWL_LIMITS`。T43b fix round 2）だけ（L14: 既定値の複製を書かない。隠れた既定を書き込まない）、出力は既定値の複製で、
  *   作るときには画面から負荷を変えない（作った後は、プロファイルの画面から 3 つの値だけを変えられる。T44d）。ブラウザの設定・画面の大きさ・監査の項目は書かない（`loadConfig` が既定値を合わせる）。
- * - 作るファイルの場所は `local/targets/<id>.json` の形だけ（`id` はプロファイルの ID の形。任意のパスに書かない。組み立ては画面の
- *   `display/start-url-draft.ts`）。サーバは、書く前に `isAcceptedTargetConfigPath`（`src/control/profile-policy.ts`）も通す。
+ * - 作るファイルの場所は `local/targets/<id>.json` の形だけ（`id` はプロファイルの ID の形。任意のパスに書かない。組み立ては
+ *   `src/control/profile-id-draft.ts`）。サーバは、書く前に `isAcceptedTargetConfigPath`（`src/control/profile-policy.ts`）も通す。
  * - 利用者に見せる文は、`src/presentation/messages.ts` の `TARGET_SITE_PROBLEM_DESCRIPTIONS` と `TARGET_CONFIG_CREATION_FAILURE_DESCRIPTIONS`
  *   が、コードごとに持つ（すべてのコードを持つことは、画面の `display/catalog-coverage.ts` が型で確かめる）。
  */
 import { hasUrlFragment } from '../core/url-fragment.js';
 import { isWindowsReservedDeviceName } from '../core/windows-reserved-names.js';
-import { canonicalHttpOriginOf, hasUrlCredentials, isHttpProtocol, isOriginInAllowedOrigins, normalizeUrl } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf, hasUrlCredentials, isHttpProtocol, isOriginInAllowedOrigins, normalizeUrl } from '../core/normalize-url.js';
 import { DEFAULT_CONFIG } from './defaults.js';
 import type { AuditConfig } from './types.js';
 
@@ -68,8 +68,38 @@ export type TargetCrawlLimitField = (typeof TARGET_CRAWL_LIMIT_FIELDS)[number];
  * 読み込みの間隔はいつも持つ（サイトへの負荷の守り）。
  */
 export type TargetCrawlLimits = Readonly<
-  Partial<Record<Exclude<TargetCrawlLimitField, 'minNavigationIntervalMs'>, number>> & { readonly minNavigationIntervalMs: number }
+  Partial<Record<Exclude<TargetCrawlLimitField, 'minNavigationIntervalMs'>, number>> & {
+    readonly minNavigationIntervalMs: number;
+    /**
+     * 似た画面の読み方（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2。S1b）。ないときは「全部読む」（`ALL`。設定のファイルからも除く）。
+     * 画面が送る値の `paths` は入れたままの行で、サーバが path にそろえる（`target-config-writer.ts`）。サーバが返す値は、そろえた path。
+     */
+    readonly sampling?: TargetCrawlSampling;
+  }
 >;
+
+/** S1b: 画面で選べる似た画面の読み方（この順に出す。S3: `TEMPLATE` は同じ型の画面は 1 件だけ詳しく点検する）。 */
+export const TARGET_CRAWL_SAMPLING_CHOICES = Object.freeze(['ALL', 'PATHS', 'TEMPLATE'] as const);
+export type TargetCrawlSamplingChoice = (typeof TARGET_CRAWL_SAMPLING_CHOICES)[number];
+
+/**
+ * S1b: 「指定した場所の下は 1 件だけ読む」の値と、S3: 「同じ型の画面は 1 件だけ詳しく点検する」の値（設定のファイルの `crawl.sampling` と同じ形。`TEMPLATE` は
+ * 場所を持たない）。
+ */
+export type TargetCrawlSampling = { readonly mode: 'PATHS'; readonly paths: readonly string[] } | { readonly mode: 'TEMPLATE' };
+
+/** S1b: 似た画面の読み方の場所の欄の誤り（閉じた一覧。欄に出す）。 */
+export const TARGET_CRAWL_SAMPLING_PROBLEMS = Object.freeze([
+  /** 場所が 1 つもない。 */
+  'SAMPLING_PATHS_EMPTY',
+  /** 場所の形にできない（`//` で始まるなど）。 */
+  'SAMPLING_PATH_FORM',
+  /** サイト全体（`/` だけ）。 */
+  'SAMPLING_PATH_WHOLE_SITE',
+  /** 開始の URL と違うサイトの URL。 */
+  'SAMPLING_PATH_OTHER_SITE',
+] as const);
+export type TargetCrawlSamplingProblemCode = (typeof TARGET_CRAWL_SAMPLING_PROBLEMS)[number];
 
 /** T44d: 負荷の値の欄の誤り（閉じた一覧。欄に出す）。 */
 export const TARGET_CRAWL_LIMIT_PROBLEMS = Object.freeze([
@@ -117,7 +147,7 @@ export const isReservedTargetConfigName = (targetId: string): boolean => isWindo
 // LZ-3a: 作るファイルの許可 Origin の件数の上限（前は `MAX_GENERATED_ALLOWED_ORIGINS` 16）は撤廃した（作成の入力のスキーマにも maxItems を置かない）。
 
 // 作るファイルの場所（`local/targets/<プロファイルの ID>.json`）は、置き場所の owner（`src/control/target-config-locations.ts`）の定数と、プロファイルの
-// ID の形（`src/control/contracts.ts` の `PROFILE_ID_PATTERN`）で、画面の `display/start-url-draft.ts` の `generatedTargetConfigPathOf` が組み立てる
+// ID の形（`src/control/contracts.ts` の `PROFILE_ID_PATTERN`）で、`src/control/profile-id-draft.ts` の `generatedTargetConfigPathOf` が組み立てる
 // （`src/config/` は `src/control/` を読み込まない。T43b fix round 1 で、ここの置き場所の定数をやめた）。
 
 /** 開始の URL の入力を、判定の前に整える（前後の空白を除く。貼り付けの空白）。 */

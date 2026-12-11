@@ -4,9 +4,9 @@
 import type { AddressInfo } from 'node:net';
 import { connect as connectNet, createServer as createNetServer, type Socket } from 'node:net';
 import type { CDPSession, Download, Page, Request, Route, WebSocketRoute } from 'playwright';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { INVALID_INTERCEPTION_ID_FAILURE_TEXTS } from '../../src/browser/playwright-errors.js';
-import type { CachedResource } from '../../src/browser/resource-delivery.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { INVALID_INTERCEPTION_ID_FAILURE_TEXTS } from '../../src/safety/playwright-errors.js';
+import type { CachedResource } from '../../src/safety/resource-delivery.js';
 import { wait } from '../../src/core/deadline.js';
 /** URL-LEN の前の URL の長さの上限（定数は LZ-2 で消した。前の上限を超える長さの場面に使う）。 */
 const FORMER_MAX_URL_LENGTH = 2_048;
@@ -15,6 +15,7 @@ import { auditInteraction } from '../../src/interaction/isolated-auditor.js';
 import {
   awaitPassiveRequestGuardReady,
   CANCELED_DOCUMENT_EVIDENCE_MISSING_REASON,
+  CANCELED_DOCUMENT_EVIDENCE_WAIT_MS,
   CANCELED_DOCUMENT_EVIDENCE_RECEIVED_EVENT_YIELDS,
   CDP_SESSION_DETACHED_MESSAGE,
   assertPassiveRequestGuardActive,
@@ -30,7 +31,7 @@ import {
 } from '../../src/safety/passive-request-guard.js';
 import type { InteractionCandidate } from '../../src/safety/interaction-policy.js';
 import { destructiveActionFactsOfNames } from '../../src/discovery/destructive-action.js';
-import { SafetyLedger } from '../../src/safety/safety-ledger.js';
+import { createAuditRunSafetyLedger, SafetyLedger } from '../../src/safety/safety-ledger.js';
 import {
   canceledEvidenceDiagnosticText,
   canceledEvidenceViolation,
@@ -39,6 +40,7 @@ import {
 } from '../helpers/canceled-evidence-diagnostic.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { createDeferred } from '../helpers/deferred.js';
+import { createFakeClock, type FakeClock } from '../helpers/fake-clock.js';
 import { fakeFrame, fakePlaywrightRequest } from '../helpers/fake-playwright-request.js';
 import { adaptFakePage } from '../helpers/interaction-candidate-reads.js';
 import {
@@ -2119,6 +2121,31 @@ describe('installPassiveRequestGuard installation', () => {
     }]);
   });
 
+  // DEF-418: 方針で通した要求を進められず、止めることも失敗した。届いても方針の内なので、点検の Run を止めない（止める要求の abort の失敗とコードを分ける）。
+  it('keeps a failed abort of an allowed request as an internal trouble of the audit Run', async () => {
+    const harness = createGuardHarness();
+    const ledger = createAuditRunSafetyLedger();
+    await installPassiveRequestGuard(harness.context, ledger, new Set(['https://example.test']));
+    const request = fakePlaywrightRequest({ method: 'GET', url: 'https://cdn.test/asset.js', navigation: false });
+    const route = {
+      request: () => request,
+      async fallback(): Promise<void> {
+        throw new Error('fallback failed');
+      },
+      async abort(): Promise<void> {
+        throw new Error('abort failed');
+      },
+    } as unknown as Route;
+
+    await expect(Promise.resolve(harness.httpHandler?.(route))).rejects.toThrow('fallback failed');
+
+    expect(ledger.invariantViolationCount).toBe(0);
+    expect(ledger.snapshot().ownerCleanupAnomalies?.events).toEqual([
+      { code: 'HTTP_FALLBACK_FAILED', message: 'fallback failed' },
+      { code: 'HTTP_FALLBACK_ABORT_FAILED', message: 'abort failed' },
+    ]);
+  });
+
   it.each([
     {
       operation: 'Fetch.continueRequest',
@@ -2221,10 +2248,13 @@ describe('installPassiveRequestGuard installation', () => {
   ])('still records unlisted failure %j of an allowed main-frame navigation (as a read failure since SAFE-2)', async (errorText) => {
     const harness = createGuardHarness();
     const ledger = new SafetyLedger();
-    await installPassiveRequestGuard(harness.context, ledger, new Set(['https://example.test']));
+    // Q20: `net::ERR_ABORTED` は、取り消しの証拠を待つ（偽の時計で進める）。
+    const clock = createFakeClock();
+    await installPassiveRequestGuard(harness.context, ledger, new Set(['https://example.test']), { clock });
     const page = await readyHarnessPage(harness);
 
     emitFailedMainFrameRequest(harness, page, { method: 'GET', url: 'https://example.test/unlisted', errorText });
+    await clock.advance(CANCELED_DOCUMENT_EVIDENCE_WAIT_MS);
 
     await expect.poll(() => readFailuresOf(ledger)).toEqual([`GET https://example.test/unlisted ${errorText}`]);
   });
@@ -3213,12 +3243,12 @@ describe('C18g: server redirects to an external scheme are stopped at the Docume
   describe('the main frame failure of a redirect that the Guard itself stopped', () => {
     const SOURCE_URL = 'https://example.test/redirect/source';
 
-    async function stopMainFrameRedirect(): Promise<{
+    async function stopMainFrameRedirect(guardOptions: PassiveRequestGuardOptions = {}): Promise<{
       readonly harness: GuardHarness;
       readonly ledger: SafetyLedger;
       readonly page: Page;
     }> {
-      const ready = await readyGuard();
+      const ready = await readyGuard(guardOptions);
       ready.harness.cdpRequestPausedHandler?.(responseEvent({
         frameId: 'root-frame',
         url: SOURCE_URL,
@@ -3259,9 +3289,13 @@ describe('C18g: server redirects to an external scheme are stopped at the Docume
     });
 
     it('records a main frame failure of the same URL with another reason as a read failure (control)', async () => {
-      const { harness, ledger, page } = await stopMainFrameRedirect();
+      // Q20: `net::ERR_ABORTED` は、取り消しの証拠を待つ（偽の時計で進める）。
+      const clock = createFakeClock();
+      const { harness, ledger, page } = await stopMainFrameRedirect({ clock });
 
       emitFailedMainFrameRequest(harness, page, { method: 'GET', url: SOURCE_URL, errorText: 'net::ERR_ABORTED' });
+      await expect.poll(() => clock.pendingSleepCount()).toBe(1);
+      await clock.advance(CANCELED_DOCUMENT_EVIDENCE_WAIT_MS);
 
       await expect.poll(() => readFailuresOf(ledger)).toEqual([`GET ${SOURCE_URL} net::ERR_ABORTED`]);
     });
@@ -3899,21 +3933,24 @@ describe('resource delivery of the requests the Guard allowed (L5b)', () => {
 // type が Document。`requestId` が一時停止の通知の `networkId` と同じ）を受けたものだけを、ブラウザが取り消した要求として違反にしない。
 // 証拠は、実際の Chromium では一時停止の通知より先に届くので、一時停止の有無によらず覚える。証拠がなければ、今のとおり違反にする
 // （fail-closed）。ここでは、偽の page の session で、命令の応答と事象の順を決めて確かめる。
+// Q20: 証拠の待ちは、Guard に渡した偽の時計（`clock`）で進める（本当の時間を待たない）。本番の入口（時計を渡さない）が本物の時計で
+// `CANCELED_DOCUMENT_EVIDENCE_WAIT_MS` を待つことは、DEF-052 の「without the evidence」の場面が確かめる。
 describe('DEF-026: a Guard command that fails because the browser canceled the paused Document request', () => {
   const ORIGIN = 'https://example.test';
   const [PAGE_CONTINUE_INVALID, PAGE_FAIL_INVALID] = INVALID_INTERCEPTION_ID_FAILURE_TEXTS;
-  /** Guard が取り消しの証拠を待つ時間（ms。Guard の `CANCELED_DOCUMENT_EVIDENCE_WAIT_MS`）。 */
-  const EVIDENCE_WAIT_MS = 500;
-  /** 待ちの時間の中で、失敗の応答の後に証拠を送るまでの時間（ms）。 */
+  /** Guard が取り消しの証拠を待つ時間（ms）。 */
+  const EVIDENCE_WAIT_MS = CANCELED_DOCUMENT_EVIDENCE_WAIT_MS;
+  /** 待ちの時間の中で、失敗の応答の後に証拠を送るまでの時間（ms。偽の時計）。 */
   const EVIDENCE_DELAY_WITHIN_WAIT_MS = 100;
-  /** 待ちの時間が過ぎて、違反が記録されるのを待つ上限（ms）。 */
+  /** 本物の時計で待つ場面で、待ちの時間が過ぎて、違反が記録されるのを待つ上限（ms）。 */
   const PAST_EVIDENCE_WAIT_POLL_MS = EVIDENCE_WAIT_MS * 4;
-  /** 取り消しの証拠を覚えておく時間（ms。Guard の `CANCELED_DOCUMENT_EVIDENCE_RETENTION_MS`）。 */
-  const EVIDENCE_RETENTION_MS = 5_000;
-  /** 証拠を覚えておく時間を、確実に過ぎるまで待つ時間（ms）。 */
-  const PAST_EVIDENCE_RETENTION_MS = EVIDENCE_RETENTION_MS + EVIDENCE_DELAY_WITHIN_WAIT_MS;
-  /** 証拠を覚えておく時間を待つテストの上限（ms）。 */
-  const EVIDENCE_RETENTION_TEST_TIMEOUT_MS = EVIDENCE_RETENTION_MS * 3;
+  /** L10 の前に、取り消しの証拠を覚えておいた時間（ms。src からは消した）。 */
+  const FORMER_EVIDENCE_RETENTION_MS = 5_000;
+  /** Guard の証拠の待ちの時計（場面ごとに新しくする）。 */
+  let clock: FakeClock = createFakeClock();
+  beforeEach(() => {
+    clock = createFakeClock();
+  });
   const NETWORK_ID = 'network-1';
   const CANCELED_EVIDENCE: FakeCdpLoadingFailedEvent = {
     requestId: NETWORK_ID,
@@ -3959,7 +3996,7 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
       if (evidence === 'BEFORE_FAILURE') {
         harness.cdpLoadingFailedHandler?.(loadingFailed);
       } else if (evidence === 'AFTER_FAILURE_WITHIN_WAIT') {
-        setTimeout(() => harness.cdpLoadingFailedHandler?.(loadingFailed), EVIDENCE_DELAY_WITHIN_WAIT_MS);
+        void clock.sleep(EVIDENCE_DELAY_WITHIN_WAIT_MS).then(() => harness.cdpLoadingFailedHandler?.(loadingFailed));
       }
       throw new Error(text);
     });
@@ -3979,7 +4016,7 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
       cdpSendOverride: (method, params) => respond(harness, method, params as { readonly requestId?: string }),
     });
     const ledger = new SafetyLedger();
-    await installPassiveRequestGuard(harness.context, ledger, new Set([ORIGIN]), guardOptions);
+    await installPassiveRequestGuard(harness.context, ledger, new Set([ORIGIN]), { clock, ...guardOptions });
     const page = await readyHarnessPage(harness);
     return { harness, ledger, page };
   }
@@ -3987,8 +4024,20 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
   const commandsOf = (harness: GuardHarness, method: string): ReadonlyArray<{ readonly method: string; readonly params: unknown }> =>
     harness.cdpCommandLog.filter((entry) => entry.method === method);
 
-  /** Guard の作業が終わるのを待つ（証拠を待つ時間より長く待ち、遅れて記録される違反と、Context を閉じる処理も見逃さない）。 */
-  const settleGuard = (): Promise<void> => wait(EVIDENCE_WAIT_MS * 2);
+  /**
+   * Guard の作業を終わらせる（偽の時計を証拠を待つ時間より長く進め、待ちの終わりの譲りと、遅れて記録される違反と、Context を閉じる処理も見逃さない）。
+   * 進めた後に、時計の待ちが残っていない（進める前に始まっていなかった待ちがない）ことも確かめる。
+   */
+  const settleGuard = async (): Promise<void> => {
+    await clock.advance(EVIDENCE_WAIT_MS * 2);
+    for (let yields = 0; yields <= CANCELED_DOCUMENT_EVIDENCE_RECEIVED_EVENT_YIELDS; yields += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(clock.pendingSleepCount()).toBe(0);
+  };
+  /** Guard が `sleeps` 個の時計の待ちを始めるのを待ってから、証拠を待つ時間だけ偽の時計を進める。 */
+  const passEvidenceWait = async (sleeps = 1): Promise<void> => {
+    await expect.poll(() => clock.pendingSleepCount()).toBe(sleeps);
+    await clock.advance(EVIDENCE_WAIT_MS);
+  };
 
   it('enables the Network domain on the page session before the Document interception, to receive the cancellation evidence', async () => {
     const { harness } = await readyGuard(() => undefined);
@@ -4033,6 +4082,8 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
     const { harness, ledger } = await readyGuard(failCommand('Fetch.continueRequest', PAGE_CONTINUE_INVALID, 'AFTER_FAILURE_WITHIN_WAIT'));
 
     harness.cdpRequestPausedHandler?.(requestEvent());
+    // 証拠を送る待ちと、Guard の証拠の待ち。
+    await expect.poll(() => clock.pendingSleepCount()).toBe(2);
     await settleGuard();
 
     expect(ledger.snapshot().invariantViolations).toEqual([]);
@@ -4043,8 +4094,9 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
     const { harness, ledger } = await readyGuard(failCommand('Fetch.continueRequest', PAGE_CONTINUE_INVALID, 'NONE'));
 
     harness.cdpRequestPausedHandler?.(requestEvent());
+    await passEvidenceWait();
 
-    await expect.poll(() => harness.closeCount, { timeout: PAST_EVIDENCE_WAIT_POLL_MS }).toBe(1);
+    await expect.poll(() => harness.closeCount).toBe(1);
     expect(ledger.snapshot().invariantViolations).toEqual([canceledEvidenceViolation('CDP_CONTINUE_REQUEST_FAILED', PAGE_CONTINUE_INVALID, { reason: CANCELED_DOCUMENT_EVIDENCE_MISSING_REASON.EVIDENCE_NOT_RECEIVED, waitedMs: EVIDENCE_WAIT_MS })]);
   });
 
@@ -4081,8 +4133,9 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
     const { harness, ledger } = await readyGuard(failCommand('Fetch.continueRequest', PAGE_CONTINUE_INVALID, 'BEFORE_FAILURE', loadingFailed));
 
     harness.cdpRequestPausedHandler?.(requestEvent());
+    await passEvidenceWait();
 
-    await expect.poll(() => harness.closeCount, { timeout: PAST_EVIDENCE_WAIT_POLL_MS }).toBe(1);
+    await expect.poll(() => harness.closeCount).toBe(1);
     expect(ledger.snapshot().invariantViolations).toEqual([canceledEvidenceViolation('CDP_CONTINUE_REQUEST_FAILED', PAGE_CONTINUE_INVALID, { reason: CANCELED_DOCUMENT_EVIDENCE_MISSING_REASON.EVIDENCE_NOT_RECEIVED, waitedMs: EVIDENCE_WAIT_MS })]);
   });
 
@@ -4106,20 +4159,20 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
     expect(harness.closeCount).toBe(0);
   });
 
-  // L10（INV-LIMITS の T29 と設計者の判断 E）: 前は、取り消しの証拠を 5 秒で捨て、それより古い証拠では違反を防がなかった。証拠は時間で捨てず、session を閉じる
-  // まで持つので、前の保持の時間を過ぎた証拠でも、その要求への命令の失敗を違反にしない。
-  it('keeps the evidence beyond the former retention: evidence older than the former 5 seconds still prevents the violation (L10)', async () => {
+  // L10（INV-LIMITS の T29 と設計者の判断 E）: 取り消しの証拠は時間で捨てず、session を閉じるまで持つ。偽の時計で 5 秒（前の保持の時間）を進めた後に
+  // 届いた一時停止の通知でも、その要求への命令の失敗を違反にしない。
+  it('keeps the evidence without a retention time: evidence received 5 seconds earlier still prevents the violation (L10)', async () => {
     const { harness, ledger } = await readyGuard(failCommand('Fetch.continueRequest', PAGE_CONTINUE_INVALID, 'NONE'));
 
     harness.cdpLoadingFailedHandler?.(CANCELED_EVIDENCE);
-    await wait(PAST_EVIDENCE_RETENTION_MS);
+    await clock.advance(FORMER_EVIDENCE_RETENTION_MS);
     harness.cdpRequestPausedHandler?.(requestEvent());
     await expect.poll(() => commandsOf(harness, 'Fetch.continueRequest')).toHaveLength(1);
     await settleGuard();
 
     expect(ledger.snapshot().invariantViolations).toEqual([]);
     expect(harness.closeCount).toBe(0);
-  }, EVIDENCE_RETENTION_TEST_TIMEOUT_MS);
+  });
 
   it('fail (blocked main frame navigation): with the evidence, the block is recorded as when the command succeeds, without a violation', async () => {
     const { harness, ledger } = await readyGuard(failCommand('Fetch.failRequest', PAGE_FAIL_INVALID, 'BEFORE_FAILURE'), {}, EXTERNAL_MOVE_BLOCKING_OPTIONS);
@@ -4139,8 +4192,9 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
     const { harness, ledger } = await readyGuard(failCommand('Fetch.failRequest', PAGE_FAIL_INVALID, 'NONE'), {}, EXTERNAL_MOVE_BLOCKING_OPTIONS);
 
     harness.cdpRequestPausedHandler?.(requestEvent({ frameId: 'root-frame', request: { method: 'GET', url: 'https://outside.example.test/' } }));
+    await passEvidenceWait();
 
-    await expect.poll(() => harness.closeCount, { timeout: PAST_EVIDENCE_WAIT_POLL_MS }).toBe(1);
+    await expect.poll(() => harness.closeCount).toBe(1);
     expect(ledger.snapshot().invariantViolations).toEqual([canceledEvidenceViolation('CDP_FAIL_REQUEST_FAILED', PAGE_FAIL_INVALID, { reason: CANCELED_DOCUMENT_EVIDENCE_MISSING_REASON.EVIDENCE_NOT_RECEIVED, waitedMs: EVIDENCE_WAIT_MS })]);
     expect(ledger.snapshot().blockedNavigations).toEqual([]);
   });
@@ -4173,7 +4227,7 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
       cdpSendOverride: (method) => failCommand('Fetch.failRequest', PAGE_FAIL_INVALID, 'BEFORE_FAILURE')(harness, method, {}),
     });
     const ledger = new SafetyLedger();
-    await installPassiveRequestGuard(harness.context, ledger, new Set([ORIGIN]));
+    await installPassiveRequestGuard(harness.context, ledger, new Set([ORIGIN]), { clock });
     const page = createHarnessPage(harness, { url: `${ORIGIN}/frozen-owner` });
     await awaitPassiveRequestGuardReady(page);
     await activateInteractionFreeze(page);
@@ -4245,8 +4299,11 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
   // 積み、待ちの間に Node の処理を同期的に止める。
   /** 受信の後、事象の処理に届くまでの `setImmediate` の段数（PipeTransport の 1 段と、in-process の接続の 1 段）。 */
   const RECEIVED_EVENT_DELIVERY_HOPS = 2;
-  /** Node の処理を同期的に止める時間（ms）。証拠の待ちの時間を確実に過ぎる長さ。 */
-  const NODE_STALL_MS = EVIDENCE_WAIT_MS + EVIDENCE_DELAY_WITHIN_WAIT_MS;
+  /**
+   * Node の処理を同期的に止める時間（本当の ms）。送った 1 バイトが受信の待ち行列に積まれるのに足りる長さ。証拠の待ちの時間を過ぎるのは、止めた後に
+   * 偽の時計を進めて表す。
+   */
+  const NODE_STALL_MS = 50;
   /** 待ちの終わりに譲る回数の上限を、確実に超える段数にするための余り。 */
   const HOPS_BEYOND_YIELD_LIMIT = 8;
 
@@ -4297,8 +4354,10 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
   }
 
   /** 命令が失敗して、Guard が証拠を待ち始めた状態にする。 */
-  async function startWaitingForEvidence(): Promise<{ readonly harness: GuardHarness; readonly ledger: SafetyLedger }> {
-    const guard = await readyGuard(failCommand('Fetch.continueRequest', PAGE_CONTINUE_INVALID, 'NONE'));
+  async function startWaitingForEvidence(
+    guardOptions: PassiveRequestGuardOptions = {},
+  ): Promise<{ readonly harness: GuardHarness; readonly ledger: SafetyLedger }> {
+    const guard = await readyGuard(failCommand('Fetch.continueRequest', PAGE_CONTINUE_INVALID, 'NONE'), {}, guardOptions);
     guard.harness.cdpRequestPausedHandler?.(requestEvent());
     await expect.poll(() => commandsOf(guard.harness, 'Fetch.continueRequest')).toHaveLength(1);
     await flushGuardProtocolCallbacks();
@@ -4311,6 +4370,7 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
     try {
       queue.push();
       stallNode(NODE_STALL_MS);
+      await expect.poll(() => clock.pendingSleepCount()).toBe(1);
       await settleGuard();
 
       expect(ledger.snapshot().invariantViolations).toEqual([]);
@@ -4329,8 +4389,9 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
     try {
       queue.push();
       stallNode(NODE_STALL_MS);
+      await clock.advance(EVIDENCE_WAIT_MS);
 
-      await expect.poll(() => harness.closeCount, { timeout: PAST_EVIDENCE_WAIT_POLL_MS }).toBe(1);
+      await expect.poll(() => harness.closeCount).toBe(1);
       expect(ledger.snapshot().invariantViolations).toEqual([canceledEvidenceViolation('CDP_CONTINUE_REQUEST_FAILED', PAGE_CONTINUE_INVALID, {
         reason: CANCELED_DOCUMENT_EVIDENCE_MISSING_REASON.EVIDENCE_NOT_RECEIVED,
         waitedMs: EVIDENCE_WAIT_MS,
@@ -4341,8 +4402,9 @@ describe('DEF-026: a Guard command that fails because the browser canceled the p
     }
   });
 
+  // Q20: 本番の入口（時計を渡さない）の場面。本物の時計で、本番の待ちの時間（`CANCELED_DOCUMENT_EVIDENCE_WAIT_MS`）を待つ。
   it('DEF-052: without the evidence, the failure is still a violation, decided within the wait plus the bounded reading, and the diagnostic carries no URL', async () => {
-    const { harness, ledger } = await startWaitingForEvidence();
+    const { harness, ledger } = await startWaitingForEvidence({ clock: undefined });
     const waitingFrom = Date.now();
 
     await expect.poll(() => harness.closeCount, { timeout: PAST_EVIDENCE_WAIT_POLL_MS }).toBe(1);

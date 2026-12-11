@@ -598,7 +598,7 @@ export const saveProfileDisplaySettings = (
 // ---------------------------------------------------------------------------------------------------------------
 
 /** 画面に出す名前の保存が拒む理由（閉じた一覧）。 */
-export const PROFILE_DISPLAY_NAME_REJECTION_REASONS = Object.freeze([
+const PROFILE_DISPLAY_NAME_REJECTION_REASONS = Object.freeze([
   'PROFILE_NOT_FOUND',
   'DISPLAY_NAME_EMPTY',
   'DISPLAY_NAME_TOO_LONG',

@@ -21,7 +21,7 @@ import {
 } from '../core/contracts.js';
 import type { DiscoveryPageTimeBreakdown } from './page-time-breakdown.js';
 import type { SessionLossEvidence } from '../core/evidence-types.js';
-import { deriveRunStatus } from '../core/status.js';
+import { jobEndReasonsOf, jobRunStatusOf } from '../core/job-end-reasons.js';
 import { isSecretLikeText } from '../core/secret-like-text.js';
 import { compareCodeUnits, normalizeWhitespace } from '../core/text.js';
 import type { DiscoverySearchTriggerRecord } from './search-read-contracts.js';
@@ -52,6 +52,12 @@ export const DISCOVERY_ARTIFACT_READABLE_SCHEMA_VERSIONS = Object.freeze([DISCOV
 export type DiscoveryArtifactSchemaVersion = (typeof DISCOVERY_ARTIFACT_READABLE_SCHEMA_VERSIONS)[number];
 
 /**
+ * 操作さがしの続きのための状態の保存（`checkpoint/discovery-state.json`。`src/worker/discovery-run.ts`）の、読める版（スキーマの `schemaVersion` の enum）。
+ * 前（2.0）は待ち行列などを全体で持つ版、後（3.0。書く版）は待ち行列などを journal（`checkpoint/discovery-state.jsonl`）に置く版（Q54a。C-12）。
+ */
+export const DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS = Object.freeze(['discovery-checkpoint-schema/2.0', 'discovery-checkpoint-schema/3.0'] as const);
+
+/**
  * ジョブの終わり方の詳しい理由（T37a。閉じた一覧。発見と READ の確かめの成果物の任意の項目 `endReasonDetail`）。
  * - `session-key`: ログインの状態の鍵がなくなったことで、セッションの切れとみなした（終わり方は `AUTH_SESSION_LOST`。値の owner は
  *   `src/core/contracts.ts` の `SESSION_KEY_LOST_DETAIL`。Run の理由の `detail` と同じ値）。セッションの切れの path による切れは、この項目を持たない。
@@ -69,10 +75,10 @@ export const SERVICE_READ_REFUSED_REASON = 'SERVICE_READ_REFUSED' satisfies Inco
 export const NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED_REASON = 'NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED' satisfies IncompleteReason;
 
 /** DEF-129: ページが始めた main frame の読み込みを上限で止めた画面の理由（`INCOMPLETE_REASONS` の 1 つ）。 */
-export const PAGE_NAVIGATION_LIMIT_REASON = 'INCOMPLETE_PAGE_NAVIGATION_LIMIT' satisfies IncompleteReason;
+const PAGE_NAVIGATION_LIMIT_REASON = 'INCOMPLETE_PAGE_NAVIGATION_LIMIT' satisfies IncompleteReason;
 
 /** DEF-130-fix: ページが出す文書でない要求を上限で止めた画面の理由（`INCOMPLETE_REASONS` の 1 つ）。 */
-export const PAGE_SUBRESOURCE_LIMIT_REASON = 'INCOMPLETE_PAGE_SUBRESOURCE_LIMIT' satisfies IncompleteReason;
+const PAGE_SUBRESOURCE_LIMIT_REASON = 'INCOMPLETE_PAGE_SUBRESOURCE_LIMIT' satisfies IncompleteReason;
 
 /**
  * DEF-129: Guard が上限で止めた読み込みの事実（`src/safety/passive-request-guard.ts` の `PageLoadFacts` の一部）から、画面の不完全の
@@ -99,7 +105,7 @@ export const DUPLICATE_IDENTITY_CONFLICT_REASON = 'DUPLICATE_IDENTITY_CONFLICT' 
  * - `SAFETY_VIOLATION`: Safety Ledger に不変条件の違反が記録された（Run Status は `ABORTED_BY_SAFETY`）。
  * - `PREFLIGHT_FAILED`: Run の前の確認（PREFLIGHT）が失敗し、画面を 1 つも読まなかった。
  */
-export const DISCOVERY_END_REASONS = Object.freeze([
+export const DISCOVERY_END_REASONS = jobEndReasonsOf([
   'COMPLETED',
   'MAX_PAGES_REACHED',
   'MAX_RUNTIME_REACHED',
@@ -109,7 +115,7 @@ export const DISCOVERY_END_REASONS = Object.freeze([
   'SITE_UNAVAILABLE',
   'SAFETY_VIOLATION',
   'PREFLIGHT_FAILED',
-] as const);
+]);
 export type DiscoveryEndReason = (typeof DISCOVERY_END_REASONS)[number];
 
 /**
@@ -131,14 +137,8 @@ export const DISCOVERY_UNREAD_REASONS = Object.freeze([
   'MAX_DEPTH_REACHED',
   'NAVIGATION_FAILED',
   'HTTP_ERROR_STATUS',
-  'MAX_PAGES_REACHED',
-  'MAX_RUNTIME_REACHED',
-  'STOPPED',
-  'AUTH_SESSION_LOST',
-  'SERVICE_REQUEST_LIMIT_REACHED',
-  'SITE_UNAVAILABLE',
-  'SAFETY_VIOLATION',
-  'PREFLIGHT_FAILED',
+  // A-06: 巡回の終わり方（`COMPLETED` を除く）は、終わり方の一覧から写す（書き写さない）。
+  ...DISCOVERY_END_REASONS.filter((reason): reason is Exclude<DiscoveryEndReason, 'COMPLETED'> => reason !== 'COMPLETED'),
   'SAME_TEMPLATE_PAGE_READ',
   'REBUILD_FAILED',
   'NO_PRESSABLE_ELEMENTS',
@@ -146,7 +146,7 @@ export const DISCOVERY_UNREAD_REASONS = Object.freeze([
 export type DiscoveryUnreadReason = (typeof DISCOVERY_UNREAD_REASONS)[number];
 
 /** 画面の状態（読んだ・読まなかった）。 */
-export const DISCOVERY_PAGE_STATES = Object.freeze(['READ', 'NOT_READ'] as const);
+const DISCOVERY_PAGE_STATES = Object.freeze(['READ', 'NOT_READ'] as const);
 export type DiscoveryPageState = (typeof DISCOVERY_PAGE_STATES)[number];
 
 // LZ-3a: 索引の更新に渡す、読んだ画面の path の数の上限（前は `MAX_DISCOVERY_READ_PAGE_PATHS` 10,000）は撤廃した（管理データの版 21 で CHECK も外した）。
@@ -174,7 +174,7 @@ const UNRELIABLE_INCOMPLETE_REASONS: ReadonlySet<IncompleteReason> = new Set<Inc
 /** Run Status を `COMPLETE` のままにする、読まなかった理由（設定どおりに読まなかった）。 */
 const EXPECTED_UNREAD_REASONS: ReadonlySet<DiscoveryUnreadReason> = new Set<DiscoveryUnreadReason>(['EXCLUDED', 'SAME_TEMPLATE_PAGE_READ', 'NO_PRESSABLE_ELEMENTS']);
 
-/** 1 画面分の記録（発見の入口 `src/discovery/discover-page.ts` の `discoverPageCandidates` が返す形。CC-070 (a)）。 */
+/** 1 画面分の記録（発見の入口 `src/browser/discovery/discover-page.ts` の `discoverPageCandidates` が返す形。CC-070 (a)）。 */
 export interface DiscoveryReadPageRecord {
   /** 画面の Origin と path（読んだ時点の page の URL。http(s) でなければ null）。 */
   readonly location: CandidateLocation | null;
@@ -242,13 +242,15 @@ const screenNameTextOf = (value: unknown): string | null => {
 export const discoveryScreenNameOf = (heading: unknown, title: unknown): DiscoveryScreenName =>
   Object.freeze({ heading: screenNameTextOf(heading), title: screenNameTextOf(title) });
 
-/** 一覧の行の名前: 発見の文書で、その path を読んだ画面の見出し → 題（どちらもなければ・読んだ画面がなければ null）。 */
+/**
+ * 一覧の行の名前: 発見の文書で、その path を読んだ画面の記録を全部見て、見出しの取れた最初の記録の見出し → 題の取れた最初の記録の題（どちらもなければ・
+ * 読んだ画面がなければ null）。同じ画面を何度も読むので、表示の途中で記録した 1 回目に名前がなくても、後の記録の名前を使う（DEF-443）。
+ */
 export const discoveryPageScreenNameOf = (document: DiscoveryDocument | null, pagePath: string): string | null => {
-  const page = document?.pages.find((entry) => entry.state === 'READ' && entry.record.location?.path === pagePath);
-  if (page === undefined || page.state !== 'READ') {
-    return null;
-  }
-  return page.record.screenName?.heading ?? page.record.screenName?.title ?? null;
+  const names = (document?.pages ?? []).flatMap((entry) =>
+    entry.state === 'READ' && entry.record.location?.path === pagePath && entry.record.screenName !== undefined ? [entry.record.screenName] : [],
+  );
+  return names.find((name) => name.heading !== null)?.heading ?? names.find((name) => name.title !== null)?.title ?? null;
 };
 
 /**
@@ -356,6 +358,24 @@ export interface DiscoveryDocument {
    * あるので、秘密の query の値は元に戻らない）。0 のときは持たない（今の文書の形を変えない。前の書き手の成果物にもない）。
    */
   readonly resumedRedactedUrlPages?: number;
+  /**
+   * PERF-06 L6（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 操作のさがしのレーンの判断（段の始めに 2 本目のログインがあり、判断が出た Run
+   * だけ。ほかは持たない）。画面と報告には出さない。
+   */
+  readonly discoveryLanes?: DiscoveryLanesRecord;
+}
+
+/**
+ * PERF-06 L6: 操作のさがしのレーンの判断の閉じた一覧（成果物の `discoveryLanes.decision` の値。schema の enum はこの一覧と同じ）。`P2` は 2 本で読んだ、
+ * `P1_SINGLE_SESSION` は 1 本目が切れて 2 本目で 1 つずつ、`P1_LANE_LOGIN_FAILED` は 2 本目のログインが成功せず 1 本目で 1 つずつ、`P1_NOT_ELIGIBLE` は並べる
+ * 条件に合わず 1 つずつ。
+ */
+export const DISCOVERY_LANES_DECISIONS = Object.freeze(['P2', 'P1_SINGLE_SESSION', 'P1_LANE_LOGIN_FAILED', 'P1_NOT_ELIGIBLE'] as const);
+export type DiscoveryLanesDecision = (typeof DISCOVERY_LANES_DECISIONS)[number];
+
+/** PERF-06 L6: 成果物の `discoveryLanes`（判断だけ。値・URL を持たない）。 */
+export interface DiscoveryLanesRecord {
+  readonly decision: DiscoveryLanesDecision;
 }
 
 /** T44c: 押す数の上限で押せなかった、登録・更新の語の候補の数。 */
@@ -594,7 +614,7 @@ export const discoveryCandidatesOf = (document: Pick<DiscoveryDocument, 'pages'>
 /**
  * この画面の記録は読み切れたか（候補が見つからなければ、消えたと言える画面か）。画面の場所があり、`UNRELIABLE_INCOMPLETE_REASONS` の理由が
  * ないもの。判定の唯一の owner（CCX-10）: 読んだ画面の path（`discoveryReadPagePaths`）と、READ の確かめの対象の画面の読み取り
- * （`src/discovery/read-executor.ts` の `readCandidatePage`）が、ここを使う（`tests/architecture/read-check-ssot.test.ts`）。
+ * （`src/browser/discovery/discover-page.ts` の `readCandidatePage`）が、ここを使う（`tests/architecture/read-check-ssot.test.ts`）。
  */
 export const isDiscoveryPageReadInFull = (record: DiscoveryReadPageRecord): record is DiscoveryReadPageRecord & { readonly location: CandidateLocation } =>
   record.location !== null && !record.incompleteReasons.some((reason) => UNRELIABLE_INCOMPLETE_REASONS.has(reason));
@@ -628,43 +648,24 @@ export const discoverySummaryOf = (
   });
 };
 
-/** 巡回の上限による終わり方（Run Status の入力の `crawlLimitReached`）。 */
-const CRAWL_LIMIT_END_REASONS: ReadonlySet<DiscoveryEndReason> = new Set<DiscoveryEndReason>(['MAX_PAGES_REACHED', 'MAX_RUNTIME_REACHED']);
-
 /**
- * 発見の Run Status（成果物の `runStatus`。ワーカーの終了コードと、ジョブの行の Run の状態になる）。判定は、Run Status の唯一の owner
- * `deriveRunStatus` に任せ、ここでは発見の事実を、その入力に写すだけにする（GATE-ARCH05）。
- * - 違反（終わり方 `SAFETY_VIOLATION`）→ 違反の件数。PREFLIGHT の失敗 → `preflightFailed`。
- * - 上限（読んだ画面の数、実行の時間、深さ）と、書かなかった読まなかった画面 → `crawlLimitReached`。
- * - 止める要求とセッションの切れ（読み切る前に止まった）→ `executionComplete` が偽。
- * - 読まなかった画面（設定どおりの除外 `EXCLUDED` を除く）→ `skippedRequiredWork`、読み込みの失敗 → `failedRequiredWork`、読み切れなかった
- *   画面 → `incompleteCollectorCount`。
+ * 発見の Run Status（成果物の `runStatus`。ワーカーの終了コードと、ジョブの行の Run の状態になる）。終わり方の写しは、ジョブの終わり方の owner
+ * `jobRunStatusOf`（`src/core/job-end-reasons.ts`。判定は `deriveRunStatus`）に任せ、ここでは発見の数だけを渡す（A-06）。
+ * - 終わり方: 違反は違反、PREFLIGHT の失敗は事前の確認の失敗、上限（読んだ画面の数、実行の時間）は上限、止める要求とセッションの切れなどは途中で止まった。
+ * - 深さの上限と、書かなかった読まなかった画面 → 上限（`limitReached`）。
+ * - 読まなかった画面（設定どおりの除外 `EXCLUDED` などを除く）→ `skipped`、読み込みの失敗 → `failed`、読み切れなかった画面 → `incomplete`。
  * 結果: 違反は `ABORTED_BY_SAFETY`、PREFLIGHT の失敗は `FAILED`、すべて読み切れて除外のほかに読まなかった画面がなければ `COMPLETE`、ほかは
  * `PARTIAL`。
  */
 export const discoveryRunStatusOf = (
   input: Pick<DiscoveryDocument, 'endReason' | 'pages' | 'omittedUnreadPages'>,
 ): RunStatus => {
-  const records = readRecordsOf(input.pages);
   const unreadReasons = input.pages.flatMap((page) => (page.state === 'NOT_READ' ? [page.reason] : []));
-  return deriveRunStatus({
-    preflightFailed: input.endReason === 'PREFLIGHT_FAILED',
-    safetyInvariantViolations: input.endReason === 'SAFETY_VIOLATION' ? 1 : 0,
-    safetyLedgerTruncated: false,
-    incompleteReasons: [],
-    unhandledFailures: 0,
-    crawlLimitReached: CRAWL_LIMIT_END_REASONS.has(input.endReason)
-      || unreadReasons.includes('MAX_DEPTH_REACHED')
-      || input.omittedUnreadPages > 0,
-    requiredArtifactsValid: true,
-    executionComplete: input.endReason === 'COMPLETED' || CRAWL_LIMIT_END_REASONS.has(input.endReason),
-    skippedRequiredWork: unreadReasons.filter((reason) => !EXPECTED_UNREAD_REASONS.has(reason)).length,
-    blockedRequiredWork: 0,
-    timedOutRequiredWork: 0,
-    notObservedRequiredWork: 0,
-    notVerifiedRequiredWork: 0,
+  return jobRunStatusOf(input.endReason, {
+    limitReached: unreadReasons.includes('MAX_DEPTH_REACHED') || input.omittedUnreadPages > 0,
+    skipped: unreadReasons.filter((reason) => !EXPECTED_UNREAD_REASONS.has(reason)).length,
     // DEF-136: エラーの状態の画面も、読み込みの失敗と同じく失敗した仕事に数える。
-    failedRequiredWork: unreadReasons.filter((reason) => reason === 'NAVIGATION_FAILED' || reason === 'HTTP_ERROR_STATUS').length,
-    incompleteCollectorCount: records.filter((record) => record.incompleteReasons.length > 0).length,
+    failed: unreadReasons.filter((reason) => reason === 'NAVIGATION_FAILED' || reason === 'HTTP_ERROR_STATUS').length,
+    incomplete: readRecordsOf(input.pages).filter((record) => record.incompleteReasons.length > 0).length,
   });
 };

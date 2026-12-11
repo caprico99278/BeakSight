@@ -16,7 +16,7 @@
  * - `CANDIDATE_SHAPE_CHANGED`: API のシナリオで、最後の発見の索引の候補の型の digest の一覧に、シナリオの型の digest がない（型が変わった、型のない
  *   候補。T38c）。
  * - `CANDIDATE_SHAPES_UNAVAILABLE`: API のシナリオで、最後の発見の索引の候補が型の digest の一覧を持たない（管理データの版 13 の前に書いた行。T38c）。
- *   T38R-fix: 鍵と欄の対応の digest の一覧を持たない行も同じ。
+ *   T38R-fix: 鍵と欄の対応の digest の一覧を持たない行も同じ。DEF-357: 最後の発見で押せなかったなどで、型を見ていない候補も同じ（型が変わったとは分ける）。
  * - `CANDIDATE_FIELDS_CHANGED`: API のシナリオで、型は同じだが、鍵と欄の対応（目印のある欄の識別）が承認した対応と違う（T38R-fix の I-1）。
  * - `API_ORIGIN_NOT_APPROVED`: API のシナリオの Origin が、今のプロファイルの承認したサービスの Origin の一覧の、型の番号の位置にない（T38R-fix の C-2）。
  * - `API_DISCOVERY_PROFILE_STALE`: 索引を書いた最新の発見のジョブの、プロファイルの改訂が今の改訂と違う（発見のやり直しが要る。T38R-fix の C-2）。

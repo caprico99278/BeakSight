@@ -12,6 +12,8 @@
 // - 終わり: 取り出せる状態がない（`isFinished`）。
 // - 押す辺の採否（`acceptPress`）: （構造の鍵・候補の識別・状態の中の順番）がまだ見ていないときだけ真（真のときに記録する）。共通の枠の候補も、
 //   「前の画面で押した」ことでは飛ばさない（構造の鍵が違えば別の組）。
+//   PERF-06 の D2: 操作のさがしの輪は、押した組を `DiscoveryRunMemory`（`src/discovery/discovery-run-memory.ts`）で作業ごとに予約し、確定した組だけをここへ
+//   入れる（書き出しの `pressed` は確定した組だけ。捨てた作業の押下は、再開で押し直す）。ここの `acceptPress` は確定の記録と読み戻しの口。
 // - 終わりのない続き（設計書 3.2 の 4）: 読んだ状態の辺のうち、その状態に来た辺と同じ種類で、行き先の場所の形（Origin・path・query の名前の集合・
 //   frame・開いた枠の印。query の値だけが違う）が同じ辺を「続き」とする。続きで来た状態（鎖の 2 つ目から）を読んで、新しい構造の鍵も、続きでない辺の
 //   新しい状態も出なければ、その鎖を閉じる（続きの辺を入れない）。閉じた理由と、入れなかった続きの数を記録する。
@@ -28,18 +30,18 @@
 //     伏せる名前も使って場所の鍵を求め直す。押下から生まれた状態は、元の状態の作り直しで押下を押し直して URL を埋める（`pressTrailsAwaitingFrom`）。
 // 純粋な部品（`tests/architecture/discovery-boundary.test.ts`）。
 import type { UrlRejectionReason } from '../core/evidence-types.js';
-import { isNonNegativeSafeInteger } from '../core/guards.js';
+import { isNonNegativeSafeInteger, isRecord } from '../core/guards.js';
 import { createSha256Fingerprint, isSha256Fingerprint } from '../core/ids.js';
 import { deepFreeze } from '../core/immutable.js';
 import { compareCodeUnits } from '../core/text.js';
 import { stateLocationKeyOf } from './state-keys.js';
 
 /** 移動の辺の種類（リンク、SPA の経路、query の変化、frame）。 */
-export const COVERAGE_NAVIGATION_EDGE_KINDS = Object.freeze(['LINK', 'SPA_ROUTE', 'QUERY_CHANGE', 'FRAME'] as const);
+const COVERAGE_NAVIGATION_EDGE_KINDS = Object.freeze(['LINK', 'SPA_ROUTE', 'QUERY_CHANGE', 'FRAME'] as const);
 export type CoverageNavigationEdgeKind = (typeof COVERAGE_NAVIGATION_EDGE_KINDS)[number];
 
 /** ページの中の辺の種類（押した後の画面、開いた欄や窓、select・radio の選択肢）。 */
-export const COVERAGE_IN_PAGE_EDGE_KINDS = Object.freeze(['PRESS_RESULT', 'OPENED_REGION', 'OPTION_SELECT'] as const);
+const COVERAGE_IN_PAGE_EDGE_KINDS = Object.freeze(['PRESS_RESULT', 'OPENED_REGION', 'OPTION_SELECT'] as const);
 export type CoverageInPageEdgeKind = (typeof COVERAGE_IN_PAGE_EDGE_KINDS)[number];
 
 /** 辺の種類の閉じた一覧。 */
@@ -63,10 +65,10 @@ export const COVERAGE_STATE_STATUSES = Object.freeze(['QUEUED', 'READING', 'READ
 export type CoverageStateStatus = (typeof COVERAGE_STATE_STATUSES)[number];
 
 /** 書き出しの形の印（版つき）。 */
-export const COVERAGE_QUEUE_SNAPSHOT_FORMAT = 'beaksight-coverage-queue/2';
+const COVERAGE_QUEUE_SNAPSHOT_FORMAT = 'beaksight-coverage-queue/2';
 
 /** ページの中の状態の ID の入力の形の印（版つき）。 */
-export const COVERAGE_IN_PAGE_STATE_ID_FORMAT = 'beaksight-coverage-in-page-state/1';
+const COVERAGE_IN_PAGE_STATE_ID_FORMAT = 'beaksight-coverage-in-page-state/1';
 
 /** 押した（操作した）候補 1 つ（状態の中の順番は 0 から）。 */
 export interface CoveragePressStep {
@@ -370,6 +372,8 @@ interface MutableState {
   readonly redactedQueryNames: readonly string[];
   readonly pressTrail: readonly CoverageReplayStep[] | null;
   readonly frozenRead: boolean;
+  /** Q41: 書き出しの記録の覚え（状態と構造の鍵が変わらない間は同じ凍結した値を渡す。`snapshot` の写しと、保存の変わった分の見分けを軽くする）。 */
+  stored: CoverageStateRecord | null;
 }
 
 /** 解決した辺（場所の鍵と状態の ID）。 */
@@ -387,8 +391,6 @@ const isOneOf = <T extends string>(list: readonly T[], value: unknown): value is
 
 const isInPageEdge = (edge: CoverageEdgeInput): edge is CoverageInPageEdgeInput => isOneOf(COVERAGE_IN_PAGE_EDGE_KINDS, edge.kind);
 
-const isRecordValue = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-
 const isNullableString = (value: unknown): value is string | null => value === null || typeof value === 'string';
 
 /** 場所の形（query の値だけが違う場所を同じとみなす。続きの辺の見分けに使う）。 */
@@ -405,8 +407,8 @@ const pairOf = (locationKey: string, structureKey: string): string => JSON.strin
 const inPageStateIdOf = (locationKey: string, structureKey: string): string =>
   createSha256Fingerprint(JSON.stringify([COVERAGE_IN_PAGE_STATE_ID_FORMAT, locationKey, structureKey]));
 
-const pressKeyText = (key: CoveragePressKey): string => JSON.stringify([key.structureKey, key.candidateIdentityDigest, key.ordinal]);
-
+/** 押す辺の鍵の文字列（押した組の見分けの唯一の作り。PERF-06 の `DiscoveryRunMemory` も使う）。 */
+export const coveragePressKeyText = (key: CoveragePressKey): string => JSON.stringify([key.structureKey, key.candidateIdentityDigest, key.ordinal]);
 const checkPressStep = (step: CoveragePressStep): void => {
   if (!isSha256Fingerprint(step.candidateIdentityDigest)) {
     throw new RangeError('coverage press candidate must be a fingerprint digest');
@@ -446,6 +448,28 @@ const recordOfState = (state: MutableState): CoverageStateRecord => ({
   ...(state.frozenRead ? { frozenRead: true as const } : {}),
 });
 
+/** Q41: 状態の書き出しの記録（凍結した値。状態と構造の鍵が変わるまで同じ値を使い回す）。 */
+const storedRecordOf = (state: MutableState): CoverageStateRecord => {
+  const stored = state.stored;
+  if (stored !== null && stored.status === state.status && stored.structureKey === state.structureKey) {
+    return stored;
+  }
+  state.stored = deepFreeze(recordOfState(state));
+  return state.stored;
+};
+
+/**
+ * Q41（中断した Run の再開の設計書 4.3.3）: 書き出し（`CoverageQueueSnapshot`）の表と、その鍵。保存の journal の変わった分の行は、この表ごとに作る
+ * （`src/orchestration/crawl-frontier.ts` の `crawlFrontierJournalLines`）。待ちの一覧は、状態の ID そのものを鍵にする（取り出した状態は消え、新しい状態は
+ * 後ろに足す。印のある状態の割り込みのように並びが変わっても、消して足し直すので、読み直すと同じ並び）。閉じた鎖は足すだけなので、位置を鍵にする。
+ */
+export const COVERAGE_QUEUE_JOURNAL_TABLES = Object.freeze([
+  { name: 'states', keyOf: (value: unknown): string => (value as CoverageStateRecord).stateId },
+  { name: 'pending', keyOf: (value: unknown): string => value as string },
+  { name: 'pressed', keyOf: (value: unknown): string => coveragePressKeyText(value as CoveragePressKey) },
+  { name: 'closedChains', keyOf: (_value: unknown, index: number): string => String(index) },
+] as const satisfies readonly { readonly name: keyof CoverageQueueSnapshot; readonly keyOf: (value: unknown, index: number) => string }[]);
+
 /** COV-2c fix round 4: 凍結の中でだけ読む状態か（押下の並びを持つか、凍結の中でだけ読む印を受け継いだ）。 */
 const isFrozenRequired = (state: Pick<MutableState, 'pressTrail' | 'frozenRead'>): boolean => state.pressTrail !== null || state.frozenRead;
 
@@ -461,7 +485,7 @@ const replayStepsOf = (value: unknown): readonly CoverageReplayStep[] | null => 
     return null;
   }
   return Object.freeze(value.map((step: unknown) => {
-    if (!isRecordValue(step) || !isNonNegativeSafeInteger(step['index']) || !isNonNegativeSafeInteger(step['ordinal'])
+    if (!isRecord(step) || !isNonNegativeSafeInteger(step['index']) || !isNonNegativeSafeInteger(step['ordinal'])
       || typeof step['matchKey'] !== 'string' || step['matchKey'].length === 0) {
       throw new RangeError('coverage press trail step has the wrong shape');
     }
@@ -501,6 +525,13 @@ export class CoverageQueue {
   readonly #rebuildWhenKnown = new Set<string>();
   /** 作り直しとして渡した状態の ID。 */
   readonly #rebuilding = new Set<string>();
+  /** Q54a（C-12）: 読み終えた（`READ`）状態の数（`progressCounts` が写しを作らずに返す）。 */
+  #readCount = 0;
+
+  /** Q54a（C-12）: 見つけた状態の数と、読み終えた（`READ`）状態の数（進み具合。写しを作らずに数える）。 */
+  progressCounts(): { readonly discovered: number; readonly read: number } {
+    return { discovered: this.#states.size, read: this.#readCount };
+  }
 
   /** 取り出せる状態がないか（終わり）。 */
   get isFinished(): boolean {
@@ -543,14 +574,25 @@ export class CoverageQueue {
     return this.#addState(resolved, depth, 0, options.preferred === true, null);
   }
 
-  /** 次に読む状態（作り直しを先に渡す。取り出した待ちの状態は `READING` になる）。なければ `undefined`。 */
-  next(): CoverageQueueItem | undefined {
-    const rebuildId = this.#rebuild.shift();
+  /**
+   * 次に読む状態（作り直しを先に渡す。取り出した待ちの状態は `READING` になる）。なければ `undefined`。
+   * PERF-06 の D3: `canTake`（取り出しの条件。省略はすべて取れる）に合わない状態は飛ばし、待ちの順の位置は保つ（作り直しは飛ばさず、先頭が合わなければ渡さない）。
+   * 取れる状態がなければ、終わっていなくても `undefined`（「今は取れない」。`isFinished` で見分ける）。
+   */
+  next(canTake?: (item: CoverageQueueItem) => boolean): CoverageQueueItem | undefined {
+    const rebuildId = this.#rebuild[0];
     if (rebuildId !== undefined) {
+      const item = this.#item(this.#state(rebuildId), true);
+      if (canTake !== undefined && !canTake(item)) {
+        return undefined;
+      }
+      this.#rebuild.shift();
       this.#rebuilding.add(rebuildId);
-      return this.#item(this.#state(rebuildId), true);
+      return item;
     }
-    const index = this.#nextPendingIndex();
+    const index = canTake === undefined
+      ? this.#nextPendingIndex()
+      : this.#pending.findIndex((id) => this.#state(id).url !== null && canTake(this.#item(this.#state(id), false)));
     if (index < 0) {
       return undefined;
     }
@@ -589,6 +631,7 @@ export class CoverageQueue {
     const shape = locationShapeOf(state.url, state.frame, state.openedRegion);
     const newStructure = !this.#seenStructureKeys.has(outcome.structureKey);
     state.status = 'READ';
+    this.#readCount += 1;
     state.structureKey = outcome.structureKey;
     this.#seenStructureKeys.add(outcome.structureKey);
     this.#seenPairs.add(pairOf(state.locationKey, outcome.structureKey));
@@ -620,11 +663,59 @@ export class CoverageQueue {
     return Object.freeze({ queuedStateIds: Object.freeze(queuedStateIds), closedChain, rejectedReasons: Object.freeze(rejectedReasons) });
   }
 
+  /**
+   * P25: 読んでいる途中の、鎖の始まりの状態（`chainLength` 0。続きを閉じる判定がない）の移動の辺を、読み終える前に入れる（入れた状態の ID を、辺の順に返す）。
+   * 入れ方は `completeRead` の辺と同じ（深さ・続きの印・親）。後の `completeRead` では、同じ辺は見た状態になる。読んでいる途中でない状態・作り直し・鎖の途中の
+   * 状態・ページの中の辺は、呼び出し側の誤り。
+   */
+  addEarlyEdges(stateId: string, edges: readonly CoverageNavigationEdgeInput[]): readonly string[] {
+    const state = this.#state(stateId);
+    if (state.status !== 'READING' || state.url === null || state.chainLength !== 0 || this.#rebuilding.has(stateId)
+      || !edges.every((edge) => isOneOf(COVERAGE_NAVIGATION_EDGE_KINDS, edge.kind))) {
+      throw new Error('coverage early edges need a navigation edge of a state being read at the start of a chain');
+    }
+    const shape = locationShapeOf(state.url, state.frame, state.openedRegion);
+    const queued: string[] = [];
+    for (const edge of edges) {
+      const resolved = this.#resolve(edge);
+      if (!('stateId' in resolved)) {
+        continue;
+      }
+      const continuation = resolved.edge.kind === state.kind && locationShapeOf(resolved.url, resolved.edge.frame, resolved.edge.openedRegion) === shape;
+      const result = this.#addState(resolved, state.depth + 1, continuation ? 1 : 0, false, state);
+      if (result.status === 'QUEUED') {
+        queued.push(result.stateId);
+      }
+    }
+    return Object.freeze(queued);
+  }
+
+  /**
+   * P25: `addEarlyEdges` で入れた状態を取り消す（入れる前と同じ待ち行列に戻す）。まだ読み終えていない状態だけ。読み終えた状態・知らない状態は呼び出し側の誤り。
+   */
+  withdrawEarlyStates(stateIds: readonly string[]): void {
+    for (const stateId of stateIds) {
+      const state = this.#state(stateId);
+      if (state.status === 'READ') {
+        throw new Error('coverage early state was already read');
+      }
+      const index = this.#pending.indexOf(stateId);
+      if (index >= 0) {
+        this.#pending.splice(index, 1);
+        if (index < this.#preferredCount) {
+          this.#preferredCount -= 1;
+        }
+      }
+      this.#states.delete(stateId);
+      this.#locationKeys.delete(state.locationKey);
+    }
+  }
+
   /** 押す辺の採否。まだ見ていない組なら記録して真、見た組なら偽。digest でない値・負の順番は `RangeError`。 */
   acceptPress(key: CoveragePressKey): boolean {
     checkStructureKey(key.structureKey);
     checkPressStep(key);
-    const text = pressKeyText(key);
+    const text = coveragePressKeyText(key);
     if (this.#pressed.has(text)) {
       return false;
     }
@@ -636,17 +727,19 @@ export class CoverageQueue {
   hasPressed(key: CoveragePressKey): boolean {
     checkStructureKey(key.structureKey);
     checkPressStep(key);
-    return this.#pressed.has(pressKeyText(key));
+    return this.#pressed.has(coveragePressKeyText(key));
   }
 
   /** 書き出し（深く凍結した、JSON にできる値。伏せる前の URL を含まない。待ち行列は変えない）。 */
   snapshot(): CoverageQueueSnapshot {
-    return deepFreeze({
+    // Q41: 記録・押した辺・閉じた鎖は、凍結した同じ値を使い回す（変わらない記録は、前の書き出しと同じ値）。項目はどれも凍結した値なので、配列と全体を
+    // 凍結すれば深く凍結した値になる（項目をたどり直さない）。
+    return Object.freeze({
       format: COVERAGE_QUEUE_SNAPSHOT_FORMAT,
-      states: [...this.#states.values()].map(recordOfState),
-      pending: this.#pending.filter((id) => this.#state(id).status === 'QUEUED'),
-      pressed: [...this.#pressed.values()].map((key) => ({ ...key })),
-      closedChains: this.#closedChains.map((closure) => ({ ...closure })),
+      states: Object.freeze(Array.from(this.#states.values(), storedRecordOf)),
+      pending: Object.freeze(this.#pending.filter((id) => this.#state(id).status === 'QUEUED')),
+      pressed: Object.freeze([...this.#pressed.values()]),
+      closedChains: Object.freeze([...this.#closedChains]),
     });
   }
 
@@ -655,7 +748,7 @@ export class CoverageQueue {
    * 壊れた値（形、版の印、場所の鍵と URL の食い違い、ID の食い違い、待ちの一覧と状態の食い違い、重なり）は `Error`・`RangeError`。
    */
   static restore(stored: unknown): CoverageQueue {
-    if (!isRecordValue(stored) || stored['format'] !== COVERAGE_QUEUE_SNAPSHOT_FORMAT) {
+    if (!isRecord(stored) || stored['format'] !== COVERAGE_QUEUE_SNAPSHOT_FORMAT) {
       throw new Error('coverage queue snapshot has an unsupported format');
     }
     const { states, pending, pressed, closedChains } = stored;
@@ -666,6 +759,9 @@ export class CoverageQueue {
     states.forEach((value: unknown, index) => {
       const state = restoreState(value, index, queue.#states);
       queue.#states.set(state.stateId, state);
+      if (state.status === 'READ') {
+        queue.#readCount += 1;
+      }
       queue.#locationKeys.add(state.locationKey);
       if (state.observedStructureKey !== null) {
         queue.#seenPairs.add(pairOf(state.locationKey, state.observedStructureKey));
@@ -705,7 +801,7 @@ export class CoverageQueue {
     queue.#pending.push(...reading, ...pendingIds);
     queue.#preferredCount = reading.length + preferredPending;
     for (const value of pressed) {
-      if (!isRecordValue(value)) {
+      if (!isRecord(value)) {
         throw new Error('coverage queue snapshot press entry is not an object');
       }
       const key = { structureKey: value['structureKey'], candidateIdentityDigest: value['candidateIdentityDigest'], ordinal: value['ordinal'] } as CoveragePressKey;
@@ -822,6 +918,7 @@ export class CoverageQueue {
       pressTrail: isInPageEdge(edge.edge) ? null : replayStepsOf(edge.edge.pressTrail),
       // COV-2c fix round 4: 凍結の中でだけ読む印（移動の辺の印。ページの中の状態は持たない）。
       frozenRead: !isInPageEdge(edge.edge) && edge.edge.frozenRead === true,
+      stored: null,
     });
     if (preferred) {
       this.#pending.splice(this.#preferredCount, 0, edge.stateId);
@@ -898,7 +995,7 @@ const restoreTrail = (value: unknown, states: ReadonlyMap<string, MutableState>)
   if (value === null) {
     return null;
   }
-  if (!isRecordValue(value) || typeof value['baseStateId'] !== 'string' || !Array.isArray(value['presses']) || value['presses'].length === 0) {
+  if (!isRecord(value) || typeof value['baseStateId'] !== 'string' || !Array.isArray(value['presses']) || value['presses'].length === 0) {
     throw new RangeError('trail has the wrong shape');
   }
   const base = states.get(value['baseStateId']);
@@ -906,7 +1003,7 @@ const restoreTrail = (value: unknown, states: ReadonlyMap<string, MutableState>)
     throw new RangeError('trail base is not an earlier navigation state');
   }
   const presses = value['presses'].map((step: unknown) => {
-    if (!isRecordValue(step)) {
+    if (!isRecord(step)) {
       throw new RangeError('trail step is not an object');
     }
     const restored = { candidateIdentityDigest: step['candidateIdentityDigest'], ordinal: step['ordinal'] } as CoveragePressStep;
@@ -919,7 +1016,7 @@ const restoreTrail = (value: unknown, states: ReadonlyMap<string, MutableState>)
 /** 書き出しの 1 つの状態を確かめて作り直す（場所の鍵と状態の ID は、伏せた URL と印から求め直して比べる）。 */
 const restoreState = (value: unknown, index: number, earlier: ReadonlyMap<string, MutableState>): MutableState => {
   const invalid = (problem: string): RangeError => new RangeError(`coverage queue snapshot state ${index}: ${problem}`);
-  if (!isRecordValue(value)) {
+  if (!isRecord(value)) {
     throw invalid('not an object');
   }
   const { stateId, locationKey, kind, url, redacted, frame, openedRegion, depth, chainLength, preferred, status, structureKey, observedStructureKey, parentStateId } = value;
@@ -993,6 +1090,7 @@ const restoreState = (value: unknown, index: number, earlier: ReadonlyMap<string
     pressTrail: inPage ? null : pressTrail,
     // COV-2c fix round 4: 凍結の中でだけ読む印（書き出しにないときは偽。真のほかの値は壊れた書き出し）。
     frozenRead: frozenReadOf(value['frozenRead'], invalid),
+    stored: null,
   };
 };
 
@@ -1005,7 +1103,7 @@ const frozenReadOf = (value: unknown, invalid: (problem: string) => RangeError):
 
 /** 書き出しの 1 つの閉じた鎖を確かめる（閉じたところは読み終えた状態）。 */
 const restoreClosure = (value: unknown, states: ReadonlyMap<string, MutableState>): CoverageChainClosure => {
-  if (!isRecordValue(value)) {
+  if (!isRecord(value)) {
     throw new Error('coverage queue snapshot chain closure is not an object');
   }
   const { stateId, kind, reason, droppedEdgeCount } = value;

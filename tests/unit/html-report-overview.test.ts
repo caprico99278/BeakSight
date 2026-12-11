@@ -15,7 +15,7 @@ import {
 import { formatCount, formatInteger } from '../../src/presentation/format.js';
 import { HTML_REPORT_TEXT, RUN_SUMMARY_TEXT, describeIncompleteReason } from '../../src/presentation/messages.js';
 import { escapeHtml, renderSeverityBadge, toAnchorId } from '../../src/report/html-components.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { REPORT_STYLESHEET } from '../../src/report/html-tokens.js';
 import { buildReportViewModel, type ReportViewModel } from '../../src/report/view-model.js';
 import { PAGE_1, PAGE_2, auditRun, dom, edgeCaseAuditRun, finding, idOf, interaction, page } from '../helpers/audit-run-fixture.js';

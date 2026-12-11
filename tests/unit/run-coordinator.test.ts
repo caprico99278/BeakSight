@@ -8,13 +8,18 @@ import { join } from 'node:path';
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { evaluateCrossPageRules } from '../../src/audit/cross-page-rules.js';
-import type { BrowserContextFactory, SafetyLedgerFactory } from '../../src/browser/context-factory.js';
+import type { BrowserContextFactory, ContextWorkAttribution, SafetyLedgerFactory } from '../../src/browser/context-factory.js';
 import type { MainFrameLoadObservation } from '../../src/browser/main-frame-load.js';
-import { ResourceCache } from '../../src/browser/resource-delivery.js';
+import { ResourceCache } from '../../src/safety/resource-delivery.js';
+import type { TabContextOwnerOptions } from '../../src/browser/tab-context-owner.js';
+import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { runArtifactDirectory } from '../../src/core/artifact-layout.js';
+import { RUN_LANE_CEILING } from '../../src/core/run-lane-governor.js';
+import { concurrencyMeter, fakeRunLaneGovernor } from '../helpers/fake-run-lane-governor.js';
 import {
   VIEWPORT_PROFILES,
+  evidenceStateIdOf,
   type AuditRunResult,
   type EvidenceRecord,
   type EvidenceRecordFor,
@@ -40,15 +45,16 @@ import {
   type NormalizedHttpUrlEvidence,
   type SiteMetadataKind,
 } from '../../src/core/evidence-types.js';
-import { createFindingId, createSha256Fingerprint } from '../../src/core/ids.js';
+import { createEvidenceId, createFindingId, createSha256Fingerprint } from '../../src/core/ids.js';
 import { BROWSER_CLOSE_TIMEOUT_MS, CONTEXT_CLOSE_TIMEOUT_MS } from '../../src/core/limits.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { derivePageAuditStatus, deriveRunStatus } from '../../src/core/status.js';
-import { classifyUrl } from '../../src/crawl/admission-policy.js';
+import { classifyUrl } from '../../src/core/admission-policy.js';
 import { LOAD_PEAK_WINDOW_MS, type LoadMeter } from '../../src/crawl/load-meter.js';
-import { createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
-import type { collectSiteMetadata, SiteMetadataResult } from '../../src/crawl/site-metadata.js';
+import { createNavigationPacer, NavigationPacerHaltedError, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
+import { wait } from '../../src/core/deadline.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
+import type { collectSiteMetadata, SiteMetadataResult } from '../../src/orchestration/site-metadata.js';
 import { sitemapEvidenceFromMetadata } from '../../src/crawl/sitemap-evidence.js';
 import type { collectRunEnvironment } from '../../src/orchestration/environment.js';
 import { createEvidenceRecord } from '../../src/orchestration/evidence-builder.js';
@@ -73,9 +79,6 @@ import {
   RunDirectoryUnavailableError,
   RunNotResumableError,
   RunResumeUnavailableError,
-  SITE_UNAVAILABLE_RECHECK_DELAYS_MS,
-  SITE_UNAVAILABLE_SLOWDOWN_FACTOR,
-  SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR,
   type RunCoordinatorCheckpointConclusion,
   type RunCoordinatorDependencies,
   type RunCoordinatorResumeInput,
@@ -99,9 +102,15 @@ import type {
   RunCheckpointSessionStart,
   RunCheckpointSessionStartOptions,
 } from '../../src/orchestration/run-checkpoint-session.js';
-import { SITE_UNAVAILABLE_SKIP_REASON } from '../../src/orchestration/site-availability.js';
+import {
+  SITE_UNAVAILABLE_RECHECK_DELAYS_MS,
+  SITE_UNAVAILABLE_SKIP_REASON,
+  SITE_UNAVAILABLE_SLOWDOWN_FACTOR,
+  SITE_UNAVAILABLE_SLOWDOWN_MAX_FACTOR,
+} from '../../src/orchestration/site-availability.js';
 import { safetyEventsEvidenceFromSnapshot, SafetyLedger, summarizePageSafety } from '../../src/safety/safety-ledger.js';
-import { runPageCountOf } from '../../src/core/run-page-store.js';
+import { runPageCountOf, type RunPages } from '../../src/core/run-page-store.js';
+import { isRecordedRequestUrlRedactionMaterial } from '../../src/safety/redact.js';
 import {
   countInteractionOutcomes,
   countPagesByIncompleteReason,
@@ -109,13 +118,18 @@ import {
   countPartialViewports,
   countViewportPages,
 } from '../../src/orchestration/run-aggregation.js';
-import { earlierAttemptEvidenceIds } from '../../src/report/artifact-writer.js';
-import { auditRunArrayOf, dom } from '../helpers/audit-run-fixture.js';
+import { ArtifactWriter, earlierAttemptEvidenceIds } from '../../src/report/artifact-writer.js';
+import { interactionReuseKeyOf } from '../../src/orchestration/run-audit-memory.js';
+import { auditRunArrayOf, dom, interaction } from '../helpers/audit-run-fixture.js';
 import { EMPTY_STRESS_LAYOUT, NO_RULES, createFakeAuditLoadPorts } from '../helpers/fake-audit-load-ports.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
+import { pageAuditDepthOf, type PageAuditDepth } from '../../src/orchestration/page-audit-plan.js';
+import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
+import { clockOf } from '../helpers/fake-clock.js';
 
-// Cross-page rule の失敗と例外を再現するため、評価の関数だけを差し替えられるようにする（既定は本物の関数）。
+// Cross-page rule の失敗と例外を再現するため、評価の関数だけを差し替えられるようにする（既定は本物の関数）。Run Coordinator には Rule の評価を
+// 差し込む口がなく、正しい Rule は評価の失敗を返さないので、Run の入力からは起こせない（Q28b）。
 vi.mock(import('../../src/audit/cross-page-rules.js'), async (importOriginal) => {
   const actual = await importOriginal();
   return { ...actual, evaluateCrossPageRules: vi.fn(actual.evaluateCrossPageRules) };
@@ -164,6 +178,10 @@ interface AttemptSpec {
 interface InteractionSpec {
   readonly status: InteractionEvidence['status'];
   readonly notVerifiableKind?: InteractionNotVerifiableKind;
+  /** DEF-330: 操作で開いた状態（構造の鍵と状態）。試行の時点で読む。 */
+  readonly opened?: (deps: PageAuditorDependencies) => Promise<{ readonly structureKey: string; readonly status: 'AUDITED' | 'SAME_STRUCTURE_SEEN' } | null>;
+  /** DEF-330: 使い回せる結果として、この鍵で Run の覚えに記録する（`opened` が `null` なら候補を確かめない）。使い回せる前の結果があれば、確かめずに参照を記録する。 */
+  readonly decidedKey?: string;
 }
 
 interface FakePageSpec {
@@ -180,6 +198,8 @@ interface FakePageSpec {
    * 記録された違反と同じ）。
    */
   readonly violationsAfterLastCheck?: number;
+  /** DEF-320: 結果を返す前に、どの作業の Ledger でもない Run の登録の Ledger（段の持ち主の Context の Ledger と同じ）に記録する違反の数。 */
+  readonly contextViolations?: number;
   /** Page の Ledger に記録する、遮断した POST の数。 */
   readonly blockedPosts?: number;
   /** Desktop のビューポートを PARTIAL にする。 */
@@ -192,10 +212,24 @@ interface FakePageSpec {
   readonly throwsOnRetry?: boolean;
   /** ページの結果に、スキーマにない項目を加える（page のスキーマに合わない結果にする）。 */
   readonly schemaInvalid?: boolean;
+  /** 結果に付ける、セッションの切れの場所（省略すると切れなし）。 */
+  readonly authSessionLostDetail?: string;
   /** 監査1回で進む時間。 */
   readonly durationMs?: number;
   /** 監査の呼び出しのたびに（試行ごとに）、監査の途中で呼ぶ（R4b2。監査の途中で止める印を付けるため）。 */
-  readonly duringAudit?: () => void;
+  readonly duringAudit?: (deps: PageAuditorDependencies) => void;
+  /** PERF-02 の S8: 結果を返す前に待つ（並列の作業の終わる順を決めるため）。 */
+  readonly beforeReturn?: () => Promise<void>;
+  /**
+   * PERF-03 の S10: Desktop で、作りの鍵と中身の要約（名前の digest）から DUP の深さを決めて口に知らせる（口がなければ何もしない）。`before` は決める前に待ち、
+   * `after` は決めた後に呼ぶ（並列の作業の決める順を決めるため）。
+   */
+  readonly template?: {
+    readonly key: string;
+    readonly content: string;
+    readonly before?: () => Promise<void>;
+    readonly after?: () => void;
+  };
   /**
    * Desktop の `link` の Evidence の Link の一覧を、配列でない値にする（R4b2。`markFinished` の後、Link の取り出しで、巡回が予期しない
    * 例外で止まる形を作るため。page のスキーマにも合わない）。
@@ -326,6 +360,8 @@ interface FakeWorld {
   readonly metadataNavigations: SiteMetadataKind[];
   /** 観測を渡す偽の metadata の取得で、間隔の待ち（Run Coordinator が渡した `beforeNavigation`）が投げた例外（呼び出しの順。SU3b）。 */
   readonly metadataWaitErrors: unknown[];
+  /** PERF-03 の S10: 偽の Page Auditor が口に知らせた DUP の決め（知らせた順。作り直しの試行も足す）。 */
+  readonly samenessDecisions: { readonly path: string; readonly depth: PageAuditDepth; readonly sameAs: PageId | null }[];
 }
 
 /** Coordinator が PREFLIGHT に渡した factory で、Ledger を作る（本番の Context の factory と同じ経路）。 */
@@ -334,6 +370,40 @@ function ledgerFrom(world: FakeWorld): SafetyLedger {
     throw new Error('the fake PREFLIGHT has not received the Safety Ledger factory');
   }
   return world.createSafetyLedger();
+}
+
+/**
+ * PERF-03 の S6: 偽の Context の factory。本物と同じく、作業の包み（`WorkContextFactory`）の中の作成は、Ledger をその作業に帰属させる（Ledger は Run の登録の
+ * factory で作る）。作った Context の代わりに Ledger を返す（偽の Page Auditor だけが使う）。
+ */
+function fakeContextFactory(world: FakeWorld, ledgerSettled: (ledger: SafetyLedger) => boolean): BrowserContextFactory {
+  let issuing: ContextWorkAttribution | null = null;
+  return {
+    safetyLedgerSettled: ledgerSettled,
+    useStageLaneLimit: () => undefined,
+    attributeToWork: <T>(attribution: ContextWorkAttribution, create: () => Promise<T>): Promise<T> => {
+      issuing = attribution;
+      try {
+        return create();
+      } finally {
+        issuing = null;
+      }
+    },
+    createPassiveContext: async () => {
+      const ledger = ledgerFrom(world);
+      issuing?.onLedgerIssued(ledger);
+      return ledger;
+    },
+  } as unknown as BrowserContextFactory;
+}
+
+/** 偽の Page Auditor が、本物と同じく、今の作業の帰属で Ledger を作る（帰属を持たない factory では Run の登録の factory で作る）。 */
+async function pageLedgerFrom(deps: PageAuditorDependencies, world: FakeWorld): Promise<SafetyLedger> {
+  const work = deps.workContextFactory;
+  if (work === undefined || typeof (deps.contextFactory as Partial<BrowserContextFactory> | undefined)?.attributeToWork !== 'function') {
+    return ledgerFrom(world);
+  }
+  return await work().createPassiveContext({ width: 1280, height: 800 }) as unknown as SafetyLedger;
 }
 
 const recordViolations = (ledger: SafetyLedger, count: number, code: string): void => {
@@ -358,26 +428,27 @@ function fakePageAuditorFactory(
   world: FakeWorld,
   paceNavigations = false,
 ): (deps: PageAuditorDependencies) => RunPageAuditor {
+  // PERF-03 の S11: 試行の数は URL ごとに数える（レーンごとの Page Auditor をまたいで、取り直した作業も次の試行にする）。
+  const attemptsByUrl = new Map<string, number>();
   return (deps) => {
     world.createdAuditors.push(deps);
-    const attemptsByUrl = new Map<string, number>();
     return {
       audit: async (url, pageId, auditAttempt) => {
         world.auditCalls.push({ url, pageId, attempt: auditAttempt });
         const spec = site[pathOf(url)] ?? {};
-        spec.duringAudit?.();
+        spec.duringAudit?.(deps);
         world.nowMs += spec.durationMs ?? DEFAULT_AUDIT_DURATION_MS;
         const attempt = attemptsByUrl.get(url) ?? 0;
         attemptsByUrl.set(url, attempt + 1);
         if (spec.throws === true || (spec.throwsOnRetry === true && attempt > 0)) {
           // 本物の Page Auditor と同じく、Context の Ledger に記録した後で例外が起きる場合（その Ledger は結果として返らない）。
-          const ledger = ledgerFrom(world);
+          const ledger = await pageLedgerFrom(deps, world);
           recordViolations(ledger, spec.violations ?? 0, 'TEST_VIOLATION');
           recordBlockedPosts(ledger, spec.blockedPosts ?? 0, url);
           throw new Error(`fake audit failure for ${url}`);
         }
         const navigation: AttemptSpec = spec.attempts?.[attempt] ?? { outcome: 'OK' };
-        const context = { allocator: deps.allocator, clock: deps.clock };
+        const context = { allocator: deps.allocator, clock: () => deps.clock.date() };
         const evidence: EvidenceRecord[] = [];
         const record = <T extends EvidenceRecord>(created: T): T => {
           evidence.push(created);
@@ -387,7 +458,8 @@ function fakePageAuditorFactory(
         const viewports = {} as Record<ViewportProfile, ViewportAuditResult>;
         for (const profile of VIEWPORT_PROFILES) {
           if (paceNavigations) {
-            await deps.navigationPacer.beforeNavigation();
+            // DEF-338: 本物の Page Auditor と同じ種類（Desktop は次の画面、Mobile は同じ画面の中）。
+            await deps.navigationPacer.beforeNavigation(undefined, profile === 'desktop' ? 'NEXT_SCREEN' : 'WITHIN_SCREEN');
             world.navigationStartedAtMs.push(world.nowMs);
           }
           const reasons: IncompleteReason[] = [];
@@ -404,7 +476,23 @@ function fakePageAuditorFactory(
               },
             }, context));
             for (const interaction of spec.interactions ?? []) {
-              record(createEvidenceRecord({ type: 'interaction', pageId, viewport: profile, payload: interactionPayload(interaction) }, context));
+              const reused = interaction.decidedKey === undefined || interaction.opened === undefined ? null : deps.auditMemory?.decidedInteraction(interaction.decidedKey) ?? null;
+              if (reused !== null) {
+                record(createEvidenceRecord({
+                  type: 'interaction', pageId, viewport: profile, payload: { ...interactionPayload(interaction), reusedFrom: { pageId: reused.pageId, evidenceId: reused.evidenceId } },
+                }, context));
+                continue;
+              }
+              const opened = await interaction.opened?.(deps);
+              if (opened === null) continue;
+              const payload: InteractionEvidence = {
+                ...interactionPayload(interaction),
+                ...(opened === undefined ? {} : { openedState: { ...opened, stateId: evidenceStateIdOf(pageId, profile, 1, 1), duplicateFindingCount: 0 } }),
+              };
+              const { evidenceId } = record(createEvidenceRecord({ type: 'interaction', pageId, viewport: profile, payload }, context));
+              if (interaction.decidedKey !== undefined) {
+                deps.auditMemory?.recordDecidedInteraction(interaction.decidedKey, { pageId, evidenceId, payload });
+              }
             }
             if (spec.partial === true) {
               reasons.push({ code: 'COLLECTOR_INCOMPLETE', detail: 'dom:EVALUATION_FAILED' });
@@ -413,7 +501,18 @@ function fakePageAuditorFactory(
           if (navigation.outcome !== 'OK') {
             reasons.push({ code: 'NAVIGATION_FAILED', detail: navigation.detail ?? navigation.outcome });
           }
-          const ledger = ledgerFrom(world);
+          const sameness = deps.pageSameness;
+          if (profile === 'desktop' && spec.template !== undefined && sameness !== undefined) {
+            const { key, content, before, after } = spec.template;
+            await before?.();
+            const templateKey = createSha256Fingerprint(`template:${key}`);
+            const contentDigest = createSha256Fingerprint(`content:${content}`);
+            const decision = pageAuditDepthOf({ templateKey, contentDigest, referenceOf: sameness.referenceOf, sameContentAs: sameness.sameContentAs });
+            sameness.decided({ ...decision, pageId, templateKey, contentDigest });
+            world.samenessDecisions.push({ path: pathOf(url), ...decision });
+            after?.();
+          }
+          const ledger = await pageLedgerFrom(deps, world);
           if (profile === 'desktop') {
             recordViolations(ledger, spec.violations ?? 0, 'TEST_VIOLATION');
             recordBlockedPosts(ledger, spec.blockedPosts ?? 0, url);
@@ -483,7 +582,13 @@ function fakePageAuditorFactory(
           result,
           safety: summarizePageSafety(ledgers.map((ledger) => ledger.snapshot())),
           siteUnavailableDetail: navigation.siteUnavailableDetail ?? null,
+          ...(spec.authSessionLostDetail === undefined ? {} : { authSessionLostDetail: spec.authSessionLostDetail }),
         };
+        // DEF-320: どの作業の Ledger でもない、Run の登録の Ledger（段の持ち主の Context の Ledger と同じ）に違反を記録する。
+        if (spec.contextViolations !== undefined) {
+          recordViolations(ledgerFrom(world), spec.contextViolations, 'TEST_CONTEXT_VIOLATION');
+        }
+        await spec.beforeReturn?.();
         world.auditOutcomes.push(outcome);
         return outcome;
       },
@@ -559,6 +664,8 @@ interface HarnessOptions {
   readonly clock?: () => Date;
   /** Run Coordinator に注入する止める印（R4b2。設計書 4.6.1）。省略すると、渡さない。 */
   readonly stopSignal?: RunCoordinatorDependencies['stopSignal'];
+  /** SWAP-2 B1: Run Coordinator に注入する引き継ぎの口。省略すると、渡さない。 */
+  readonly handover?: RunCoordinatorDependencies['handover'];
   /** 真なら、偽の環境の事実の収集が、予期しない例外を投げる（R4b2。`run()` が予期しない例外で reject する形を作るため）。 */
   readonly environmentThrows?: boolean;
   /**
@@ -573,14 +680,31 @@ interface HarnessOptions {
    * （`observedSiteMetadataRecords`）。省略すると、今の偽の取得（受け口を呼ばない）。
    */
   readonly metadataObservations?: readonly [MainFrameLoadObservation, MainFrameLoadObservation];
+  /** P03: 偽の取得（`metadataObservations`）が、読み込んだファイルの観測を受け口に渡した後に呼ぶ（取得の途中に止める印を付ける）。 */
+  readonly afterMetadataNavigation?: (kind: SiteMetadataKind) => void;
   /** Run Coordinator に注入する、外から渡す pacer（CCX-22）。省略すると、渡さない（Run Coordinator が自分で作る）。 */
   readonly navigationPacer?: RunCoordinatorDependencies['navigationPacer'];
   /** RB-6（DEF-200）: ログインし直して始めた実行の印と回数。省略すると、渡さない。 */
   readonly automaticRelogin?: RunCoordinatorDependencies['automaticRelogin'];
+  /** SWAP-3: 動いている版の ID。省略すると、渡さない（版の中のモジュールではないので、なし）。 */
+  readonly buildId?: RunCoordinatorDependencies['buildId'];
   /** WSO: チェックした画面だけを読む範囲（URL）。省略すると、渡さない（全部の画面）。 */
   readonly pageScope?: RunCoordinatorDependencies['pageScope'];
   /** DUP: Page Auditor を作る関数（本物の Page Auditor に偽の読み込みの口を渡すとき）。省略すると、偽の Page Auditor（`site` で決める）。 */
   readonly createPageAuditor?: RunCoordinatorDependencies['createPageAuditor'];
+  /** PERF-02 の S8: 点検の段のページの作業の並列度。省略すると、渡さない（直列）。 */
+  readonly pageWorkParallelism?: RunCoordinatorDependencies['pageWorkParallelism'];
+  /** PERF-09 G4: 点検の段の governor を作る口。省略すると、渡さない（固定）。 */
+  readonly runLaneGovernor?: RunCoordinatorDependencies['runLaneGovernor'];
+  /** PERF-09 G5: まとめて実行の段の持ち越し。省略すると、渡さない。 */
+  readonly stageCarry?: RunCoordinatorDependencies['stageCarry'];
+  /** PERF-03 の S10: 真なら、測りの記録（DTIME）を入にする。 */
+  readonly debugTiming?: boolean;
+  /** PERF-AUTH T8: 認証つきの Run の指定と、点検の段の持ち主を作る口。省略すると、渡さない。 */
+  readonly authentication?: RunCoordinatorDependencies['authentication'];
+  readonly openTabContextOwner?: RunCoordinatorDependencies['openTabContextOwner'];
+  /** Q54b: 偽の Context の factory が、Ledger の Context を閉じ終えたと答えるか。省略すると、どれも閉じ終えた（本物の Page Auditor は、ページの Context を閉じて返る）。 */
+  readonly ledgerSettled?: (ledger: SafetyLedger) => boolean;
 }
 
 /**
@@ -626,6 +750,7 @@ function createHarness(options: HarnessOptions): Harness {
     navigationStartedAtMs: [],
     metadataNavigations: [],
     metadataWaitErrors: [],
+    samenessDecisions: [],
   };
   harnessCount += 1;
   const outputDirectory = options.outputDirectory ?? join(workDirectory, `harness-${String(harnessCount)}`);
@@ -656,7 +781,7 @@ function createHarness(options: HarnessOptions): Harness {
         safetyLedgers: [ledger],
       };
     }
-    return { ok: true, browser, factory: options.realEnvironmentFactory ?? ({} as BrowserContextFactory), safetyLedgers: [ledger] };
+    return { ok: true, browser, factory: options.realEnvironmentFactory ?? fakeContextFactory(world, options.ledgerSettled ?? (() => true)), safetyLedgers: [ledger] };
   });
   const environment = vi.fn(async (environmentOptions: Parameters<typeof collectRunEnvironment>[0]): Promise<RunEnvironment> => {
     if (options.environmentThrows === true) {
@@ -679,7 +804,7 @@ function createHarness(options: HarnessOptions): Harness {
   const metadata = vi.fn(async (metadataOptions: Parameters<typeof collectSiteMetadata>[0]): Promise<SiteMetadataResult> => {
     if (options.metadataObservations !== undefined) {
       // 観測を渡す偽の取得（SU3b）。各ファイルの前に間隔の待ちを呼び、読み込みを始めたファイルの観測を、受け口に渡す。
-      const records = await observedSiteMetadataRecords(metadataOptions, options.metadataObservations, world);
+      const records = await observedSiteMetadataRecords(metadataOptions, options.metadataObservations, world, options.afterMetadataNavigation);
       const ledger = ledgerFrom(world);
       recordViolations(ledger, options.metadataViolations ?? 0, 'METADATA_VIOLATION');
       return {
@@ -747,8 +872,7 @@ function createHarness(options: HarnessOptions): Harness {
     config,
     launchBrowser,
     createSafetyLedger: () => new SafetyLedger(),
-    clock: options.clock ?? (() => STARTED_AT),
-    now: () => world.nowMs,
+    clock: clockOf(options.clock ?? (() => STARTED_AT), () => world.nowMs),
     outputDirectory,
     createPageAuditor: options.createPageAuditor ?? fakePageAuditorFactory(options.site, world, options.paceNavigations === true),
     collectSiteMetadata: metadata as unknown as typeof collectSiteMetadata,
@@ -766,10 +890,18 @@ function createHarness(options: HarnessOptions): Harness {
     ...(options.onNotice === undefined ? {} : { onNotice: options.onNotice }),
     ...(options.checkpointSession === undefined ? {} : { checkpointSession: options.checkpointSession }),
     ...(options.automaticRelogin === undefined ? {} : { automaticRelogin: options.automaticRelogin }),
+    ...(options.buildId === undefined ? {} : { buildId: options.buildId }),
     ...(options.pageScope === undefined ? {} : { pageScope: options.pageScope }),
     ...(options.resumeFrom === undefined ? {} : { resumeFrom: options.resumeFrom }),
     ...(options.stopSignal === undefined ? {} : { stopSignal: options.stopSignal }),
+    ...(options.handover === undefined ? {} : { handover: options.handover }),
     ...(options.navigationPacer === undefined ? {} : { navigationPacer: options.navigationPacer }),
+    ...(options.pageWorkParallelism === undefined ? {} : { pageWorkParallelism: options.pageWorkParallelism }),
+    ...(options.runLaneGovernor === undefined ? {} : { runLaneGovernor: options.runLaneGovernor }),
+    ...(options.stageCarry === undefined ? {} : { stageCarry: options.stageCarry }),
+    ...(options.debugTiming === true ? { debugTimingSwitch: async () => true } : {}),
+    ...(options.authentication === undefined ? {} : { authentication: options.authentication }),
+    ...(options.openTabContextOwner === undefined ? {} : { openTabContextOwner: options.openTabContextOwner }),
   };
   return {
     coordinator: arrayResultCoordinator(new RunCoordinator(dependencies)),
@@ -799,6 +931,7 @@ async function observedSiteMetadataRecords(
   metadataOptions: Parameters<typeof collectSiteMetadata>[0],
   observations: readonly [MainFrameLoadObservation, MainFrameLoadObservation],
   world: FakeWorld,
+  afterNavigation?: (kind: SiteMetadataKind) => void,
 ): Promise<SiteMetadataResult['records']> {
   const context = { allocator: metadataOptions.allocator, clock: metadataOptions.clock };
   const records: EvidenceRecordFor<'metadata'>[] = [];
@@ -814,6 +947,7 @@ async function observedSiteMetadataRecords(
     if (started && observation !== undefined) {
       world.metadataNavigations.push(kind);
       metadataOptions.afterNavigation?.(observation);
+      afterNavigation?.(kind);
     }
     const httpStatus = started && observation?.navigationOutcome === 'OK' ? observation.httpStatus : null;
     const outcome = httpStatus === 200 ? 'OK' : httpStatus === 404 ? 'NOT_FOUND' : 'FAILED';
@@ -1216,13 +1350,15 @@ describe('RunCoordinator: PREFLIGHT and Run Status inputs (design 5.6.6)', () =>
     expect(result.run.runStatus).toBe('COMPLETE');
   });
 
+  // Q51b（DEF-427）: ページのスキーマは、書く中身で ArtifactWriter が確かめる（Run の終わりに全ページを戻して確かめ直さない）。書いた Run で確かめる。
   it('adds REQUIRED_ARTIFACT_INVALID and is not COMPLETE when a page does not match the page schema', async () => {
     const site: FakeSite = { [START_PATH]: { links: ['/invalid.html'] }, '/invalid.html': { schemaInvalid: true } };
-    const result = await createHarness({ site }).coordinator.run();
+    const harness = createHarness({ site });
+    const { result: written } = await new ArtifactWriter().writeRun(await harness.coordinator.run(), { outputDirectory: harness.outputDirectory });
 
-    expect(result.run.runStatus).not.toBe('COMPLETE');
-    expect(result.run.runStatus).toBe('PARTIAL');
-    expect(result.run.incompleteReasons).toEqual([
+    expect(written.run.runStatus).not.toBe('COMPLETE');
+    expect(written.run.runStatus).toBe('PARTIAL');
+    expect(written.run.incompleteReasons).toEqual([
       { code: 'REQUIRED_ARTIFACT_INVALID', detail: expect.stringMatching(/^page:PAGE-000002:/u) },
     ]);
   });
@@ -1237,7 +1373,6 @@ describe('RunCoordinator: PREFLIGHT and Run Status inputs (design 5.6.6)', () =>
     }));
     const result = await createHarness({ site: { [START_PATH]: {} } }).coordinator.run();
 
-    expect(evaluate).toHaveBeenCalled();
     expect(result.run.runStatus).toBe('PARTIAL');
     expect(result.run.incompleteReasons).toEqual([
       { code: 'RULE_EVALUATION_FAILED', detail: 'BROKEN_INTERNAL_LINK:test rule failure' },
@@ -1541,6 +1676,7 @@ function hangingEnvironmentContextCloseFactory(): { readonly factory: BrowserCon
   const ledgers = new Map<unknown, SafetyLedger>();
   let sequence = 0;
   const factory = {
+    useStageLaneLimit: () => undefined,
     createPassiveContext: async () => {
       sequence += 1;
       const context = { name: `environment-context-${String(sequence)}` } as unknown as BrowserContext;
@@ -1598,6 +1734,7 @@ describe('RunCoordinator: close failures of the environment and the injected dea
     await expectValidRun(result);
   });
 
+  // 期限は run.json に出ないので、Run Coordinator が外の口（注入した PREFLIGHT・環境・metadata・Page Auditor）に渡す値で確かめる（Q28b）。
   it('passes the injected deadlines down to PREFLIGHT, the environment, the site metadata and the Page Auditor', async () => {
     const deadlines = {
       sessionOpenTimeoutMs: 1_234,
@@ -1878,10 +2015,11 @@ describe('RunCoordinator: the Run Status input kept on the confirmed Run (design
 
   it('records a false requiredArtifactsValid when a page does not match the page schema', async () => {
     const site: FakeSite = { [START_PATH]: { links: ['/invalid.html'] }, '/invalid.html': { schemaInvalid: true } };
-    const result = await createHarness({ site }).coordinator.run();
+    const harness = createHarness({ site });
+    const { result: written } = await new ArtifactWriter().writeRun(await harness.coordinator.run(), { outputDirectory: harness.outputDirectory });
 
-    expect(result.statusInput.requiredArtifactsValid).toBe(false);
-    expect(deriveRunStatus(result.statusInput)).toBe(result.run.runStatus);
+    expect(written.statusInput.requiredArtifactsValid).toBe(false);
+    expect(deriveRunStatus(written.statusInput)).toBe(written.run.runStatus);
   });
 
   it('keeps the input of a failed PREFLIGHT too', async () => {
@@ -1922,14 +2060,14 @@ describe('RunCoordinator: one navigation pacer for the whole Run (load control d
     const startedAtMs = harness.world.nowMs;
     const result = await harness.coordinator.run();
 
-    // robots.txt（待たない）、sitemap.xml（間隔の全体）、Desktop（監査の 10ms を除いた残り）、Mobile（間隔の全体）。
-    // Desktop の待ちが sitemap.xml の開始から数えた残りなので、metadata と Page Auditor は、同じ pacer を使っている。
-    expect(sleeps).toEqual([INTERVAL_MS, INTERVAL_MS - DEFAULT_AUDIT_DURATION_MS, INTERVAL_MS]);
+    // robots.txt（待たない）、sitemap.xml と Desktop（P03: robots.txt・sitemap.xml の後は待たない）、Mobile（DEF-338: 同じ画面の中なので待たない）。
+    // Page Auditor の pacer の記録が metadata の 2 回を数えるので、metadata と Page Auditor は、同じ pacer を使っている。
+    expect(sleeps).toEqual([]);
     expect(harness.world.createdAuditors).toHaveLength(1);
     expect(harness.world.createdAuditors[0]?.navigationPacer.snapshot()).toEqual({
       navigationCount: 4,
-      totalWaitMs: 3 * INTERVAL_MS - DEFAULT_AUDIT_DURATION_MS,
-      lastNavigationStartedAtMs: startedAtMs + 3 * INTERVAL_MS,
+      totalWaitMs: 0,
+      lastNavigationStartedAtMs: startedAtMs + DEFAULT_AUDIT_DURATION_MS,
     });
     expect(result.run.runStatus).toBe('COMPLETE');
     await expectValidRun(result);
@@ -2046,7 +2184,8 @@ describe('RunCoordinator: the load record of the Run (load control design 4.5)',
       },
     });
     expect(result.run.load.navigationCount).toBe(4);
-    expect(result.run.load.pacingWaitMs).toBeGreaterThan(0);
+    // P03: robots.txt・sitemap.xml の後は待たず、開始のページの Mobile は同じ画面の中なので、1 画面の Run は待たない。
+    expect(result.run.load.pacingWaitMs).toBe(0);
     expect(Object.isFrozen(result.run.load.requests.allowedOrigins)).toBe(true);
     await expectValidRun(result);
   });
@@ -2189,25 +2328,77 @@ describe('RunCoordinator: the progress report after every audited page (load con
     const common = { pagesDiscovered: 3, maxPages: harness.config.crawl.maxPages, navigationCount: 0, pacingWaitMs: 0, requests };
     expect(reports).toEqual([
       // PREFLIGHT の要求は、1つ目のページの後（10ms 後）には、直近の1分に入る。
-      { ...common, pagesFinished: 1, elapsedMs: DEFAULT_AUDIT_DURATION_MS, recentPerMinute: { allowedOrigins: 2, otherOrigins: 1 } },
+      // DEF-332: 画面の作業の時間の合計と数（P=1 では、確定のときに読んでいる途中の画面はない）。
+      {
+        ...common,
+        pagesFinished: 1,
+        elapsedMs: DEFAULT_AUDIT_DURATION_MS,
+        recentPerMinute: { allowedOrigins: 2, otherOrigins: 1 },
+        pageWork: { finishedWorkMs: DEFAULT_AUDIT_DURATION_MS, finishedPages: 1, inProgressMs: [] },
+      },
       // 2つ目のページの監査に1分かかったので、直近の1分から外れる（1分あたりの最大は変わらない）。
       {
         ...common,
         pagesFinished: 2,
         elapsedMs: DEFAULT_AUDIT_DURATION_MS + LOAD_PEAK_WINDOW_MS,
         recentPerMinute: { allowedOrigins: 0, otherOrigins: 0 },
+        pageWork: { finishedWorkMs: DEFAULT_AUDIT_DURATION_MS + LOAD_PEAK_WINDOW_MS, finishedPages: 2, inProgressMs: [] },
       },
       {
         ...common,
         pagesFinished: 3,
         elapsedMs: 2 * DEFAULT_AUDIT_DURATION_MS + LOAD_PEAK_WINDOW_MS,
         recentPerMinute: { allowedOrigins: 0, otherOrigins: 0 },
+        pageWork: { finishedWorkMs: 2 * DEFAULT_AUDIT_DURATION_MS + LOAD_PEAK_WINDOW_MS, finishedPages: 3, inProgressMs: [] },
       },
     ]);
     for (const [index, report] of reports.entries()) {
       expectDeeplyFrozen(report, `report ${String(index)}`);
       expect(JSON.parse(JSON.stringify(report))).toEqual(report);
     }
+  });
+
+  it('DEF-332: in parallel, does not count the wait for the commit in the work time of a page', async () => {
+    const reports: RunProgressReport[] = [];
+    let bFinished = (): void => undefined;
+    const bDone = new Promise<void>((resolve) => {
+      bFinished = resolve;
+    });
+    const advance = (ms: number): void => {
+      harness.world.nowMs += ms;
+    };
+    const harness: Harness = createHarness({
+      site: {
+        [START_PATH]: { links: ['/a.html', '/b.html'] },
+        '/a.html': {
+          durationMs: 0,
+          beforeReturn: async () => {
+            await bDone;
+            // b は確定を待つ（作業は終わっている）。
+            await new Promise((resolve) => setImmediate(resolve));
+            advance(30);
+          },
+        },
+        '/b.html': {
+          durationMs: 0,
+          beforeReturn: async () => {
+            advance(50);
+            bFinished();
+          },
+        },
+      },
+      pageWorkParallelism: 2,
+      onProgress: (report) => reports.push(report),
+    });
+
+    await harness.coordinator.run();
+
+    const first = DEFAULT_AUDIT_DURATION_MS;
+    expect(reports.map(({ pageWork }) => pageWork)).toEqual([
+      { finishedWorkMs: first, finishedPages: 1, inProgressMs: [] },
+      { finishedWorkMs: first + 80, finishedPages: 2, inProgressMs: [50] },
+      { finishedWorkMs: first + 80 + 50, finishedPages: 3, inProgressMs: [] },
+    ]);
   });
 
   it('L0: reports the URL of the page it starts, before auditing it, only to the page-start receiver', async () => {
@@ -2276,7 +2467,8 @@ describe('RunCoordinator: the progress report after every audited page (load con
     // robots.txt と sitemap.xml の2回と、ページごとに Desktop と Mobile の2回。
     expect(reports.map(({ navigationCount }) => navigationCount)).toEqual([4, 6, 8]);
     expect(reports.map(({ navigationCount, pacingWaitMs }) => ({ navigationCount, pacingWaitMs }))).toEqual(pacerAtReport);
-    expect(reports.every(({ pacingWaitMs }) => pacingWaitMs > 0)).toBe(true);
+    // P03: robots.txt・sitemap.xml の後は待たないので、開始のページまでは待たない。/a.html は監査の時間（1 分）が間隔より長く、/b.html の前で待つ。
+    expect(reports.map(({ pacingWaitMs }) => pacingWaitMs > 0)).toEqual([false, false, true]);
     expect(reports.map(({ elapsedMs }) => elapsedMs)).toEqual(nowAtReport.map((nowMs) => nowMs - startedAtMs));
   });
 
@@ -2579,7 +2771,8 @@ describe('RunCoordinator: checkpoints of a new Run (resumable run design 4.3, R4
       schemaVersion: RUN_CHECKPOINT_PAGE_SCHEMA_VERSION,
       pageId: finalAttempt?.result.pageId,
       url: finalAttempt?.result.pageUrl,
-      result: finalAttempt?.result,
+      // SWAP-3（意図して足した期待）: 結果を作った実行の番号。
+      result: { ...finalAttempt?.result, executionIndex: 0 },
       retryEvidence: firstAttempt?.result.evidence,
       safetyLedgerSnapshots: expect.any(Array),
     });
@@ -2624,6 +2817,104 @@ describe('RunCoordinator: checkpoints of a new Run (resumable run design 4.3, R4
     expect(state?.siteMetadata).toBeNull();
     expect(state?.progress).toMatchObject({ safetyViolationDetected: true, stoppedBySafetyViolation: true });
     expect(state === undefined ? null : decideRunResumption(state)).toBe('FINALIZE_ONLY');
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------
+// Q14（監査 C-04）: 測りの記録（DTIME）が入のとき、ページの作業（`PAGE_WORK`）の行に event loop の遅れ（サンプル数・p50・p99・最大）を足し、
+// checkpoint の保存（`CHECKPOINT_SAVE`。`part` は `STATE`・`PAGE`）とページの確定（`PAGE_COMMIT`）を測る。切のときはファイルを書かない。
+// 入でも、Run の結果と保存の依頼は切と同じ（読み取り・記録だけ）。
+// ---------------------------------------------------------------------------------------------------------------
+
+/** 測りの記録の 1 行（テストが読む項目だけ）。 */
+interface TimingRow {
+  readonly point: string;
+  readonly pageId?: string;
+  readonly part?: string;
+  readonly ms?: number;
+  readonly lane?: number;
+  readonly counts?: Readonly<Record<string, number>>;
+}
+
+const timingRowsOf = async (harness: Harness, result: AuditRunResult): Promise<TimingRow[]> => {
+  const text = await readFile(join(runArtifactDirectory(harness.outputDirectory, result.run.runId), DEBUG_TIMING_FILE_NAME), 'utf8');
+  return text.trim().split('\n').map((line) => JSON.parse(line) as TimingRow);
+};
+
+const LOOP_DELAY_VALUE_KEYS = ['loopDelayP50Ms', 'loopDelayP99Ms', 'loopDelayMaxMs'] as const;
+
+describe('RunCoordinator: the event loop delay and the checkpoint timing in the debug timing (Q14)', () => {
+  it('adds the event loop delay of the work to every PAGE_WORK row when the debug timing is on', async () => {
+    const { harness } = checkpointHarness({ site: CHECKPOINT_SITE, debugTiming: true });
+
+    const result = await harness.coordinator.run();
+
+    const pageWorks = (await timingRowsOf(harness, result)).filter(({ point }) => point === 'PAGE_WORK');
+    expect(pageWorks.map(({ pageId }) => pageId)).toEqual(result.pages.map(({ pageId }) => pageId));
+    for (const { counts } of pageWorks) {
+      const samples = counts?.['loopDelaySamples'];
+      expect(Number.isSafeInteger(samples) && (samples ?? -1) >= 0, `samples ${String(samples)}`).toBe(true);
+      const values = LOOP_DELAY_VALUE_KEYS.map((key) => counts?.[key]);
+      if (samples === 0) {
+        // サンプルがなければ、作った値（0 など）を書かない。
+        expect(values).toEqual([undefined, undefined, undefined]);
+      } else {
+        const [p50 = Number.NaN, p99 = Number.NaN, max = Number.NaN] = values;
+        expect(values.every((value) => typeof value === 'number' && Number.isFinite(value) && value >= 0), String(values)).toBe(true);
+        expect(p50 <= p99 && p99 <= max, String(values)).toBe(true);
+      }
+    }
+  });
+
+  it('measures every state save and page save of the checkpoint, and every commit of a page work, when the debug timing is on', async () => {
+    const { harness, recorder } = checkpointHarness({ site: CHECKPOINT_SITE, debugTiming: true });
+
+    const result = await harness.coordinator.run();
+
+    const rows = await timingRowsOf(harness, result);
+    const saves = rows.filter(({ point }) => point === 'CHECKPOINT_SAVE');
+    expect(saves.filter(({ part }) => part === 'STATE')).toHaveLength(recorder.states().length);
+    expect(saves.filter(({ part }) => part === 'PAGE').map(({ pageId }) => pageId)).toEqual(recorder.pages().map(({ pageId }) => pageId));
+    expect(saves.every(({ part }) => part === 'STATE' || part === 'PAGE')).toBe(true);
+    const commits = rows.filter(({ point }) => point === 'PAGE_COMMIT');
+    expect(commits.map(({ pageId, counts }) => [pageId, counts?.['pass']])).toEqual(result.pages.map(({ pageId }) => [pageId, 1]));
+    expect([...saves, ...commits].every(({ ms }) => typeof ms === 'number' && ms >= 0)).toBe(true);
+    expect(commits.every(({ lane }) => Number.isSafeInteger(lane))).toBe(true);
+  });
+
+  it('keeps the result and the checkpoint requests of a Run whose page checkpoint fails, and still writes the failed save', async () => {
+    const off = checkpointHarness({ site: CHECKPOINT_SITE }, { failPageAt: 1 });
+    const offResult = await off.harness.coordinator.run();
+    const on = checkpointHarness({ site: CHECKPOINT_SITE, debugTiming: true }, { failPageAt: 1 });
+    const onResult = await on.harness.coordinator.run();
+
+    expect(pageStates(onResult)).toEqual(pageStates(offResult));
+    expect(onResult.run.incompleteReasons).toEqual(offResult.run.incompleteReasons);
+    expect(onResult.run.runStatus).toBe(offResult.run.runStatus);
+    expect(on.recorder.calls.map(({ kind, auditCalls }) => [kind, auditCalls])).toEqual(off.recorder.calls.map(({ kind, auditCalls }) => [kind, auditCalls]));
+    const saves = (await timingRowsOf(on.harness, onResult)).filter(({ point }) => point === 'CHECKPOINT_SAVE');
+    expect(saves.map(({ part, pageId }) => [part, pageId])).toEqual([
+      ['STATE', undefined],
+      ['PAGE', on.recorder.pages()[0]?.pageId],
+    ]);
+  });
+
+  it('Q45: measures the finish stages of the Run in their order when the debug timing is on', async () => {
+    const { harness } = checkpointHarness({ site: CHECKPOINT_SITE, debugTiming: true });
+
+    const result = await harness.coordinator.run();
+
+    const finish = (await timingRowsOf(harness, result)).filter(({ point }) => point === 'RUN_FINISH');
+    expect(finish.map(({ part }) => part)).toEqual(['PAGE_WORKS', 'TAB_STAGE_CLOSE', 'CRAWL_END_CONTENT', 'BROWSER_CLOSE', 'FINALIZE']);
+    expect(finish.every(({ ms }) => typeof ms === 'number' && ms >= 0)).toBe(true);
+  });
+
+  it('writes no debug timing file when the debug timing is off', async () => {
+    const { harness } = checkpointHarness({ site: CHECKPOINT_SITE });
+
+    const result = await harness.coordinator.run();
+
+    expect(await readdir(runArtifactDirectory(harness.outputDirectory, result.run.runId))).not.toContain(DEBUG_TIMING_FILE_NAME);
   });
 });
 
@@ -2753,11 +3044,25 @@ describe('RunCoordinator: a checkpoint that cannot be written (resumable run des
 /**
  * Run の結果から、実行の記録（`run.executions`）を除いたもの（R4b2。中断した Run の再開の設計書 4.8）。再開した Run は、前の回の実行の
  * 記録も持つので、中断しなかった Run と比べるときは、実行の記録を除いて比べる（実行の記録は、R4b2 のテストで別に確かめる）。
+ * SWAP-3: ページの、結果を作った実行の番号も同じ理由で除く（番号は SWAP-3 のテストで確かめる）。
  */
 function withoutExecutions(result: AuditRunResult): unknown {
   const { executions: _executions, ...run } = result.run;
-  return { ...result, run };
+  return { ...result, run, pages: result.pages.map(({ executionIndex: _executionIndex, ...page }) => page) };
 }
+
+/**
+ * `withoutExecutions` から、さらに `run.load` を除いたもの（`doc/spec/resume.md` の 42・43 行目: 再開した Run は中断しなかった場合と同じ。ただし負荷の記録は
+ * 実際の要求の累計なので、止める前に送った要求の分だけ違ってよい）。
+ */
+function withoutExecutionsAndLoad(result: AuditRunResult): unknown {
+  const { executions: _executions, load: _load, ...run } = result.run;
+  return { ...result, run, pages: result.pages.map(({ executionIndex: _executionIndex, ...page }) => page) };
+}
+
+/** 開始のページ（Run の結果の最初のページ）の、robots.txt と sitemap.xml の記録の Evidence ID（この順）。 */
+const metadataEvidenceIdsOf = (result: AuditRunResult): string[] =>
+  (result.pages[0]?.evidence ?? []).flatMap((record) => (record.type === 'metadata' ? [record.evidenceId] : []));
 
 /** 偽の保存のセッションが、再開の始め方（`RESUME`）に返す結果（始められた。後始末で消したものはない）。 */
 const RESUME_STARTED = async (): Promise<RunCheckpointSessionStart> => ({ ok: true, removedPaths: [] });
@@ -2857,11 +3162,69 @@ describe('RunCoordinator: resuming a Run from its checkpoint (resumable run desi
     expect(recorder.session.start).toHaveBeenCalledWith(resumeFrom.runDirectory, {
       mode: 'RESUME',
       completedPageIds: resumeFrom.checkpoint.completedPageIds,
+      // Q41: 保存の巡回の記録と、その journal の位置（この保存は journal を持たない）も渡す（次の保存が、変わった分だけを足すため）。
+      frontier: resumeFrom.checkpoint.frontier,
+      frontierJournal: null,
     });
     expect(recorder.session.start.mock.invocationCallOrder[0]).toBeLessThan(harness.preflight.mock.invocationCallOrder[0] ?? 0);
     // Run のディレクトリは作らない（前の回のものを使う）。PREFLIGHT は、そのディレクトリで行う。
     expect(existsSync(harness.outputDirectory)).toBe(false);
     expect(harness.preflight).toHaveBeenCalledWith(expect.objectContaining({ outputDirectory: resumeFrom.runDirectory }));
+  });
+
+  // SWAP-3（設計書 `2026-11-30-beaksight-live-version-swap-design.md` 3 章）: 2 回の実行で読んだ画面が、それぞれの版に結び付く（直列と並列）。
+  it.each([1, 2])('SWAP-3: ties each page to the execution (and its build) that read it, and leaves a skipped page without it (%i lane)', async (pageWorkParallelism) => {
+    const [earlierBuild, laterBuild] = ['a'.repeat(64), 'b'.repeat(64)] as const;
+    const options = { site: CHECKPOINT_SITE, config: { crawl: { maxPages: 2 } }, pageWorkParallelism };
+    const uninterrupted = await recordedRun({ ...options, buildId: earlierBuild });
+    const resumeFrom = resumeInputAfter(uninterrupted, 1);
+    const { harness, recorder } = resumedHarness({ ...options, buildId: laterBuild }, resumeFrom);
+
+    const result = await harness.coordinator.run();
+
+    expect(uninterrupted.result.run.executions.map(({ buildId }) => buildId)).toEqual([earlierBuild]);
+    expect(resumeFrom.checkpoint.executions.map(({ buildId }) => buildId)).toEqual([earlierBuild]);
+    expect(recorder.states().at(-1)?.executions.map(({ buildId }) => buildId)).toEqual([earlierBuild, laterBuild]);
+    expect(result.run.executions.map(({ buildId }) => buildId)).toEqual([earlierBuild, laterBuild]);
+    expect(result.pages.map(({ status, executionIndex }) => [status, executionIndex])).toEqual([['AUDITED', 0], ['AUDITED', 1], ['SKIPPED', undefined]]);
+    expect(recorder.pages().map(({ result: saved }) => saved.executionIndex)).toEqual([1]);
+    expect(harness.coordinator.checkpointConclusion()).toMatchObject({ checkpoint: { executions: [{ buildId: earlierBuild }, { buildId: laterBuild }] } });
+    await expectValidRun(result);
+  });
+
+  it('SWAP-3: resumes a checkpoint of an earlier writer (no build, no execution index) and leaves its pages without the index', async () => {
+    const uninterrupted = await recordedRun({ site: CHECKPOINT_SITE });
+    expect('buildId' in uninterrupted.result.run.executions[0]).toBe(false);
+    const resumeFrom = resumeInputAfter(uninterrupted, 1);
+    const pages = (resumeFrom.pages as readonly RunCheckpointPage[]).map(({ result: { executionIndex: _executionIndex, ...result }, ...page }) => ({ ...page, result }));
+    const { harness } = resumedHarness({ site: CHECKPOINT_SITE, buildId: 'b'.repeat(64) }, { ...resumeFrom, pages });
+
+    const result = await harness.coordinator.run();
+
+    expect(result.run.executions.map(({ buildId }) => buildId)).toEqual([undefined, 'b'.repeat(64)]);
+    expect(result.pages.map(({ executionIndex }) => executionIndex)).toEqual([undefined, 1, 1]);
+  });
+
+  // EV-5 の読み直し: 採った読み直しは新しい実行の番号、捨てた読み直しは前の結果の番号のまま。
+  it.each([
+    { name: 'taken', attempts: () => [], expected: 1 },
+    { name: 'dropped', attempts: () => [UNAVAILABLE_ATTEMPT], expected: 0 },
+  ] as readonly { readonly name: string; readonly attempts: () => readonly AttemptSpec[]; readonly expected: number }[])('SWAP-3: follows a page read again after the time limit: $name', async ({ attempts, expected }) => {
+    const recorded = await recordedRun({ site: CHECKPOINT_SITE });
+    const saved = savedStateAfter(recorded, 2);
+    const resumeFrom = resumeInputAfter(recorded, 2, {
+      executions: [{ ...saved.executions[0], finishedAt: saved.savedAt, endReason: 'STOPPED_BY_RUNTIME_LIMIT' }],
+    });
+    const cut = { code: 'MAX_RUNTIME_REACHED', detail: null } as const;
+    const pages = (resumeFrom.pages as readonly RunCheckpointPage[]).map((page) => (pathOf(page.url) === '/a.html'
+      ? { ...page, result: { ...page.result, incompleteReasons: [...page.result.incompleteReasons, cut] } }
+      : page));
+    const { harness } = resumedHarness({ site: { ...CHECKPOINT_SITE, '/a.html': { attempts: attempts() } }, sleep: async () => undefined }, { ...resumeFrom, pages });
+
+    const result = await harness.coordinator.run();
+
+    expect(harness.world.auditCalls.map(({ url }) => pathOf(url))).toContain('/a.html');
+    expect(result.pages.map(({ executionIndex }) => executionIndex).slice(0, 2)).toEqual([0, expected]);
   });
 
   it('keeps saving from the saved progress: the earlier pages, the Ledgers outside the pages, the executions and the start of the Run stay', async () => {
@@ -3072,6 +3435,8 @@ describe('RunCoordinator: resuming a Run from its checkpoint (resumable run desi
     await harness.coordinator.run();
 
     expect(reports.map(({ pagesFinished, pagesDiscovered }) => [pagesFinished, pagesDiscovered])).toEqual([[2, 3], [3, 3]]);
+    // DEF-332: 画面の作業の時間は、この実行で読み終えた画面だけ。
+    expect(reports.map(({ pageWork }) => pageWork?.finishedPages)).toEqual([1, 2]);
   });
 
   it('continues the navigation pacing and the load record from the saved load (load control design 4.1, resumable run design 4.9)', async () => {
@@ -3120,8 +3485,8 @@ describe('RunCoordinator: resuming a Run from its checkpoint (resumable run desi
     // なる（条件を弱めた直しではない）。
     expect(sleeps[0]).toBe(INTERVAL_MS - DEFAULT_AUDIT_DURATION_MS);
     expect(sleeps[0]).toBeGreaterThan(INTERVAL_MS - SINCE_LAST_NAVIGATION_MS - DEFAULT_AUDIT_DURATION_MS);
-    // 読み込みは、/a.html と /b.html の、Desktop と Mobile の4回。回数と待ちの合計は、保存の値から続ける。
-    expect(sleeps).toHaveLength(4);
+    // 読み込みは、/a.html と /b.html の、Desktop と Mobile の4回（DEF-338: 待つのは Desktop だけ）。回数と待ちの合計は、保存の値から続ける。
+    expect(sleeps).toHaveLength(2);
     expect(result.run.load.navigationCount).toBe(load.pacer.navigationCount + 4);
     expect(result.run.load.pacingWaitMs).toBe(load.pacer.totalWaitMs + sleeps.reduce((sum, ms) => sum + ms, 0));
     // 要求の実績も、保存の値から続ける（偽の Run は、要求の事象を起こさない）。PREFLIGHT に渡した meter も、保存の値から始まる。
@@ -3597,7 +3962,8 @@ describe('RunCoordinator: the stop signal (resumable run design 4.6.1, R4b2)', (
     await expectValidRun(result);
   });
 
-  it('audits no page but still collects robots.txt and sitemap.xml when the signal is set before run()', async () => {
+  // Q11 の候補 11: 止める印の後は、ページでないサイトへの要求（robots.txt・sitemap.xml）も出さない。
+  it('audits no page and does not collect robots.txt and sitemap.xml when the signal is set before run()', async () => {
     const controller = new AbortController();
     controller.abort();
     const harness = createHarness({ site: CHECKPOINT_SITE, stopSignal: controller.signal });
@@ -3605,8 +3971,8 @@ describe('RunCoordinator: the stop signal (resumable run design 4.6.1, R4b2)', (
     const result = await harness.coordinator.run();
 
     expect(harness.world.auditCalls).toEqual([]);
-    expect(harness.metadata).toHaveBeenCalledOnce();
-    expect(result.pages[0]?.evidence.map(({ type }) => type)).toEqual(['metadata', 'metadata']);
+    expect(harness.metadata).not.toHaveBeenCalled();
+    expect(result.pages[0]?.evidence.filter(({ type }) => type === 'metadata')).toEqual([]);
     expect(pageStates(result)).toEqual([[START_PATH, 'SKIPPED', [RUN_INTERRUPTED_SKIP]]]);
     expect(result.run.incompleteReasons).toEqual([RUN_INTERRUPTED_SKIP]);
     expect(result.run.runStatus).toBe('PARTIAL');
@@ -4228,6 +4594,107 @@ describe('RunCoordinator: resuming from the final checkpoint of a stopped execut
     await expectFinishCheckpoint(concluded, 'FINISHED');
   });
 
+  // Q11 の候補 11: 印のために取得しなかった robots.txt・sitemap.xml は保存に残さず、再開した実行が取得する。
+  it('saves no site metadata for a Run stopped before run(), and the resumed execution collects it and gives the same Run as without the stop', async () => {
+    const uninterrupted = await recordedRun({ site: CHECKPOINT_SITE });
+    const controller = new AbortController();
+    controller.abort();
+    const stopped = await recordedRun({ site: CHECKPOINT_SITE, stopSignal: controller.signal });
+    expect(stopped.harness.metadata).not.toHaveBeenCalled();
+    expect(stopped.result.run.runStatus).toBe('PARTIAL');
+    const checkpoint = await expectFinishCheckpoint(
+      { result: stopped.result, error: null, conclusion: stopped.harness.coordinator.checkpointConclusion() },
+      'STOPPED',
+    );
+    expect(checkpoint.siteMetadata).toBeNull();
+    expect(decideRunResumption(checkpoint)).toBe('RESUME');
+    const { harness } = resumedHarness({ site: CHECKPOINT_SITE }, resumeInputFrom(stopped, checkpoint));
+
+    const concluded = await concludedRun(harness);
+
+    expect(harness.metadata).toHaveBeenCalledOnce();
+    expect(harness.world.auditCalls.map(({ url }) => pathOf(url))).toEqual([START_PATH, '/a.html', '/b.html']);
+    const result = concluded.result as AuditRunResult;
+    expect(withoutExecutions(result)).toEqual(withoutExecutions(uninterrupted.result));
+    expect(result.run.executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL', 'COMPLETED']);
+    await expectFinishCheckpoint(concluded, 'FINISHED');
+  });
+
+  // Q11 の候補 11: robots.txt を読み込んだ後、sitemap.xml の前に止める印が付く（取得の途中の止め。P03: sitemap.xml の前は待たない）。読み込まなかったファイルのある取得の結果は
+  // 残さず、再開した実行が取得し直す。偽の取得（`metadataObservations`）は、本番と同じく、待ちが投げたファイルを読み込まずに FAILED にする。
+  const SITE_METADATA_STOP_OPTIONS = {
+    site: CHECKPOINT_SITE,
+    config: { crawl: { minNavigationIntervalMs: 1_000 } },
+    metadataObservations: [OK_200, OK_200] as const,
+  };
+  async function stoppedDuringSiteMetadata() {
+    const controller = new AbortController();
+    const stopped = await recordedRun({
+      ...SITE_METADATA_STOP_OPTIONS,
+      stopSignal: controller.signal,
+      // robots.txt を読み込んだ後に印を付ける。
+      afterMetadataNavigation: (kind) => {
+        if (kind === 'ROBOTS_TXT') controller.abort();
+      },
+    });
+    const checkpoint = await expectFinishCheckpoint(
+      { result: stopped.result, error: null, conclusion: stopped.harness.coordinator.checkpointConclusion() },
+      'STOPPED',
+    );
+    return { stopped, checkpoint };
+  }
+
+  it('does not load sitemap.xml after the signal set during the robots.txt and sitemap.xml fetch, and saves no site metadata', async () => {
+    const { stopped, checkpoint } = await stoppedDuringSiteMetadata();
+    const { harness, result } = stopped;
+
+    expect(harness.world.metadataNavigations).toEqual(['ROBOTS_TXT']);
+    expect(harness.world.metadataWaitErrors).toHaveLength(1);
+    expect(harness.world.auditCalls).toEqual([]);
+    expect(pageStates(result)).toEqual([[START_PATH, 'SKIPPED', [RUN_INTERRUPTED_SKIP]]]);
+    expect(result.pages[0]?.evidence.filter(({ type }) => type === 'metadata')).toEqual([]);
+    expect(result.run.incompleteReasons).toEqual([RUN_INTERRUPTED_SKIP]);
+    expect(result.run.runStatus).toBe('PARTIAL');
+    expect(checkpoint.siteMetadata).toBeNull();
+    expect(decideRunResumption(checkpoint)).toBe('RESUME');
+    await expectValidRun(result);
+  });
+
+  it('counts only robots.txt as a load of the Run stopped during that fetch', async () => {
+    const { stopped, checkpoint } = await stoppedDuringSiteMetadata();
+
+    // sitemap.xml の前に止めたので、読み込みは robots.txt の 1 回だけ（読み込まなかったファイルを数えない）。
+    expect(stopped.result.run.load.navigationCount).toBe(1);
+    expect(checkpoint.load.pacer.navigationCount).toBe(1);
+  });
+
+  it('saves the Evidence sequence of before the fetch when the fetch stopped during it was discarded', async () => {
+    const { checkpoint } = await stoppedDuringSiteMetadata();
+
+    // 捨てた取得が使った番号（robots.txt と sitemap.xml の 2 つ）を、保存の採番器に残さない。
+    expect(checkpoint.allocator.nextEvidenceSequence).toBe(1);
+  });
+
+  it('collects robots.txt and sitemap.xml again when resuming a Run stopped during that fetch, and gives the same Run as without the stop', async () => {
+    const uninterrupted = await recordedRun(SITE_METADATA_STOP_OPTIONS);
+    const { stopped, checkpoint } = await stoppedDuringSiteMetadata();
+    const { harness } = resumedHarness(SITE_METADATA_STOP_OPTIONS, resumeInputFrom(stopped, checkpoint));
+
+    const concluded = await concludedRun(harness);
+
+    expect(harness.metadata).toHaveBeenCalledOnce();
+    expect(harness.world.metadataNavigations).toEqual(['ROBOTS_TXT', 'SITEMAP_XML']);
+    const result = concluded.result as AuditRunResult;
+    expect(metadataEvidenceIdsOf(result)).toEqual(['EV-META-000001', 'EV-META-000002']);
+    expect(withoutExecutionsAndLoad(result)).toEqual(withoutExecutionsAndLoad(uninterrupted.result));
+    // 読み込みの記録は実際の要求の累計（止めた実行の robots.txt の 1 回を含む）。
+    expect(result.run.load.navigationCount).toBe(uninterrupted.result.run.load.navigationCount + 1);
+    expect(result.run.executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL', 'COMPLETED']);
+    const finished = await expectFinishCheckpoint(concluded, 'FINISHED');
+    expect(finished.siteMetadata?.records.map(({ payload }) => payload.outcome)).toEqual(['OK', 'OK']);
+    await expectValidRun(result);
+  });
+
   it('reports maxRuntimeReached of the last execution only: false when the resumed execution finished every page', async () => {
     const options = { site: starSite(3, { durationMs: 1_000 }), config: { crawl: { maxRuntimeMs: 1_500 } } };
     const stopped = await recordedRun(options);
@@ -4486,7 +4953,7 @@ describe('RunCoordinator: stopping the Run on site unavailability (site unavaila
       ['/d.html', 'SKIPPED', [SAFETY_VIOLATION_ABORT_SKIP]],
     ]);
     // 不調のページは捨てずに、普通の結果として保存する（違反の Evidence をページに残す）。監査を始めたページにも数える。
-    expect(result.pages[2]).toEqual(harness.world.auditOutcomes[2]?.result);
+    expect(result.pages[2]).toEqual({ ...harness.world.auditOutcomes[2]?.result, executionIndex: 0 });
     const pageIds = result.pages.map(({ pageId }) => pageId);
     expect(recorder.pages().map(({ pageId }) => pageId)).toEqual(pageIds.slice(0, 3));
     expect(recorder.states().at(-1)?.progress).toMatchObject({ pagesStarted: 3, safetyViolationDetected: true });
@@ -4784,6 +5251,19 @@ describe('RunCoordinator: stopping the Run on site unavailability in robots.txt 
     await expectValidRun(result);
   });
 
+  // Q11 の候補 11（同じ原因）: 不調のため捨てた取得が使った Evidence の番号を、保存に残さない。再開した Run は、最初から応じたサイトの中断しなかった Run と同じ。
+  it('gives the same Run as the site available from the start when resuming a Run whose metadata was discarded on site unavailability', async () => {
+    const uninterrupted = await recordedRun({ site: UNAVAILABILITY_SITE, metadataObservations: [OK_200, OK_200] });
+    const { checkpoint, resumeFrom } = await stoppedAtRobots();
+    expect(checkpoint.allocator.nextEvidenceSequence).toBe(1);
+    const { harness } = resumedHarness({ site: UNAVAILABILITY_SITE, metadataObservations: [OK_200, OK_200] }, resumeFrom);
+
+    const result = (await concludedRun(harness)).result as AuditRunResult;
+
+    expect(metadataEvidenceIdsOf(result)).toEqual(['EV-META-000001', 'EV-META-000002']);
+    expect(withoutExecutionsAndLoad(result)).toEqual(withoutExecutionsAndLoad(uninterrupted.result));
+  });
+
   it('saves the FAILED metadata and stops when the resume finds the site unavailable again at this stage, and the next resume does not collect it again (3.2.1)', async () => {
     const { stopped, resumeFrom } = await stoppedAtRobots();
     const again = resumedHarness({ site: UNAVAILABILITY_SITE, metadataObservations: [NO_RESPONSE_TIMEOUT, OK_200] }, resumeFrom);
@@ -4803,6 +5283,9 @@ describe('RunCoordinator: stopping the Run on site unavailability in robots.txt 
     expect(again.recorder.states()[0]?.siteMetadata?.records.map(({ payload }) => payload.outcome)).toEqual(['FAILED', 'FAILED']);
     const secondCheckpoint = await expectFinishCheckpoint(concluded, 'STOPPED');
     expect(secondCheckpoint.siteMetadata).toEqual(again.recorder.states()[0]?.siteMetadata);
+    // 取得の結果を残すので、保存の採番器は、残した Evidence の番号の後から続ける（戻さない。重ならない）。
+    const keptSequences = metadataEvidenceIdsOf(result).map((evidenceId) => Number(evidenceId.slice(-6)));
+    expect(secondCheckpoint.allocator.nextEvidenceSequence).toBe(Math.max(...keptSequences) + 1);
     expect(decideRunResumption(secondCheckpoint)).toBe('RESUME');
 
     // 次の再開では、取得し直さずに（観測は、また不調のものを渡すが、取得そのものを呼ばない）、ページの監査へ進む。
@@ -4938,11 +5421,11 @@ const RECOVERING_AT_SECOND_RECHECK: FakePageSpec = { attempts: [UNAVAILABLE_ATTE
 /** 間隔のあるテストの、設定の最小の間隔（ms）。減速の上限は、この 8 倍。 */
 const SLOWDOWN_BASE_INTERVAL_MS = 5_000;
 
-/**
- * 間隔 `intervalMs` の pacer で、1 ページ（Desktop と Mobile）の読み込みの待ち。Desktop は、前の読み込みの開始から監査の時間
- * （`DEFAULT_AUDIT_DURATION_MS`）だけ過ぎているので、その分だけ短い。Mobile は、Desktop の開始から時計が進まないので、間隔の全体。
- */
-const pageWaits = (intervalMs: number): number[] => [intervalMs - DEFAULT_AUDIT_DURATION_MS, intervalMs];
+/** 間隔 `intervalMs` の pacer で、次の画面へ移る Desktop の待ち。前の読み込みの開始から監査の時間（`DEFAULT_AUDIT_DURATION_MS`）だけ過ぎている。 */
+const nextScreenWait = (intervalMs: number): number => intervalMs - DEFAULT_AUDIT_DURATION_MS;
+
+/** 不調を見つけた後（Run 全体の決まり）の、1 ページの待ち。Mobile も、Desktop の開始（時計は進まない）から間隔の全体を待つ。 */
+const pageWaits = (intervalMs: number): number[] => [nextScreenWait(intervalMs), intervalMs];
 
 /** 待ちの記録（注入した時計を、待った長さだけ進める。間隔の待ちも、確かめ直しの前の待ちも。L2 の pacer のテストと同じ）。 */
 function clockAdvancingSleep(current: () => Harness | null, onRecheckWait?: () => void) {
@@ -5019,16 +5502,15 @@ describe('RunCoordinator: checking an unavailable page again in stages, and slow
       slowdownNotice(SLOWDOWN_BASE_INTERVAL_MS * SITE_UNAVAILABLE_SLOWDOWN_FACTOR),
     ]);
     expect(notices.every((notice) => Object.isFrozen(notice))).toBe(true);
-    // pacer の待ち（`now` と `sleep` の記録）: sitemap.xml、開始のページ、/a.html、/b.html の 1 回目は設定の間隔（5 秒）。待った後の確かめ直しは
+    // pacer の待ち（`now` と `sleep` の記録）: /a.html、/b.html の 1 回目は設定の間隔（5 秒。P03: sitemap.xml と開始のページの前は待たない）。待った後の確かめ直しは
     // Desktop を待たず、Mobile は 5 秒。減速の後の /c.html、/d.html、/from-b.html は、10 秒の間隔。
     const [firstDelayMs, secondDelayMs] = SITE_UNAVAILABLE_RECHECK_DELAYS_MS;
     const base = SLOWDOWN_BASE_INTERVAL_MS;
     const slowed = SLOWDOWN_BASE_INTERVAL_MS * SITE_UNAVAILABLE_SLOWDOWN_FACTOR;
+    // DEF-338: 不調を見つけるまでは、次の画面へ移る Desktop だけ待つ。見つけた後は、Mobile も待つ。
     expect(sleeps).toEqual([
-      base,
-      ...pageWaits(base),
-      ...pageWaits(base),
-      ...pageWaits(base),
+      nextScreenWait(base),
+      nextScreenWait(base),
       firstDelayMs,
       base,
       secondDelayMs,
@@ -5051,7 +5533,7 @@ describe('RunCoordinator: checking an unavailable page again in stages, and slow
       ['/d.html', 'AUDITED', []],
       ['/from-b.html', 'AUDITED', []],
     ]);
-    expect(result.pages[2]).toEqual(made.harness.world.auditOutcomes[4]?.result);
+    expect(result.pages[2]).toEqual({ ...made.harness.world.auditOutcomes[4]?.result, executionIndex: 0 });
     expect(result.run.incompleteReasons).toEqual([]);
     expect(result.run.runStatus).toBe('COMPLETE');
     expect(result.run.executions.map(({ endReason }) => endReason)).toEqual(['COMPLETED']);
@@ -5085,6 +5567,8 @@ describe('RunCoordinator: checking an unavailable page again in stages, and slow
     expect(checkpoint.progress.pagesStarted).toBe(6);
     // 進み具合は、監査を終えたページの後だけ（捨てた試行の後には伝えない）。
     expect(reports.map(({ pagesFinished }) => pagesFinished)).toEqual([1, 2, 3, 4, 5, 6]);
+    // DEF-332: 捨てた試行は、読んでいる途中の画面にも、読み終えた画面にも残さない。
+    expect(reports.map(({ pageWork }) => [pageWork?.finishedPages, pageWork?.inProgressMs.length])).toEqual([[1, 0], [2, 0], [3, 0], [4, 0], [5, 0], [6, 0]]);
     await expectValidRun(result);
   });
 
@@ -5159,11 +5643,10 @@ describe('RunCoordinator: checking an unavailable page again in stages, and slow
       recheckNotice('/d.html', 1),
     ]);
     expect(base * SITE_UNAVAILABLE_SLOWDOWN_FACTOR ** 3).toBe(maximum);
-    // pacer の待ち: 各ページの 1 回目はその時点の間隔、待った後の確かめ直しは Desktop を待たず Mobile は間隔の全体。/e.html は上限の 40 秒。
+    // pacer の待ち: 各ページの 1 回目はその時点の間隔（P03: sitemap.xml と開始のページの前は待たない）、待った後の確かめ直しは Desktop を待たず Mobile は
+    // 間隔の全体。/e.html は上限の 40 秒。
     expect(sleeps).toEqual([
-      base,
-      ...pageWaits(base),
-      ...pageWaits(base),
+      nextScreenWait(base),
       firstDelayMs,
       base,
       ...pageWaits(base * 2),
@@ -5245,12 +5728,46 @@ describe('RunCoordinator: checking an unavailable page again in stages, and slow
     // 再開した実行の読み込みの間隔は、設定の値（5 秒。減速した 10 秒ではない）。再開の直後の最初の読み込みも、この実行の開始（前の回の最後の
     // 読み込みの開始より後）から、設定の間隔以上空ける。
     expect(resumed.harness.world.auditCalls.map(({ url }) => pathOf(url))).toEqual(['/c.html', '/d.html']);
-    expect(sleeps).toEqual([...pageWaits(SLOWDOWN_BASE_INTERVAL_MS), ...pageWaits(SLOWDOWN_BASE_INTERVAL_MS)]);
+    expect(sleeps).toEqual([nextScreenWait(SLOWDOWN_BASE_INTERVAL_MS), nextScreenWait(SLOWDOWN_BASE_INTERVAL_MS)]);
     expect(result.run.load.minNavigationIntervalMs).toBe(SLOWDOWN_BASE_INTERVAL_MS);
     expect(result.run.runStatus).toBe('COMPLETE');
   });
 
-  it('6. cuts the wait short and does not check again when the stop signal is set during a wait: the Run stops with the detail of the last attempt', async () => {
+  it('5b. starts the resumed execution with the slowed Run-wide interval when the previous execution ended by site unavailability (DEF-338 M-6)', async () => {
+    let harness: Harness | null = null;
+    const { sleeps, sleep } = clockAdvancingSleep(() => harness);
+    const config = { crawl: { minNavigationIntervalMs: SLOWDOWN_BASE_INTERVAL_MS } };
+    const made = checkpointHarness({ site: unavailableAt('/b.html'), config, paceNavigations: true, sleep });
+    harness = made.harness;
+    const concluded = await concludedRun(made.harness);
+    const stopped = { harness: made.harness, recorder: made.recorder, result: concluded.result as AuditRunResult };
+    const checkpoint = await expectFinishCheckpoint(concluded, 'STOPPED');
+    expect(checkpoint.executions.at(-1)?.endReason).toBe('STOPPED_BY_SITE_UNAVAILABLE');
+    sleeps.length = 0;
+
+    const { notices, onNotice } = recordedNotices();
+    const governor = fakeRunLaneGovernor([1]);
+    // /c.html は確かめ直しで通る（もう 1 段、減速する）。
+    const resumed = resumedHarness({
+      site: { ...UNAVAILABILITY_SITE, '/c.html': RECOVERING_PAGE }, config, paceNavigations: true, sleep, onNotice, runLaneGovernor: governor.factory,
+    }, resumeInputFrom(stopped, checkpoint));
+    harness = resumed.harness;
+    resumed.harness.world.nowMs = stopped.harness.world.nowMs;
+    const result = await resumed.harness.coordinator.run();
+
+    // 始めから、設定の 2 倍の間隔を、画面の中（Mobile）も含めて空ける。通ったら、そこからさらに 2 倍。並びは 1（減速として見る）。
+    const slowed = SLOWDOWN_BASE_INTERVAL_MS * SITE_UNAVAILABLE_SLOWDOWN_FACTOR;
+    expect(sleeps).toEqual([
+      ...pageWaits(slowed), nextScreenWait(slowed), slowed, SITE_UNAVAILABLE_RECHECK_DELAYS_MS[0], slowed, ...pageWaits(slowed * 2),
+    ]);
+    expect(notices).toEqual([recheckNotice('/c.html', 1), slowdownNotice(slowed * 2)]);
+    expect(governor.slowedAtStart).toEqual([true]);
+    // 保存と設定の値の形は変えない。
+    expect(result.run.load.minNavigationIntervalMs).toBe(SLOWDOWN_BASE_INTERVAL_MS);
+    expect(result.run.executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SITE_UNAVAILABLE', 'COMPLETED']);
+  });
+
+  it('6. cuts the wait short and does not check again when the stop signal is set during a wait:the Run stops with the detail of the last attempt', async () => {
     const controller = new AbortController();
     const [, secondDelayMs] = SITE_UNAVAILABLE_RECHECK_DELAYS_MS;
     // 2 回目の待ちは決して終わらない（止める印で打ち切られることを確かめる）。
@@ -5690,5 +6207,1663 @@ describe('RunCoordinator: the inspection of the checked screens only (WSO)', () 
     const result = await harness.coordinator.run();
     expect(harness.world.auditCalls.map(({ url }) => pathOf(url))).toContain('/other.html');
     expect(result.run.pageScope).toBeUndefined();
+  });
+});
+
+// PERF-02 の S8（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 1 章・5 章）: 点検の段の輪は、取得・実行・確定に分かれ、確定は取った順（論理の順）。
+describe('RunCoordinator: the page works are committed in the logical order (PERF-02 S8)', () => {
+  it('commits the pages in the claimed order with the same page IDs as the serial Run, even when they finish in reverse with two lanes', async () => {
+    const finished: string[] = [];
+    let bFinished = (): void => undefined;
+    const bDone = new Promise<void>((resolve) => {
+      bFinished = resolve;
+    });
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      // a は b が終わるまで返らない（後に取った b が先に終わる）。
+      '/a.html': { links: ['/c.html'], beforeReturn: async () => {
+        await bDone;
+        finished.push('/a.html');
+      } },
+      '/b.html': { links: ['/d.html'], beforeReturn: async () => {
+        finished.push('/b.html');
+        bFinished();
+      } },
+      '/c.html': {},
+      '/d.html': {},
+    };
+    // 直列の比べ（終わる順を決める待ちを外す。直列では a が b を待つと進まない）。
+    const serialSite: FakeSite = Object.fromEntries(Object.entries(site).map(([path, { beforeReturn: _wait, ...spec }]) => [path, spec]));
+    const serial = await createHarness({ site: serialSite }).coordinator.run();
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2 });
+    const result = await harness.coordinator.run();
+
+    expect(finished).toEqual(['/b.html', '/a.html']);
+    const idsByPath = (pages: readonly PageAuditResult[]) => pages.map((page) => [pathOf(page.pageUrl), page.pageId]);
+    expect(idsByPath(result.pages)).toEqual(idsByPath(serial.pages));
+    const pageIdOf = (path: string) => result.pages.find((page) => pathOf(page.pageUrl) === path)?.pageId;
+    expect(recorder.states().at(-1)?.completedPageIds).toEqual([START_PATH, '/a.html', '/b.html', '/c.html', '/d.html'].map(pageIdOf));
+  });
+
+  // PERF-03 の S7（設計書 3 章）: Page Auditor はレーンごとに 1 つで、FRET・通知の覚えと開いた状態の受け付けは、レーンをまたいで Run で 1 回。保存には確定したものだけ。
+  it('makes one Page Auditor per lane that share the Run memory and the opened states, and saves the committed reservations', async () => {
+    const opened = createSha256Fingerprint('opened-state');
+    const openedByB = createSha256Fingerprint('opened-state-of-b');
+    const taken: string[] = [];
+    const take = (path: string) => (deps: PageAuditorDependencies): void => {
+      if (deps.auditMemory?.claim('fret') === true) taken.push(`memory:${path}`);
+      if (deps.acceptOpenedStructure?.(opened) === true) taken.push(`opened:${path}`);
+      if (path === '/b.html') deps.acceptOpenedStructure?.(openedByB);
+    };
+    let bFinished = (): void => undefined;
+    const bDone = new Promise<void>((resolve) => {
+      bFinished = resolve;
+    });
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      // a と b を同時に動かす（a は b が終わるまで返らない）。先に取った a が受け付ける。
+      '/a.html': { duringAudit: take('/a.html'), beforeReturn: () => bDone },
+      '/b.html': { duringAudit: take('/b.html'), beforeReturn: async () => bFinished() },
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2 });
+    await harness.coordinator.run();
+
+    expect(harness.world.createdAuditors).toHaveLength(2);
+    expect(taken).toEqual(['memory:/a.html', 'opened:/a.html']);
+    // b は a より先に終わるが、a の確定の保存には、まだ確定していない b の予約を書かない。
+    const keysByCompleted = recorder.states().map((state) => [state.completedPageIds.length, state.frontier.openedStructureKeys]);
+    expect(keysByCompleted.filter(([completed]) => completed === 2)).toEqual([[2, [opened]]]);
+    expect(keysByCompleted.at(-1)).toEqual([3, [opened, openedByB]]);
+  });
+
+  // PERF-03 の S6（設計書 0 章・3 章・4 章）: レーンの作業の終わりに許可を決着させ、ページの Ledger は作業の帰属から読み、P=2 では見せたまま待たない。
+  it('settles the permit of a lane at the end of its work, reads the page Ledgers of each work, and does not keep the last page shown (P=2)', async () => {
+    const depsOf = new Map<string, PageAuditorDependencies>();
+    const keep = (path: string) => (deps: PageAuditorDependencies): void => {
+      depsOf.set(path, deps);
+    };
+    const permitOf = (path: string): Promise<number> => {
+      const deps = depsOf.get(path);
+      const lane = deps?.workContextFactory?.().lane;
+      if (deps === undefined || lane === undefined) throw new Error(`no lane for ${path}`);
+      return deps.navigationPacer.beforeNavigation(lane);
+    };
+    let aPermitTaken = (): void => undefined;
+    const aTook = new Promise<void>((resolve) => {
+      aPermitTaken = resolve;
+    });
+    const follows: (boolean | undefined)[] = [];
+    let calls: readonly AuditCall[] = [];
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      // a は許可を取ったまま送らずに終える。b は、その後に許可を求める（a のレーンの終わりで決着しなければ待ち続ける）。a の間は c が待ち行列にある。
+      '/a.html': {
+        duringAudit: keep('/a.html'),
+        beforeReturn: async () => {
+          follows.push(calls.find(({ url }) => pathOf(url) === '/a.html')?.attempt?.nextPageFollows?.([]));
+          await permitOf('/a.html');
+          aPermitTaken();
+        },
+      },
+      '/b.html': { duringAudit: keep('/b.html'), beforeReturn: async () => { await aTook; await permitOf('/b.html'); } },
+      '/c.html': {},
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2 });
+    calls = harness.world.auditCalls;
+
+    await harness.coordinator.run();
+
+    // a と b を重ねても、各ページの保存の Ledger は、その作業の Desktop と Mobile の 2 つだけ。
+    expect(recorder.pages().map(({ safetyLedgerSnapshots }) => safetyLedgerSnapshots.length)).toEqual([2, 2, 2, 2]);
+    // 待ち行列に c があっても、P=2 では最後の画面を見せたまま待たない（次の作業は、ほかのレーンが自分で待つ）。
+    expect(follows).toEqual([false]);
+  });
+});
+
+// PERF-09 G4（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 5 章）: 点検の段は governor の枠で並べる。
+describe('RunCoordinator: the lane governor of the page works (PERF-09 G4)', () => {
+  const meteredSite = (meter: ReturnType<typeof concurrencyMeter>): FakeSite => {
+    const spec = { duringAudit: meter.enter, beforeReturn: meter.leave };
+    return {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html', '/d.html'], ...spec },
+      '/a.html': spec, '/b.html': spec, '/c.html': spec, '/d.html': spec,
+    };
+  };
+  const idsByPath = (pages: readonly PageAuditResult[]) => pages.map((page) => [pathOf(page.pageUrl), page.pageId]);
+
+  it('runs one work at a time with a capacity of one, and keeps the serial meaning when the capacity moves 2, 1, 2', async () => {
+    const fixed = concurrencyMeter();
+    await createHarness({ site: meteredSite(fixed), pageWorkParallelism: 2 }).coordinator.run();
+    expect(fixed.max()).toBe(2);
+    const one = concurrencyMeter();
+    const governor = fakeRunLaneGovernor([1]);
+    await createHarness({ site: meteredSite(one), pageWorkParallelism: 8, runLaneGovernor: governor.factory }).coordinator.run();
+    expect(one.max()).toBe(1);
+    expect(governor.limits).toEqual([RUN_LANE_CEILING]);
+
+    const serial = await createHarness({ site: meteredSite(concurrencyMeter()) }).coordinator.run();
+    const moving = concurrencyMeter();
+    const result = await createHarness({
+      site: meteredSite(moving), pageWorkParallelism: 2, runLaneGovernor: fakeRunLaneGovernor([2, 2, 1, 1, 1, 2]).factory,
+    }).coordinator.run();
+    expect(moving.max()).toBe(2);
+    expect(idsByPath(result.pages)).toEqual(idsByPath(serial.pages));
+    expect(result.pages.map(({ status }) => status)).toEqual(serial.pages.map(({ status }) => status));
+  });
+
+  // PERF-09 G5: 前の段で上げた間隔（持ち越し）は、始めから減速として見る（前の段の持ち越しから作った外の pacer を使う新しい Run）。
+  it('sees an interval raised by the previous stage as a slowdown from the start', async () => {
+    const slowedWith = async (carriedMinIntervalMs: number): Promise<readonly boolean[]> => {
+      const governor = fakeRunLaneGovernor([1]);
+      const config = { crawl: { minNavigationIntervalMs: 1_000 } };
+      const navigationPacer = createNavigationPacer({ minIntervalMs: carriedMinIntervalMs, now: () => 0, sleep: async () => undefined });
+      await createHarness({
+        site: meteredSite(concurrencyMeter()), config, pageWorkParallelism: 2, runLaneGovernor: governor.factory, navigationPacer,
+        stageCarry: { serviceRequestWindowMs: [], record: () => undefined, carriedMinIntervalMs },
+      }).coordinator.run();
+      return governor.slowedAtStart;
+    };
+    expect(await slowedWith(2_000)).toEqual([true]);
+    expect(await slowedWith(1_000)).toEqual([false]);
+  });
+
+});
+
+// PERF-03 の S10（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 2 章。案 C）: DUP の決め所は、確定済みの表と実行中の先行が公開した決めで見込み、
+// 確定のときに本物の表で照らす。違えば 1 回だけ作り直す（答えは直列と同じ）。
+describe('RunCoordinator: the expected sameness of the page works and the check at the commit (PERF-03 S10)', () => {
+  const gate = () => {
+    let open = (): void => undefined;
+    const promise = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open: () => open() };
+  };
+  // 直列の比べ（決める順と終わる順の待ちを外す）。
+  const withoutWaits = (site: FakeSite): FakeSite => Object.fromEntries(Object.entries(site).map(([path, { beforeReturn: _wait, template, ...spec }]) => [
+    path,
+    { ...spec, ...(template === undefined ? {} : { template: { key: template.key, content: template.content } }) },
+  ]));
+  /** 画面ごとの最後の決め（`深さ:同じとした画面の path`）。 */
+  const finalDecisionsOf = (harness: Harness, result: AuditRunResult): Record<string, string> => {
+    const pathOfId = new Map(result.pages.map((page) => [page.pageId, pathOf(page.pageUrl)]));
+    return Object.fromEntries(harness.world.samenessDecisions.map(({ path, depth, sameAs }) => [path, `${depth}:${sameAs === null ? '-' : pathOfId.get(sameAs)}`]));
+  };
+  const decisionsOf = (harness: Harness, path: string): string[] =>
+    harness.world.samenessDecisions.filter((decision) => decision.path === path).map(({ depth }) => depth);
+  const runWith = async (site: FakeSite, options: Partial<HarnessOptions> = {}) => {
+    const harness = createHarness({ site, pageWorkParallelism: 2, ...options });
+    const result = await harness.coordinator.run();
+    return { harness, result, decisions: finalDecisionsOf(harness, result) };
+  };
+  const FAILED_LOAD: AttemptSpec = { outcome: 'FAILED', detail: 'net::ERR_ABORTED' };
+
+  it('lets a later work of the same template take the published decision of the earlier one without a redo', async () => {
+    const aDecided = gate();
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { template: { key: 't', content: 'a', after: aDecided.open }, beforeReturn: () => bDone.promise },
+      '/b.html': { template: { key: 't', content: 'b', before: () => aDecided.promise }, beforeReturn: async () => bDone.open() },
+    };
+    const serial = await runWith(withoutWaits(site), { pageWorkParallelism: 1 });
+    const parallel = await runWith(site);
+    expect(parallel.decisions).toEqual(serial.decisions);
+    expect(parallel.decisions['/b.html']).toBe('LIGHT:/a.html');
+    expect(decisionsOf(parallel.harness, '/b.html')).toEqual(['LIGHT']);
+  });
+
+  it('expects a different template of an earlier work that has not decided yet, and redoes the later work once at the commit', async () => {
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { template: { key: 't', content: 'a', before: () => bDone.promise } },
+      '/b.html': { template: { key: 't', content: 'b' }, beforeReturn: async () => bDone.open() },
+    };
+    const serial = await runWith(withoutWaits(site), { pageWorkParallelism: 1 });
+    const parallel = await runWith(site);
+    expect(parallel.decisions).toEqual(serial.decisions);
+    expect(decisionsOf(parallel.harness, '/b.html')).toEqual(['FULL', 'LIGHT']);
+  });
+
+  /** DEF-410: 画面の `PAGE_WORK` の行の、試行の番号と、確定のときに成り立たなかった照らしの条件と、外れた使い回しの数。 */
+  const pageWorkRowsOf = async ({ harness, result }: Awaited<ReturnType<typeof runWith>>, path: string) => {
+    const text = await readFile(join(runArtifactDirectory(harness.outputDirectory, result.run.runId), DEBUG_TIMING_FILE_NAME), 'utf8');
+    const pageId = result.pages.find((page) => pathOf(page.pageUrl) === path)?.pageId;
+    return text.trim().split('\n')
+      .map((line) => JSON.parse(line) as { point: string; pageId?: string; counts?: Record<string, number>; labels?: Record<string, string> })
+      .filter(({ point, pageId: own }) => point === 'PAGE_WORK' && own === pageId)
+      .map(({ counts, labels }) => [counts?.['pass'], labels?.['redoBy'], counts?.['reuseBroken']]);
+  };
+
+  // DEF-325（DEF-317 の設計書 5 章）: 後の作業は、論理の順で前の作業のまだ確定していない Interaction の記録を使い回す。その前の作業が作り直されたら、
+  // 使い回した作業も確定のときの照らしで作り直し、作り直しでは確定した記録を使う（答えは直列と同じ）。
+  it('lets a later work use an unconfirmed interaction result of an earlier work, and redoes it when that earlier work is redone', async () => {
+    const bDone = gate();
+    const bRecorded = gate();
+    const recorded: string[] = [];
+    const used: (string | null)[] = [];
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      '/a.html': { template: { key: 't', content: 'a', before: () => bDone.promise } },
+      '/b.html': {
+        duringAudit: (deps) => {
+          // 記録する Evidence は、この試行の結果に残るもの（偽の Page Auditor は、この後 link、interaction の順に採番する）。
+          const evidenceId = createEvidenceId('interaction', deps.allocator.snapshot().nextEvidenceSequence + 1);
+          recorded.push(evidenceId);
+          deps.auditMemory?.recordDecidedInteraction('k', { pageId: 'PAGE-000003' as never, evidenceId, payload: {} as never });
+          bRecorded.open();
+        },
+        interactions: [{ status: 'VERIFIED' }],
+        template: { key: 't', content: 'b' },
+        beforeReturn: async () => bDone.open(),
+      },
+      '/c.html': {
+        duringAudit: (deps) => {
+          void bRecorded.promise.then(() => used.push(deps.auditMemory?.decidedInteraction('k')?.evidenceId ?? null));
+        },
+      },
+    };
+    const parallel = await runWith(site, { pageWorkParallelism: 3, debugTiming: true });
+    expect(decisionsOf(parallel.harness, '/b.html')).toEqual(['FULL', 'LIGHT']);
+    expect(parallel.harness.world.auditCalls.filter(({ url }) => pathOf(url) === '/c.html')).toHaveLength(2);
+    expect(recorded).toHaveLength(2);
+    expect(used).toEqual(recorded);
+    // DEF-410: c の作り直しは、外れた使い回し 1 件のため。b は DUP の決めのため。作り直しの試行は照らしが合う。
+    expect(await pageWorkRowsOf(parallel, '/c.html')).toEqual([[1, 'INTERACTION_REUSE', 1], [2, undefined, undefined]]);
+    expect(await pageWorkRowsOf(parallel, '/b.html')).toEqual([[1, 'DUP_DECISION', undefined], [2, undefined, undefined]]);
+  });
+
+  // DEF-327（設計書 `2026-11-30-beaksight-perf-09-pacing-bound-lanes-design.md` 2.2）: 後の作業 b が、前の作業 a の確かめている候補を待つ間に、a の終わり・捨て・例外、
+  // 別の作業 c の不調・違反・切れ（halt）で、待ちが必ず解ける（解けなければ Run が終わらず、時間切れで落ちる）。時間の上限は Page Auditor が待ちを終える。M-3:
+  // 利用者の停止では、自分で確かめずに待ちを続け、a の終わりで解ける。a・b・c の順に取り、halt の場面の a は b の待ちが解けるまで返らない（a の終わりでは解けない）。
+  it.each([
+    { name: 'the earlier work ends without ending its check' },
+    // DUP の照らし違いの作り直し（REDO）と、止める印の後の捨て（DROP）でも、待つ作業は残らない。
+    { name: 'the earlier work is redone', a: { redone: true }, aRuns: 2 },
+    { name: 'the earlier work is dropped after the stop', a: { redone: true, stop: true } },
+    { name: 'the earlier work throws', a: { throws: true } },
+    { name: 'another lane finds the unavailability', c: { attempts: [UNAVAILABLE_ATTEMPT] } },
+    { name: 'another lane finds a violation', c: { violations: 1 } },
+    { name: 'another lane loses the session', c: { authSessionLostDetail: 'desktop:navigation' } },
+    { name: 'the user stops the Run', c: {}, stop: true },
+  ] as readonly {
+    readonly name: string; readonly aRuns?: number; readonly stop?: boolean; readonly c?: FakePageSpec;
+    readonly a?: { readonly throws?: boolean; readonly redone?: boolean; readonly stop?: boolean };
+  }[])('wakes a later work waiting for the check of an earlier work when $name', async ({ a, c, stop, aRuns }) => {
+    const aStarted = gate();
+    const bWaiting = gate();
+    const bWoken = gate();
+    let woken = false;
+    let wokenBeforeEnd = false;
+    const controller = new AbortController();
+    const started: (boolean | undefined)[] = [];
+    let bDeps: PageAuditorDependencies | undefined;
+    const bMemory = (): NonNullable<PageAuditorDependencies['auditMemory']> => {
+      const memory = bDeps?.auditMemory;
+      if (memory === undefined) throw new Error('no audit memory');
+      return memory;
+    };
+    const aSpec: FakePageSpec = {
+      duringAudit: (deps) => {
+        started.push(deps.auditMemory?.startInteractionCheck('k', true));
+        aStarted.open();
+      },
+      beforeReturn: async () => {
+        await bWaiting.promise;
+        if (stop === true) {
+          await wait(5);
+          wokenBeforeEnd = woken;
+        } else if (c !== undefined) {
+          await bWoken.promise;
+        }
+        if (a?.throws === true) throw new Error('the earlier work failed');
+      },
+    };
+    const site: FakeSite = {
+      [START_PATH]: { links: a?.redone === true ? ['/r.html', '/a.html', '/b.html'] : c === undefined ? ['/a.html', '/b.html'] : ['/a.html', '/b.html', '/c.html'] },
+      // r は a より後に決め、同じ作りなので、a（先に決めた FULL）は照らしが違い、作り直すか捨てる。
+      '/r.html': { template: { key: 't', content: 'r', before: () => bWaiting.promise } },
+      '/a.html': { ...aSpec, ...(a?.redone === true ? { template: { key: 't', content: 'a' } } : {}) },
+      '/b.html': {
+        duringAudit: (deps) => {
+          bDeps = deps;
+        },
+        beforeReturn: async () => {
+          await aStarted.promise;
+          started.push(bMemory().startInteractionCheck('k', true));
+          if (a?.stop === true) controller.abort();
+          const waiting = bMemory().earlierInteractionChecksSettled('k');
+          bWaiting.open();
+          await waiting;
+          woken = true;
+          bWoken.open();
+        },
+      },
+      '/c.html': {
+        ...c,
+        beforeReturn: async () => {
+          await bWaiting.promise;
+          if (stop === true) controller.abort();
+        },
+      },
+    };
+    const harness = createHarness({ site, pageWorkParallelism: 3, stopSignal: controller.signal, sleep: async () => undefined });
+    await harness.coordinator.run();
+    // 先に取った a は確かめ、後の b は最中と知る（待ちは解けた）。
+    expect(started.slice(0, 2)).toEqual([true, false]);
+    expect([woken, wokenBeforeEnd]).toEqual([true, false]);
+    expect(harness.world.auditCalls.filter(({ url }) => pathOf(url) === '/a.html')).toHaveLength(aRuns ?? 1);
+  });
+
+  // I-3（同じ設計書 4 章）: 不調で捨てた試行（a）と、Evidence を捨てた画面（b。範囲の外への移動など）の Interaction の記録は、確定の後に使い回さない。P=2 で
+  // 見込みで使った作業は、確定のときの照らしで作り直す。どちらも最後の試行は使い回さない。FRET の鍵は今のまま残る。
+  it.each([1, 2])('does not reuse an interaction record whose evidence does not stay in the Run (%i lanes)', async (pageWorkParallelism) => {
+    const used: Record<string, (string | null)[]> = { '/a.html': [], '/c.html': [], '/d.html': [] };
+    const claimed: (boolean | undefined)[] = [];
+    const bRecorded = gate();
+    const use = (path: string, key: string) => (deps: PageAuditorDependencies): void => {
+      used[path]?.push(deps.auditMemory?.decidedInteraction(key)?.evidenceId ?? null);
+    };
+    const record = (deps: PageAuditorDependencies, key: string, page: number): void => deps.auditMemory?.recordDecidedInteraction(key, {
+      pageId: `PAGE-00000${String(page)}` as never, evidenceId: `EV-INTERACTION-90000${String(page)}` as never, payload: {} as never,
+    });
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html', '/d.html'] },
+      '/a.html': {
+        attempts: [UNAVAILABLE_ATTEMPT],
+        duringAudit: (deps) => {
+          use('/a.html', 'ka')(deps);
+          claimed.push(deps.auditMemory?.claim('fret'));
+          record(deps, 'ka', 2);
+        },
+      },
+      '/b.html': {
+        duringAudit: (deps) => {
+          record(deps, 'kb', 3);
+          bRecorded.open();
+        },
+      },
+      '/c.html': { duringAudit: (deps) => { if (pageWorkParallelism === 1) use('/c.html', 'kb')(deps); else void bRecorded.promise.then(() => use('/c.html', 'kb')(deps)); } },
+      '/d.html': { duringAudit: use('/d.html', 'ka') },
+    };
+    await runWith(site, { pageWorkParallelism, sleep: async () => undefined });
+    expect(used['/a.html']?.slice(0, 2)).toEqual([null, null]);
+    expect(claimed.slice(0, 2)).toEqual([true, false]);
+    expect([used['/c.html']?.at(-1), used['/d.html']?.at(-1)]).toEqual([null, null]);
+  });
+
+  // 設計書 `2026-11-30-beaksight-def-331-nested-press-once-per-page-design.md` 2.3 の m-4: 待つ間に何度も呼ぶ違反の確かめは、Ledger の写しを作らずに数だけを読む。
+  it('reads only the violation count for the check called again and again during a wait', async () => {
+    const snapshot = vi.spyOn(SafetyLedger.prototype, 'snapshot');
+    const read: { readonly detected: boolean | undefined; readonly copies: number }[] = [];
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html'] },
+      '/a.html': { beforeReturn: async () => {
+        const before = snapshot.mock.calls.length;
+        read.push({ detected: lastDeps?.safetyViolationDetected?.(), copies: snapshot.mock.calls.length - before });
+      }, duringAudit: (deps) => { lastDeps = deps; } },
+    };
+    let lastDeps: PageAuditorDependencies | null = null;
+    try {
+      await runWith(site, { pageWorkParallelism: 1 });
+    } finally {
+      snapshot.mockRestore();
+    }
+    expect(read).toEqual([{ detected: false, copies: 0 }]);
+    const ledger = new SafetyLedger();
+    recordViolations(ledger, 2, 'TEST_VIOLATION');
+    expect(ledger.invariantViolationCount).toBe(ledger.snapshot().invariantViolationCount);
+  });
+
+  // DEF-330（設計書 `2026-11-30-beaksight-def-331-nested-press-once-per-page-design.md` 2.2）: 不調で捨てた試行の、開いた状態の予約（構造と組）は外し、確かめ直しが
+  // もう一度受け付ける。P=2 で、捨てた試行の構造を「見た」と記録した後の画面（b）の結果は使い回さない（使い回すと、開いた状態の証拠が Run のどこにも残らない）。
+  it.each([
+    { name: 'one lane', pageWorkParallelism: 1 },
+    { name: 'two lanes', pageWorkParallelism: 2 },
+    { name: 'two lanes, the seen structure recorded after the drop', pageWorkParallelism: 2, recordedAfterDrop: true },
+  ])('DEF-330: accepts the opened states again when a page dropped as unavailable is rechecked: $name', async ({ pageWorkParallelism, recordedAfterDrop }) => {
+    const aDropped = gate();
+    const K = createSha256Fingerprint('opened by the dropped attempt');
+    const accepted: (boolean | undefined)[] = [];
+    const reused: unknown[] = [];
+    const seenByB: (boolean | undefined)[] = [];
+    const aStarted = gate();
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': {
+        attempts: [UNAVAILABLE_ATTEMPT],
+        duringAudit: (deps) => {
+          reused.push(deps.auditMemory?.decidedInteraction('menu') ?? null);
+          accepted.push(deps.acceptOpenedStructure?.(K), deps.acceptOpenedPress?.({ structureKey: K, candidateId: 'x', ordinal: 0 }));
+          aStarted.open();
+        },
+        beforeReturn: async () => { if (pageWorkParallelism === 2 && recordedAfterDrop !== true) await bDone.promise; },
+      },
+      '/b.html': {
+        template: { key: 'b', content: 'b', before: () => aStarted.promise },
+        interactions: [{
+          status: 'VERIFIED',
+          decidedKey: 'menu',
+          opened: async () => {
+            if (recordedAfterDrop === true) await aDropped.promise;
+            return { structureKey: K, status: 'SAME_STRUCTURE_SEEN' };
+          },
+        }],
+        duringAudit: (deps) => {
+          if (pageWorkParallelism === 2) void aStarted.promise.then(() => seenByB.push(deps.acceptOpenedStructure?.(K)));
+        },
+        beforeReturn: async () => bDone.open(),
+      },
+    };
+    // 確かめ直しの待ち（捨てた後）。
+    await runWith(site, { pageWorkParallelism, sleep: async () => aDropped.open() });
+    // I-2: 捨てた a の予約を見た b も捨てて、確かめ直した a の後に取り直す（前の期待は 1 回。b の「見た」は確かめ直した a の構造になる）。
+    expect(seenByB).toEqual(pageWorkParallelism === 2 ? [false, false] : []);
+    expect(accepted).toEqual([true, true, true, true]);
+    expect(reused).toEqual([null, null]);
+  });
+
+  // DEF-330: 再開では、開いた状態の鍵の持ち主を保存済みの画面の記録から作り直す。読み直す画面は自分の鍵を受け付け直し、証拠がどの画面にも残っていない鍵は
+  // （前の版が不調で捨てた試行の分など）だれでも受け付け直す。ほかの画面の鍵は受け付けない。
+  it.each([
+    { name: 'replaced', attempts: [], later: true },
+    { name: 'dropped', attempts: [UNAVAILABLE_ATTEMPT], later: false },
+  ] as readonly { readonly name: string; readonly attempts: readonly AttemptSpec[]; readonly later: boolean }[])('DEF-330: accepts the opened states of a page again when it is read again after a resume: $name', async ({ attempts, later }) => {
+    const [own, others, lost, notAgain] = ['own', 'others', 'lost', 'notAgain'].map((name) => createSha256Fingerprint(name)) as [string, string, string, string];
+    const press = { structureKey: own, candidateId: 'x', ordinal: 0 };
+    const opened = (structureKey: string): InteractionSpec => ({ status: 'VERIFIED', opened: async () => ({ structureKey, status: 'AUDITED' }) });
+    const take = (keys: readonly string[]) => (deps: PageAuditorDependencies): void => {
+      keys.forEach((key) => deps.acceptOpenedStructure?.(key));
+      deps.acceptOpenedPress?.(press);
+    };
+    const links = [START_PATH, '/a.html', '/b.html', '/c.html'];
+    const recorded = await recordedRun({ site: {
+      [START_PATH]: { links, interactions: [opened(others)], duringAudit: take([others, lost]) },
+      '/a.html': { interactions: [opened(own), opened(notAgain)], duringAudit: take([own, notAgain]) },
+      '/b.html': {},
+      '/c.html': {},
+    } });
+    const saved = savedStateAfter(recorded, 2);
+    const resumeFrom = resumeInputAfter(recorded, 2, {
+      executions: [{ ...saved.executions[0], finishedAt: saved.savedAt, endReason: 'STOPPED_BY_RUNTIME_LIMIT' }],
+    });
+    const cut = { code: 'MAX_RUNTIME_REACHED', detail: null } as const;
+    const pages = (resumeFrom.pages as readonly RunCheckpointPage[]).map((page) => (pathOf(page.url) === '/a.html'
+      ? { ...page, result: { ...page.result, incompleteReasons: [...page.result.incompleteReasons, cut] } }
+      : page));
+    const accepted: Record<string, readonly (boolean | undefined)[]> = {};
+    const tryAll = (path: string) => (deps: PageAuditorDependencies): void => {
+      const keys = path === '/a.html' ? [own, others, lost] : [own, others, lost, notAgain];
+      accepted[path] = [...keys.map((key) => deps.acceptOpenedStructure?.(key)), deps.acceptOpenedPress?.(press)];
+    };
+    const { recorder, harness } = resumedHarness({ site: {
+      [START_PATH]: { links },
+      '/a.html': { attempts, duringAudit: tryAll('/a.html') },
+      '/b.html': { duringAudit: tryAll('/b.html') },
+      '/c.html': {},
+    }, sleep: async () => undefined }, { ...resumeFrom, pages });
+    await harness.coordinator.run();
+    // 読み直す a: 自分の鍵と組、失われた鍵を受け付け、ほかの画面（開始の URL）の鍵は受け付けない。
+    expect(accepted['/a.html']).toEqual([true, false, true, true]);
+    if (later) {
+      // 置き換えた後: 受け付け直した鍵は a のもの。受け付け直さなかった鍵（証拠が置き換わって残っていない）は、後の画面が受け付ける。
+      expect(accepted['/b.html']).toEqual([false, false, false, true, false]);
+    } else {
+      // 捨てた後: 前の結果のままなので、自分の鍵と組を失わない（失われた鍵は、また受け付けられる）。
+      expect([...recorder.states().at(-1)?.frontier.openedStructureKeys ?? []].sort()).toEqual([own, others, notAgain].sort());
+      expect(recorder.states().at(-1)?.frontier.openedPresses).toEqual([press]);
+    }
+  });
+
+  /** 画面の結果に残る、監査した開いた状態の構造の鍵と、残っていない記録を指す使い回しの数。 */
+  const openedIn = (pages: readonly Pick<PageAuditResult, 'evidence'>[]) => {
+    const records = pages.flatMap(({ evidence }) => evidence);
+    const interactions = records.flatMap((record) => (record.type === 'interaction' ? [record] : []));
+    const ids = new Set(records.map(({ evidenceId }) => evidenceId));
+    return {
+      audited: interactions.flatMap(({ payload }) => (payload.openedState?.status === 'AUDITED' ? [payload.openedState.structureKey] : [])),
+      dangling: interactions.filter(({ payload }) => payload.reusedFrom !== undefined && !ids.has(payload.reusedFrom.evidenceId)).length,
+    };
+  };
+  /** 共通のメニューを開く候補（構造 `K` を受け付ければ監査し、見た構造なら監査しない）。 */
+  const menuOpening = (structureKey: string, extra: Partial<{ before: () => Promise<void>; after: () => void; skips: () => boolean }> = {}): InteractionSpec => ({
+    status: 'VERIFIED',
+    decidedKey: 'menu',
+    opened: async (deps) => {
+      await extra.before?.();
+      if (extra.skips?.() === true) return null;
+      const status = deps.acceptOpenedStructure?.(structureKey) === true ? 'AUDITED' : 'SAME_STRUCTURE_SEEN';
+      extra.after?.();
+      return { structureKey, status };
+    },
+  });
+
+  // 独立レビュー I-1（設計書 2.2 の変更履歴）: 同じ構造を開く 3 画面のうち、監査した画面（持ち主）と読み直す画面のどの組でも、構造の証拠が Run に残る。
+  it.each(['/a.html', '/b.html', '/c.html'].flatMap((owner) => [1, 2, 3, 4, 5, 6, 7].map((mask) => ({
+    owner, reread: ['/a.html', '/b.html', '/c.html'].filter((_, index) => (mask & (1 << index)) !== 0),
+  }))))('DEF-330 I-1: keeps the evidence of an opened structure when $reread are read again and $owner audited it', async ({ owner, reread }) => {
+    const K = createSha256Fingerprint('shared structure');
+    const paths = ['/a.html', '/b.html', '/c.html'];
+    const links = paths;
+    const recorded = await recordedRun({ site: {
+      [START_PATH]: { links },
+      ...Object.fromEntries(paths.map((path): [string, FakePageSpec] => [path, {
+        duringAudit: (deps) => { if (path === owner) deps.acceptOpenedStructure?.(K); },
+        interactions: [{ status: 'VERIFIED', opened: async () => ({ structureKey: K, status: path === owner ? 'AUDITED' : 'SAME_STRUCTURE_SEEN' }) }],
+      }])),
+    } });
+    const saved = savedStateAfter(recorded, 4);
+    const resumeFrom = resumeInputAfter(recorded, 4, { executions: [{ ...saved.executions[0], finishedAt: saved.savedAt, endReason: 'STOPPED_BY_RUNTIME_LIMIT' }] });
+    const cut = { code: 'MAX_RUNTIME_REACHED', detail: null } as const;
+    const pages = (resumeFrom.pages as readonly RunCheckpointPage[]).map((page) => (reread.includes(pathOf(page.url))
+      ? { ...page, result: { ...page.result, incompleteReasons: [...page.result.incompleteReasons, cut] } }
+      : page));
+    const { harness } = resumedHarness({ site: {
+      [START_PATH]: { links },
+      ...Object.fromEntries(paths.map((path): [string, FakePageSpec] => [path, { interactions: [menuOpening(K)] }])),
+    } }, { ...resumeFrom, pages });
+    const result = await harness.coordinator.run();
+    expect(harness.world.auditCalls.map(({ url }) => pathOf(url))).toEqual(reread);
+    expect(openedIn(result.pages)).toEqual({ audited: [K], dangling: 0 });
+  });
+
+  // 独立レビュー I-2: 予約は論理の順を見る。後の画面が先に受け付けた構造も、前の画面が受け付けられる。後の画面が軽い点検に作り直されても・捨てられても、前の画面の
+  // 証拠が残る。前の画面が受け付けた構造を「見た」とした後の画面は、前の画面が軽い点検に作り直されたら、自分で受け付け直す。
+  it.each([
+    { name: 'the later work is redone LIGHT (two lanes)', lanes: 2 },
+    { name: 'the later work is redone LIGHT (three lanes)', lanes: 3 },
+  ])('DEF-331 I-2: keeps the evidence of an opened structure: $name', async ({ lanes }) => {
+    const K = createSha256Fingerprint('shared structure');
+    const bOpened = gate();
+    let bRuns = 0;
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      '/a.html': { interactions: [menuOpening(K, { before: () => bOpened.promise })], template: { key: 't', content: 'a' } },
+      '/b.html': {
+        duringAudit: () => { bRuns += 1; },
+        interactions: [menuOpening(K, { skips: () => bRuns > 1 })],
+        template: { key: 't', content: 'b', after: bOpened.open },
+      },
+      // 3 本の場面では、b の構造を見た別の作りの画面も並ぶ。
+      '/c.html': lanes === 2 ? {} : { interactions: [menuOpening(K, { before: () => bOpened.promise })] },
+    };
+    const { harness, result } = await runWith(site, { pageWorkParallelism: lanes });
+    expect(harness.world.auditCalls.filter(({ url }) => pathOf(url) === '/b.html')).toHaveLength(2);
+    expect(openedIn(result.pages)).toEqual({ audited: [K], dangling: 0 });
+  });
+
+  it('DEF-331 I-2: keeps the evidence of an opened structure when the earlier work that audited it is redone LIGHT', async () => {
+    const K = createSha256Fingerprint('shared structure');
+    const aOpened = gate();
+    const cOpened = gate();
+    let aRuns = 0;
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/r.html', '/a.html', '/c.html'] },
+      // r は a より後に決めるので、先に FULL と決めた a は LIGHT に作り直される。c は a の構造を見た後。
+      '/r.html': { template: { key: 't', content: 'r', before: () => cOpened.promise } },
+      '/a.html': {
+        duringAudit: () => { aRuns += 1; },
+        interactions: [menuOpening(K, { skips: () => aRuns > 1 })],
+        template: { key: 't', content: 'a', after: aOpened.open },
+      },
+      '/c.html': { interactions: [{ ...menuOpening(K, { before: () => aOpened.promise, after: cOpened.open }), decidedKey: 'other menu' }] },
+    };
+    const { result } = await runWith(site, { pageWorkParallelism: 3 });
+    expect(aRuns).toBe(2);
+    expect(openedIn(result.pages)).toEqual({ audited: [K], dangling: 0 });
+  });
+
+  it('DEF-331 I-2: saves no opened structure whose evidence is not in a saved page when the Run stops', async () => {
+    const K = createSha256Fingerprint('shared structure');
+    const bOpened = gate();
+    const controller = new AbortController();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      // b の照らしが違う（a が FULL）が、止める印があるので捨てる（DROP）。
+      '/a.html': { interactions: [menuOpening(K, { before: () => bOpened.promise })], template: { key: 't', content: 'a' }, beforeReturn: async () => controller.abort() },
+      '/b.html': { interactions: [menuOpening(K)], template: { key: 't', content: 'b', after: bOpened.open } },
+      '/c.html': {},
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2, stopSignal: controller.signal });
+    const result = await harness.coordinator.run();
+    expect(openedIn(result.pages)).toEqual({ audited: [K], dangling: 0 });
+    expect(recorder.states().at(-1)?.frontier.openedStructureKeys).toEqual(openedIn(recorder.pages().map((page) => page.result)).audited);
+  });
+
+  // 作り直しの試行（pass 2）は先頭の作業なので見込みがなく、照らしは必ず合う（3 回目の試行はない）。
+  it('redoes a later work fully when the earlier FULL page is not accepted, holds at the second pass, and expects nothing with one lane', async () => {
+    const aDecided = gate();
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { template: { key: 't', content: 'a', after: aDecided.open }, attempts: [FAILED_LOAD], beforeReturn: () => bDone.promise },
+      '/b.html': { template: { key: 't', content: 'b', before: () => aDecided.promise }, beforeReturn: async () => bDone.open() },
+    };
+    const passesOf = async ({ harness, result }: Awaited<ReturnType<typeof runWith>>): Promise<number[]> => {
+      const text = await readFile(join(runArtifactDirectory(harness.outputDirectory, result.run.runId), DEBUG_TIMING_FILE_NAME), 'utf8');
+      const bId = result.pages.find((page) => pathOf(page.pageUrl) === '/b.html')?.pageId;
+      return text.trim().split('\n').map((line) => JSON.parse(line) as { point: string; pageId?: string; counts?: { pass?: number } })
+        .filter(({ point, pageId }) => point === 'PAGE_WORK' && pageId === bId).map(({ counts }) => counts?.pass ?? 0);
+    };
+    const serial = await runWith(withoutWaits(site), { pageWorkParallelism: 1, debugTiming: true });
+    const parallel = await runWith(site, { debugTiming: true });
+    expect(parallel.decisions).toEqual(serial.decisions);
+    expect(decisionsOf(parallel.harness, '/b.html')).toEqual(['LIGHT', 'FULL']);
+    expect(await passesOf(parallel)).toEqual([1, 2]);
+    // P=1 では見込みは起きない（作り直しなし）。
+    expect(decisionsOf(serial.harness, '/b.html')).toEqual(['FULL']);
+    expect(await passesOf(serial)).toEqual([1]);
+  });
+
+  // fix round 1（M-1）: 確定の途中（結果の置き場所の圧縮を待つ間）に後の作業が決めても、先行の決めは表に入るまで見込みに残る（不要な作り直しを起こさない）。
+  // 後の作業は、先行が返った後に microtask だけを重ねて決める（圧縮の終わりは macrotask なので、確定の途中に当たる）。
+  it('keeps the decision of a committing work in the expectation until its reference is accepted', async () => {
+    const aReturned = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { template: { key: 't', content: 'a' }, beforeReturn: async () => aReturned.open() },
+      '/b.html': {
+        template: {
+          key: 't',
+          content: 'b',
+          before: async () => {
+            await aReturned.promise;
+            for (let index = 0; index < 200; index += 1) {
+              await Promise.resolve();
+            }
+          },
+        },
+      },
+    };
+    const parallel = await runWith(site);
+    expect(parallel.decisions['/b.html']).toBe('LIGHT:/a.html');
+    expect(decisionsOf(parallel.harness, '/b.html')).toEqual(['LIGHT']);
+  });
+
+  it('keeps the SAME and LIGHT references to committed accepted pages (P=3)', async () => {
+    const aDecided = gate();
+    const bDecided = gate();
+    const cDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      '/a.html': { template: { key: 't', content: 'x', after: aDecided.open }, beforeReturn: () => cDone.promise },
+      // b は c の見込みの相手（中身が同じ）だが、読み込みに失敗して 1 回目と認められない。
+      '/b.html': { template: { key: 't', content: 'y', before: () => aDecided.promise, after: bDecided.open }, attempts: [FAILED_LOAD], beforeReturn: () => cDone.promise },
+      '/c.html': { template: { key: 't', content: 'y', before: () => bDecided.promise }, beforeReturn: async () => cDone.open() },
+    };
+    const serial = await runWith(withoutWaits(site), { pageWorkParallelism: 1 });
+    const parallel = await runWith(site, { pageWorkParallelism: 3 });
+    expect(parallel.decisions).toEqual(serial.decisions);
+    expect(parallel.decisions['/c.html']).toBe('LIGHT:/a.html');
+    expect(parallel.harness.world.samenessDecisions.filter(({ path }) => path === '/c.html').map(({ depth }) => depth)).toEqual(['SAME', 'LIGHT']);
+  });
+
+  // fix round 1: 照らしが違い、Run が止まるので作り直せない作業は、確定せずに捨てる（失敗したページを参照する LIGHT を残さない。frontier は `AUDITING` のまま
+  // 残り、再開で読み直す）。
+  it('drops a later work whose check differs when the stop signal is set, and leaves it AUDITING for the resume', async () => {
+    const aDecided = gate();
+    const bDone = gate();
+    const controller = new AbortController();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { template: { key: 't', content: 'a', after: aDecided.open }, attempts: [FAILED_LOAD], beforeReturn: () => bDone.promise },
+      '/b.html': {
+        template: { key: 't', content: 'b', before: () => aDecided.promise },
+        beforeReturn: async () => {
+          controller.abort();
+          bDone.open();
+        },
+      },
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2, stopSignal: controller.signal });
+    const result = await harness.coordinator.run();
+    const bPage = result.pages.find((page) => pathOf(page.pageUrl) === '/b.html');
+    expect(decisionsOf(harness, '/b.html')).toEqual(['LIGHT']);
+    expect(bPage?.status).toBe('SKIPPED');
+    expect(recorder.states().at(-1)?.completedPageIds).not.toContain(bPage?.pageId);
+    expect(recorder.states().at(-1)?.frontier.entries.find(({ pageId }) => pageId === bPage?.pageId)?.state).toBe('AUDITING');
+  });
+
+  // 設計者の判断（案 B）: 違反のある試行は、照らしが違っても確定して証拠と指摘を残し、PARTIAL にして後のページの参照にしない。
+  it('commits a work with a violation whose check differs as partial, keeps its findings, and does not take it as a reference', async () => {
+    const aDecided = gate();
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { template: { key: 't', content: 'a', after: aDecided.open }, attempts: [FAILED_LOAD], beforeReturn: () => bDone.promise },
+      '/b.html': {
+        template: { key: 't', content: 'b', before: () => aDecided.promise },
+        violations: 1,
+        finding: true,
+        beforeReturn: async () => bDone.open(),
+      },
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2 });
+    const result = await harness.coordinator.run();
+    const bPage = result.pages.find((page) => pathOf(page.pageUrl) === '/b.html');
+    expect(decisionsOf(harness, '/b.html')).toEqual(['LIGHT']);
+    expect(bPage?.status).toBe('PARTIAL');
+    expect(bPage?.incompleteReasons).toContainEqual({ code: 'SAFETY_VIOLATION_ABORT', detail: null });
+    expect(bPage?.viewports.desktop.incompleteReasons).toContainEqual({ code: 'SAFETY_VIOLATION_ABORT', detail: null });
+    expect(result.findings.filter(({ pageId }) => pageId === bPage?.pageId)).toHaveLength(1);
+    expect(result.run.safety.invariantViolationCount).toBe(1);
+    expect(recorder.states().at(-1)?.frontier.pageReferences?.map(({ pageId }) => pageId)).not.toContain(bPage?.pageId);
+    await expectValidRun(result);
+  });
+
+  it('does not use the sameness in the inspection of the checked screens only (WSO) with two lanes', async () => {
+    const site: FakeSite = {
+      '/a.html': { template: { key: 't', content: 'a' } },
+      '/b.html': { template: { key: 't', content: 'b' } },
+    };
+    const { harness } = await runWith(site, { pageScope: ['/a.html', '/b.html'].map((path) => `${ORIGIN}${path}`) });
+    expect(harness.world.samenessDecisions).toEqual([]);
+    expect(harness.world.auditCalls.map(({ url }) => pathOf(url))).toEqual(['/a.html', '/b.html']);
+  });
+});
+
+// PERF-03 の S11（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 6 章）: 不調・違反を見つけた作業があれば pacer を止め、止まった作業は捨てる。
+// 確かめ直しはきっかけのページだけ 1 回。利用者の停止では実行中の作業を最後まで進めて確定する。
+describe('RunCoordinator: the halt, the recheck and the stop of the page works (PERF-03 S11)', () => {
+  const gate = () => {
+    let open = (): void => undefined;
+    const promise = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open: () => open() };
+  };
+  const callsOf = (harness: Harness, path: string): number => harness.world.auditCalls.filter(({ url }) => pathOf(url) === path).length;
+  /** `done` の作業が終わった後に、このページの作業のレーンで 1 回だけ読み込みの許可を求める（断られたら投げる）。送った数（許可の数の差）と誤りを残す。 */
+  const askPermitAfter = (done: Promise<void>) => {
+    const log = { errors: [] as unknown[], sent: [] as number[] };
+    let deps: PageAuditorDependencies | undefined;
+    const spec: FakePageSpec = {
+      duringAudit: (given) => {
+        deps = given;
+      },
+      beforeReturn: async () => {
+        const asking = deps;
+        deps = undefined;
+        if (asking === undefined || log.sent.length > 0) return;
+        await done;
+        // 終わった作業の後始末（halt を含む）を済ませる。
+        await wait(0);
+        const lane = asking.workContextFactory?.().lane;
+        const before = asking.navigationPacer.snapshot().navigationCount;
+        try {
+          await asking.navigationPacer.beforeNavigation(lane);
+        } catch (error) {
+          log.errors.push(error);
+          throw error;
+        } finally {
+          log.sent.push(asking.navigationPacer.snapshot().navigationCount - before);
+        }
+      },
+    };
+    return { spec, log };
+  };
+  const runWith = async (site: FakeSite, options: Partial<HarnessOptions> = {}) => {
+    const sleeps: number[] = [];
+    const notices: string[] = [];
+    const harness = createHarness({
+      site,
+      pageWorkParallelism: 2,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      onNotice: (notice) => notices.push(notice.kind),
+      ...options,
+    });
+    const result = await harness.coordinator.run();
+    return { harness, result, sleeps, notices };
+  };
+  const FIRST_RECHECK_DELAY = SITE_UNAVAILABLE_RECHECK_DELAYS_MS.slice(0, 1);
+
+  it('halts the pacer when a lane finds the unavailability, sends nothing more, drops the halted work and audits it again after the recheck', async () => {
+    const bDone = gate();
+    const a = askPermitAfter(bDone.promise);
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      '/a.html': a.spec,
+      '/b.html': { attempts: [UNAVAILABLE_ATTEMPT], beforeReturn: async () => bDone.open() },
+      '/c.html': {},
+    };
+    const { harness, result, sleeps, notices } = await runWith(site);
+    expect(a.log.errors).toHaveLength(1);
+    expect(a.log.errors[0]).toBeInstanceOf(NavigationPacerHaltedError);
+    expect(a.log.sent).toEqual([0]);
+    expect(sleeps).toEqual(FIRST_RECHECK_DELAY);
+    expect(notices.filter((kind) => kind === 'SITE_UNAVAILABLE_RECHECK')).toHaveLength(1);
+    expect([callsOf(harness, '/a.html'), callsOf(harness, '/b.html'), callsOf(harness, '/c.html')]).toEqual([2, 2, 1]);
+    expect(pageStates(result).map(([path, status, reasons]) => [path, status, reasons.length])).toEqual(
+      [START_PATH, '/a.html', '/b.html', '/c.html'].map((path) => [path, 'AUDITED', 0]),
+    );
+    expect(result.run.incompleteReasons).toEqual([]);
+  });
+
+  it('rechecks once when two lanes find the unavailability at the same time (AT-06)', async () => {
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { attempts: [UNAVAILABLE_ATTEMPT], beforeReturn: () => bDone.promise },
+      '/b.html': { attempts: [UNAVAILABLE_ATTEMPT], beforeReturn: async () => bDone.open() },
+    };
+    const { harness, result, sleeps, notices } = await runWith(site);
+    expect(sleeps).toEqual(FIRST_RECHECK_DELAY);
+    expect(notices.filter((kind) => kind === 'SITE_UNAVAILABLE_RECHECK')).toHaveLength(1);
+    expect([callsOf(harness, '/a.html'), callsOf(harness, '/b.html')]).toEqual([2, 2]);
+    expect(result.pages.map(({ status }) => status)).toEqual(['AUDITED', 'AUDITED', 'AUDITED']);
+  });
+
+  // S10 の「試行の不調で捨てる」も、この確かめ直しの道に乗る（照らしが違っても、不調の試行は捨てて確かめ直す）。
+  it('rechecks a later work whose own attempt is unavailable even when its sameness check differs', async () => {
+    const aDecided = gate();
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { template: { key: 't', content: 'a', after: aDecided.open }, attempts: [{ outcome: 'FAILED', detail: 'net::ERR_ABORTED' }], beforeReturn: () => bDone.promise },
+      '/b.html': {
+        template: { key: 't', content: 'b', before: () => aDecided.promise },
+        attempts: [UNAVAILABLE_ATTEMPT],
+        beforeReturn: async () => bDone.open(),
+      },
+    };
+    const { harness, result, sleeps } = await runWith(site);
+    expect(sleeps).toEqual(FIRST_RECHECK_DELAY);
+    expect(harness.world.samenessDecisions.filter(({ path }) => path === '/b.html').map(({ depth }) => depth)).toEqual(['LIGHT', 'FULL']);
+    expect(result.pages.find((page) => pathOf(page.pageUrl) === '/b.html')?.status).toBe('AUDITED');
+  });
+
+  it('halts on a violation found by a lane, keeps the evidence of the violation and does not audit the halted work again', async () => {
+    const bDone = gate();
+    const a = askPermitAfter(bDone.promise);
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      '/a.html': a.spec,
+      '/b.html': { violations: 1, finding: true, beforeReturn: async () => bDone.open() },
+      '/c.html': {},
+    };
+    const { harness, result, sleeps } = await runWith(site);
+    expect(a.log.errors[0]).toBeInstanceOf(NavigationPacerHaltedError);
+    expect(a.log.sent).toEqual([0]);
+    expect(sleeps).toEqual([]);
+    const bPage = result.pages.find((page) => pathOf(page.pageUrl) === '/b.html');
+    expect(result.findings.filter(({ pageId }) => pageId === bPage?.pageId)).toHaveLength(1);
+    expect(result.run.safety.invariantViolationCount).toBe(1);
+    expect(callsOf(harness, '/a.html')).toBe(1);
+    // fix round 1（I-1）: 取り直さずに終えた作業の理由は、直列と同じ（違反の後の SKIPPED）。
+    const violationSkip = { code: 'SAFETY_VIOLATION_ABORT', detail: null };
+    expect(pageStates(result).filter(([path]) => path !== '/b.html')).toEqual([
+      [START_PATH, 'AUDITED', []],
+      ['/a.html', 'SKIPPED', [violationSkip]],
+      ['/c.html', 'SKIPPED', [violationSkip]],
+    ]);
+  });
+
+  // fix round 1（I-1）: 不調で捨てた作業が Run の終わりまで取り直されないときは、直列と同じ理由（SITE_UNAVAILABLE の SKIPPED）にする。保存の上は `AUDITING`
+  // （再開で読み直す）のまま。
+  it('gives a halted work that is not audited again the reason of the serial Run, and keeps it AUDITING for the resume', async () => {
+    const bDone = gate();
+    const a = askPermitAfter(bDone.promise);
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      '/a.html': a.spec,
+      '/b.html': { attempts: ALWAYS_UNAVAILABLE_ATTEMPTS, beforeReturn: async () => bDone.open() },
+      '/c.html': {},
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2, sleep: async () => undefined });
+    const result = await harness.coordinator.run();
+    expect(a.log.errors[0]).toBeInstanceOf(NavigationPacerHaltedError);
+    expect(pageStates(result)).toEqual([
+      [START_PATH, 'AUDITED', []],
+      ['/a.html', 'SKIPPED', [SITE_UNAVAILABLE_SKIP_REASON]],
+      ['/b.html', 'SKIPPED', [siteUnavailableTrigger(DESKTOP_PASSIVE_TIMEOUT)]],
+      ['/c.html', 'SKIPPED', [SITE_UNAVAILABLE_SKIP_REASON]],
+    ]);
+    expect(result.run.incompleteReasons).toEqual([siteUnavailableTrigger(DESKTOP_PASSIVE_TIMEOUT)]);
+    const saved = recorder.states().at(-1);
+    expect(saved === undefined ? [] : frontierStates(saved).filter(([path]) => path === '/a.html').map(([, state]) => state)).toEqual(['AUDITING']);
+  });
+
+  it('lets the running works finish and commits them on the stop signal, without halting the pacer', async () => {
+    const bDone = gate();
+    const controller = new AbortController();
+    const a = askPermitAfter(bDone.promise);
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      '/a.html': a.spec,
+      '/b.html': { duringAudit: () => controller.abort(), beforeReturn: async () => bDone.open() },
+      '/c.html': {},
+    };
+    const { result } = await runWith(site, { stopSignal: controller.signal });
+    expect(a.log).toEqual({ errors: [], sent: [1] });
+    expect(pageStates(result)).toEqual([
+      [START_PATH, 'AUDITED', []],
+      ['/a.html', 'AUDITED', []],
+      ['/b.html', 'AUDITED', []],
+      ['/c.html', 'SKIPPED', [RUN_INTERRUPTED_SKIP]],
+    ]);
+  });
+});
+
+// PERF-03 の S12・S9（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 5 章・6 章）: 確定していない作業は `AUDITING` のまま保存され、再開で取った順に
+// 読み直す。保存の失敗の後は新しく取らない。同時に動く作業の採番は衝突しない。
+describe('RunCoordinator: the checkpoint and the IDs of the page works (PERF-03 S12, S9)', () => {
+  const gate = () => {
+    let open = (): void => undefined;
+    const promise = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open: () => open() };
+  };
+  const auditingPathsOf = (checkpoint: RunCheckpoint): string[] =>
+    checkpoint.frontier.entries.filter(({ state }) => state === 'AUDITING').map(({ url }) => pathOf(url));
+  const statusesOf = (result: AuditRunResult) => pageStates(result).map(([path, status]) => [path, status]);
+  const PLAIN_SITE: FakeSite = { [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] }, '/a.html': {}, '/b.html': {}, '/c.html': {} };
+  const ALL_AUDITED = [START_PATH, '/a.html', '/b.html', '/c.html'].map((path) => [path, 'AUDITED']);
+
+  it('saves the awaiting and the running works as AUDITING, and the resume audits them again in the claimed order (AT-08)', async () => {
+    const cStarted = gate();
+    let saved = (): boolean => false;
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      // a は c が始まるまで返らない（b は先に終えて確定を待つ）。c は a の確定の保存の後まで返らない（実行中）。
+      '/a.html': { beforeReturn: () => cStarted.promise },
+      '/b.html': {},
+      '/c.html': {
+        duringAudit: () => cStarted.open(),
+        beforeReturn: async () => {
+          while (!saved()) await wait(0);
+        },
+      },
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2 });
+    saved = () => recorder.states().some(({ completedPageIds }) => completedPageIds.length === 2);
+    const recorded = { harness, recorder, result: await harness.coordinator.run() };
+    // a の確定の保存で、確定待ちの b と実行中の c は `AUDITING`（ここで落ちたことを模す）。
+    const checkpoint = savedStateAfter(recorded, 2);
+    expect(auditingPathsOf(checkpoint)).toEqual(['/b.html', '/c.html']);
+    expect(checkRunCheckpointConsistency(checkpoint)).toEqual({ ok: true });
+    const resumeFrom = resumeInputFrom(recorded, checkpoint);
+    const resumed = resumedHarness({ site: PLAIN_SITE, pageWorkParallelism: 2 }, resumeFrom);
+
+    const result = await resumed.harness.coordinator.run();
+
+    const audited = (calls: readonly AuditCall[]) => calls.map(({ url, pageId }) => [pathOf(url), pageId]);
+    expect(audited(resumed.harness.world.auditCalls)).toEqual(audited(harness.world.auditCalls.slice(2)));
+    // 確定していない作業のページのディレクトリ（画像）は、終わったページの ID にないので、再開の始めの後始末で消える。
+    expect(resumed.recorder.session.start).toHaveBeenCalledWith(resumeFrom.runDirectory, {
+      mode: 'RESUME', completedPageIds: checkpoint.completedPageIds, frontier: checkpoint.frontier, frontierJournal: null,
+    });
+    expect(statusesOf(result)).toEqual(ALL_AUDITED);
+    expect(resumed.recorder.states().at(-1)?.completedPageIds).toEqual(recorded.result.pages.map(({ pageId }) => pageId));
+    await expectValidRun(result);
+  });
+
+  // Q11 の候補 5: 6 ページのサイトを上限 6・並列度 2 で巡回し、2 ページを終えた保存（確定待ちの b と実行中の c が `AUDITING`）を記録する。
+  const SIX_PAGE_LEAVES = ['/a.html', '/b.html', '/c.html', '/d.html', '/e.html'];
+  const SIX_PAGE_OPTIONS = { config: { crawl: { maxPages: 6 } }, pageWorkParallelism: 2 };
+  const SIX_PAGES_AUDITED = [START_PATH, ...SIX_PAGE_LEAVES].map((path) => [path, 'AUDITED']);
+  async function sixPageRunSavedWithTwoAuditingWorks() {
+    const cStarted = gate();
+    let saved = (): boolean => false;
+    const site: FakeSite = {
+      [START_PATH]: { links: SIX_PAGE_LEAVES },
+      // a は c が始まるまで返らない（b は先に終えて確定を待つ）。c は a の確定の保存の後まで返らない（実行中）。
+      '/a.html': { beforeReturn: () => cStarted.promise },
+      '/b.html': {},
+      '/c.html': {
+        duringAudit: () => cStarted.open(),
+        beforeReturn: async () => {
+          while (!saved()) await wait(0);
+        },
+      },
+      '/d.html': {},
+      '/e.html': {},
+    };
+    const { harness, recorder } = checkpointHarness({ site, ...SIX_PAGE_OPTIONS });
+    saved = () => recorder.states().some(({ completedPageIds }) => completedPageIds.length === 2);
+    const recorded = { harness, recorder, result: await harness.coordinator.run() };
+    expect(statusesOf(recorded.result)).toEqual(SIX_PAGES_AUDITED);
+    const checkpoint = savedStateAfter(recorded, 2);
+    expect(auditingPathsOf(checkpoint)).toEqual(['/b.html', '/c.html']);
+    return { recorded, checkpoint };
+  }
+
+  it('saves the count of the started pages without the works saved as AUDITING, which the resume counts again', async () => {
+    const { checkpoint } = await sixPageRunSavedWithTwoAuditingWorks();
+
+    expect(checkpoint.progress.pagesStarted).toBe(checkpoint.completedPageIds.length);
+  });
+
+  it('resumes a parallel Run from a checkpoint with AUDITING works and audits the same pages as the Run without the interruption', async () => {
+    const { recorded, checkpoint } = await sixPageRunSavedWithTwoAuditingWorks();
+    const plainSite: FakeSite = Object.fromEntries([[START_PATH, { links: SIX_PAGE_LEAVES }], ...SIX_PAGE_LEAVES.map((path) => [path, {}])]);
+    const resumed = resumedHarness({ site: plainSite, ...SIX_PAGE_OPTIONS }, resumeInputFrom(recorded, checkpoint));
+
+    const result = await resumed.harness.coordinator.run();
+
+    const audited = (calls: readonly AuditCall[]) => calls.map(({ url, pageId }) => [pathOf(url), pageId]);
+    expect(audited(resumed.harness.world.auditCalls)).toEqual(audited(recorded.harness.world.auditCalls.slice(2)));
+    expect(pageStates(result).filter(([, , reasons]) => codesOf(reasons).includes('MAX_PAGES_REACHED'))).toEqual([]);
+    expect(statusesOf(result)).toEqual(SIX_PAGES_AUDITED);
+    expect(result.run.crawlLimits.maxPagesReached).toBe(false);
+    await expectValidRun(result);
+  });
+
+  // DEF-328（設計書 `2026-11-30-beaksight-perf-09-pacing-bound-lanes-design.md` 2.3）: 再開の覚えは、保存済みの確定した画面の Interaction の記録から作り直す。
+  it('gives the decided interaction results of the saved pages to the works of the resumed Run', async () => {
+    const recorded = await recordedRun({ site: PLAIN_SITE });
+    const resumeFrom = resumeInputAfter(recorded, 2);
+    const [first] = resumeFrom.pages as readonly RunCheckpointPage[];
+    if (first === undefined) throw new Error('no saved page');
+    const sample = interaction(900, first.pageId, 'VERIFIED', null);
+    const saved = { ...sample, payload: { ...sample.payload, frozenReadRequests: 0 } };
+    const pages = (resumeFrom.pages as readonly RunCheckpointPage[]).map((page) => (page === first
+      ? { ...page, result: { ...page.result, evidence: [...page.result.evidence, saved] } }
+      : page));
+    const used: unknown[] = [];
+    const site: FakeSite = {
+      ...PLAIN_SITE,
+      '/b.html': { duringAudit: (deps) => { used.push(deps.auditMemory?.decidedInteraction(interactionReuseKeyOf('desktop', saved.payload, []))); } },
+    };
+    await resumedHarness({ site }, { ...resumeFrom, pages }).harness.coordinator.run();
+    expect(used).toEqual([{ pageId: first.pageId, evidenceId: saved.evidenceId, payload: saved.payload }]);
+  });
+
+  it('keeps a dropped work AUDITING in the final checkpoint, and the resume audits it again before the rest', async () => {
+    const aDecided = gate();
+    const bDone = gate();
+    const controller = new AbortController();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      // b は a の決めを見込んだ LIGHT で、a が 1 回目と認められず照らしが違う。止める印があるので作り直さず捨てる（S10）。
+      '/a.html': { template: { key: 't', content: 'a', after: aDecided.open }, attempts: [{ outcome: 'FAILED', detail: 'net::ERR_ABORTED' }], beforeReturn: () => bDone.promise },
+      '/b.html': {
+        template: { key: 't', content: 'b', before: () => aDecided.promise },
+        beforeReturn: async () => {
+          controller.abort();
+          bDone.open();
+        },
+      },
+      '/c.html': {},
+    };
+    const stopped = await recordedRun({ site, pageWorkParallelism: 2, stopSignal: controller.signal });
+    const checkpoint = finishCheckpointOf(stopped.harness.coordinator.checkpointConclusion());
+    expect(auditingPathsOf(checkpoint)).toEqual(['/b.html']);
+    expect(decideRunResumption(checkpoint)).toBe('RESUME');
+    const { harness } = resumedHarness({ site: PLAIN_SITE, pageWorkParallelism: 2 }, resumeInputFrom(stopped, checkpoint));
+
+    const result = await harness.coordinator.run();
+
+    expect(harness.world.auditCalls.map(({ url }) => pathOf(url))).toEqual(['/b.html', '/c.html']);
+    expect(statusesOf(result)).toEqual([[START_PATH, 'AUDITED'], ['/a.html', 'FAILED'], ['/b.html', 'AUDITED'], ['/c.html', 'AUDITED']]);
+  });
+
+  it('claims no new work after a failed save, and commits the running works to the Run but not to the checkpoint', async () => {
+    const cStarted = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html', '/d.html'] },
+      '/a.html': { beforeReturn: () => cStarted.promise },
+      '/b.html': {},
+      '/c.html': { duringAudit: () => cStarted.open() },
+      '/d.html': {},
+    };
+    // 状態の保存の 3 回目（a の確定）が失敗する。そのとき b は確定待ち、c は始めている。
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2 }, { failStateAt: 3 });
+
+    const result = await harness.coordinator.run();
+
+    expect(harness.world.auditCalls.map(({ url }) => pathOf(url))).toEqual([START_PATH, '/a.html', '/b.html', '/c.html']);
+    expect(pageStates(result)).toEqual([
+      ...ALL_AUDITED.map(([path, status]) => [path, status, []]),
+      ['/d.html', 'SKIPPED', [CHECKPOINT_WRITE_FAILED_SKIP]],
+    ]);
+    expect(recorder.calls.map(({ kind }) => kind)).toEqual(['start', 'state', 'page', 'state', 'page', 'state']);
+    expect(codesOf(result.run.incompleteReasons)).toEqual(['CHECKPOINT_WRITE_FAILED']);
+    await expectValidRun(result);
+  });
+
+  it('gives unique page, Evidence and Finding IDs with consistent references to two works numbered at the same time (S9, AT-09)', async () => {
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'], finding: true },
+      '/a.html': { links: ['/c.html'], finding: true, beforeReturn: () => bDone.promise },
+      '/b.html': { links: ['/d.html'], finding: true, beforeReturn: async () => bDone.open() },
+      '/c.html': {},
+      '/d.html': {},
+    };
+    const result = await createHarness({ site, pageWorkParallelism: 2 }).coordinator.run();
+
+    const pageIds = result.pages.map(({ pageId }) => pageId);
+    const evidenceIds = result.pages.flatMap(({ evidence }) => evidence.map(({ evidenceId }) => evidenceId));
+    const findingIds = result.findings.map(({ findingId }) => findingId);
+    for (const ids of [pageIds, evidenceIds, findingIds] as readonly (readonly string[])[]) {
+      expect(new Set(ids).size).toBe(ids.length);
+    }
+    for (const page of result.pages) {
+      const own = new Set(page.evidence.map(({ evidenceId }) => evidenceId));
+      expect(page.evidence.every((evidence) => evidence.pageId === page.pageId)).toBe(true);
+      expect(page.findings.every((finding) => finding.pageId === page.pageId && finding.evidenceRefs.every((ref) => own.has(ref)))).toBe(true);
+    }
+    // a と b の Evidence の採番は交互に進んだ（2 つの作業が同時に採番した）。
+    const sequencesOf = (path: string): number[] => (result.pages.find((page) => pathOf(page.pageUrl) === path)?.evidence ?? [])
+      .map(({ evidenceId }) => Number(evidenceId.split('-').at(-1)));
+    expect(Math.min(...sequencesOf('/b.html'))).toBeLessThan(Math.max(...sequencesOf('/a.html')));
+    expect(result.findings.filter(({ pageId }) => pageId !== null && pageIds.slice(1, 3).includes(pageId))).toHaveLength(2);
+    await expectValidRun(result);
+  });
+});
+
+// PERF-AUTH T8（設計書 `2026-11-26-beaksight-perf-auth-tab-parallel-design.md` 2 章・4 章・5 章）: 認証つきの P≥2 の点検の段は、段の持ち主（1 つの認証の Context）の
+// タブで読む。持ち主は段の始めに開き（refresh のゲートを付ける）、halt と段の終わりに閉じる。違反のときは、確定していない作業をすべて捨てる。
+describe('RunCoordinator: the tab owner of the authenticated parallel page works (PERF-AUTH T8)', () => {
+  const gate = () => {
+    let open = (): void => undefined;
+    const promise = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open: () => open() };
+  };
+  const AUTHENTICATION: RunAuthentication = Object.freeze<RunAuthentication>({
+    initialState: { cookies: [], origins: [] },
+    approvedTestOrigins: [ORIGIN],
+    auditExclusions: { excludedPathPrefixes: [], auditPathPrefixes: [], dangerousTerms: [] },
+    sessionLostPathPrefix: '/login',
+    filterState: (state) => state,
+    auditStage: { approvedServiceOrigins: [], auditReadRequests: [], scriptLogin: { origin: ORIGIN, path: '/api/token', requiredQuery: [] } },
+    automatedRelogin: true,
+  });
+  /** 偽の持ち主（偽の Page Auditor はタブを開かない）。開いた・閉じた順と、ゲートが見始めた Context の事象を残す。 */
+  const fakeOwner = () => {
+    const log: string[] = [];
+    const attached: string[] = [];
+    const open = vi.fn(async (options: TabContextOwnerOptions<BrowserContext, Page>) => {
+      log.push('open');
+      options.onContextOpened?.({ on: (event: string) => attached.push(event) } as unknown as BrowserContext);
+      return {
+        openTab: async (): Promise<never> => {
+          throw new Error('the fake Page Auditor opens no tab');
+        },
+        readSessionKey: async () => 'PRESENT' as const,
+        close: async () => {
+          log.push('close');
+        },
+      };
+    });
+    return { open, log, attached };
+  };
+
+  // R12-U7（ユーザーの判断 2026-12-11）: 見るだけの GET の form のボタンを押すのは、公開の Run だけ（ログインの Run は今のまま押さない）。
+  it('lets only a public Run press the buttons of read-only GET forms', async () => {
+    const site: FakeSite = { [START_PATH]: {} };
+    const publicRun = createHarness({ site });
+    await publicRun.coordinator.run();
+    const authenticatedRun = createHarness({ site, authentication: AUTHENTICATION });
+    await authenticatedRun.coordinator.run();
+    expect([publicRun, authenticatedRun].map(({ world }) => world.createdAuditors[0]?.pressReadOnlyForms)).toEqual([true, false]);
+  });
+
+  it('opens the owner with the refresh gate at the start of the stage, gives it to every lane, and closes it at the end', async () => {
+    const owner = fakeOwner();
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { beforeReturn: () => bDone.promise },
+      '/b.html': { beforeReturn: async () => bDone.open() },
+    };
+    const harness = createHarness({ site, pageWorkParallelism: 2, authentication: AUTHENTICATION, openTabContextOwner: owner.open });
+    const result = await harness.coordinator.run();
+    expect(owner.log).toEqual(['open', 'close']);
+    expect(owner.attached).toEqual(expect.arrayContaining(['request', 'requestfinished', 'requestfailed', 'close']));
+    expect(harness.world.createdAuditors).toHaveLength(2);
+    expect(harness.world.createdAuditors.every(({ tabContextOwner }) => tabContextOwner !== undefined)).toBe(true);
+    expect(result.pages.map(({ status }) => status)).toEqual(['AUDITED', 'AUDITED', 'AUDITED']);
+  });
+
+  it('closes the owner at the halt of a violation and drops every work not committed yet, keeping the violation', async () => {
+    const owner = fakeOwner();
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      // a は b の違反の後に、読み込みを断られずに終える（Context ごとの道の P=2 なら確定される作業）。
+      '/a.html': { beforeReturn: async () => {
+        await bDone.promise;
+        await wait(0);
+        owner.log.push('a-returned');
+      } },
+      '/b.html': { violations: 1, finding: true, beforeReturn: async () => bDone.open() },
+      '/c.html': {},
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2, authentication: AUTHENTICATION, openTabContextOwner: owner.open });
+    const result = await harness.coordinator.run();
+    expect(owner.log).toEqual(['open', 'close', 'a-returned']);
+    const violationSkip = { code: 'SAFETY_VIOLATION_ABORT', detail: null };
+    expect(pageStates(result).filter(([path]) => path !== '/b.html')).toEqual([
+      [START_PATH, 'AUDITED', []],
+      ['/a.html', 'SKIPPED', [violationSkip]],
+      ['/c.html', 'SKIPPED', [violationSkip]],
+    ]);
+    const aPage = result.pages.find((page) => pathOf(page.pageUrl) === '/a.html');
+    expect(recorder.states().at(-1)?.frontier.entries.find(({ pageId }) => pageId === aPage?.pageId)?.state).toBe('AUDITING');
+    const bPage = result.pages.find((page) => pathOf(page.pageUrl) === '/b.html');
+    expect(result.findings.filter(({ pageId }) => pageId === bPage?.pageId)).toHaveLength(1);
+    expect(result.run.safety.invariantViolationCount).toBe(1);
+  });
+
+  // DEF-320: 違反がどの作業の Ledger にもない（持ち主の Context の Ledger）ときも、止めの中で最初に止めた作業のほかは、確定せずに捨てる（P=1 と同じ SKIPPED）。
+  it('drops every other work at a violation in the owner Context Ledger, committing the first work that halts', async () => {
+    const owner = fakeOwner();
+    const bDone = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] },
+      '/a.html': { beforeReturn: async () => {
+        await bDone.promise;
+        await wait(0);
+      } },
+      '/b.html': { contextViolations: 1, beforeReturn: async () => bDone.open() },
+      '/c.html': {},
+    };
+    // 違反で Guard が持ち主の Context を無効にしたので、持ち主を閉じる処理は無効化の誤りで断られる（それでも巡回を止めない）。
+    const openInvalidated: typeof owner.open = vi.fn(async (options) => ({
+      ...(await owner.open(options)),
+      close: async () => {
+        throw new Error('Passive request guard context was invalidated');
+      },
+    }));
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2, authentication: AUTHENTICATION, openTabContextOwner: openInvalidated });
+    const result = await harness.coordinator.run();
+    const violationSkip = { code: 'SAFETY_VIOLATION_ABORT', detail: null };
+    expect(pageStates(result).filter(([path]) => path !== '/b.html')).toEqual([
+      [START_PATH, 'AUDITED', []],
+      ['/a.html', 'SKIPPED', [violationSkip]],
+      ['/c.html', 'SKIPPED', [violationSkip]],
+    ]);
+    const aPage = result.pages.find((page) => pathOf(page.pageUrl) === '/a.html');
+    expect(recorder.states().at(-1)?.frontier.entries.find(({ pageId }) => pageId === aPage?.pageId)?.state).toBe('AUDITING');
+    expect(result.pages.find((page) => pathOf(page.pageUrl) === '/b.html')?.status).toBe('AUDITED');
+    expect(result.run.runStatus).toBe('ABORTED_BY_SAFETY');
+    expect(result.run.incompleteReasons.map(({ code }) => code)).not.toContain('UNHANDLED_FAILURE');
+  });
+
+  // REV-PARALLEL の I-2: ほかの作業のタブの Ledger の違反は、持ち主の Context の違反に数えない（論理の順で後の a が先に返っても a は止めのきっかけにならず、
+  // 違反の作業 b が確定し、確定を待っていた a は捨てる）。
+  it('does not let another work halt on the violation in the tab Ledger of a work still running', async () => {
+    const owner = fakeOwner();
+    const bViolated = gate();
+    const aReturned = gate();
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/b.html', '/a.html', '/c.html'] },
+      '/a.html': { beforeReturn: async () => {
+        await bViolated.promise;
+        aReturned.open();
+      } },
+      '/b.html': { violations: 1, finding: true, beforeReturn: async () => {
+        bViolated.open();
+        await aReturned.promise;
+        await wait(0);
+      } },
+      '/c.html': {},
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2, authentication: AUTHENTICATION, openTabContextOwner: owner.open });
+    const result = await harness.coordinator.run();
+    const violationSkip = { code: 'SAFETY_VIOLATION_ABORT', detail: null };
+    expect(pageStates(result).filter(([path]) => path !== '/b.html')).toEqual([
+      [START_PATH, 'AUDITED', []],
+      ['/a.html', 'SKIPPED', [violationSkip]],
+      ['/c.html', 'SKIPPED', [violationSkip]],
+    ]);
+    const aPage = result.pages.find((page) => pathOf(page.pageUrl) === '/a.html');
+    expect(recorder.states().at(-1)?.frontier.entries.find(({ pageId }) => pageId === aPage?.pageId)?.state).toBe('AUDITING');
+    const bPage = result.pages.find((page) => pathOf(page.pageUrl) === '/b.html');
+    expect(result.findings.filter(({ pageId }) => pageId === bPage?.pageId)).toHaveLength(1);
+    expect(result.run.runStatus).toBe('ABORTED_BY_SAFETY');
+  });
+
+  it('keeps one lane without the owner after a relogin in the stage, or without the automated relogin', async () => {
+    for (const options of [
+      { automaticRelogin: { count: 1 } },
+      { authentication: { ...AUTHENTICATION, automatedRelogin: false } },
+    ] satisfies Partial<HarnessOptions>[]) {
+      const owner = fakeOwner();
+      const harness = createHarness({ site: CHECKPOINT_SITE, pageWorkParallelism: 2, authentication: AUTHENTICATION, openTabContextOwner: owner.open, ...options });
+      await harness.coordinator.run();
+      expect(owner.open).not.toHaveBeenCalled();
+      expect(harness.world.createdAuditors.map(({ tabContextOwner }) => tabContextOwner)).toEqual([undefined]);
+    }
+  });
+});
+
+// SWAP-2 B1（設計書 `doc/design/2026-11-30-beaksight-live-version-swap-design.md` 7 章）: 引き継ぎの口。条件をすべて満たす画面の区切りでだけ、実行中の作業を確定させてから止める。
+describe('RunCoordinator: the handover at a page boundary (SWAP-2 B1)', () => {
+  const gate = () => {
+    let open = (): void => undefined;
+    const promise = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { promise, open: () => open() };
+  };
+  /** 引き継ぎの口（`ask` の後、求めている）。 */
+  const handoverPort = (asking = false) => {
+    const port = { asking, taken: 0, requested: () => port.asking, onTaken: (): void => undefined };
+    return {
+      port,
+      ask: () => {
+        port.asking = true;
+      },
+      handover: {
+        requested: () => port.asking,
+        taken: () => {
+          port.taken += 1;
+          port.onTaken();
+        },
+      },
+    };
+  };
+  const callsOf = (harness: Harness): string[] => harness.world.auditCalls.map(({ url }) => pathOf(url));
+  const SITE: FakeSite = { [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'] }, '/a.html': {}, '/b.html': {}, '/c.html': {} };
+  const ABC = [START_PATH, '/a.html', '/b.html', '/c.html'];
+
+  it.each([1, 2])('commits the running works, starts no other page, and ends resumable with one taken call (P=%i)', async (pageWorkParallelism) => {
+    const { port, ask, handover } = handoverPort();
+    let saved = (): number => 0;
+    const site: FakeSite = {
+      ...SITE,
+      '/a.html': { duringAudit: ask },
+      // P=2 では、a の確定の後（取得の口が新しく取らないと決めた後）まで b が実行中。
+      '/b.html': { beforeReturn: async () => {
+        while (saved() < 2) await wait(0);
+        await wait(0);
+      } },
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism, handover });
+    saved = () => recorder.states().at(-1)?.completedPageIds.length ?? 0;
+    const savedAtTaken: number[] = [];
+    port.onTaken = () => savedAtTaken.push(saved());
+
+    const concluded = await concludedRun(harness);
+
+    const read = ABC.slice(0, pageWorkParallelism + 1);
+    expect(callsOf(harness)).toEqual(read);
+    expect(port.taken).toBe(1);
+    expect(savedAtTaken).toEqual([read.length]);
+    expect(pageStates(concluded.result as AuditRunResult)).toEqual(ABC.map((path) => (
+      read.includes(path) ? [path, 'AUDITED', []] : [path, 'SKIPPED', [RUN_INTERRUPTED_SKIP]])));
+    const checkpoint = await expectFinishCheckpoint(concluded, 'STOPPED');
+    expect(decideRunResumption(checkpoint)).toBe('RESUME');
+  });
+
+  it.each([1, 2])('is the same Run as without the port when it is never requested (P=%i)', async (pageWorkParallelism) => {
+    const { port, handover } = handoverPort();
+    const without = await recordedRun({ site: SITE, pageWorkParallelism });
+    const { harness } = checkpointHarness({ site: SITE, pageWorkParallelism, handover });
+
+    expect(await harness.coordinator.run()).toEqual(without.result);
+    expect(port.taken).toBe(0);
+  });
+
+  // 止まる理由がほかにあれば、その理由で終える（引き継がない）。
+  it.each([1, 2].flatMap((pageWorkParallelism) => ([
+    ['a violation', { violations: 1 }, {}, {}, 'SAFETY_VIOLATION_ABORT'],
+    ['a failed save', {}, {}, { failPageAt: 2 }, 'CHECKPOINT_WRITE_FAILED'],
+    ['the page limit', {}, { config: { crawl: { maxPages: 3 } } }, {}, 'MAX_PAGES_REACHED'],
+    ['the runtime limit', { durationMs: 2_000 }, { config: { crawl: { maxRuntimeMs: 1_500 } } }, {}, 'MAX_RUNTIME_REACHED'],
+    ['the lost session', { authSessionLostDetail: 'desktop:navigation' }, {}, {}, 'AUTH_SESSION_LOST'],
+    ['the unavailable site', { attempts: ALWAYS_UNAVAILABLE_ATTEMPTS }, {}, {}, 'SITE_UNAVAILABLE'],
+  ] as const).map((condition) => [pageWorkParallelism, ...condition] as const)))('is not taken with another reason to stop (P=%i): %s', async (
+    pageWorkParallelism, _name, spec, options, recorderOptions, code,
+  ) => {
+    const { port, ask, handover } = handoverPort();
+    const site: FakeSite = { ...SITE, '/a.html': { ...spec, duringAudit: code === 'MAX_PAGES_REACHED' ? undefined : ask } as FakePageSpec, '/b.html': { duringAudit: ask } };
+    const { harness } = checkpointHarness({ site, pageWorkParallelism, handover, ...options }, recorderOptions);
+
+    const result = await harness.coordinator.run();
+
+    expect(port.taken).toBe(0);
+    expect(codesOf(result.pages.at(-1)?.incompleteReasons ?? [])).toEqual([code]);
+    expect(codesOf(result.run.incompleteReasons)).not.toContain('RUN_INTERRUPTED');
+  });
+
+  it.each([1, 2])('leaves the stop signal to its own path (P=%i)', async (pageWorkParallelism) => {
+    const { port, ask, handover } = handoverPort();
+    const controller = new AbortController();
+    const site: FakeSite = { ...SITE, '/a.html': { duringAudit: () => { ask(); controller.abort(); } } };
+    const { harness } = checkpointHarness({ site, pageWorkParallelism, handover, stopSignal: controller.signal });
+
+    const result = await harness.coordinator.run();
+
+    expect(port.taken).toBe(0);
+    expect(codesOf(result.run.incompleteReasons)).toEqual(['RUN_INTERRUPTED']);
+  });
+
+  it.each([1, 2])('waits until this execution has committed a page, and then stops (P=%i)', async (pageWorkParallelism) => {
+    const { port, handover } = handoverPort(true);
+    const { harness } = checkpointHarness({ site: SITE, pageWorkParallelism, handover });
+    await harness.coordinator.run();
+    expect([callsOf(harness), port.taken]).toEqual([[START_PATH], 1]);
+  });
+
+  it('does not stop while no page is waiting, and stops when a running work brings one (P=2)', async () => {
+    const { port, ask, handover } = handoverPort();
+    let saved = (): number => 0;
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'] },
+      '/a.html': { duringAudit: ask },
+      '/b.html': { links: ['/c.html'], beforeReturn: async () => { while (saved() < 2) await wait(0); } },
+      '/c.html': {},
+    };
+    const { harness, recorder } = checkpointHarness({ site, pageWorkParallelism: 2, handover });
+    saved = () => recorder.states().at(-1)?.completedPageIds.length ?? 0;
+    await harness.coordinator.run();
+    expect([callsOf(harness), port.taken]).toEqual([[START_PATH, '/a.html', '/b.html'], 1]);
+  });
+
+  it.each([1, 2])('is not taken at the last page: the Run completes as without the port (P=%i)', async (pageWorkParallelism) => {
+    const { port, ask, handover } = handoverPort();
+    const without = await recordedRun({ site: SITE, pageWorkParallelism });
+    const { harness } = checkpointHarness({ site: { ...SITE, '/c.html': { duringAudit: ask } }, pageWorkParallelism, handover });
+
+    expect(await harness.coordinator.run()).toEqual(without.result);
+    expect([port.asking, port.taken]).toEqual([true, 0]);
+  });
+
+  it.each([1, 2])('rechecks an unavailable page as today, never stops an execution that was slowed down, and stops one that was not (P=%i)', async (pageWorkParallelism) => {
+    for (const minNavigationIntervalMs of [SLOWDOWN_BASE_INTERVAL_MS, 0]) {
+      const { port, ask, handover } = handoverPort();
+      const { sleeps, sleep } = recordedSleep();
+      // P=2 では、a が実行中に求められ、c を取らずに b を待つ間に b の不調が見つかる。
+      const site: FakeSite = { ...SITE, '/b.html': { attempts: [UNAVAILABLE_ATTEMPT], duringAudit: ask } };
+      const { harness } = checkpointHarness({ site, pageWorkParallelism, handover, sleep, config: { crawl: { minNavigationIntervalMs } } });
+
+      const result = await harness.coordinator.run();
+
+      expect(sleeps).toEqual(SITE_UNAVAILABLE_RECHECK_DELAYS_MS.slice(0, 1));
+      expect(callsOf(harness).filter((path) => path === '/b.html')).toHaveLength(2);
+      const slowed = minNavigationIntervalMs > 0;
+      expect(port.taken).toBe(slowed ? 0 : 1);
+      expect(pageStates(result)).toEqual(ABC.map((path) => (
+        path === '/c.html' && !slowed ? [path, 'SKIPPED', [RUN_INTERRUPTED_SKIP]] : [path, 'AUDITED', []])));
+    }
+  });
+
+  it('audits the works dropped by the halt again before it stops (P=2)', async () => {
+    const bDone = gate();
+    const { port, ask, handover } = handoverPort();
+    let deps: PageAuditorDependencies | undefined;
+    let refused = 0;
+    const site: FakeSite = {
+      ...SITE,
+      '/a.html': {
+        duringAudit: (given) => {
+          deps = given;
+        },
+        beforeReturn: async () => {
+          if (refused > 0) return;
+          await bDone.promise;
+          await wait(0);
+          refused += 1;
+          await deps?.navigationPacer.beforeNavigation(deps.workContextFactory?.().lane);
+        },
+      },
+      '/b.html': { attempts: [UNAVAILABLE_ATTEMPT], duringAudit: ask, beforeReturn: async () => bDone.open() },
+    };
+    const { harness } = checkpointHarness({ site, pageWorkParallelism: 2, handover });
+
+    const result = await harness.coordinator.run();
+
+    expect(callsOf(harness)).toEqual([START_PATH, '/a.html', '/b.html', '/b.html', '/a.html']);
+    expect(port.taken).toBe(1);
+    expect(pageStates(result).map(([path, status]) => [path, status])).toEqual(ABC.map((path) => [path, path === '/c.html' ? 'SKIPPED' : 'AUDITED']));
+  });
+
+  it.each([1, 2])('gives the same screens, edges, counts and numbers through the handovers as the Run that was not stopped (P=%i)', async (pageWorkParallelism) => {
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'], finding: true, template: { key: 'top', content: 'top' } },
+      '/a.html': { links: ['/d.html', START_PATH], finding: true, template: { key: 't', content: 'a' } },
+      '/b.html': { links: ['/e.html', '/a.html'], template: { key: 't', content: 'b' } },
+      '/c.html': { finding: true, blockedPosts: 1 },
+      '/d.html': { template: { key: 't', content: 'a' } },
+      '/e.html': { attempts: [{ outcome: 'FAILED', detail: 'net::ERR_ABORTED' }] },
+    };
+    const uninterrupted = await recordedRun({ site, pageWorkParallelism });
+    const whole = finishCheckpointOf(uninterrupted.harness.coordinator.checkpointConclusion());
+    const calls: string[] = [];
+    const pages: RunCheckpointPage[] = [];
+    let taken = 0;
+    let current = checkpointHarness({ site, pageWorkParallelism, handover: handoverPort(true).handover });
+    let result = await current.harness.coordinator.run();
+    for (;;) {
+      calls.push(...callsOf(current.harness));
+      pages.push(...current.recorder.pages());
+      const checkpoint = finishCheckpointOf(current.harness.coordinator.checkpointConclusion());
+      if (checkpoint.state === 'FINISHED') {
+        break;
+      }
+      taken += 1;
+      const resumeFrom = resumeInputFrom({ ...current, recorder: { ...current.recorder, pages: () => pages }, result }, checkpoint);
+      current = resumedHarness({ site, pageWorkParallelism, outputDirectory: current.harness.outputDirectory, handover: handoverPort(true).handover }, resumeFrom);
+      result = await current.harness.coordinator.run();
+    }
+
+    expect(taken).toBeGreaterThanOrEqual(2);
+    // 画面の読み直し 0（同じ順に 1 回ずつ）。
+    expect(calls).toEqual(callsOf(uninterrupted.harness));
+    const end = finishCheckpointOf(current.harness.coordinator.checkpointConclusion());
+    // 画面・辺・採番・同じ作りの表（巡回の記録のすべて）と、終えた順・始めた数。
+    expect(end.frontier).toEqual(whole.frontier);
+    expect(end.completedPageIds).toEqual(whole.completedPageIds);
+    expect(end.progress.pagesStarted).toBe(whole.progress.pagesStarted);
+    expect(checkRunCheckpointConsistency(end)).toEqual({ ok: true });
+    const countsOf = ({ pages: auditedPages, findings, run: { executions: _executions, ...run } }: AuditRunResult) => ({
+      pages: auditedPages.map(({ pageId, pageUrl, status, findings: own, evidence }) => ({ pageId, pageUrl, status, findings: own.length, evidence: evidence.map(({ type }) => type) })),
+      findings: findings.length,
+      run,
+    });
+    expect(countsOf(result)).toEqual(countsOf(uninterrupted.result));
+    if (pageWorkParallelism === 1) {
+      // 直列なら、Evidence・Finding の番号まで同じ（既知の違いは実行の記録と、画面の実行の番号だけ）。
+      expect(withoutExecutions(result)).toEqual(withoutExecutions(uninterrupted.result));
+    }
+  });
+
+  it('rejects a port without its functions, or without a checkpoint session, with TypeError', () => {
+    const { handover } = handoverPort();
+    for (const invalid of ['handover', null, {}, { requested: () => true }, { ...handover, taken: 1 }]) {
+      expect(() => checkpointHarness({ site: SITE, handover: invalid as unknown as RunCoordinatorDependencies['handover'] }), String(invalid)).toThrow(TypeError);
+    }
+    expect(() => createHarness({ site: SITE, handover })).toThrow(TypeError);
+  });
+});
+
+// Q51b（DEF-427）: Run のページの置き場所は、どの経路で入れたページにも、伏せ字の表の材料（注記）を持つ（新しい Run と再開。再試行の前の試行の Evidence・
+// metadata の Evidence・SKIPPED・発見の順への並べ直し）。Run の終わりの writeRun は、全ページを戻さずに表を作る。
+describe('Q51b: the redaction material of every page in the Run page store', () => {
+  const site: FakeSite = {
+    [START_PATH]: { links: ['/a.html', '/b.html', '/c.html'], attempts: [{ outcome: 'TIMEOUT', detail: 'TIMEOUT' }] },
+    '/a.html': {},
+    '/b.html': { attempts: [{ outcome: 'TIMEOUT', detail: 'TIMEOUT' }] },
+    '/c.html': {},
+  };
+  const options = { site, config: { crawl: { maxPages: 3 } } };
+  const materialsOf = (pages: RunPages): readonly boolean[] => {
+    if (Array.isArray(pages)) {
+      throw new Error('the Run Coordinator returns the page store');
+    }
+    const store = pages as Exclude<RunPages, readonly PageAuditResult[]>;
+    return Array.from({ length: store.length }, (_unused, index) => isRecordedRequestUrlRedactionMaterial(store.annotation(index)));
+  };
+
+  it('keeps it for each page of a new Run and of a resumed Run', async () => {
+    const fresh = await checkpointHarness(options).harness.coordinator.storedRun();
+    const uninterrupted = await recordedRun(options);
+    const resumed = await resumedHarness(options, resumeInputAfter(uninterrupted, 1)).harness.coordinator.storedRun();
+
+    expect(materialsOf(fresh.pages)).toEqual([true, true, true, true]);
+    expect(materialsOf(resumed.pages)).toEqual([true, true, true, true]);
+    expect((await auditRunArrayOf(fresh)).pages.map(({ status }) => status)).toEqual(['AUDITED', 'AUDITED', 'AUDITED', 'SKIPPED']);
+  });
+});
+
+describe('RunCoordinator: the settled page Ledgers added up at the page end (Q54b, C-13)', () => {
+  /** Run の終わりの Safety の要約と、Run の状態と、ページの状態（比べる値）。 */
+  const safetyFactsOf = (result: AuditRunResult) => ({ safety: result.run.safety, status: result.run.runStatus, pages: pageStates(result) });
+  const HOLD_EVERY_LEDGER = (): boolean => false;
+
+  it.each([
+    ['COMPLETE', {
+      [START_PATH]: { links: ['/a.html', '/b.html'], blockedPosts: 2 },
+      '/a.html': { blockedPosts: 1 },
+      '/b.html': { blockedPosts: 3 },
+    }],
+    // 違反はページの中の最後の確かめの後に記録され、ページの保存の前の確かめで見つかる（次のページを始めない）。
+    ['ABORTED_BY_SAFETY', {
+      [START_PATH]: { links: ['/a.html', '/b.html'], blockedPosts: 2 },
+      '/a.html': { blockedPosts: 1, violationsAfterLastCheck: 1 },
+      '/b.html': { blockedPosts: 3 },
+    }],
+  ] as const satisfies readonly (readonly [string, FakeSite])[])('keeps the Run safety, the pages and the status %s', async (status, site) => {
+    const added = await recordedRun({ site });
+    const held = await recordedRun({ site, ledgerSettled: HOLD_EVERY_LEDGER });
+
+    expect(safetyFactsOf(added.result)).toEqual(safetyFactsOf(held.result));
+    expect(added.result.run.runStatus).toBe(status);
+  });
+
+  it('keeps the Run safety of a resumed Run with saved snapshots', async () => {
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html', '/b.html'], blockedPosts: 2 },
+      '/a.html': { links: ['/c.html'], blockedPosts: 1 },
+      '/b.html': { blockedPosts: 3 },
+      '/c.html': { blockedPosts: 4 },
+    };
+    const uninterrupted = await recordedRun({ site });
+    const resumeFrom = resumeInputAfter(uninterrupted, 2);
+    const added = await resumedHarness({ site }, resumeFrom).harness.coordinator.run();
+    const held = await resumedHarness({ site, ledgerSettled: HOLD_EVERY_LEDGER }, resumeFrom).harness.coordinator.run();
+
+    expect(safetyFactsOf(added)).toEqual(safetyFactsOf(held));
+    expect(added.run.safety).toEqual(uninterrupted.result.run.safety);
+  });
+
+  it('keeps the Ledger of a Context not closed yet, and adds a record that arrives after its page', async () => {
+    let unclosed: SafetyLedger | null = null;
+    const ledgerSettled = (ledger: SafetyLedger): boolean => {
+      unclosed ??= ledger;
+      return ledger !== unclosed;
+    };
+    const site: FakeSite = {
+      [START_PATH]: { links: ['/a.html'], blockedPosts: 1 },
+      '/a.html': {
+        duringAudit: () => {
+          if (unclosed === null) throw new Error('the start page has not been committed');
+          recordBlockedPosts(unclosed, 2, `${ORIGIN}/late`);
+        },
+      },
+    };
+    const { result } = await recordedRun({ site, ledgerSettled });
+
+    expect(result.run.safety.blockedRequestsByMethod).toEqual({ POST: 3 });
   });
 });

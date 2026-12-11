@@ -25,7 +25,6 @@ import {
   type AuthStrategy,
   type SiteProfile,
 } from '../contracts.js';
-import { WORKER_LOGIN_CHECK_JOB_KIND, type WorkerJobKind } from '../../core/audit-job-values.js';
 import { isProfileOperationAllowed } from '../execution-policy.js';
 import type { CredentialChangeRejectionReason } from '../job/job-records.js';
 import { validateSiteProfile, type ProfileValidationContext } from '../profile-policy.js';
@@ -36,11 +35,11 @@ import { getProfile, type StoredProfile } from '../store/profile-store.js';
 
 /**
  * OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1 の D5、4.1.3 の 2）: このジョブで「毎回手でログインする」が効くか（判定の 1 か所。ジョブの管理の開始と、
- * 画面の開始の確かめが使う）。効くときは、自動ログインの設定があっても手でログインする（自動ログインの開始の前の確かめと上限を当てない）。ログインの確かめのジョブは、
- * 自動ログインだけの操作なので効かない。
+ * 画面の開始の確かめが使う）。効くときは、自動ログインの設定があっても手でログインする（自動ログインの開始の前の確かめと上限を当てない）。Q55: 始められるジョブは
+ * どれも効く（効かなかったログインの確かめのジョブは、始める口を外した）。
  */
-export const manualLoginEveryTimeApplies = (profile: Pick<SiteProfile, 'loginPreference'>, jobKind: WorkerJobKind): boolean =>
-  loginPreferenceOf(profile) === MANUAL_EVERY_TIME_LOGIN_PREFERENCE && jobKind !== WORKER_LOGIN_CHECK_JOB_KIND;
+export const manualLoginEveryTimeApplies = (profile: Pick<SiteProfile, 'loginPreference'>): boolean =>
+  loginPreferenceOf(profile) === MANUAL_EVERY_TIME_LOGIN_PREFERENCE;
 
 /** 資格情報を変えてよいかの確かめの結果（ジョブの管理の `CredentialChangeCheck` と同じ形）。 */
 export type CredentialWriteCheck = { readonly ok: true } | { readonly ok: false; readonly reason: CredentialChangeRejectionReason };
@@ -121,7 +120,7 @@ const NO_FAILURE_CONDITIONS = Object.freeze(Object.fromEntries(AUTOMATED_LOGIN_F
   AutomatedLoginSetup['failureConditions'];
 
 /** 切り替えた後の認証の設定（次の改訂、回数の上限 1、3 つのセレクタ。失敗の条件は今のものか、使わない）。 */
-export const automatedLoginSetupOf = (setup: AuthSetup, profileRevision: number, selectors: AutomatedLoginSelectors): AuthSetup => ({
+const automatedLoginSetupOf = (setup: AuthSetup, profileRevision: number, selectors: AutomatedLoginSelectors): AuthSetup => ({
   ...setup,
   profileRevision,
   maxLoginAttempts: AUTOMATED_LOGIN_MAX_LOGIN_ATTEMPTS,

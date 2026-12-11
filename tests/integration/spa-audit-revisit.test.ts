@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { wait } from '../../src/core/deadline.js';
 import type { AuditStageServiceRequests } from '../../src/browser/context-factory.js';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
@@ -27,8 +27,8 @@ import { filesUnder, placesWithMarkers } from '../helpers/leak-places.js';
 import { LOADED_RESOURCE_SETTLING_TIMEOUT_MS } from '../helpers/loaded-deadline.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 /** 各 Run の後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_500;
 /** 幅の走査の幅（空にしない。3 つの読み込み直し）。 */
@@ -163,7 +163,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35R-fix: the service origin requests on
     const config: AuditConfig = { ...base, site: { startUrl: `${app.origin}${ADMIN_PATH}`, allowedOrigins: [app.origin] } };
     const start = records.length;
     const outcome = await executeAuditRun(config, {
-      launchBrowser: () => launch(), clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: () => launch(), clock: SYSTEM_CLOCK, authentication,
     }, { startNew: true });
     if (outcome.kind !== 'RAN') {
       throw new Error(`the audit did not run: ${outcome.kind}`);
@@ -182,11 +182,11 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35R-fix: the service origin requests on
     expect(arrived.filter(({ server }) => server === 'service')).toHaveLength(PRIMARY_LOADS_PER_PAGE * SERVICE_REQUESTS_PER_LOAD);
     expect(run.runStatus).toBe('COMPLETE');
     expect(placesWithMarkers(filesUnder(runDirectory), ['SERVICE_ORIGIN_REVISIT']).length).toBeGreaterThan(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('leaks no service origin URL value after a prefix, of a WebSocket, or in a fragment to the artifacts', async () => {
     const { runDirectory } = await audit('leak');
     const markers = Object.values(MARKERS).flatMap((marker) => [marker, encodeURIComponent(marker)]);
     expect(placesWithMarkers(filesUnder(runDirectory), markers)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

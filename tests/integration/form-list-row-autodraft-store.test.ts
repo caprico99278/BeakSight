@@ -34,7 +34,8 @@ import { varyingFieldNamesOf } from '../../src/control/data-rules/varying-values
 import type { AuthSetup } from '../../src/control/auth/auth-setup-contracts.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
+import { createStartingJob } from '../../src/control/job/job-store.js';
+import { recordJobRanToEnd } from '../helpers/job-test-support.js';
 import { createReadCheck, listReadChecks } from '../../src/control/job/read-check-store.js';
 import { validateReadCheckDefinition } from '../../src/control/read-check-policy.js';
 import { saveAuthSetup } from '../../src/control/store/auth-setup-store.js';
@@ -45,7 +46,7 @@ import { wait } from '../../src/core/deadline.js';
 import { dateOfCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 import type { DiscoveredCandidate, DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import { classifyCandidate } from '../../src/discovery/classify.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
 import {
   DISCOVERY_ARTIFACT_SCHEMA_VERSION,
   discoveryCandidatesOf,
@@ -73,7 +74,6 @@ import { PROBE_FACTORY_OPTIONS, createTestConfig } from '../helpers/test-config.
 import { sampleAction, sampleField, sampleForm } from '../unit/discovery-candidate-samples.js';
 import { TEST_ORIGIN, TEST_TARGET_PATH, resolveTestContext, testWriteProfile } from './control-profile-fixtures.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 /** 押した後に静まるまで待つ時間（ms。本番の既定より短い、テストの値）。 */
 const SHORT_QUIET_WAIT_MS = 300;
 /** 読んだ後に、遅れて届く要求を待つ時間（ms）。 */
@@ -179,7 +179,7 @@ const openStore = async (origin: string, discovery: DiscoveryDocument): Promise<
     expect(createStartingJob(database, {
       jobId: DISCOVERY_JOB_ID, jobKind: 'DISCOVERY', profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
     }, () => null)).toEqual({ ok: true });
-    expect(recordLoginCheckFinished(database, DISCOVERY_JOB_ID, 0, DISCOVERED_AT)).toBe(true);
+    recordJobRanToEnd(database, DISCOVERY_JOB_ID, DISCOVERED_AT);
     const candidates = mergeDiscoveryCandidates(discoveryCandidatesOf(discovery));
     recordDiscoveryCandidates(database, {
       profileId: PROFILE_ID, jobId: DISCOVERY_JOB_ID, at: DISCOVERED_AT, entries: candidates.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(discovery),
@@ -336,7 +336,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('LU-11: a list row form from the real 
     store = await openStore(site.origin, discoveryOf([create, record], site.origin));
     const ledgerId = createLedger(store);
     draftSaveAndApproveUpdate(store, ledgerId, editors[0]?.identityDigest ?? '');
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('LU-11: a list row form without the opener of its row (synthetic discovery)', () => {

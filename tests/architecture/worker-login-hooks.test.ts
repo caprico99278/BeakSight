@@ -61,7 +61,7 @@ const PROCESS_ASSEMBLY_PATH = 'src/worker/audit-worker-process.ts';
 const OBSERVATION_WINDOWS_HOOK_NAME = 'observationWindows';
 const OBSERVATION_WINDOWS_USERS: readonly string[] = [
   PROCESS_ASSEMBLY_PATH,
-  'src/cli/audit-run.ts',
+  'src/orchestration/audit-run.ts',
   'src/orchestration/run-coordinator.ts',
   'src/orchestration/page-auditor.ts',
   'src/browser/context-factory.ts',
@@ -236,7 +236,7 @@ describe('Worker login hooks (T25d) and the single form input owner (T26d-1)', (
     const windowsUsers = [...SOURCE_FILES, ...loadLocalUiSourceFiles()]
       .filter(({ bare }) => countIdentifier(bare, OBSERVATION_WINDOWS_HOOK_NAME) > 0).map(({ path }) => path).sort();
     expect(windowsUsers).toEqual([...OBSERVATION_WINDOWS_USERS].sort());
-    const runCore = SOURCE_FILES.find(({ path }) => path === 'src/cli/audit-run.ts')?.bare ?? '';
+    const runCore = SOURCE_FILES.find(({ path }) => path === 'src/orchestration/audit-run.ts')?.bare ?? '';
     const productionRunDependencies = /\bPRODUCTION_RUN_DEPENDENCIES\b[^=]*=[^;]*;/u.exec(runCore)?.[0] ?? '';
     expect(productionRunDependencies).toContain('launchBrowser');
     expect(countIdentifier(productionRunDependencies, OBSERVATION_WINDOWS_HOOK_NAME)).toBe(0);
@@ -260,9 +260,7 @@ describe('Worker login hooks (T25d) and the single form input owner (T26d-1)', (
     expect(listed).toEqual(KEY_PRESS_ALLOWED_KEYS);
     expect([...keyOwner.matchAll(KEY_PRESS_CALL)].map((match) => (match[1] ?? '').trim())).toEqual(['key']);
     expect([...(DIALOG_KEY_LIST.exec(keyOwner)?.[1] ?? '').matchAll(/'([^']*)'/gu)].map((match) => match[1])).toEqual(DIALOG_KEY_ALLOWED_KEYS);
-    expect(keyOwner).toMatch(/type ScrollableRegionKey = \(typeof SCROLLABLE_REGION_KEYS\)\[number\];/u);
-    expect(keyOwner).toMatch(/type DialogCheckKey = \(typeof DIALOG_CHECK_KEYS\)\[number\];/u);
-    expect(keyOwner).toMatch(/const pressRegionKey = \(page: KeyboardRevealPage, key: ScrollableRegionKey \| DialogCheckKey\)/u);
+    // 押す口が一覧のキーだけを受けることは、単体のテスト `tests/unit/reveal-and-capture.test.ts` が型と押下で確かめる。
     // FRET: Enter と Esc を押す口を使うのは、窓を開くボタンの確かめの部品だけ（押す物の判定と押す期間の止めを通る所）。
     expect(SOURCE_FILES.filter(({ path, bare }) => path !== KEY_PRESS_ONLY_EXCEPTION_PATH && /\bpressDialogCheckKey\b/u.test(bare)).map(({ path }) => path))
       .toEqual([DIALOG_KEY_PRESS_USER_PATH]);

@@ -4,7 +4,7 @@
  *   `src/discovery/read-check-contracts.ts` にだけ定義する。保存の確かめ（`src/control/read-check-policy.ts`）と、ワーカーの実行の前の確かめ直し
  *   （`src/worker/read-check-run.ts`）は、そこから import して使う。前の非公開の名前（`isAllowedParameter`）も、owner の外に定義しない。
  * - (b) 「この画面の記録は読み切れたか」の判定（`isDiscoveryPageReadInFull`）は、`src/discovery/discovery-result.ts` にだけ定義する。読んだ画面の
- *   path（`discoveryReadPagePaths`。同じファイル）と、READ の確かめの対象の画面の読み取り（`src/discovery/read-executor.ts`）が使う。読み切れなかった
+ *   path（`discoveryReadPagePaths`。同じファイル）と、READ の確かめの対象の画面の読み取り（`src/browser/discovery/discover-page.ts` の `readCandidatePage`）が使う。読み切れなかった
  *   理由の一覧（`UNRELIABLE_INCOMPLETE_REASONS`）も、owner の外に定義しない。
  * - (c) 読み込みの事前の判定（`isRunNavigationBlocked`）は、`src/orchestration/authenticated-run.ts` にだけ定義する。巡回の候補の除外
  *   （`isExcludedCrawlCandidate`。同じファイル）と、READ の確かめの事前の判定（`src/worker/read-check-run.ts` の `isReadUrlAllowed`）が使い、
@@ -62,7 +62,7 @@ const OWNERSHIPS: readonly JudgementOwnership[] = [
     owner: 'src/discovery/discovery-result.ts',
     names: ['isDiscoveryPageReadInFull', 'UNRELIABLE_INCOMPLETE_REASONS'],
     retiredNames: [],
-    users: [{ path: 'src/discovery/read-executor.ts', name: 'isDiscoveryPageReadInFull', specifier: './discovery-result.js' }],
+    users: [{ path: 'src/browser/discovery/discover-page.ts', name: 'isDiscoveryPageReadInFull', specifier: '../../discovery/discovery-result.js' }],
   },
   {
     // (c) 読み込みの事前の判定。

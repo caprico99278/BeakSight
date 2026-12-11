@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
-import { EXIT_CODES, INTERRUPTED_EXIT_CODE, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, INTERRUPTED_EXIT_CODE, exitCodeForRunStatus } from '../../src/core/exit-codes.js';
 import { loadConfig } from '../../src/config/load-config.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import {
@@ -34,6 +34,8 @@ import { DEFAULT_CONFIG } from '../../src/config/defaults.js';
 import { AUDIT_SEND_READ_ONLY } from '../../src/core/audit-send-policy.js';
 import { RUN_ARTIFACT_FILE_NAMES, artifactFilePath, isBundleFileName } from '../../src/core/artifact-layout.js';
 import { VIEWPORT_PROFILES, type RunSummary } from '../../src/core/contracts.js';
+import { isWorkerPresent } from '../../src/core/worker-presence.js';
+import { CHATGPT_BUNDLE_FILE_NAMES, type ChatGptBundleManifest } from '../../src/report/chatgpt-bundle.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { isJobEnded, waitForJob, type JobViewSource } from '../helpers/job-test-support.js';
 import { descendantsOf, listProcesses, waitUntilExited, type ProcessIdentity } from '../helpers/process-tree.js';
@@ -299,12 +301,16 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
       await expectSchemaValid({ run, pages: audit.pages, findings: audit.findings });
       const textOf = (file: ArtifactFileContent | undefined): string => Buffer.from(file?.bytes ?? new Uint8Array()).toString('utf8');
       expect(textOf(fileAt(`${bundleName}!/${RUN_ARTIFACT_FILE_NAMES.run}`))).toBe(textOf(fileAt(RUN_ARTIFACT_FILE_NAMES.run)));
-      const viewportShots = files.filter(({ path }) => new RegExp(`^${bundleName.replaceAll('.', '\\.')}!/pages/PAGE-\\d+/(desktop|mobile)/viewport\\.png$`, 'u').test(path));
+      // Q49: 同じ中身の画像は ZIP に 1 回だけ入れ、2 つ目からは manifest の sameContentFiles で ZIP の中のファイルを引く。
+      const inBundle = new Set(files.map(({ path }) => path).filter((path) => path.startsWith(`${bundleName}!/`)).map((path) => path.slice(bundleName.length + 2)));
+      const manifest = JSON.parse(textOf(fileAt(`${bundleName}!/${CHATGPT_BUNDLE_FILE_NAMES.manifest}`))) as ChatGptBundleManifest;
+      const reachable = [...inBundle, ...manifest.sameContentFiles.filter(({ sameAs }) => inBundle.has(sameAs)).map(({ path }) => path)];
+      const viewportShots = reachable.filter((path) => /^pages\/PAGE-\d+\/(desktop|mobile)\/viewport\.png$/u.test(path));
       expect(viewportShots).toHaveLength(audit.pages.length * VIEWPORT_PROFILES.length);
     } finally {
       await site.close();
     }
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('stops a job: STOPPING, then FINISHED with PARTIAL (STOPPED_BY_SIGNAL) and the exit code of PARTIAL', async () => {
     const outputDirectory = await prepareProfile('job-stop', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -320,7 +326,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     const run = await readRun(outputDirectory, finished);
     expect(run.executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL']);
     await expectNoProcessLeft(tree);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('stops a job with force: INTERRUPTED WORKER_EXITED with the exit code 5', async () => {
     await prepareProfile('job-force', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -333,7 +339,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     expect(await waitForJob(databaseJobs, job.jobId, isJobEnded, WAIT_OPTIONS))
       .toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED', exitCode: INTERRUPTED_EXIT_CODE });
     await expectNoProcessLeft(tree);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('records INTERRUPTED WORKER_EXITED when the worker is killed, and Chromium does not stay', async () => {
     await prepareProfile('job-killed', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -341,11 +347,15 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     const job = await startJob(jobManager, 'job-killed');
     await waitForJob(databaseJobs, job.jobId, hasProgress, WAIT_OPTIONS);
     const tree = await lastWorkerTree();
+    // Q24（D-08）: 動いているワーカーは生存の印を持ち、強制終了の後は OS が放す。
+    const workerPid = workers.at(-1)?.pid ?? 0;
+    expect(isWorkerPresent(workerPid)).toBe(true);
 
     workers.at(-1)?.kill();
     expect(await waitForJob(databaseJobs, job.jobId, isJobEnded, WAIT_OPTIONS)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED' });
     await expectNoProcessLeft(tree);
-  }, SUITE_TIMEOUT_MS);
+    expect(isWorkerPresent(workerPid)).toBe(false);
+  });
 
   // T24h-1 の M3: 開始の直前の検証の後、ワーカーが読む前に設定が変わったら、監査を始めない（サーバに要求を送らない）。
   it('records FAILED CONFIG_CHANGED when the target configuration changes between the check and the worker reading it', async () => {
@@ -364,7 +374,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
       .toMatchObject({ state: 'FAILED', failureReason: 'CONFIG_CHANGED', exitCode: EXIT_CODES.CONFIG_ERROR, runId: null });
     expect(existsSync(outputDirectory)).toBe(false);
     expect(server.getCounters().get).toBe(0);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('sends STOP on shutdown and waits for the end of the job', async () => {
     await prepareProfile('job-shutdown', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -376,7 +386,7 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     expect(await jobManager.shutdownAuditJobs({ waitMs: SHUTDOWN_WAIT_MS })).toEqual({ stopRequested: 1, killed: 0 });
     expect(readJob(database, job.jobId)).toMatchObject({ state: 'FINISHED', resultRunStatus: 'PARTIAL', exitCode: EXIT_CODES.PARTIAL });
     await expectNoProcessLeft(tree);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('leaves no worker and no Chromium when the UI server process dies, and the next server marks the job INTERRUPTED', async () => {
     await prepareProfile('job-crash', STOPPING_NAVIGATION_INTERVAL_MS);
@@ -404,5 +414,5 @@ describe('audit jobs with the real worker (Task 24 design 4.4)', () => {
     expect(jobManager.recoverInterruptedJobs()).toBe(1);
     expect(jobManager.getAuditJob(jobId)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'SERVER_RESTARTED' });
     expectOnlyReadRequests(server.getCounters(), server.getRequestObservations());
-  }, SUITE_TIMEOUT_MS);
+  });
 });

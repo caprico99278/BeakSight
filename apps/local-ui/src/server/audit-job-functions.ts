@@ -13,7 +13,7 @@
  * - T26e（Task 26 の設計書 4.5、4.6）: ジョブの行に種類（監査、ログインの確かめ）を、詳細に自動ログインの試しの結果（結果、送信、`Retry-After` の
  *   期限、フォームの確かめの理由のコード）を足す。開始の画面の要点に、認証の方式と、自動ログインのプロファイルの開始の前の確かめ（資格情報の
  *   メタデータ、暗号化の状態（起動のときの準備の結果）、上限。読むだけ。判定は `audit-start-check.ts`）と、ログインの確かめの画面の確かめの結果を
- *   足す。ログインの確かめの開始（`startLoginCheckFn`。POST だけ）は、ジョブの管理の `startLoginCheck` を呼ぶ。
+ *   足す。Q55: ログインの確かめを始める口は製品から外した（前に作った `LOGIN_CHECK` の行は、今までどおり読んで表示する）。
  */
 import { createServerFn, createServerOnlyFn } from '@tanstack/react-start';
 import type { ConfigErrorKind } from '../../../../src/config/config-error.js';
@@ -49,11 +49,11 @@ import { FINISHED_CHAIN_STATE, RUNNING_CHAIN_STAGE_STATE, RUNNING_CHAIN_STATE } 
 import type { AuditPageScopeKind } from '../../../../src/core/audit-page-scope.js';
 import { WORKER_AWAITING_LOGIN_STATE } from '../../../../src/core/worker-auth-states.js';
 import { loginStageRegistrationOf } from '../../../../src/control/login-observation-draft.js';
-import { awaitsAutoRegistration } from '../display/job-polling';
-import type { JobSummaryChainStage } from '../display/job-summary-values';
-import { inspectionWriteOutcomeOf, type InspectionWriteOutcome } from '../display/write-screen-values';
+import { awaitsAutoRegistration } from './job-auto-registration-wait';
+import type { JobSummaryChainStage } from '../shared/job-summary-values';
+import { inspectionWriteOutcomeOf, type InspectionWriteOutcome } from '../shared/write-screen-values';
 import type { WorkerChainStageKind } from '../../../../src/control/worker-protocol.js';
-import type { AuditJobLoginStageSummary, AuditJobView } from '../../../../src/control/job/job-store.js';
+import { readProfileJobs, type AuditJobLoginStageSummary, type AuditJobView } from '../../../../src/control/job/job-store.js';
 import { isAutomatedLoginSource, loginStageRowSourceOf } from '../../../../src/control/manual-login-registration.js';
 import type { AuthSetupFreshness } from '../../../../src/control/store/auth-setup-store.js';
 import { getProfile, readProfileDisplaySettings } from '../../../../src/control/store/profile-store.js';
@@ -75,6 +75,8 @@ import type {
   RunAuditSendSummary,
   RunAuthenticationSummary,
   RunExecutionEndReason,
+  RunFinishingProgress,
+  RunProgressPageWork,
   RunProgressReport,
   RunStatus,
 } from '../../../../src/core/contracts.js';
@@ -86,7 +88,7 @@ import type {
   ReadCheckEndReason,
 } from '../../../../src/control/discovery-view.js';
 import type { SessionLossEvidence } from '../../../../src/core/evidence-types.js';
-import { listJobArtifacts, readJobResultDocument, type JobArtifactView, type JobResultDocumentKind } from './artifact-files';
+import { jobArtifactsPending, listJobArtifacts, readJobResultDocument, type JobArtifactView, type JobResultDocumentKind } from './artifact-files';
 import { readDiscoveryDocuments } from './discovery-documents';
 import { searchCheckOutcomeOf, type ReadEvidenceDocument, type SearchCheckOutcome } from '../../../../src/control/discovery-view.js';
 import type { AuthSetupErrorView } from './auth-setup-errors';
@@ -147,8 +149,10 @@ export interface AuditJobDetailView extends AuditJobRowView {
   readonly forceStopAvailable: boolean;
   /** 止める要求から「強制的に止める」を出すまでの時間（ms。`AUDIT_JOB_FORCE_STOP_OFFER_AFTER_MS`。画面の説明の文に使う）。 */
   readonly forceStopOfferAfterMs: number;
-  /** あるものだけ。 */
+  /** あるものだけ。D436: 点検の作業がこの Run を書いている間は空（`artifactsPending`）。 */
   readonly artifacts: readonly JobArtifactView[];
+  /** D436: 点検の作業がこの Run を書いている間（できたファイルを出さず、終わると出ることを言う）。 */
+  readonly artifactsPending: boolean;
   /** 最後の認証の状態（認証つきの監査だけ。ほかは `null`。T25e）。 */
   readonly lastAuthState: WorkerAuthState | null;
   /** セッションが切れて止まったページの URL（`SESSION_LOST` のときだけ。Ledger と同じ伏せ字の後の値。T25e）。 */
@@ -175,7 +179,7 @@ export interface AuditJobDetailView extends AuditJobRowView {
   readonly stageChainWriteKind: WorkerWriteJobKind | null;
   /**
    * OP-G（指示書の 3。完了の正直さ）: 点検（まとめて実行）の要点の書き込みの 1 行の種類（実際に行った書き込みの段と、その結果から決める。決め方は
-   * `display/write-screen-values.ts` の `inspectionWriteOutcomeOf`）。まとめて実行でない作業と、書き込みと関係のない点検は `null`。
+   * `shared/write-screen-values.ts` の `inspectionWriteOutcomeOf`）。まとめて実行でない作業と、書き込みと関係のない点検は `null`。
    */
   readonly inspectionWrite: InspectionWriteOutcome | null;
   /**
@@ -312,7 +316,7 @@ export type JobSummaryResult = JobSummaryActiveResult | JobSummaryFinishedResult
  * 点検の HTML の報告（結果を見る）。`OPEN_WRITE_REPORT`: 書き込みの報告（結果を見る）。`START_AUDIT`: 入口の確かめの後の「点検を始める」。`OPEN_DISCOVERY`・
  * `OPEN_READ_CHECKS`: 操作さがし・見るだけの確かめの結果の画面。
  */
-export const JOB_SUMMARY_PRIMARY_ACTIONS = Object.freeze([
+const JOB_SUMMARY_PRIMARY_ACTIONS = Object.freeze([
   'CONFIRM_LOGIN',
   'OPEN_REPORT',
   'OPEN_WRITE_REPORT',
@@ -378,9 +382,14 @@ export interface AuditJobSummaryView {
    * 見ている作業が動いている間と、連鎖のない作業・連鎖が終わった後は `null`。
    */
   readonly chainStage: JobSummaryChainStage | null;
+  /**
+   * D436（13 章の 11 の「まとめの段」）: 点検が全ページの作業を終えた後の、終わりの処理の今の段（ワーカーの知らせのまま）。点検が動いている間（見ている作業か、
+   * まとめて実行の点検の段）で、段の知らせがあるときだけ。ほかは `null`。あるときは、見積もり（`estimate`）を出さない。
+   */
+  readonly finishing: RunFinishingProgress | null;
 }
 
-// OP-G2 の今の段の閉じた一覧（`JOB_SUMMARY_CHAIN_STAGES`）は、ブラウザ側からも読める `display/job-summary-values.ts` に移した（OP-H。DEF-066 の境界）。
+// OP-G2 の今の段の閉じた一覧（`JOB_SUMMARY_CHAIN_STAGES`）は、ブラウザ側からも読める `shared/job-summary-values.ts` に移した（OP-H。DEF-066 の境界）。
 
 /** PL-R: 監査のジョブの、報告の小さなまとめの件数（`report-summary.json` から選んで写す）。 */
 export interface AuditJobReportSummaryView {
@@ -522,9 +531,11 @@ export interface AuditStartSummaryView {
    */
   readonly primaryStart: AuditPrimaryStartView;
   /**
-   * PL-3（4 章の 4）: 始め方（前回の続きから・新しく）を選ばせるか。このサイトの最後の点検（監査のジョブ。まとめて実行の最初の段を含む）が、最後まで終わら
-   * なかったとき（終わり方の記録が読めない、または最後の実行が `COMPLETED` でない）だけ真（続きを選べる見込みがある。続きから再開できるかの判定は、今どおり
-   * ワーカーが開始の時に行う）。画面は、真のときだけ選択を詳しい内容に出す（既定は続きから）。
+   * PL-3（4 章の 4）: 始め方（前回の続きから・新しく）を選ばせるか。画面は、真のときだけ選択を詳しい内容に出す（既定は続きから）。
+   * - RS5（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D10）: まとめて実行のモードは、最後の連なりが最後まで終わっておらず、次の開始が
+   *   その続きから始まるとき（ジョブの管理の `stageChainContinuableOf`。判定は開始と同じ `chainStartPointOf` で、ここで決め直さない）。
+   * - 点検だけのモードは、最後の点検が最後まで終わらなかったとき（終わり方の記録が読めない、または最後の実行が `COMPLETED` でない。続きから再開できるかの
+   *   判定は、今どおりワーカーが開始の時に行う）。
    */
   readonly resumeChoiceOffered: boolean;
 }
@@ -535,7 +546,7 @@ export interface AuditStageChainStartView extends AuditStartCheckView {
 }
 
 /** PL-3: 開始の画面の主のボタンが始めるものの閉じた一覧（まとめて実行か、点検だけか）。 */
-export const AUDIT_PRIMARY_START_KINDS = Object.freeze(['STAGE_CHAIN', 'AUDIT_ONLY'] as const);
+const AUDIT_PRIMARY_START_KINDS = Object.freeze(['STAGE_CHAIN', 'AUDIT_ONLY'] as const);
 export type AuditPrimaryStartKind = (typeof AUDIT_PRIMARY_START_KINDS)[number];
 
 /** PL-3: 開始の画面の主のボタンが始めるものと、その始められない理由。 */
@@ -629,6 +640,7 @@ const detailWithoutSummaryOf = async (job: AuditJobView): Promise<Omit<AuditJobD
   forceStopAvailable: isForceStopAvailable(job),
   forceStopOfferAfterMs: AUDIT_JOB_FORCE_STOP_OFFER_AFTER_MS,
   artifacts: [...(await listJobArtifacts(job))],
+  artifactsPending: jobArtifactsPending(job),
   lastAuthState: job.lastAuthState,
   sessionLostUrl: job.sessionLostUrl,
   sessionLoss: job.sessionLoss === null ? null : structuredClone(job.sessionLoss),
@@ -801,6 +813,12 @@ const runEndOf = async (job: AuditJobView): Promise<AuditJobRunEndView | null> =
  * `read-evidence.json`（終わったものだけ）と、プロファイルの最新の操作さがしの `discovery.json`（押下・選択・入力の 5xx）から作る。どちらでもない作業は `null`。
  */
 const searchCheckOfJob = async (job: AuditJobView): Promise<SearchCheckOutcome | null> => {
+  const ownChain = job.jobKind === WORKER_READ_CHECK_JOB_KIND ? localUiAuditJobs().getStageChainOfJob(job.jobId) : null;
+  // RS5（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` の D8）: 書き込みの段から続けたときの READ のジョブ（ログインのためだけ。ステップの一覧に
+  // 載らない）は、何も確かめないので、ためした検索の 0 件を出さない。
+  if (ownChain !== null && !ownChain.stages.some(({ jobId }) => jobId === job.jobId)) {
+    return null;
+  }
   const chain = job.jobKind === WORKER_READ_CHECK_JOB_KIND ? null : localUiAuditJobs().getStageChainOfJob(job.jobId);
   const stageJobId = chain?.stages.find(({ kind }) => kind === WORKER_READ_CHECK_JOB_KIND)?.jobId ?? null;
   const readJob = job.jobKind === WORKER_READ_CHECK_JOB_KIND ? job : stageJobId === null ? null : localUiAuditJobs().getAuditJob(stageJobId);
@@ -929,6 +947,9 @@ const ESTIMATED_JOB_KINDS: ReadonlySet<string> = new Set([WORKER_AUDIT_JOB_KIND,
  * PL-2（13 章の 11。DEF-192: 2026-11-04 改）: 作業が終わるまでの見積もり（ms。0 以上）。残りのページの数（`pagesTotal` − 読み終えたページ）× 1 ページにかかった
  * 実際の時間と、時間の上限の残り（時間の上限 − 経過）の、小さい方。DPROG (b): 1 ページの時間は、このワーカーの実行で進んだページの数と、その経過で求める
  * （基準 `baseline` は、その実行から最初に受けた進み。続きの実行で、前の実行の分を入れない）。進んだページがまだなければ `null`（最初の 1 回だけでは求めない）。
+ * DEF-332（設計書 `2026-11-30-beaksight-def-331-nested-press-once-per-page-design.md` 2.4）: 点検は、ワーカーが送る画面の作業の時間 `pageWork` で求める。m = 読み終えた
+ * 画面の作業の時間の平均、並びの度合い =（読み終えた分 + 途中の分）÷ 経過、残りの仕事 = m × 残りの画面 − 途中の画面ごとの min(経過, m)、見積もり = 残りの仕事 ÷ 並びの度合い。
+ * この実行で読み終えた画面がまだなければ `null`（再開の後も同じ）。`pageWork` がない（操作さがし・見るだけの確かめ・前の版）ときは、上の求め方。
  * 求め方はここだけ（点検と操作さがしが共有する。画面は分に直して描くだけ）。サーバだけの関数。
  */
 export const progressRemainingMs = createServerOnlyFn((input: Readonly<{
@@ -937,15 +958,30 @@ export const progressRemainingMs = createServerOnlyFn((input: Readonly<{
   elapsedMs: number;
   maxRuntimeMs: number | undefined;
   baseline: AuditJobProgressBaseline;
+  /** DEF-332: 点検のワーカーが送る画面の作業の時間（ほかの段と前の版は持たない）。 */
+  pageWork?: RunProgressPageWork | undefined;
 }>): number | null => {
+  const pagesRemaining = Math.max(0, input.pagesTotal - input.pagesFinished);
+  // L14: 時間の上限を指定していなければ、残りのページの時間だけで見積もる。
+  const withinRuntime = (byPages: number): number => Math.max(0, input.maxRuntimeMs === undefined ? byPages : Math.min(byPages, input.maxRuntimeMs - input.elapsedMs));
+  const { pageWork } = input;
+  if (pageWork !== undefined) {
+    if (pageWork.finishedPages <= 0) {
+      return null;
+    }
+    const meanMs = pageWork.finishedWorkMs / pageWork.finishedPages;
+    const remainingWorkMs = Math.max(0, pageWork.inProgressMs.reduce((left, spentMs) => left - Math.min(spentMs, meanMs), meanMs * pagesRemaining));
+    const workedMs = pageWork.inProgressMs.reduce((sum, spentMs) => sum + spentMs, pageWork.finishedWorkMs);
+    // 残りの仕事 ÷ 並びの度合い（`workedMs` ÷ 経過）。まだ作業の時間がなければ、残りの仕事も 0。
+    const byWork = workedMs === 0 ? 0 : remainingWorkMs * input.elapsedMs / workedMs;
+    return Number.isFinite(workedMs) && Number.isFinite(byWork) ? withinRuntime(byWork) : null;
+  }
   const pagesRead = input.pagesFinished - input.baseline.pagesFinished;
   if (pagesRead <= 0) {
     return null;
   }
   const pageMs = Math.max(0, input.elapsedMs - input.baseline.elapsedMs) / pagesRead;
-  const byPages = Math.max(0, input.pagesTotal - input.pagesFinished) * pageMs;
-  // L14: 時間の上限を指定していなければ、残りのページの時間だけで見積もる。
-  return Math.max(0, input.maxRuntimeMs === undefined ? byPages : Math.min(byPages, input.maxRuntimeMs - input.elapsedMs));
+  return withinRuntime(pagesRemaining * pageMs);
 });
 
 /**
@@ -987,11 +1023,17 @@ const progressEstimateOf = (detail: JobDetailFacts, limits: EstimateLimits | nul
   // L14: ページの上限を指定していなければ、見つけたページの数まで。
   const pagesTotal = Math.max(pagesFinished, progress.maxPages === undefined ? progress.pagesDiscovered : Math.min(progress.pagesDiscovered, progress.maxPages));
   const remainingMs = progressRemainingMs({
-    pagesFinished, pagesTotal, elapsedMs: progress.elapsedMs, maxRuntimeMs: limits.maxRuntimeMs, baseline: limits.baseline,
+    pagesFinished, pagesTotal, elapsedMs: progress.elapsedMs, maxRuntimeMs: limits.maxRuntimeMs, baseline: limits.baseline, pageWork: progress.pageWork,
   });
   // DSEED2: 分母が見つけた画面そのものの間だけ、ワーカーの分け方を添える。
   const split = progress.pagesDiscoveredSplit === undefined || pagesTotal !== progress.pagesDiscovered ? {} : { pagesTotalSplit: progress.pagesDiscoveredSplit };
   return remainingMs === null ? null : { jobKind: source.kind, pagesFinished, pagesTotal, ...split, remainingMs };
+};
+
+/** D436: まとめの段（点検が動いている間の、点検の作業の進み具合の段の知らせ。止めている間は出さない）。 */
+const finishingOf = (detail: JobDetailFacts, result: JobSummaryResult, chainStage: JobSummaryChainStage | null): RunFinishingProgress | null => {
+  const source = progressSourceOf(detail);
+  return (result === 'RUNNING' || chainStage === WORKER_AUDIT_JOB_KIND) && source?.kind === WORKER_AUDIT_JOB_KIND ? source.progress.finishing ?? null : null;
 };
 
 /** 書き込みのジョブの結果の 1 行の種類。 */
@@ -1172,6 +1214,11 @@ const advanceOf = (detail: JobDetailFacts, result: JobSummaryResult, awaitingReg
     }
     return followUp.state === 'STARTED' ? { kind: 'JOB', jobId: followUp.jobId } : { kind: 'SITE' };
   }
+  // RS6: 書き込みの段から続けたときの、ログインのためだけの読み取りの段の作業は、書き込みの段が始まったら、その作業の画面へ移す。
+  const firstWriteJobId = detail.stageChain?.loginOnlyJobId === detail.jobId ? detail.stageChain.writeStageJobIds[0] : undefined;
+  if (firstWriteJobId !== undefined) {
+    return { kind: 'JOB', jobId: firstWriteJobId };
+  }
   // OP-2 の修正の 1 回目（指示書の 8）: 書き込みの段を含む点検の後は、どの段の作業からもサイトの画面へ（書き込みの手順の詳細へは移さない）。
   const writeChain = chainWithWriteStagesOf(detail);
   if (writeChain !== null) {
@@ -1239,16 +1286,20 @@ export const jobSummaryOf = createServerOnlyFn((
   const result = jobSummaryResultOf(detail);
   // OP-1: 続けて始める点検を待つ間も、背後の結果を待つ間として読み直す（まだ移さない）。
   const awaitingRegistration = options.awaitingRegistration || detail.entryCheckFollowUp?.state === 'WAITING';
+  const chainStage = chainStageOf(detail);
+  const finishing = finishingOf(detail, result, chainStage);
   return {
     result,
     primary: primaryActionOf(detail, result),
     advance: advanceOf(detail, result, awaitingRegistration),
-    estimate: progressEstimateOf(detail, options.estimateLimits),
+    // D436: まとめの段の間は、見積もりの元がないので出さない。
+    estimate: finishing === null ? progressEstimateOf(detail, options.estimateLimits) : null,
     loginStageRegistration: loginStageRegistrationStateOf(detail, awaitingRegistration),
     incomplete: incompleteOf(detail),
     problemCount: result === 'AUDIT_COMPLETE' ? detail.reportSummary?.problemCount ?? null : null,
     awaitingRegistration,
-    chainStage: chainStageOf(detail),
+    chainStage,
+    finishing,
   };
 });
 
@@ -1272,10 +1323,6 @@ interface AuditJobKeyRequest {
 }
 interface ProfileKeyRequest {
   readonly profileId: string;
-}
-interface LoginCheckStartRequest {
-  readonly profileId: string;
-  readonly expectedRevision: number;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1303,16 +1350,6 @@ export const startAuditJobFn = createServerFn({ method: 'POST' })
       expectedRevision: data.expectedRevision,
       startNew: data.startNew,
     });
-    return result.ok
-      ? { ok: true, jobId: result.job.jobId }
-      : { ok: false, ...startRejectionViewOf(result) };
-  });
-
-/** ログインの確かめを始める（T26e。自動ログインのプロファイルだけ。開始の判断はジョブの管理が開始の直前に行う）。 */
-export const startLoginCheckFn = createServerFn({ method: 'POST' })
-  .validator(requestOf<LoginCheckStartRequest>('ui-login-check-start'))
-  .handler(async ({ data }): Promise<AuditJobStartView> => {
-    const result = await localUiAuditJobs().startLoginCheck({ profileId: data.profileId, expectedRevision: data.expectedRevision });
     return result.ok
       ? { ok: true, jobId: result.job.jobId }
       : { ok: false, ...startRejectionViewOf(result) };
@@ -1386,7 +1423,7 @@ export const auditStartSummaryFn = createServerFn({ method: 'GET' })
       configError,
       authRequired: check.authRequired,
       approvedScenarioCount: await approvedScenarioCountOf(stored),
-      writesOnCheckedScreens: chain !== null && localUiAuditJobs().checkedWriteScreenCountOf(profile.profileId) > 0,
+      writesOnCheckedScreens: chain !== null && await localUiAuditJobs().checkedWriteScreenCountOf(profile.profileId) > 0,
       jobBrowserShown: readProfileDisplaySettings(localUiStore(), profile.profileId).showJobBrowser,
       authSetup: storedSetup === null
         ? null
@@ -1404,18 +1441,18 @@ export const auditStartSummaryFn = createServerFn({ method: 'GET' })
       primaryStart: chain === null
         ? { kind: 'AUDIT_ONLY', blocker: check.blocker, errorCodes: check.errorCodes, authSetupErrors: check.authSetupErrors, nextAllowedAt: check.nextAllowedAt }
         : { kind: 'STAGE_CHAIN', blocker: chain.blocker, errorCodes: chain.errorCodes, authSetupErrors: chain.authSetupErrors, nextAllowedAt: chain.nextAllowedAt },
-      resumeChoiceOffered: await resumeChoiceOfferedOf(profile.profileId),
+      resumeChoiceOffered: chain === null ? await resumeChoiceOfferedOf(profile.profileId) : await localUiAuditJobs().stageChainContinuableOf(profile.profileId),
     };
   });
 
 /**
- * PL-3（4 章の 4）: 始め方を選ばせるか（`AuditStartSummaryView.resumeChoiceOffered`）。このサイトの、終わった最後の監査のジョブの終わり方（`run.json`）を読む。
+ * PL-3（4 章の 4）: 点検だけのモードで、始め方を選ばせるか（`AuditStartSummaryView.resumeChoiceOffered`）。このサイトの、終わった最後の監査のジョブの終わり方（`run.json`）を読む。
  * 監査のジョブがなければ偽。終わり方の記録が読めない（Run を書く前に終わった・中断した）か、最後の実行が最後まで終えていなければ真。
  */
 const resumeChoiceOfferedOf = async (profileId: string): Promise<boolean> => {
-  // ジョブの一覧は新しい順（`listAuditJobs`）。
-  const finished = localUiAuditJobs().listAuditJobs()
-    .filter((job) => job.profileId === profileId && job.jobKind === WORKER_AUDIT_JOB_KIND && !ACTIVE_STATES.has(job.state));
+  // ジョブは新しい順（`readProfileJobs`）。
+  const finished = readProfileJobs(localUiStore(), { profileId, jobKind: WORKER_AUDIT_JOB_KIND })
+    .filter((job) => !ACTIVE_STATES.has(job.state));
   // WSO: 「チェックした画面だけ」の点検の Run は続きから始めないので、飛ばして、サイトの全部の画面の最後の点検を見る。
   for (const job of finished) {
     const runEnd = await runEndOf(job);
@@ -1460,8 +1497,9 @@ const CHECKED_SCREEN_GUARD_REJECTION = 'WRITE_GRANT_REJECTED' satisfies AuditJob
  * 出る）。
  * OP-T（DEF-184）: ジョブの管理に渡す前に、チェックした画面の手順の作り直しを確かめる（書き込みの段の対象は、ジョブの管理が開始のときに承認から決めるため、
  * その前。1 つの画面の作り直しの誤りでは止めない。中身は `redraftCheckedScreensOnChainStart`）。
- * OP-T fix round 2（I-1・Minor 2）: 一覧にチェックとして出ない承認の取り消しの守りを終えられなかったときは、ジョブの管理に渡さずに開始を拒む（fail-closed。
- * 文は今ある開始の失敗の文 `CHECKED_SCREEN_GUARD_REJECTION`）。
+ * OP-T fix round 2（I-1・Minor 2）: 一覧にチェックとして出ない承認の取り消しを終えられなかったときは、ジョブの管理に渡さずに開始を拒む（fail-closed。
+ * 文は今ある開始の失敗の文 `CHECKED_SCREEN_GUARD_REJECTION`）。Q19b（D-02）: 「一覧でチェックした画面だけに書く」守りは、ジョブの管理が書き込みの段の対象を
+ * 決めるときに行う（どの開始の口も通る）。ここの取り消しは、管理データの承認を一覧の見え方にそろえる片付け。
  */
 export const startStageChainFn = createServerFn({ method: 'POST' })
   .validator(requestOf<AuditJobStartRequest>('ui-audit-job-start'))

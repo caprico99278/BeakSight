@@ -1,6 +1,6 @@
 /**
  * 画面から動かす認証つきの監査のテストの補助（Task 25 の設計書 4.4、4.5。T25e）。
- * - 監査のワーカーの入口の差し替え: 一時の root の `TEST_WORKER_ENTRY`（画面のサーバが fork する入口。リポジトリの `dist/` ではない）を、
+ * - 監査のワーカーの入口の差し替え: 一時の root の `TEST_WORKER_ENTRY`（画面のサーバが fork する入口。ビルドした版の入口ではない）を、
  *   テストだけの入口に書き換える。本番の process の組み立て（`runAuditWorkerProcess`）を、テストだけの口（関数の引数。T25d）で、ログイン用の
  *   Browser を CLI の起動の設定の headless に替え、待つ時間を短くして呼ぶ。監査の Browser は、本番と同じく headless。本番の入口は変えない
  *   （`tests/integration/audit-worker-auth-fork.test.ts` と同じ考え方。入口の本文は、`tests/helpers/test-login-worker-entry.ts` を共用する。CCX-23）。
@@ -22,7 +22,7 @@ import { BUILT_DIST_URL, TEST_WORKER_ENTRY } from './local-server.ts';
 
 /** 画面のサーバが fork する、一時の root の中の監査のワーカーの入口（RB-7。`ui-test-launcher.ts` が入れる場所）。 */
 const WORKER_ENTRY_PATH = TEST_WORKER_ENTRY;
-/** 入口から見た、ビルドの `dist/` の場所（リポジトリの `dist/` の絶対の URL）。 */
+/** 入口から見た、ビルドの `dist/` の場所（監査の本体の今の版の `dist/` の絶対の URL）。 */
 const WORKER_ENTRY_DIST_PREFIX = BUILT_DIST_URL;
 
 /** T25f: テストだけの入口が書き足す記録のファイルの名前（ワーカーが親へ送ったメッセージ、標準出力、標準エラー）。 */

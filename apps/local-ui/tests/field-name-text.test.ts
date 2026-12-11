@@ -7,7 +7,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { FieldNameText } from '../src/components/FieldNameText';
-import { fieldNameDisplayOf } from '../src/display/write-screen-values';
+import { fieldNameDisplayOf } from '../src/shared/write-screen-values';
 
 describe('ARR-5: the text of a field name on the data rules screen and the write result', () => {
   it('says a key of a row of a list with the row number, without the key names or the brackets', () => {

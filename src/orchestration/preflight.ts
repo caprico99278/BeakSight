@@ -17,7 +17,7 @@ import { safeErrorMessage } from '../core/errors.js';
 import { isRecord } from '../core/guards.js';
 import { BROWSER_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import { validateArtifact } from '../core/schema-validator.js';
-import { classifyUrl } from '../crawl/admission-policy.js';
+import { classifyUrl } from '../core/admission-policy.js';
 import { assertPassiveRequestGuardActive } from '../safety/passive-request-guard.js';
 import type { SafetyLedger } from '../safety/safety-ledger.js';
 import { closePassivePageAndContext, type PassiveSessionCloseFailure } from './passive-session-close.js';
@@ -28,6 +28,7 @@ import {
   type PassiveSessionDeadlineOptions,
   type ResolvedPassiveSessionDeadlines,
 } from './passive-session-open.js';
+import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
 /**
  * PREFLIGHT で確かめる項目（Task 14〜17 の設計書 5.6.7）。この順に確かめ、最初に失敗した項目で止まる。
@@ -65,14 +66,16 @@ export const BROWSER_CLOSE_DEADLINE_MESSAGE = 'Browser close did not finish befo
  * 例外を投げる（reject する）のは、`options.timeoutMs` が正の安全な整数でない場合（`RangeError`）だけで、そのときは閉じない。
  * 例外にするか、理由として記録するかは、呼び出し側（PREFLIGHT と Run Coordinator）が決める。
  */
-export async function closeBrowserBeforeDeadline(
+async function closeBrowserBeforeDeadline(
   browser: Pick<Browser, 'close'>,
-  options: { readonly timeoutMs?: number | undefined } = {},
+  options: { readonly timeoutMs?: number | undefined; readonly clock?: Pick<Clock, 'now'> | undefined } = {},
 ): Promise<{ readonly error: unknown } | null> {
   const timeoutMs = resolveTimeoutMs(options.timeoutMs, BROWSER_CLOSE_TIMEOUT_MS);
+  const clock = options.clock ?? SYSTEM_CLOCK;
   const outcome = await awaitBeforeDeadline(
     (async (): Promise<void> => browser.close())(),
-    Date.now() + timeoutMs,
+    clock.now() + timeoutMs,
+    clock,
   );
   switch (outcome.status) {
     case 'FULFILLED':

@@ -1,3 +1,7 @@
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import type { Page } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProgressSignalKind, ProgressSignals } from '../../src/core/progress-watch.js';
@@ -6,6 +10,8 @@ import { collectAccessibilityEvidence } from '../../src/evidence/accessibility-c
 const axeControl = vi.hoisted(() => ({
   analyze: (): Promise<unknown> => Promise.resolve({ violations: [], incomplete: [] }),
   constructed: 0,
+  /** AxeBuilder のコンストラクタに渡された指定（`page` と `axeSource`）。 */
+  constructorOptions: [] as { readonly page: unknown; readonly axeSource?: unknown }[],
   /** `analyze()` を呼んだ時点の `setLegacyMode()` の値（呼ばれていなければ `false`）。 */
   legacyModeAtAnalyze: [] as boolean[],
 }));
@@ -14,8 +20,9 @@ vi.mock('@axe-core/playwright', () => ({
   AxeBuilder: class {
     #legacyMode = false;
 
-    constructor() {
+    constructor(options: { readonly page: unknown; readonly axeSource?: unknown }) {
       axeControl.constructed += 1;
+      axeControl.constructorOptions.push(options);
     }
 
     setLegacyMode(legacyMode = true): this {
@@ -78,6 +85,7 @@ const fakePage = {
 afterEach(() => {
   axeControl.analyze = () => Promise.resolve({ violations: [], incomplete: [] });
   axeControl.constructed = 0;
+  axeControl.constructorOptions = [];
   axeControl.legacyModeAtAnalyze = [];
   scrollControl.read = () => Promise.resolve({ scrollX: 0, scrollY: 0 });
   scrollControl.reads = 0;
@@ -108,6 +116,22 @@ describe('collectAccessibilityEvidence', () => {
   it('runs axe in legacy mode so that it never opens another page in the guarded Context', async () => {
     await collectAccessibilityEvidence(fakePage);
 
+    expect(axeControl.legacyModeAtAnalyze).toEqual([true]);
+  });
+
+  // Q21（C-10）: 注入する本文は、`@axe-core/playwright` が既定で読む axe-core と同じ版・同じパッケージの圧縮形（`axe.min.js`）。
+  it('injects the minified source of the axe-core that @axe-core/playwright loads, in legacy mode', async () => {
+    const requireFromAxeBuilder = createRequire(createRequire(import.meta.url).resolve('@axe-core/playwright'));
+    const minifiedSource = readFileSync(join(dirname(requireFromAxeBuilder.resolve('axe-core')), 'axe.min.js'), 'utf8');
+    const sha256 = (source: string): string => createHash('sha256').update(source).digest('hex');
+
+    await collectAccessibilityEvidence(fakePage);
+
+    const [options] = axeControl.constructorOptions;
+    expect(axeControl.constructorOptions).toHaveLength(1);
+    expect(options?.page).toBe(fakePage);
+    expect(typeof options?.axeSource).toBe('string');
+    expect(sha256(String(options?.axeSource))).toBe(sha256(minifiedSource));
     expect(axeControl.legacyModeAtAnalyze).toEqual([true]);
   });
 

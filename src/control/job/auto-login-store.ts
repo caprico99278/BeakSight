@@ -106,6 +106,11 @@ export interface AutoLoginResultInput {
    * `false` の回は、試しの行を 2 行書く（2 行目も同じ結果・送信 `YES`・同じ試し始めた時刻。`RESENT_ATTEMPT_JOB_ID_PREFIX` の id）。
    */
   readonly responseAfterSubmission?: boolean;
+  /**
+   * PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 8 章の 1）: 止める結果でも、ここでは止める行を作らない（操作のさがしの段の 2 本目の
+   * ログインだけ。親が 1 本目の系列の確かめの後に `holdDeferredAutoLoginResult` で止めるかを決める）。省略は偽（今のとおり止める）。
+   */
+  readonly deferHold?: boolean;
 }
 
 /** 結果を書いた結果。`recorded` は未確定の試しを閉じたか、`held` はこの書き込みで止める行を作ったか。 */
@@ -140,7 +145,7 @@ export interface AutoLoginLimitInputs {
 }
 
 /** 最近の変更の記録を読む件数の既定。 */
-export const DEFAULT_RECENT_CREDENTIAL_EVENTS = 20;
+const DEFAULT_RECENT_CREDENTIAL_EVENTS = 20;
 
 // ---------------------------------------------------------------------------------------------------------------
 // SQL と行
@@ -178,6 +183,8 @@ interface EventRow {
 const ATTEMPT_COLUMNS = 'attempt_id, profile_id, job_id, started_at, credential_revision, result, submitted, retry_after_until, '
   + 'result_recorded_at, form_invalid_reason';
 const SELECT_PENDING_ATTEMPT_SQL = `SELECT ${ATTEMPT_COLUMNS} FROM auto_login_attempts WHERE job_id = ? AND result IS NULL`;
+/** PERF-06 L3: ジョブの結果を記録した試し（2 行目 `RESENT_ATTEMPT_JOB_ID_PREFIX` は別の id なので入らない）。 */
+const SELECT_RECORDED_ATTEMPT_SQL = `SELECT ${ATTEMPT_COLUMNS} FROM auto_login_attempts WHERE job_id = ? AND result IS NOT NULL`;
 const SELECT_ORPHANED_ATTEMPTS_SQL = `SELECT ${ATTEMPT_COLUMNS} FROM auto_login_attempts WHERE result IS NULL
   AND job_id NOT IN (SELECT job_id FROM jobs WHERE state IN (SELECT value FROM json_each(?))) ORDER BY attempt_id`;
 const SELECT_LIMIT_ATTEMPTS_SQL = `SELECT ${ATTEMPT_COLUMNS} FROM auto_login_attempts
@@ -281,18 +288,24 @@ const holdsAfter = (result: AutomatedLoginResult, submitted: AutomatedLoginSubmi
 const activeHoldRowOf = (connection: SqliteConnection, profileId: string): HoldRow | undefined =>
   connection.prepare(SELECT_ACTIVE_HOLD_SQL).get(profileId) as HoldRow | undefined;
 
-/** 未確定の試しを閉じ、止める結果なら、止めていなければ止める（トランザクションの中）。 */
+/** 止める結果の試しを、止めていなければ止める（トランザクションの中）。止めたかを返す。 */
+const holdAfterIn = (connection: SqliteConnection, attempt: AttemptRow, result: AutomatedLoginResult, submitted: AutomatedLoginSubmission, at: string): boolean => {
+  if (!holdsAfter(result, submitted) || activeHoldRowOf(connection, attempt.profile_id) !== undefined) {
+    return false;
+  }
+  connection.prepare(INSERT_HOLD_SQL).run(attempt.profile_id, result, at, attempt.attempt_id);
+  return true;
+};
+
+/** 未確定の試しを閉じ、止める結果なら、止めていなければ止める（PERF-06 L3: `deferHold` なら止めない）（トランザクションの中）。 */
 const closeAttemptIn = (connection: SqliteConnection, attempt: AttemptRow, input: Omit<AutoLoginResultInput, 'jobId'>): AutoLoginResultOutcome => {
   const changes = connection.prepare(UPDATE_ATTEMPT_RESULT_SQL)
     .run(input.result, input.submitted, input.retryAfterUntil, input.at, input.formInvalidReason ?? null, attempt.attempt_id).changes;
   if (Number(changes) !== ONE_ROW) {
     return NOT_RECORDED;
   }
-  if (!holdsAfter(input.result, input.submitted) || activeHoldRowOf(connection, attempt.profile_id) !== undefined) {
-    return Object.freeze({ recorded: true, held: false });
-  }
-  connection.prepare(INSERT_HOLD_SQL).run(attempt.profile_id, input.result, input.at, attempt.attempt_id);
-  return Object.freeze({ recorded: true, held: true });
+  const held = input.deferHold !== true && holdAfterIn(connection, attempt, input.result, input.submitted, input.at);
+  return Object.freeze({ recorded: true, held });
 };
 
 /**
@@ -361,6 +374,7 @@ export const recordAutoLoginResult = (database: ControlDatabase, input: AutoLogi
     retryAfterUntil: input.retryAfterUntil,
     formInvalidReason: input.formInvalidReason ?? null,
     at: input.at,
+    ...(input.deferHold === true ? { deferHold: true } : {}),
   });
   return withWriteTransaction(database, (connection) => {
     const attempt = connection.prepare(SELECT_PENDING_ATTEMPT_SQL).get(input.jobId) as AttemptRow | undefined;
@@ -375,6 +389,22 @@ export const recordAutoLoginResult = (database: ControlDatabase, input: AutoLogi
     return outcome;
   });
 };
+
+/**
+ * PERF-06 L3（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 8 章の 1）: `deferHold` で記録したジョブの試しが止める結果なら、今の決まりで止める
+ * （すでに止めていれば作らない）。1 本目の系列も切れていた・確かめが届かなかったときに親が呼ぶ。止めたかを返す。
+ */
+export const holdDeferredAutoLoginResult = (database: ControlDatabase, jobId: string, at: string): boolean => {
+  requireTimestamp(at);
+  return withWriteTransaction(database, (connection) => {
+    const attempt = connection.prepare(SELECT_RECORDED_ATTEMPT_SQL).get(jobId) as AttemptRow | undefined;
+    return attempt !== undefined && isOneOf(AUTOMATED_LOGIN_RESULTS, attempt.result) && isOneOf(AUTOMATED_LOGIN_SUBMISSIONS, attempt.submitted)
+      && holdAfterIn(connection, attempt, attempt.result, attempt.submitted, at);
+  });
+};
+
+/** PERF-06 L3: 止める結果か（成功でなく、送信が `NO` でない。止める行を作るかの今の決まり）。 */
+export const autoLoginResultHolds = (result: AutomatedLoginResult, submitted: AutomatedLoginSubmission): boolean => holdsAfter(result, submitted);
 
 /**
  * ジョブが結果なしで終わったときに、そのジョブの未確定の試しを `AUTH_RESULT_UNKNOWN`・送信 `UNKNOWN` で閉じて止める（ジョブの終わりで使う）。

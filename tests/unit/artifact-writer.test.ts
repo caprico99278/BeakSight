@@ -1114,6 +1114,30 @@ const BROKEN_STATES = [
 ] as const;
 
 describe('ArtifactWriter: reading the checkpoint (resumable run design 4.2, 4.3)', () => {
+  // DEF-375・376: 前の版の画像（欄なし）と、分けた全体の画像・押して変わった部分の画像を、保存から同じ値で読む。
+  it('reads the screenshots of the former form, the pieces of a full page and the images of the changed parts back as they were saved', async () => {
+    const { runDirectory } = await runDirectoryInWork();
+    const writer = new ArtifactWriter();
+    const former = screenshot(5, PAGE_1, 'desktop', 'FULL_PAGE');
+    const piece = { ...screenshot(6, PAGE_1, 'mobile', 'FULL_PAGE'), payload: {
+      ...screenshot(6, PAGE_1, 'mobile', 'FULL_PAGE').payload, piece: { index: 0, count: 2, y: 0, height: 16_384, documentHeight: 20_000, documentHeightAfter: 21_000 },
+    } };
+    const box = { x: 0, y: 0, width: 10, height: 10, top: 0, right: 10, bottom: 10, left: 0 };
+    const at = { scrollX: 0, scrollY: 700 };
+    const changed = { ...screenshot(7, PAGE_1, 'desktop'), payload: { ...screenshot(7, PAGE_1, 'desktop').payload, reveal: { viewportWidth: 10, viewportHeight: 10, targets: [{
+      purpose: 'OPENED_STATE' as const, selectors: ['#p'], position: 'TARGET' as const, found: true, scroll: { document: { before: at, after: at }, ancestors: [] },
+      rect: box, elementRects: [box], lineRectCounts: [1], visibleRect: box, hitTestPointCount: 5, hitPointCount: 5, inclusion: 'INSIDE' as const,
+    }] } } };
+    const evidence = [dom(1, PAGE_1, 'desktop', 'トップページ'), former, piece, changed];
+    await writer.writeCheckpointPage(runDirectory, createRunCheckpointPage({ result: page(PAGE_1, '/', 'AUDITED', evidence), retryEvidence: [], safetyLedgerSnapshots: samplePageLedgerSnapshots(1) }));
+    await writer.writeCheckpointState(runDirectory, sampleCheckpoint(1));
+
+    const read = await writer.readCheckpoint(runDirectory, { checkState: checkRunCheckpointConsistency, checkPage: checkRunCheckpointPageConsistency });
+
+    expect(read).toMatchObject({ ok: true, source: 'state' });
+    expect(read.ok ? read.pages[0]?.result.evidence : null).toEqual(evidence);
+  });
+
   it.each(READERS.flatMap((reader) => BROKEN_STATES.map(([name, breakState, reason]) => [reader, name, breakState, reason] as const)))(
     '%s: uses state.prev.json when %s',
     async (reader, _name, breakState, reason) => {
@@ -1140,7 +1164,8 @@ describe('ArtifactWriter: reading the checkpoint (resumable run design 4.2, 4.3)
       ok: false,
       failures: [
         { source: 'state', path: 'checkpoint/state.json', reason: 'is not valid JSON' },
-        { source: 'prev', path: 'checkpoint/state.prev.json', reason: expect.stringMatching(/^does not match the schema checkpoint: \/ must include state/u) },
+        // Q41: 巡回の記録の 2 つの持ち方（丸ごとか journal の位置か）の誤りが、項目の誤りの前に並ぶ。
+        { source: 'prev', path: 'checkpoint/state.prev.json', reason: expect.stringMatching(/^does not match the schema checkpoint: .*\/ must include state;/u) },
       ],
     });
     expect(JSON.stringify(read)).not.toContain(FIXTURE_ORIGIN);

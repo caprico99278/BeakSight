@@ -260,7 +260,9 @@ export async function startAuthenticatedSite(options: AuthenticatedSiteOptions =
   const adminHtml = (path: string): string => {
     const p = AUTH_SITE_PATHS;
     if (path === p.adminFrames) {
-      return '<h1 id="admin-ok">FRAMES</h1>'
+      // DEF-430（T25c）: 2 ページ目と見出しの段の種類を変え、DEF-403 の同じ家族（幅の走査を 1 件目に任せる）にしない。認証つきの Run は、管理画面の
+      // どのページも、幅の走査の Context を含めて監査する前提（`authenticated-run.test.ts` の T25c）。
+      return '<h1 id="admin-ok">FRAMES</h1><h2>parts</h2>'
         + `<img src="${originB()}${p.otherPixel}" alt="">`
         + `<iframe title="other" src="${originB()}${p.otherFrame}"></iframe>`
         + `<p><a href="${p.admin}">admin</a></p>`;

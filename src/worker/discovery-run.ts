@@ -68,10 +68,13 @@
  * （`BrowserContextFactory.loadFrozenDocument`。Guard が、その行き先への main frame の GET だけを凍結の読み取りと同じ判定で通す）。移り先の画面の読み取りでない
  * 送信は、読み込みの最初から凍結の決まりで止める。サイトへの負荷: 押下から生まれた画面ごとに、元の画面の読み込みが 1 回増える（読み込みの間隔は今どおり守る）。
  * DEF-236: 待ち行列が空になる最後の画面の後は、読み込みの間隔を見せたまま待たない（`pacingWaitBeforeClose: false`）。
+ * DEF-340（設計書 `2026-11-30-beaksight-def-338-interval-between-pages-design.md` 5 章）: 間隔は、レーンが次の画面（待ち行列の次の状態）へ移るときだけ、そのレーンの前の
+ * 読み込みから空ける。同じ画面の読み直し（残りの候補・選択肢・凍結の中のたどり・再開の押し直し）とほかのレーンの読み込みでは待たない。不調・減速の後は Run 全体。
  */
 import { basename, resolve } from 'node:path';
 import type { BrowserContextFactory } from '../browser/context-factory.js';
-import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../cli/exit-codes.js';
+import { WorkContextFactory } from '../browser/work-context-factory.js';
+import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../core/exit-codes.js';
 import type { AuditConfig } from '../config/types.js';
 import { auditSendPolicyOf } from '../core/audit-send-policy.js';
 import type { DiscoveredPagesSplit, RunId, RunProgressReport, RunStatus, SessionLostDetail } from '../core/contracts.js';
@@ -81,36 +84,58 @@ import { acquireRunExclusion } from '../core/run-exclusion.js';
 import { wait } from '../core/deadline.js';
 import type { NormalizedHttpUrlEvidence, SessionLossEvidence } from '../core/evidence-types.js';
 import { formatCompactUtcTimestamp } from '../core/utc-timestamp.js';
-import { discoverLinks } from '../crawl/discover-links.js';
+import { discoverLinks } from '../browser/discover-links.js';
 import { destructiveLinkTextUrlsOf, internalNavigableUrlsOf } from '../crawl/internal-navigable-links.js';
 import { createLoadMeter } from '../crawl/load-meter.js';
-import { createNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
-import { isOriginInAllowedOrigins, normalizeUrl } from '../crawl/normalize-url.js';
+import {
+  createNavigationPacer,
+  createScreenNavigationPacers,
+  navigationPacerForLane,
+  noteSiteUnavailable,
+  type LaneBoundNavigationPacer,
+  type NavigationPacer,
+} from '../crawl/navigation-pacer.js';
+import { isOriginInAllowedOrigins, normalizeUrl } from '../core/normalize-url.js';
 import { readAuditStageLinks, readAuditStagePages } from '../core/audit-stage-links.js';
 import { createDebugTimingLog, DEBUG_TIMING_OFF, type DebugTimingLog, type DebugTimingSwitch } from '../core/debug-timing.js';
 import { isCreatePageLink } from '../discovery/classify.js';
+import { checkpointJournalTableLines, type CheckpointJournalLine, type CheckpointJournalPosition } from '../core/checkpoint-journal.js';
 import {
+  COVERAGE_QUEUE_JOURNAL_TABLES,
   CoverageQueue,
   markerCarryingQueryNamesOf,
   unfrozenLoadRefusalOf,
   type CoverageEdgeInput,
   type CoverageFrozenPath,
+  type CoveragePressTrailAwaiting,
   type CoverageQueueItem,
   type CoverageQueueSnapshot,
 } from '../discovery/coverage-queue.js';
+import { DiscoveryRunMemory } from '../discovery/discovery-run-memory.js';
 import { stateLocationKeyOf } from '../discovery/state-keys.js';
-import { createSha256Fingerprint } from '../core/ids.js';
+import { createPageId, createSha256Fingerprint } from '../core/ids.js';
+import {
+  laneSchedulerOptionsOf,
+  schedulePageWorks,
+  type PageWorkClaim,
+  type PageWorkCommitOutcome,
+  type PageWorkRunOutcome,
+  type ScheduledPageWork,
+} from '../orchestration/page-work-scheduler.js';
+import { runLaneLimitOf, type RunLaneGovernorFactory } from '../core/run-lane-governor.js';
+import { PageWorkHalt } from '../orchestration/page-work-halt.js';
 import { readListPagePathOf } from '../discovery/read-check-contracts.js';
 import { PATH_TEMPLATE_ID_SEGMENT, isUsableRecordId } from '../core/record-id-path-pattern.js';
-import { discoverPageCandidates, settleAndFreezePage, type SettledFreezeOutcome } from '../discovery/discover-page.js';
-import { openReadDeadline } from '../orchestration/stage-deadline.js';
+import { discoverPageCandidates, settleAndFreezePage, type SettledFreezeOutcome } from '../browser/discovery/discover-page.js';
+import { openReadDeadline } from '../core/stage-deadline.js';
 import type { DiscoveryCandidate } from '../discovery/candidate-contracts.js';
-import { locationOfUrl } from '../discovery/probe.js';
-import { timedOnScreen, trackOnScreen, watchDiscoveryScreen } from '../discovery/screen-watch.js';
+import { locationOfUrl } from '../browser/discovery/probe.js';
+import { timedOnScreen, trackOnScreen, watchDiscoveryScreen } from '../browser/discovery/screen-watch.js';
 import { createPageTimeRecorder, type PageTimeRecorder } from '../discovery/page-time-breakdown.js';
-import { createDataEndpointMemory, discoverySettlePolicyOf, type DiscoverySettlePolicy } from '../discovery/settle.js';
+import { createDataEndpointMemory, discoverySettlePolicyOf, type DiscoverySettlePolicy } from '../browser/discovery/settle.js';
 import {
   DISCOVERY_ARTIFACT_SCHEMA_VERSION,
+  DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS,
   discoveryRunStatusOf,
   discoverySummaryOf,
   externalSchemeProbesOf,
@@ -121,6 +146,7 @@ import {
   type DiscoveryDocument,
   type DiscoveryEndReason,
   type DiscoveryFrozenReadCounts,
+  type DiscoveryLanesDecision,
   type DiscoveryPageEntry,
   type DiscoveryReadPageRecord,
   type DiscoverySummary,
@@ -128,6 +154,7 @@ import {
 } from '../discovery/discovery-result.js';
 import {
   isAuditStageReadObstructed,
+  discoveryParallelismOf,
   intervalTrackingNavigationPacer,
   jobContextFactoryOptions,
   recordRunStageCarry,
@@ -136,7 +163,7 @@ import {
   type AuditStageRunState,
   type RunStageCarry,
 } from '../orchestration/audit-stage-run.js';
-import { auditSendOptionsOf } from '../orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../browser/audit-send-options.js';
 import { isExcludedCrawlCandidate, type RunAuthentication } from '../orchestration/authenticated-run.js';
 import { settleAndDismissNotificationFrames } from '../interaction/notification-overlay.js';
 import { notificationPressNavigationsOf } from '../safety/passive-request-guard.js';
@@ -166,10 +193,12 @@ import { probeRecordContinuationOf, type JobSafetyViolation, type ProbeViolation
 import { redactUrlSecrets } from '../safety/redact.js';
 import { SafetyLedger } from '../safety/safety-ledger.js';
 import {
-  JOB_SITE_UNAVAILABLE_RECHECK_DELAY_MS, createJobSiteRecheck, pageLoadVerdictOf, type JobRunNotice, type PageLoadVerdict,
+  JOB_SITE_UNAVAILABLE_RECHECK_DELAY_MS, createJobSiteRecheck, pageLoadVerdictOf, type JobRunNotice, type JobSiteVisit, type PageLoadVerdict,
 } from './job-site-availability.js';
-import { playwrightStagePortsOf, type StagePorts, type StageSession } from './stage-ports.js';
-import { endWorkerRun, hasViolation, startWorkerRun, visitGuardedPage, type WorkerRunStart } from './worker-run-session.js';
+import { authSeriesOperationsOf, playwrightStagePortsOf, stageLaneLimitOperationOf, type StageAuthSeries, type StageLaneLimit, type StagePorts, type StageSession } from './stage-ports.js';
+import { LANE_LOGIN_AUTH_SERIES, type LaneLoginSeed } from './chain-stage.js';
+import { DiscoveryLaneSeries } from './discovery-lane-series.js';
+import { endWorkerRun, startWorkerRun, visitGuardedPage, type GuardedPageView, type WorkerRunStart } from './worker-run-session.js';
 import { navigatePage } from '../orchestration/page-navigation.js';
 import { dateOfCompactUtcTimestamp } from '../core/utc-timestamp.js';
 
@@ -272,7 +301,7 @@ export function spaRoutePageOf(
  * COV-2b（網羅の設計書 3.2 の 1）: 押下で文書が替わった GET の移り先が、読んでよい画面か（条件は `readableMovedPageOf` の 1 か所: 正規化できる、押した画面と同じ
  * Origin、許可 Origin の中で巡回の候補の除外に当たらない）。当たれば、移り先の URL（query の名前と値をそのまま持つ。場所の鍵の正規化は待ち行列が行う）を返す。
  */
-export function movedPageOf(pressedPageUrl: string, movedUrl: string, options: MovedPageOptions): string | null {
+function movedPageOf(pressedPageUrl: string, movedUrl: string, options: MovedPageOptions): string | null {
   return readableMovedPageOf(pressedPageUrl, movedUrl, options) === null ? null : movedUrl;
 }
 
@@ -340,6 +369,22 @@ export interface DiscoveryRunRequest {
    * テストが偽の口を渡し、巡回の輪（止まり方・上限・続き・辺・伏せ字・作り直し）をブラウザなしで確かめる（Gate `discovery-crawl-ports-entry`）。
    */
   readonly crawlPorts?: DiscoveryCrawlPorts | undefined;
+  /**
+   * PERF-06 の D4（設計書 `2026-11-26-beaksight-perf-06-discovery-parallel-design.md` 7 章）: 画面の作業の並列度（正の整数。省略は 1 で、今の輪と同じ順）。ワーカーの
+   * 流れは渡さない（利用者の口は PERF-09。適格の条件は D7 の `discoveryParallelismOf`）。テストが偽の巡回の口と組にして、並べたときの確定の順を確かめる。
+   */
+  readonly discoveryParallelism?: number | undefined;
+  /**
+   * PERF-09 G4（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 3 章）: 並列度を自動で上げ下げする governor を作る口。あれば、上限を `runLaneLimitOf` に
+   * し、その枠でスケジューラを動かす（減速は、この段で間隔を設定より上げたか）。省略は今と同じ固定。
+   */
+  readonly runLaneGovernor?: RunLaneGovernorFactory | undefined;
+  /**
+   * PERF-06 L5（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 段の始めの 2 本目のログインの結果（ワーカーが親の `NEXT_STAGE` の `laneLogin` の
+   * 段だけ渡す。メモリの中だけ）。`SEEDED` なら状態を系列 2 に入れ、認証付きの Run も並べる候補になる（D7 の `discoveryParallelismOf` の `laneLogin`）。どちらの結果でも、
+   * 最初に答えの出た作業で 1 本目の系列が生きているかを `onFirstLaneChecked` で 1 回知らせる（`DiscoveryLaneSeries`）。省略は今のまま（系列 0）。
+   */
+  readonly laneLoginSeed?: LaneLoginSeed | undefined;
 }
 
 /** RB-8: 1 画面を読む指定（`visitPage` の指定。巡回の口の `visit` が受ける）。 */
@@ -352,15 +397,22 @@ export type DiscoveryVisitOptions = Parameters<typeof visitPage>[3];
 export type DiscoveryCrawlPorts = StagePorts<DiscoveryCrawlSession>;
 
 /** RB-8: 開いた巡回の口（Run の前の確認・持ち越し・片付けは、段の口の共通の形 `StageSession`。RB-11）。 */
-export interface DiscoveryCrawlSession extends StageSession {
+export interface DiscoveryCrawlSession extends StageSession, StageAuthSeries, StageLaneLimit {
   /** 1 画面を読む（例外を投げない。読み込みの間隔は `open` に渡した pacer が守る）。 */
   readonly visit: (url: NormalizedHttpUrlEvidence, options: DiscoveryVisitOptions) => Promise<DiscoveryPageVisit>;
 }
 
-/** RB-8: 本物の巡回の口（今までの `runPreflight`・`visitPage`・`endPreflightBrowser`）。 */
+/** RB-8: 本物の巡回の口（今までの `runPreflight`・`visitPage`・`endPreflightBrowser`）。PERF-06 L5・L6: 認証の系列の口は段の共通の口（`authSeriesOperationsOf`）。 */
 const PLAYWRIGHT_DISCOVERY_CRAWL_PORTS: DiscoveryCrawlPorts = playwrightStagePortsOf<DiscoveryCrawlSession>((factory, pacer) => ({
   visit: (url: NormalizedHttpUrlEvidence, options: DiscoveryVisitOptions) => visitPage(factory, pacer, url, options),
+  ...authSeriesOperationsOf(factory),
+  ...stageLaneLimitOperationOf(factory),
 }));
+
+/** PERF-06 の D3: 1 画面の、根を凍結の外で読み込む予約（取ったときに予約できたら真。最初の凍結の外の読み込みの後は偽）。 */
+interface UnfrozenRootLoad {
+  first: boolean;
+}
 
 /**
  * DEF-200（設計書 `2026-11-04-beaksight-login-session-design.md` 3.4 の 9）: 操作さがしの続きのための状態（`checkpoint/discovery-state.json` の、巡回の部分）。
@@ -385,11 +437,15 @@ export interface DiscoveryCrawlCheckpoint {
   readonly sharedLayoutDigests?: readonly string[];
   /** DSEED2: 連鎖の操作さがしだけ。最初に点検の段から引き継いだ画面の数（続きで持ち越す。連鎖でないときは持たない）。 */
   readonly pagesFromAuditStage?: number;
+  /**
+   * RS2b（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` の D4）: 安全の決まりに反する事象を検出した（点検の保存の `progress.safetyViolationDetected` と
+   * 同じ名前・意味。ないときは持たない）。印のある保存は続きにしない（次の開始の判定とワーカーの照合の両方が拒む）。
+   */
+  readonly safetyViolationDetected?: true;
 }
 
-/** DEF-200: 状態の保存のファイルの全体（巡回の部分と、続きにしてよいかを確かめる値）。 */
-export interface DiscoveryCheckpointDocument extends DiscoveryCrawlCheckpoint {
-  readonly schemaVersion: typeof DISCOVERY_CHECKPOINT_SCHEMA_VERSION;
+/** DEF-200: 続きにしてよいかを確かめる値（状態の保存に、毎回そのまま書く）。 */
+export interface DiscoveryCheckpointIdentity {
   readonly runId: RunId;
   readonly jobId: string;
   readonly authenticationSha256: string;
@@ -397,18 +453,101 @@ export interface DiscoveryCheckpointDocument extends DiscoveryCrawlCheckpoint {
   readonly startedAt: string;
 }
 
-/** DEF-200: 状態の保存の版。COV-2: 待ち行列を `CoverageQueue` の書き出しにしたので 2.0（1.0 の保存は読まない。続きにできず止まる）。 */
-export const DISCOVERY_CHECKPOINT_SCHEMA_VERSION = 'discovery-checkpoint-schema/2.0';
+/**
+ * DEF-200: 状態の保存の全体（巡回の部分と、続きにしてよいかを確かめる値。読む口 `readDiscoveryCheckpoint` が返す形）。Q54a: journal を使う保存は、journal を
+ * 読み直した値を巡回の部分に入れ、journal の位置（`journal`）を添える（続きの最初の保存が、ここから足す）。全体を書いた前の版（2.0）は `journal` を持たない。
+ */
+export interface DiscoveryCheckpointDocument extends DiscoveryCrawlCheckpoint, DiscoveryCheckpointIdentity {
+  readonly schemaVersion: (typeof DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS)[number];
+  readonly journal?: CheckpointJournalPosition;
+}
 
 /**
- * DEF-200: 状態の保存と続きの指定（ワーカーだけが渡す）。`identity` は、続きにしてよいかを確かめる値（`START` の認証の設定の SHA-256 と、ターゲット設定の
+ * DEF-200: 状態の保存の版。COV-2: 待ち行列を `CoverageQueue` の書き出しにしたので 2.0（1.0 の保存は読まない。続きにできず止まる）。Q54a（C-12）: 待ち行列と
+ * 画面ごとに増える一覧を journal に置いたので 3.0（全体を書いた 2.0 の保存も読む）。
+ */
+const DISCOVERY_CHECKPOINT_SCHEMA_VERSION = DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS[1];
+
+/** Q54a（C-12）: journal（`checkpoint/discovery-state.jsonl`）に置く値（待ち行列と、画面ごとに増える一覧）。ほかの値は状態の保存に毎回書く。 */
+type DiscoveryCheckpointJournalValue = Pick<DiscoveryCrawlCheckpoint, 'coverage' | 'readPages' | 'unreadReasons' | 'excluded' | 'uncountedStateIds'>;
+
+/** Q54a: 位置を鍵にする表（足すだけの一覧）。 */
+const keyByPosition = (_value: unknown, index: number): string => String(index);
+
+/**
+ * Q54a: journal の表（場所と鍵）。待ち行列の表は、その持ち主（`COVERAGE_QUEUE_JOURNAL_TABLES`）が決める。読んだ画面・除外・数えない状態は足すだけなので位置を、
+ * 読まなかった理由は状態の ID を鍵にする（同じ状態の理由を置き換えても、位置は変わらない）。
+ */
+const DISCOVERY_CHECKPOINT_JOURNAL_TABLES = Object.freeze([
+  ...COVERAGE_QUEUE_JOURNAL_TABLES.map(({ name, keyOf }) => ({ at: ['coverage', name], keyOf })),
+  { at: ['readPages'], keyOf: keyByPosition },
+  { at: ['unreadReasons'], keyOf: (value: unknown): string => (value as DiscoveryCrawlCheckpoint['unreadReasons'][number]).stateId },
+  { at: ['excluded'], keyOf: keyByPosition },
+  { at: ['uncountedStateIds'], keyOf: keyByPosition },
+] as const satisfies readonly { readonly at: readonly string[]; readonly keyOf: (value: unknown, index: number) => string }[]);
+
+/** Q54a: journal に置く値の、`at` の場所の表。 */
+const journalTableAt = (value: DiscoveryCheckpointJournalValue, at: readonly string[]): readonly unknown[] =>
+  at.reduce<unknown>((node, part) => (node as Record<string, unknown>)[part], value) as readonly unknown[];
+
+/**
+ * Q54a（C-12。中断した Run の再開の設計書 4.3.3 と同じ形）: 前に保存した値（`previous`。`null` は journal の始まり）から、今の値（`next`）にする journal の行。
+ * 表ごとに、前と今の同じ値（`CoverageQueue.snapshot` が使い回す凍結した記録・同じ画面の記録）を `===` で飛ばすので、行は、その画面で変わった分だけになる。
+ */
+const discoveryCheckpointJournalLines = (previous: DiscoveryCheckpointJournalValue | null, next: DiscoveryCheckpointJournalValue): CheckpointJournalLine[] => {
+  const lines: CheckpointJournalLine[] = previous === null
+    ? [{
+      at: [],
+      value: { coverage: { format: next.coverage.format, states: [], pending: [], pressed: [], closedChains: [] }, readPages: [], unreadReasons: [], excluded: [], uncountedStateIds: [] },
+    }]
+    : [];
+  for (const { at, keyOf } of DISCOVERY_CHECKPOINT_JOURNAL_TABLES) {
+    lines.push(...checkpointJournalTableLines(at, previous === null ? [] : journalTableAt(previous, at), journalTableAt(next, at), keyOf));
+  }
+  return lines;
+};
+
+/**
+ * Q54a（C-12。設計書 4.3.3 の書く順）: 1 画面ごとの状態の保存の口。前に書けた保存から変わった分を journal に足して確定し（`appendDiscoveryCheckpointJournal`）、
+ * その位置と、待ち行列などを除いた値を状態の保存に書く（`writeDiscoveryCheckpoint`）。前に書けた保存は、両方が書けたときだけ置き換える（状態の保存を書けなければ、
+ * 次の保存は、前の位置に切り詰めて、前の値から足し直す）。`saved` は続きの元の保存（journal を使う保存なら、その位置から足す。全体を書いた前の版と `null` は、
+ * 最初の保存で全部を journal の始まりの行に書く）。
+ */
+export function createDiscoveryCheckpointSaver(
+  writer: Pick<ArtifactWriter, 'appendDiscoveryCheckpointJournal' | 'writeDiscoveryCheckpoint'>,
+  runDirectory: string,
+  identity: DiscoveryCheckpointIdentity,
+  saved: DiscoveryCheckpointDocument | null,
+): (state: DiscoveryCrawlCheckpoint) => Promise<void> {
+  let previous: { readonly value: DiscoveryCheckpointJournalValue; readonly position: CheckpointJournalPosition } | null =
+    saved?.journal === undefined ? null : { value: saved, position: saved.journal };
+  return async (state) => {
+    const { coverage, readPages, unreadReasons, excluded, uncountedStateIds, ...rest } = state;
+    const value: DiscoveryCheckpointJournalValue = { coverage, readPages, unreadReasons, excluded, uncountedStateIds };
+    const position = await writer.appendDiscoveryCheckpointJournal(runDirectory, previous?.position ?? null, discoveryCheckpointJournalLines(previous?.value ?? null, value));
+    await writer.writeDiscoveryCheckpoint(runDirectory, { schemaVersion: DISCOVERY_CHECKPOINT_SCHEMA_VERSION, ...identity, ...rest, journal: position });
+    previous = { value, position };
+  };
+}
+
+/**
+ * DEF-200: 状態の保存と続きの指定（ワーカーだけが渡す）。`identity` は、続きにしてよいかを確かめる値（操作さがしの段の認証の設定の SHA-256 と、ターゲット設定の
  * SHA-256。プロファイルの改訂は認証の設定に入っている）。`resume` があれば、その Run のディレクトリの状態の保存を読み、Run・前のジョブ・`identity` が合えば
- * 続きから始める。SFIX-1104（SREV-1104 の M-2）: 合わない・壊れている・その Run を続けられないときは、新しい Run を始めずに止める（`RESUME_UNAVAILABLE`。
- * 読む数を増やさない）。`resume` がなければ、今のとおり新しい Run を始める（人が始める Run）。
+ * 続きから始める。RS2（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D4）: 前のジョブは、同じ連なりの前の操作さがしのジョブのどれか
+ * （`previousJobIds`）。SFIX-1104（SREV-1104 の M-2）: 合わない・壊れている・その Run を続けられないときは、新しい Run を始めずに止める（`RESUME_UNAVAILABLE`。
+ * 読む数を増やさない。ログインし直した続き）。RS2: もう一度の開始の続き（`newRunWhenUnusable`）は、止めずに新しい Run を始める（続きがないときの今のとおり）。
+ * `resume` がなければ、今のとおり新しい Run を始める。
  */
 export interface DiscoveryCheckpointOptions {
   readonly identity: { readonly authenticationSha256: string; readonly targetConfigSha256: string };
-  readonly resume?: { readonly runDirectory: string; readonly previousJobId: string } | undefined;
+  readonly resume?: DiscoveryCheckpointResume | undefined;
+}
+
+/** DEF-200・RS2: 続ける Run と、その保存を書いてよい前のジョブ（同じ連なりの操作さがしのジョブ）。 */
+export interface DiscoveryCheckpointResume {
+  readonly runDirectory: string;
+  readonly previousJobIds: readonly string[];
+  readonly newRunWhenUnusable?: boolean;
 }
 
 /** 観測の口（ワーカーの流れが IPC に写す）。 */
@@ -435,6 +574,11 @@ export interface DiscoveryRunObserver {
    * 1 回。`RUN_FINALIZING`。監査の「Run の終わり」の段と同じ口）。
    */
   readonly onFinalizing?: (() => void) | undefined;
+  /**
+   * PERF-06 L5: 段の始めの 2 本目のログインのあった段（`laneLoginSeed`）で、最初に答えの出た作業（読めたか、セッションの切れを見つけたか）の 1 本目の系列が
+   * 生きていたか（1 回だけ。答えの出ないまま終われば呼ばない）。ワーカーが `LANE_CHECKED` で親に送る。
+   */
+  readonly onFirstLaneChecked?: ((firstLaneAlive: boolean) => void) | undefined;
 }
 
 /** 発見の流れの結果（Run のディレクトリは絶対パス）。 */
@@ -448,6 +592,8 @@ export type DiscoveryRunOutcome =
     readonly summary: DiscoverySummary;
     /** FM2d: 終わり方（成果物の `endReason`。まとめて実行の次の段へ進むかの判定に、ワーカーが理由のコードへ写す。IPC には写したコードだけを載せる）。 */
     readonly endReason: DiscoveryEndReason;
+    /** PERF-06 L5: レーンの判断（2 本目のログインのあった段で、判断が出たときだけ。L6: 成果物 `discovery.json` の `discoveryLanes.decision` にも同じ値を書く）。 */
+    readonly discoveryLanesDecision?: DiscoveryLanesDecision;
   }
   | { readonly kind: 'RUN_ACTIVE'; readonly exitCode: number }
   | {
@@ -549,6 +695,13 @@ export interface PageReprobe {
   readonly candidateKeys: ReadonlyMap<number, string> | undefined;
 }
 
+/** DEF-340: 1 回の読み込みの押した結果（閉じる前）から、同じ画面をもう読み込み直さないと言えるか（言えなければ偽）。 */
+export type ReprobeEndsScreen = (after: {
+  readonly record: DiscoveryReadPageRecord;
+  readonly leftBehind: ReadonlyMap<number, readonly SubmissionProbeReplayStep[]>;
+  readonly optionStages: readonly (readonly SubmissionProbeReplayStep[])[];
+}) => boolean;
+
 /** COV-2c: 押下で同じ文書のまま変わった、読む画面にする URL（値に目印を含む query の名前と、押下の並びつき）。 */
 interface SpaRoutePage extends SubmissionProbeMoveFacts {
   readonly url: NormalizedHttpUrlEvidence;
@@ -595,6 +748,8 @@ interface CrawlResult {
    * いなければ持たない（上限なし）。
    */
   readonly maxPages?: number;
+  /** PERF-06 L5: レーンの判断（`DiscoveryLaneSeries.decision`。2 本目のログインのない段と、判断の出ないまま終わった段は `null`）。 */
+  readonly discoveryLanesDecision: DiscoveryLanesDecision | null;
 }
 
 /** 点検の段の成果物から読んだ URL を、操作さがしの待ち行列に入れてよいかの判定に使う設定。 */
@@ -644,7 +799,7 @@ async function chainedAuditPagesOf(
  * OP-R（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1.9 の R2）: 登録の画面ごとに、その 1 つ上の一覧の画面（`readListPagePathOf`）も、点検の段の
  * リンクにあるときだけ（同じ正規化した URL。同じ除外の判定）、登録の画面の直後に入れる。呼ぶ側は、この並びを全部読む（COV-2）。
  */
-export async function chainedCreatePageUrlsOf(
+async function chainedCreatePageUrlsOf(
   auditRunDirectory: string,
   options: ChainedUrlOptions,
 ): Promise<readonly NormalizedHttpUrlEvidence[]> {
@@ -697,9 +852,11 @@ async function crawl(
   // DEF-100 fix: pacer は PREFLIGHT の前に作り、factory にも渡す（Guard が main frame の文書の要求を送った時刻を記録する）。
   const sleep = request.sleep ?? wait;
   // FM2R の C-1: 上げた最小の間隔を覚える（まとめて実行の次の段へ持ち越す）。
+  // PERF-09 G5: 前の段で上げた間隔（持ち越しから作った外の pacer のときだけ）を始めの値にする。
   const intervalTracking = intervalTrackingNavigationPacer(
     request.navigationPacer ?? createNavigationPacer({ minIntervalMs: config.crawl.minNavigationIntervalMs, now, sleep }),
     config.crawl.minNavigationIntervalMs,
+    request.navigationPacer === undefined ? undefined : request.stageCarry?.carriedMinIntervalMs,
   );
   const intervalPacer = intervalTracking.pacer;
   const navigationCarry = (): Parameters<typeof recordRunStageCarry>[3] => ({ pacer: intervalPacer, minIntervalMs: intervalTracking.minIntervalMs(), now });
@@ -746,6 +903,8 @@ async function crawl(
     contextFactoryOptions: {
       ...factoryOptions, ...auditSendOptionsOf(config, authentication.approvedTestOrigins), navigationPacer: pacer, ...(loadMeter === undefined ? {} : { loadMeter }),
       submissionProbeRun: true,
+      // RB-2: 差し込まれた観察の窓の一式（閉じる前の待ち）を factory にも渡す（なければ本番の値。Run Coordinator と同じ）。
+      ...(request.observationWindows === undefined ? {} : { observationWindows: request.observationWindows }),
     },
   }, pacer);
   if (session === null) {
@@ -760,8 +919,11 @@ async function crawl(
       sessionLoss: null,
       safetyViolation: null,
       ...maxPagesItem(chainedCreatePages.length),
+      discoveryLanesDecision: null,
     };
   }
+  /** PERF-07 の R5: 段の終わりに次の READ の段へ持ち越す 2 系列（判断 `P2` で 2 系列とも生きているときだけ。`DiscoveryLaneSeries.carriedSeries`）。 */
+  let carriedLaneSeries: readonly [number, number] | null = null;
   try {
     const linkPolicy = { allowedOrigins: crawlAllowedOrigins, allowedQueryParameters };
     const classificationPolicy = { allowedOrigins: new Set(authentication.approvedTestOrigins) };
@@ -773,8 +935,9 @@ async function crawl(
      * COV-2c fix round 5（SREV-COV 4 回目の I-1・M-2。設計者の判断の 1・4）: 凍結の中でだけ読む状態ごとの、そこに来るまでに押下で入れた目印の値と、この実行で
      * 入れたすべての目印の値（どちらもメモリの中だけ。checkpoint には書かない）。
      */
+    // PERF-06 の D3: この実行で入れたすべての目印の値は、Run の覚え（`runMemory.addMarkerValues`・`markerValues`）が持つ（押す部品が知らせた時点で登録）。
+    // 状態ごとの値（`markerValuesByState`）は、読み終えた画面の辺を待ち行列に入れる直前（`edgesOf`）に書く（その状態は待ち行列に入るまで、どの作業も取らない）。
     const markerValuesByState = new Map<string, readonly string[]>();
-    const runMarkerValues = new Set<string>();
     /** DSEED2: 点検の段で読んだ画面から最初に入れた状態（登録の画面としてもう入っていたものを含む）。 */
     const fromAuditStage = new Set<string>();
     if (saved === null) {
@@ -802,8 +965,13 @@ async function crawl(
       : { pagesDiscoveredSplit: { fromAuditStage: pagesFromAuditStage, newlyFound: discovered - pagesFromAuditStage } });
     /** OP-J（J1）: ページの上限に数える、読んだ画面の数（先に読んだ登録の画面・移った先の編集の画面は数えない）。DEF-200: 続きなら前の実行の数から。 */
     let crawledPages = saved?.crawledPages ?? 0;
-    /** DEF-208-4（設計書 3.7 の A）: 操作さがし全体で押した、共通の枠のボタンの識別の digest（続きなら前の実行の分から）。 */
-    const sharedLayoutDigests = new Set<string>(saved?.sharedLayoutDigests ?? []);
+    /**
+     * DEF-208-4（設計書 3.7 の A）・PERF-06 の D2: 操作さがし全体の押した組と、共通の枠のボタンの押した識別の digest（続きなら前の実行の分から）の単一の owner。
+     * 画面（待ち行列から取り出した 1 状態）ごとの作業の順で予約し、画面を終えて保存する前に確定する（書き出しは確定した物だけ）。読み終えずに残した画面の予約は外す。
+     */
+    const runMemory = new DiscoveryRunMemory(queue, saved?.sharedLayoutDigests ?? []);
+    /** PERF-06 の D2: 取り出した画面の作業の順（0 から。輪の分割は D4）。 */
+    let nextWorkOrder = 0;
     /**
      * REV-DQF fix round 3: この Run で前の画面までに出たデータの送り先（落ち着きの待ちが、この画面で新しい送り先への要求だけ答えを待つ）。メモリの中だけで、状態の
      * 保存には入れない（続きから始めた Run では空から覚え直す。最初にその送り先を出す画面で 1 回だけ待つ）。
@@ -813,18 +981,19 @@ async function crawl(
      * COV-2c の M-1（設計者の判断）: この実行で、凍結の外で読み込んだ URL（ふつうの画面の読み込みと、祖先の根の読み込み）。凍結の中でだけ読む状態の祖先の根は、
      * ここにあれば（最初の 1 回の後は）、最初から凍結した Context で読み込む（読み込みのときの自動の書き込みを、作り直すたびに届けない）。メモリの中だけ。
      */
-    const unfrozenLoads = new Set<string>();
+    // PERF-06 の D3: その URL は、Run の覚え（`runMemory.claimUnfrozenLoad`）が持つ。画面を取ったときに同期で予約し、予約できた画面（`UnfrozenRootLoad`）の最初の
+    // 読み込みだけが、根を凍結の外で読み込む（2 本が同時に根を凍結の外で読み込み、サイトの自動の書き込みを 2 回届けない）。
     /** COV-2c の M-1: 最初から凍結して読めず（描けない・作り直せない・お知らせの枠で押し直せない）、今の形（凍結の外で読み込む）に戻した回数。 */
     let frozenStartFallbacks = 0;
     /**
-     * COV-2c の M-1: 1 つの読み込み（`visitPage`）。凍結の中でだけ読む状態で、祖先の根を前に凍結の外で読み込んでいれば、最初から凍結した Context で読む。読めなければ
-     * （読み込めない・作り直しの押下で移り先を作れない・お知らせの枠を閉じる押下が止められた）、今の形に戻して読み、戻した回数を数える。
+     * COV-2c の M-1: 1 つの読み込み（`visitPage`）。凍結の中でだけ読む状態で、祖先の根を前に凍結の外で読み込んでいれば（この画面が根の最初の読み込みを予約して
+     * いなければ）、最初から凍結した Context で読む。読めなければ（読み込めない・作り直しの押下で移り先を作れない・お知らせの枠を閉じる押下が止められた）、
+     * 今の形に戻して読み、戻した回数を数える。
      */
-    const visitOnce = async (url: NormalizedHttpUrlEvidence, pageOptions: DiscoveryVisitOptions): Promise<PageVisit> => {
+    const visitOnce = async (url: NormalizedHttpUrlEvidence, pageOptions: DiscoveryVisitOptions, rootLoad: UnfrozenRootLoad): Promise<PageVisit> => {
       // DTIME: 残りの候補を押すための読み込み直しを数える。
       if (pageOptions.reprobe !== undefined) pageOptions.timing?.countReload();
-      const root = pageOptions.frozenPath?.rootUrl ?? url;
-      if (pageOptions.frozenPath !== undefined && unfrozenLoads.has(root)) {
+      if (pageOptions.frozenPath !== undefined && !rootLoad.first) {
         const frozen = await session.visit(url, { ...pageOptions, frozenFromStart: true });
         // DEF-248: 根より後の読み込みが読めなかったときは戻さない（戻しても同じ行き先を、もう一度読み込むだけ）。
         const unusable = (frozen.kind === 'NAVIGATION_FAILED' || frozen.kind === 'HTTP_ERROR_STATUS' || frozen.kind === 'SITE_UNAVAILABLE')
@@ -836,7 +1005,7 @@ async function crawl(
         frozenStartFallbacks += 1;
       }
       const visited = await session.visit(url, pageOptions);
-      unfrozenLoads.add(root);
+      rootLoad.first = false;
       return visited;
     };
     /** 除外に当たったリンク（見つけた順。重複なし）。 */
@@ -846,6 +1015,19 @@ async function crawl(
      * DEF-200: 1 画面を終えるごとに、状態を保存する（セッションの切れた画面は、読んでいる途中（`READING`）のまま保存し、続きで待ち行列が先頭から渡す）。保存の
      * 失敗は発見を止めない（続きにできないだけ。続きの側は、使えない保存なら新しい Run を始めずに止める。SFIX-1104 の M-2）。
      */
+    /** Q54a: 読まなかった理由の記録（状態と理由が変わらない間は同じ凍結した値を渡す。保存の変わった分の見分けを軽くする）。 */
+    const unreadRecords = new Map<string, DiscoveryCrawlCheckpoint['unreadReasons'][number]>();
+    const unreadRecordOf = (stateId: string, reason: DiscoveryUnreadReason): DiscoveryCrawlCheckpoint['unreadReasons'][number] => {
+      const kept = unreadRecords.get(stateId);
+      if (kept?.reason === reason) {
+        return kept;
+      }
+      const record = Object.freeze({ stateId, reason });
+      unreadRecords.set(stateId, record);
+      return record;
+    };
+    /** RS2b: 安全の違反を検出したか（保存に印を書く。印のある保存は続きにしないので、続きの元の保存は印を持たない）。 */
+    let safetyViolationDetected = false;
     const persist = async (): Promise<void> => {
       // SLIM（設計書 `2026-11-25-beaksight-discovery-input-check-slim-design.md` 2.3 (a)）: 測りの記録を画面 1 枚ごとに書き出す（読んだ画面も読まなかった
       // 画面もここを通る。切なら何もしない。途中で止まった Run でも、終えた画面の行が残る）。
@@ -853,17 +1035,19 @@ async function crawl(
       if (saveCheckpoint === null) {
         return;
       }
+      const sharedLayoutDigests = runMemory.confirmedSharedLayoutDigests();
       try {
         await saveCheckpoint({
           coverage: queue.snapshot(),
           allocator: allocator.snapshot(),
           readPages: [...readPages],
-          unreadReasons: [...unreadReasons].map(([stateId, reason]) => ({ stateId, reason })),
+          unreadReasons: Array.from(unreadReasons, ([stateId, reason]) => unreadRecordOf(stateId, reason)),
           excluded: [...excluded],
           uncountedStateIds: [...uncounted],
           crawledPages,
-          ...(sharedLayoutDigests.size === 0 ? {} : { sharedLayoutDigests: [...sharedLayoutDigests] }),
+          ...(sharedLayoutDigests.length === 0 ? {} : { sharedLayoutDigests: [...sharedLayoutDigests] }),
           ...(pagesFromAuditStage === null ? {} : { pagesFromAuditStage }),
+          ...(safetyViolationDetected ? { safetyViolationDetected: true } : {}),
         });
       } catch {
         // 保存できなくても、発見は続ける。
@@ -871,10 +1055,10 @@ async function crawl(
     };
     const startedAtMs = now();
     const runtimeReached = (): boolean => maxRuntimeMs !== undefined && now() - startedAtMs >= maxRuntimeMs;
-    /** COV-2: 待ち行列の状態の数（見つけた画面の数）と、読み終えた状態の数（進み具合）。 */
+    /** COV-2: 待ち行列の状態の数（見つけた画面の数）と、読み終えた状態の数（進み具合）。Q54a: 写しを作らずに数える。 */
     const queueCounts = (): { readonly discovered: number; readonly finished: number } => {
-      const states = queue.snapshot().states;
-      return { discovered: states.length, finished: states.filter(({ status }) => status === 'READ').length };
+      const { discovered, read } = queue.progressCounts();
+      return { discovered, finished: read };
     };
     /** DEF-195: 終えた画面の数（読んだ画面と、読めなかった画面。続きなら前の実行の分から。監査の `pagesFinished` と同じ数え方）。 */
     let pagesFinished = queueCounts().finished;
@@ -904,7 +1088,8 @@ async function crawl(
         // 表示の失敗で、発見を止めない。
       }
     };
-    let endReason: DiscoveryEndReason = 'COMPLETED';
+    // PERF-06 の D4: 確定の口（閉包）が書くので、初めの値で型を狭めない。
+    let endReason = 'COMPLETED' as DiscoveryEndReason;
     let endReasonDetail: SessionLostDetail | null = null;
     let sessionLoss: SessionLossEvidence | null = null;
     // DEF-144: 止まるきっかけの違反の中身（違反で止まった画面の Context のもの）。
@@ -942,7 +1127,7 @@ async function crawl(
           if (edge.kind !== 'LINK' && edge.kind !== 'SPA_ROUTE' && edge.kind !== 'QUERY_CHANGE' && edge.kind !== 'FRAME') {
             return edge;
           }
-          for (const value of ownValues) runMarkerValues.add(value);
+          runMemory.addMarkerValues(ownValues);
           const frozenRead = from.frozenRequired || edge.frozenRead === true || edge.pressTrail !== undefined;
           // 子の目印の値を覚える（凍結の中でだけ読む子だけ。メモリの中だけ）。親の値が分からないときは、子も分からないまま（すべての名前を伏せる）。
           const childValues = fromValues === 'ALL' ? null : [...new Set([...fromValues, ...ownValues])];
@@ -1037,11 +1222,136 @@ async function crawl(
     };
     /** COV-2c（SREV-COV の I-1 の 3）: 利用者の停止か、利用者が指定した Run の時間の上限に届いたか（押す輪・読み込み直し・作り直しの中でも見る）。 */
     const stopNow = (): boolean => stopSignal.aborted || runtimeReached();
-    for (let entry = queue.next(); entry !== undefined; entry = queue.next()) {
-      /** COV-2c: この画面の押す輪を、停止か時間の上限で途中で終えたか。 */
-      let probeCut = false;
-      /** COV-2c（I-4）: 作り直しの押し直しの読み込みで起きた、止めるべきこと（違反・セッションの切れ。なければ `null`）。 */
-      let replayStop: PageVisit | null = null;
+    // PERF-06 の D3: 取り出しの条件（最初の画面の確定の前と、data を除いた path が同じ実行中の画面）に合う状態だけを取る（P=1 では実行中の画面がないので、いつも取れる）。
+    // PERF-06 の D7（設計書 3 章）: 再開の作り直しの読み（`rebuild`）は、実行中の作業がないときだけ取る（ほかと重ねない）。
+    const canTake = (item: CoverageQueueItem): boolean => runMemory.canTake(item) && (!item.rebuild || workHalt.worksInFlight === 0);
+    // PERF-06 L5（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 2 本目のログインの状態は、最初の作業の前に系列 2 に入れる（入れられなければ
+    // 成功しなかった段と同じく、系列 0 で P=1）。
+    const { laneLoginSeed } = request;
+    let seeded = false;
+    if (laneLoginSeed?.kind === 'SEEDED') {
+      try {
+        session.seedAuthSeries(LANE_LOGIN_AUTH_SERIES, laneLoginSeed.state);
+        seeded = true;
+      } catch {
+        seeded = false;
+      }
+    }
+    /** PERF-06 の D4: 並列度（依存の注入。既定 1）。D7: 適格の条件（`discoveryParallelismOf`）に合う Run だけ、求めた並列度。L5: 認証付きは系列 2 に入れたときだけ。 */
+    // PERF-09 G4: governor があれば、上限は適格の結果と製品の天井の小さい方。
+    const parallelism = runLaneLimitOf(discoveryParallelismOf({
+      requested: request.discoveryParallelism ?? 1,
+      authentication,
+      laneLogin: seeded,
+      limited: maxPages !== undefined || maxRuntimeMs !== undefined,
+    }), request.runLaneGovernor);
+    // DEF-440: 表示ありの窓は、この段の並びの上限で置く（1 なら作業領域の全部）。
+    session.useStageLaneLimit(parallelism);
+    /** PERF-06 L5: 作業のレーンと認証の系列（確かめ・片方の切れの生き残り・判断）の唯一の持ち主。 */
+    const laneSeries = new DiscoveryLaneSeries({ seed: laneLoginSeed, seeded, parallel: parallelism >= 2, onChecked: observer.onFirstLaneChecked });
+    /**
+     * PERF-06 の D6（PERF-02・03 設計書 6 章。点検の段の `RunCoordinator` と同じ形）: 並列度が 2 以上で、ある作業がサイトの不調・違反・セッションの切れを見つけたら
+     * （どのレーンでも）、Run の印を立てて Run で 1 つの pacer を止める（`halt`）。印の間は新しく取らない。止めた pacer に許可を断られた作業と、同じ
+     * 止めの中できっかけの後に不調を見つけた作業は、確定せずに捨てる（`READING` のまま取った順に残し、確かめ直しで通った後に待ち行列より先に
+     * 取り直す。止まるときは続きで読み直す）。違反を持つ作業は確定する。確かめ直しはきっかけの作業だけ（`recheckWork`。ほかと重ねず、今の `siteRecheck` で）。印は、
+     * 止めの中の作業がすべて確定するか捨てられた後の取り出しで外す（`resume`）。利用者の停止・時間の上限は止めず、実行中の作業を確定する（保存の失敗は今どおり
+     * 発見を止めない）。P=1 は止めも包みもなし（今のまま）。
+     */
+    // PERF-06 の D7: 止めの制御は点検の段と共通の部品（`PageWorkHalt`。halt・resume はこの部品だけ）。捨てた作業は `READING` のまま同じ作業で取り直す。
+    // 取って確定していない作業の数と、ほかと重ねない作業（確かめ直しと作り直し）の印も、この部品が持つ。
+    const workHalt = new PageWorkHalt<DiscoveryWorkItem>(parallelism, pacer);
+    /**
+     * PERF-06 の D5（設計書 4 章）・D6: 作業の中の移動に使う、そのレーンに結んだ pacer（`lane` が `undefined` なら今どおりレーンを渡さない。P=1）。並列度が 2 以上なら、
+     * 止めた pacer に断られたレーンを覚える（読み込みの部品が断りを読み込みの失敗に変えても、確定の口が捨てられるように）。
+     */
+    const trackingPacer = workHalt.trackingPacer(pacer);
+    // DEF-340: 作業（待ち行列から取り出した 1 状態）の最初の読み込みだけが画面の移り。同じ作業の読み直し・たどり・押し直しは、間隔を待たない。
+    const screenPacerOf = createScreenNavigationPacers(trackingPacer);
+    /** 止まる理由のうち、止めの中の作業を確定せずに捨てるもの（設計書 6 章。利用者の停止と上限は実行中の作業を確定する）。 */
+    const haltingEnd = (reason: DiscoveryEndReason): boolean =>
+      reason === 'SAFETY_VIOLATION' || reason === 'AUTH_SESSION_LOST' || reason === 'SITE_UNAVAILABLE';
+    /**
+     * PERF-06 の D4（設計書 1 章・7 章）: 巡回の輪を、取り出し（`claimWork`。await を挟まず同期）・実行（`runWork`。1 画面の読み込みからその画面の読み直しの列まで）・
+     * 確定（`commitWork`。論理の順に 1 件ずつ。共有の状態にはここで書く）に分け、PERF-02 の `schedulePageWorks` に載せる。並列度は `discoveryParallelism`（既定 1。
+     * P=1 は今の輪と同じ順に、取り出し・実行・確定を 1 件ずつ行う）。
+     */
+    interface DiscoveryWorkItem {
+      /** PERF-06 の D2: この画面の作業（押した組と共通の枠の識別の予約の持ち主。順はスケジューラの論理の順と同じ）。 */
+      readonly work: { readonly order: number };
+      readonly entry: CoverageQueueItem;
+      /** PERF-06 の D6: きっかけの作業の確かめ直しなら、その作業が見た不調の読み込み（確かめ直しの 1 回目に使う）。ほかは `null`。 */
+      readonly recheck: { readonly first: PageVisit } | null;
+      /** 読み込まずに読まなかった画面として残す理由（読む画面は `null`）。 */
+      readonly skip: DiscoveryUnreadReason | null;
+      /** 読む画面の指定（読まない画面は `null`）。`probe.cut` は、押す輪を停止か時間の上限で途中で終えたか（COV-2c）。 */
+      readonly visiting: {
+        readonly pageOptions: DiscoveryVisitOptions;
+        readonly shouldStop: () => boolean;
+        readonly rootLoad: UnfrozenRootLoad;
+        readonly probe: { cut: boolean };
+      } | null;
+    }
+    /** PERF-06 の D4: 1 画面の実行の結果（確定の口が共有の状態に書く材料）。 */
+    type DiscoveryWorkResult =
+      | { readonly kind: 'SKIPPED' }
+      | { readonly kind: 'STOPPED' }
+      /** PERF-06 の D6: 止めた pacer に読み込みを断られて例外で終わった（確定せずに捨てる）。 */
+      | { readonly kind: 'HALT_REJECTED' }
+      /** PERF-06 の D6: 並列度が 2 以上で、不調を見つけた（確かめ直さずに返した。きっかけなら確かめ直し、ほかは捨てる）。 */
+      | { readonly kind: 'UNAVAILABLE'; readonly visit: PageVisit }
+      | {
+        readonly kind: 'VISITED';
+        readonly visit: PageVisit;
+        readonly continued: ContinuedPage | null;
+        readonly siteUnavailable: boolean;
+        readonly awaiting: readonly CoveragePressTrailAwaiting[];
+        readonly replays: readonly { readonly state: CoveragePressTrailAwaiting; readonly move: NonNullable<Extract<PageVisit, { readonly kind: 'READ' }>['replayedMove']> }[];
+        /** COV-2c（I-4）: 作り直しの押し直しの読み込みで起きた、止めるべきこと（違反・セッションの切れ。なければ `null`）。 */
+        readonly replayStop: PageVisit | null;
+        /** PERF-06 の D6: この作業の読み込みのどれかが、止めた pacer に断られたか。 */
+        readonly haltRejected: boolean;
+        /** PERF-06 L5: この作業の系列が切れ、生き残りの系列があるか（止めずに捨て、生き残りの系列で読み直す）。 */
+        readonly seriesLost: boolean;
+        /** DTIME: この画面の時間の内訳を測る口（測りの記録が切なら `undefined`）。 */
+        readonly timing: PageTimeRecorder | undefined;
+      };
+    /** PERF-06 の D6: 捨てた作業（取った順。待ち行列より先に取り直す）と、きっかけの作業の確かめ直し（次に、ほかと重ねずに取る）。 */
+    let recheckWork: DiscoveryWorkItem | null = null;
+    /** PERF-06 の D6: 次に取る状態（確かめ直し → 捨てた作業 → 待ち行列の順。捨てた作業が残る間は待ち行列から取らない）。 */
+    const nextTake = (): { readonly retaken: DiscoveryWorkItem | null; readonly entry: CoverageQueueItem } | undefined => {
+      if (recheckWork !== null) {
+        const retaken = recheckWork;
+        recheckWork = null;
+        return { retaken, entry: retaken.entry };
+      }
+      const retaken = workHalt.takeDropped(({ entry }) => canTake(entry));
+      if (retaken !== undefined) {
+        return { retaken, entry: retaken.entry };
+      }
+      if (workHalt.hasDropped) {
+        return undefined;
+      }
+      const entry = queue.next(canTake);
+      return entry === undefined ? undefined : { retaken: null, entry };
+    };
+    /** PERF-06 の D4: 取り出し（止める理由の確かめ・待ち行列の取り出し・作業の印・根の予約を、await を挟まずに続けて行う）。止まった後と、今は取れないときは `undefined`。 */
+    const claimWork = (): PageWorkClaim<DiscoveryWorkItem> | undefined => {
+      // PERF-06 の D6: 確かめ直しの中と、止めの中で確定していない作業がある間は取らない。止めの中の作業がすべて確定するか捨てられたら、印を外す。
+      if (!workHalt.admitsClaim()) {
+        return undefined;
+      }
+      // PERF-06 L5: 1 本目の確かめの間と、系列が 1 つだけの間は、ほかの作業と重ねない（P=1）。
+      if (laneSeries.exclusive && workHalt.worksInFlight > 0) {
+        return undefined;
+      }
+      if (endReason !== 'COMPLETED') {
+        return undefined;
+      }
+      const taken = nextTake();
+      if (taken === undefined) {
+        return undefined;
+      }
+      const { entry, retaken } = taken;
       // ページの上限と時間の上限は、利用者が点検の開始で選ぶ上限（網羅の設計書 3.4。残す）。LZ-3c: 承認したサービスの Origin への要求の上限の分岐（前の T37a）は、
       // L11 から届かないので捨てた。
       if (stopSignal.aborted) {
@@ -1052,17 +1362,26 @@ async function crawl(
         endReason = 'MAX_PAGES_REACHED';
       }
       if (endReason !== 'COMPLETED') {
-        break;
+        return undefined;
       }
-      const entryUrl = entry.url as NormalizedHttpUrlEvidence;
-      // DTIME: この画面の時間の内訳（差し込める時計で測る。読み込み直し・確かめ直しの読み込みも、この画面に足す。測るだけで、待ちを変えない）。
-      // DBG-1: 測りの記録が入のときだけ作る（切なら測らず、内訳も書かない）。
-      const timing = debugTiming.enabled ? createPageTimeRecorder(now, { log: debugTiming, stateId: entry.stateId }) : undefined;
+      // PERF-06 の D7（設計書 3 章）: 確かめ直しと再開の作り直しの読み（`entry.rebuild`）は、ほかの作業と重ねない（P=1）。
+      workHalt.claimed((retaken !== null && retaken.recheck !== null) || entry.rebuild);
+      // PERF-06 の D6: 捨てた作業と確かめ直しは、同じ作業（順・予約の持ち主・読み込みの指定）のまま取り直す（待ち行列では `READING` のまま）。
+      if (retaken !== null) {
+        runMemory.begin(retaken.work, entry);
+        return { pageId: createPageId(retaken.work.order + 1), revisit: null, item: retaken };
+      }
+      /** PERF-06 の D2・D3: 取ったときに同期で実行中にする。 */
+      const work = Object.freeze({ order: nextWorkOrder });
+      nextWorkOrder += 1;
+      runMemory.begin(work, entry);
+      const claimOf = (item: Omit<DiscoveryWorkItem, 'work' | 'entry' | 'recheck'>): PageWorkClaim<DiscoveryWorkItem> =>
+        ({ pageId: createPageId(work.order + 1), revisit: null, item: { work, entry, recheck: null, ...item } });
       // COV-2c（SREV-COV の C-1）・fix round 4（3 回目の C-1。設計者の判断の 2）: 凍結の外で読み込む入口の守り（唯一の判定 `unfrozenLoadRefusalOf`）。この状態を
       // 読むときに凍結の外で読み込む URL（凍結の中でだけ読む状態では、押下を経ていない祖先）が、押下から生まれた状態か、伏せた query を持てば、読み込まずに、
       // 読まなかった画面として理由つきで残す。凍結の中でだけ読む状態で、たどり方の URL が分からないときも、凍結の外では読まない（読み込みの失敗として残す）。
       // COV-2c fix round 5（M-2）: この実行で入れた目印の値でも照らす。
-      const unfrozenRefusal = entry.unfrozenLoad === null ? null : unfrozenLoadRefusalOf(entry.unfrozenLoad, [...runMarkerValues]);
+      const unfrozenRefusal = entry.unfrozenLoad === null ? null : unfrozenLoadRefusalOf(entry.unfrozenLoad, runMemory.markerValues());
       // SKIP-1: 点検の段の証拠で押す物がないと分かった画面（リンクで来た最上位の文書の状態だけ）は、読み込まずに読まなかった画面として残す。
       const withoutCandidates = entry.kind === 'LINK' && entry.frame === null && entry.openedRegion === null && entry.trail === null
         && !entry.frozenRequired && pagesWithoutCandidates.has(entry.url);
@@ -1071,47 +1390,115 @@ async function crawl(
         const reason: DiscoveryUnreadReason = withoutCandidates
           ? 'NO_PRESSABLE_ELEMENTS'
           : unfrozenRefusal === null ? 'REBUILD_FAILED' : UNFROZEN_LOAD_REFUSED_REASON;
-        queue.completeRead(entry.stateId, { structureKey: unreadStructureKeyOf(reason), edges: [] });
-        if (!entry.rebuild) unreadReasons.set(entry.stateId, reason);
-        await persist();
-        // DPROG (a): 読まなかった画面も確かめ終えた画面に数え、進みを送る（待ち行列では読み終えた状態。数えないと、確かめた画面が見つけた画面に届かない）。
-        if (!entry.rebuild) pagesFinished += 1;
-        reportProgress();
-        continue;
+        return claimOf({ skip: reason, visiting: null });
       }
+      /** COV-2c: この画面の押す輪を、停止か時間の上限で途中で終えたか。 */
+      const probe = { cut: false };
       // COV-2（L7 の N37）: 同じ型の画面を 1 つだけ読む決まり（`SAME_TEMPLATE_PAGE_READ`）はなくした。全部の画面を読み、押すのは、まだ見ていない構造の鍵の
       // 状態の、まだ押していない組だけ（押す部品が待ち行列の押した組の記録 `pressRegistry` で見分ける）。
+      // PERF-06 の D3: 読む画面だけ、根（凍結の中でだけ読む状態は押下を経ていない祖先、ほかはこの画面）の凍結の外の読み込みを、ここで同期に予約する。
+      const rootLoad: UnfrozenRootLoad = { first: runMemory.claimUnfrozenLoad(entry.frozenPath?.rootUrl ?? entry.url) };
+      const shouldStop = (): boolean => {
+        if (!stopNow()) return false;
+        probe.cut = true;
+        return true;
+      };
       const pageOptions = {
         config, allowedQueryParameters, linkPolicy, classificationPolicy, authentication, pageId: allocator.allocatePageId(), auditStage,
         submissionProbeQuietWaitMs: observationWindowsOrProduction(request.observationWindows).afterPress.probeQuietWaitMs,
-        settlePolicy: discoverySettlePolicyOf(request.observationWindows), observationWindows: request.observationWindows, pressRegistry: queue,
-        progressQuietLimitMs: request.progressQuietLimitMs, dataEndpointMemory, timing,
+        settlePolicy: discoverySettlePolicyOf(request.observationWindows), observationWindows: request.observationWindows,
+        // PERF-06 の D2: 押した組は Run の覚えにこの画面の作業として予約する（確定は画面を終えて保存する前）。
+        pressRegistry: runMemory.pressRegistryOf(work),
+        progressQuietLimitMs: request.progressQuietLimitMs, dataEndpointMemory,
         // COV-2: 読み戻した後の作り直し（祖先の画面を読み直し、伏せた値の URL を埋める）は、押さない。
         linksOnly: entry.rebuild,
-        sharedLayout: { pressed: sharedLayoutDigests, onPressed: (digest: string): void => { sharedLayoutDigests.add(digest); } },
+        sharedLayout: runMemory.sharedLayoutOf(work),
+        // PERF-06 の D3: 押下の移り先に載った目印の値は、押す部品が知らせた時点で Run へ登録する（確定を待たずに、ほかの画面の凍結の外の読み込みの守りに効かせる）。
+        onMarkerValues: (values: readonly string[]): void => { runMemory.addMarkerValues(values); },
         // DEF-236: この画面を取り出して待ち行列が空なら、最後の画面として、閉じる前に読み込みの間隔を待たない（この画面で新しい先が出ても、次の読み込みの前に
-        // pacer が間隔を空けるので、サイトに届く間隔は変わらない）。
-        pacingWaitBeforeClose: !queue.isFinished,
+        // pacer が間隔を空けるので、サイトに届く間隔は変わらない）。PERF-06 の D5（PERF-02・03 設計書 0 章）: 並列度が 2 以上なら待たない（次の作業は、ほかの
+        // レーンが自分で待つ）。
+        pacingWaitBeforeClose: parallelism < 2 && !queue.isFinished,
         // COV-2c（SREV-COV の C-1）・fix round 4: 凍結の中でだけ読む状態（押下から生まれた状態と、そこから出た辺の先）は、押下を経ていない祖先を読み込んで凍結し、
         // 祖先から順に凍結の中で読み込んでから読む（読み込み直し・作り直しも同じ）。ほかの画面は今どおり（PASS_EXCEPT_DELETE で読み込んでから凍結）。
         frozenPath: entry.frozenPath ?? undefined,
         // COV-2c（I-1 の 3）: 押す輪の中でも、停止と Run の時間の上限を見る（押す部品が見て止めたら、この画面の後に止める）。
-        shouldStop: (): boolean => {
-          if (!stopNow()) return false;
-          probeCut = true;
-          return true;
-        },
+        shouldStop,
       };
+      return claimOf({ skip: null, visiting: { pageOptions, shouldStop, rootLoad, probe } });
+    };
+    /** PERF-06 の D4: 実行（1 画面の読み込みから、その画面の読み直しの列まで。共有の状態には書かない。目印の値の登録と根の予約は Run の覚えの口）。 */
+    const runWork = async ({ item }: ScheduledPageWork<DiscoveryWorkItem>, lane: number): Promise<PageWorkRunOutcome<DiscoveryWorkResult>> => {
+      const { entry, visiting } = item;
+      if (visiting === null) {
+        return { kind: 'FINISHED', result: { kind: 'SKIPPED' } };
+      }
+      // PERF-06 の D5: この作業のレーン（P=1 はレーンを渡さない。今のまま）と、そのレーンに結んだ pacer。
+      const workLane = parallelism < 2 ? undefined : lane;
+      workHalt.startLane(lane);
+      // DTIME: この画面の時間の内訳（差し込める時計で測る。読み込み直し・確かめ直しの読み込みも、この画面に足す。測るだけで、待ちを変えない）。
+      // DBG-1: 測りの記録が入のときだけ作る（切なら測らず、内訳も書かない）。PERF-06 の D5: 行に作業のレーン。
+      const timing = debugTiming.enabled ? createPageTimeRecorder(now, { log: debugTiming, stateId: entry.stateId, lane }) : undefined;
+      // PERF-06 L5: この作業の読み込み（Passive・凍結）は、レーンと認証の系列の帰属で開く（P=1・公開の Run は系列 0。作業の数が混ざらない）。
+      const authSeries = laneSeries.seriesOf(lane);
+      const pageOptions: DiscoveryVisitOptions = {
+        ...visiting.pageOptions, timing, lanePacer: screenPacerOf(workLane, Symbol('work')), laneAttribution: Object.freeze({ lane, authSeries }),
+      };
+      try {
+        return { kind: 'FINISHED', result: await visitWork(item, visiting, pageOptions, () => workHalt.rejected(lane), timing, authSeries) };
+      } catch (error) {
+        // PERF-06 の D6: 止めた pacer に読み込みを断られて例外で終わった作業は、結果なしで返す（確定の口が捨てる）。ほかの例外は今どおり投げる。
+        if (!workHalt.isHaltRefusal(error, lane)) {
+          throw error;
+        }
+        return { kind: 'FINISHED', result: { kind: 'HALT_REJECTED' } };
+      } finally {
+        // PERF-06 の D5（PERF-03 の S6 の (d)）: レーンの作業の終わりに、そのレーンの許可・予約を必ず決着させる（持ったまま終わるレーンを作らない）。
+        navigationPacerForLane(pacer, () => workLane).releaseNavigationPermit();
+      }
+    };
+    /** PERF-06 の D4〜D6: 1 画面の読み込みから、その画面の読み直しの列まで（`runWork` の中身）。 */
+    const visitWork = async (
+      item: DiscoveryWorkItem,
+      visiting: NonNullable<DiscoveryWorkItem['visiting']>,
+      pageOptions: DiscoveryVisitOptions,
+      haltRejected: () => boolean,
+      timing: PageTimeRecorder | undefined,
+      authSeries: number,
+    ): Promise<DiscoveryWorkResult> => {
+      const { entry } = item;
+      const { shouldStop, rootLoad } = visiting;
+      const entryUrl = entry.url as NormalizedHttpUrlEvidence;
+      const unavailable = (result: PageVisit): boolean => result.kind === 'SITE_UNAVAILABLE' && !result.violation;
       // DEF-136: 不調なら、その画面の結果を捨て、待ってから同じ画面を 1 回だけ確かめ直す（`siteRecheck`）。
       // 知らせの URL は伏せた形（COV-2b: 押下の目印の値も伏せる）。
-      const rechecked = await siteRecheck.visit(entry.redactedUrl, () => visitOnce(entryUrl, pageOptions),
-        (result) => result.kind === 'SITE_UNAVAILABLE' && !result.violation);
+      // PERF-06 の D6: 並列度が 2 以上なら、作業の中では確かめ直さない（止めて返し、確定の口がきっかけの作業だけをほかと重ねずに確かめ直す。その 1 回目は、
+      // きっかけの作業が見た不調の読み込み）。
+      let rechecked: JobSiteVisit<PageVisit>;
+      if (parallelism < 2 || item.recheck !== null) {
+        const earlier: PageVisit[] = item.recheck === null ? [] : [item.recheck.first];
+        rechecked = await siteRecheck.visit(entry.redactedUrl, () => {
+          const first = earlier.shift();
+          return first === undefined ? visitOnce(entryUrl, pageOptions, rootLoad) : Promise.resolve(first);
+        }, unavailable);
+      } else {
+        const first = await visitOnce(entryUrl, pageOptions, rootLoad);
+        if (unavailable(first)) {
+          // 止める印が来ていれば、確かめ直さずに止める（`siteRecheck` と同じ）。
+          if (stopSignal.aborted) {
+            return { kind: 'STOPPED' };
+          }
+          workHalt.halt();
+          return { kind: 'UNAVAILABLE', visit: first };
+        }
+        rechecked = { kind: 'DONE', value: first };
+      }
       let visit: PageVisit = rechecked.value;
       // DEF-144・COV-1b・COV-2: probe の押下で外部スキームへの移動の違反が起きた画面（発見を止めずに続ける）と、押さないまま残った候補のある画面は、読み込み
       // 直して残りの候補を押す（押していない候補が残り、前の読み込み直しで進みがあった間は続ける）。ほかの種類の違反は今どおり止める。
       let continued: ContinuedPage | null = null;
       if (rechecked.kind !== 'STOPPED' && visit.kind === 'READ' && !entry.rebuild) {
-        continued = await reprobeRemaining(visit, (reprobe) => visitOnce(entryUrl, { ...pageOptions, reprobe }), pageOptions.shouldStop);
+        continued = await reprobeRemaining(visit, (reprobe, reprobeEndsScreen) => visitOnce(entryUrl, { ...pageOptions, reprobe, reprobeEndsScreen }, rootLoad), shouldStop);
         if (continued !== null) {
           visit = continued.stop === null || continued.stop.kind === 'SESSION_LOST'
             ? continued.visit
@@ -1119,35 +1506,125 @@ async function crawl(
         }
       }
       if (rechecked.kind === 'STOPPED') {
-        // 待つ間に止める印が来た: 確かめ直さずに止める（その画面は読まなかった。読んでいる途中のまま、続きで読み直す）。
-        endReason = 'STOPPED';
-        break;
+        return { kind: 'STOPPED' };
       }
-      if (visit.kind === 'READ' && entry.rebuild) {
-        // COV-2c（SREV-COV の I-4）: 押下から生まれた、URL の分からない状態は、この画面を読み直して押下の並びを押し直し、移り先を作り直す（1 つの並びに 1 回の
-        // 読み込み。読み込みの間隔は `visitGuardedPage` の pacer が守る。押した送信は凍結の Guard が届けない）。
-        const awaiting = queue.pressTrailsAwaitingFrom(entry.stateId);
-        const replayedEdges: CoverageEdgeInput[] = [];
-        for (const state of awaiting) {
-          if (stopNow()) break;
-          const replayed = await visitOnce(entryUrl, { ...pageOptions, replayMove: state.pressTrail });
-          if (replayed.kind === 'READ' && replayed.replayedMove !== null) {
-            replayedEdges.push({
-              kind: state.kind, url: replayed.replayedMove.url, frame: null, openedRegion: null,
-              redactedQueryNames: state.redactedQueryNames, pressTrail: state.pressTrail,
-              ...(entry.frozenRequired ? { frozenRead: true } : {}),
-            });
-            // COV-2c fix round 5（I-2）: 押し直しで取り戻した目印の値を覚える（子孫の辺を値で伏せる。メモリの中だけ）。
-            const parentValues = markerValuesOf(entry);
-            markerValuesByState.set(state.stateId, [...(parentValues === 'ALL' ? [] : parentValues), ...replayed.replayedMove.markerValues]);
-            for (const value of replayed.replayedMove.markerValues) runMarkerValues.add(value);
-          }
-          if (replayed.violation || replayed.kind === 'SESSION_LOST') {
-            // 違反とセッションの切れは、読み込みと同じく止める（下の決まりで扱う）。
-            replayStop = replayed;
-            break;
-          }
+      // COV-2c（SREV-COV の I-4）: 押下から生まれた、URL の分からない状態は、この画面を読み直して押下の並びを押し直し、移り先を作り直す（1 つの並びに 1 回の
+      // 読み込み。DEF-340: 同じ画面の中なので間隔は待たない。押した送信は凍結の Guard が届けない）。
+      const awaiting = visit.kind === 'READ' && entry.rebuild ? queue.pressTrailsAwaitingFrom(entry.stateId) : [];
+      const replays: { readonly state: CoveragePressTrailAwaiting; readonly move: NonNullable<Extract<PageVisit, { readonly kind: 'READ' }>['replayedMove']> }[] = [];
+      let replayStop: PageVisit | null = null;
+      for (const state of awaiting) {
+        if (stopNow()) break;
+        const replayed = await visitOnce(entryUrl, { ...pageOptions, replayMove: state.pressTrail }, rootLoad);
+        if (replayed.kind === 'READ' && replayed.replayedMove !== null) {
+          replays.push({ state, move: replayed.replayedMove });
+          runMemory.addMarkerValues(replayed.replayedMove.markerValues);
         }
+        if (replayed.violation || replayed.kind === 'SESSION_LOST') {
+          // 違反とセッションの切れは、読み込みと同じく止める（確定の口の決まりで扱う）。
+          replayStop = replayed;
+          break;
+        }
+      }
+      const stopping = replayStop ?? visit;
+      const sessionLost = stopping.kind === 'SESSION_LOST' || continued?.stop?.kind === 'SESSION_LOST';
+      // PERF-06 L6: 切れを見つけた系列は、factory でも切れた系列にする（path による切れは鍵が残り、factory が自分では入れない。次の段へ渡す状態の選びから外す）。
+      if (sessionLost) {
+        session.markAuthSeriesLost(authSeries);
+      }
+      // PERF-06 L5: 読めた作業と切れた作業は、レーンの系列の答えにする（1 本目の確かめ・片方の切れ）。生き残りの系列があれば、止めずに捨てて読み直す。
+      const laneOutcome = sessionLost || visit.kind === 'READ' ? laneSeries.answered(authSeries, sessionLost) : 'ALIVE';
+      const seriesLost = laneOutcome === 'SURVIVED' && !stopping.violation;
+      // PERF-06 の D6: 違反・セッションの切れ（生き残りの系列がないとき）を見つけたら、すぐに止める（ほかのレーンの次の読み込みを送らない）。
+      if (stopping.violation || (sessionLost && !seriesLost)) {
+        workHalt.halt();
+      }
+      return {
+        kind: 'VISITED', visit, continued, siteUnavailable: rechecked.kind === 'SITE_UNAVAILABLE', awaiting, replays, replayStop,
+        haltRejected: haltRejected(), seriesLost, timing,
+      };
+    };
+    /**
+     * PERF-06 の D4: 確定（論理の順に 1 件ずつ。`edgesOf` と `completeRead`、`readPages`・`unreadReasons`・`excluded`・`crawledPages`、Run の覚えの確定、保存、進み具合の順。
+     * 止める理由はここで決める）。止まった後に確定を待っていた画面は、予約を外して捨てる（読んでいる途中のまま、続きで読み直す）。
+     */
+    const commitWork = async ({ item }: ScheduledPageWork<DiscoveryWorkItem>, result: DiscoveryWorkResult): Promise<PageWorkCommitOutcome> => {
+      const { work, entry } = item;
+      workHalt.settled();
+      // PERF-06 の D6: この作業が違反を持つか（持つ作業は、止めの中でも確定して違反の中身を残す）。
+      const workViolated = result.kind === 'VISITED' && (result.visit.violation || result.replayStop?.violation === true);
+      // RS2b: 違反を見つけたら、確定のほかの処理と保存より先に、印を付けた保存を書く（この後に落ちても、印のある保存は続きにしない）。
+      if (workViolated && !safetyViolationDetected) {
+        safetyViolationDetected = true;
+        await persist();
+      }
+      // 違反・セッションの切れ・不調で止まった後に確定を待っていた画面は、予約を外して捨てる（読んでいる途中のまま、続きで読み直す）。PERF-06 の D6: 利用者の停止と
+      // 上限の後は、実行中だった作業を確定する。
+      if (haltingEnd(endReason) && !workViolated) {
+        runMemory.release(work);
+        return 'DROPPED';
+      }
+      // PERF-06 の D6: 止めた pacer に断られた作業と、同じ止めの中できっかけの後に不調を見つけた作業は、確定せずに捨てる（取り直す）。きっかけの作業は、確定せずに
+      // 確かめ直しにする（予約は外し、同じ作業のまま次に取る）。
+      const dropWork = (): 'DROPPED' => {
+        runMemory.release(work);
+        workHalt.drop(item);
+        return 'DROPPED';
+      };
+      // PERF-06 L5: 系列が切れ、生き残りの系列がある作業も、確定せずに捨てる（`READING` のまま、生き残りの系列で同じ作業を取り直す。知らせず、止めない）。
+      if (result.kind === 'HALT_REJECTED' || (result.kind === 'VISITED' && (result.haltRejected || result.seriesLost) && !workViolated)) {
+        return dropWork();
+      }
+      if (result.kind === 'UNAVAILABLE') {
+        if (workHalt.laterTrigger()) {
+          return dropWork();
+        }
+        workHalt.commitTrigger();
+        runMemory.release(work);
+        recheckWork = { ...item, recheck: { first: result.visit } };
+        return 'DROPPED';
+      }
+      if (result.kind === 'SKIPPED') {
+        const reason = item.skip ?? 'REBUILD_FAILED';
+        queue.completeRead(entry.stateId, { structureKey: unreadStructureKeyOf(reason), edges: [] });
+        if (!entry.rebuild) unreadReasons.set(entry.stateId, reason);
+        runMemory.confirm(work);
+        await persist();
+        // DPROG (a): 読まなかった画面も確かめ終えた画面に数え、進みを送る（待ち行列では読み終えた状態。数えないと、確かめた画面が見つけた画面に届かない）。
+        if (!entry.rebuild) pagesFinished += 1;
+        reportProgress();
+        return 'COMMITTED';
+      }
+      if (result.kind === 'STOPPED') {
+        // 待つ間に止める印が来た: 確かめ直さずに止める（その画面は読まなかった。読んでいる途中のまま、続きで読み直す）。
+        // PERF-06 の D2: 読み直す画面の押下の予約は外す（書き出さない。続きで押し直す）。
+        runMemory.release(work);
+        endReason = 'STOPPED';
+        return 'DROPPED';
+      }
+      // DEF-316: 押す輪を停止か時間の上限で途中で終えた画面は、確定せずに読んでいる途中のまま残す（押下の予約は外して書き出さない。続きで読み直して押し直す。
+      // 続けないまま終われば、止めた理由の読まなかった画面）。P=1 も同じ。違反を持つ作業と、読み込み直しでセッションが切れた作業は、今どおり確定する。
+      if (item.visiting?.probe.cut === true && result.visit.kind === 'READ' && !workViolated && result.continued?.stop?.kind !== 'SESSION_LOST') {
+        runMemory.release(work);
+        if (endReason === 'COMPLETED') {
+          endReason = stopSignal.aborted ? 'STOPPED' : 'MAX_RUNTIME_REACHED';
+        }
+        return 'DROPPED';
+      }
+      const { continued, awaiting, replayStop, timing } = result;
+      let visit = result.visit;
+      const entryUrl = entry.url as NormalizedHttpUrlEvidence;
+      if (visit.kind === 'READ' && entry.rebuild) {
+        const replayedEdges: CoverageEdgeInput[] = result.replays.map(({ state, move }) => {
+          // COV-2c fix round 5（I-2）: 押し直しで取り戻した目印の値を覚える（子孫の辺を値で伏せる。メモリの中だけ。`edgesOf` より先に書く）。
+          const parentValues = markerValuesOf(entry);
+          markerValuesByState.set(state.stateId, [...(parentValues === 'ALL' ? [] : parentValues), ...move.markerValues]);
+          return {
+            kind: state.kind, url: move.url, frame: null, openedRegion: null,
+            redactedQueryNames: state.redactedQueryNames, pressTrail: state.pressTrail,
+            ...(entry.frozenRequired ? { frozenRead: true } : {}),
+          };
+        });
         // COV-2: 作り直し（祖先の読み直し）は、出た辺で URL を埋めるだけ（画面の記録は前の実行のまま。ページの上限に数えない）。
         queue.completeRead(entry.stateId, { structureKey: visit.structureKey, edges: [...edgesOf(visit, entry).edges, ...replayedEdges] });
         // 作り直せなかった状態は、その状態だけを読まなかった画面として理由つきで残す（再開そのものは続ける）。
@@ -1193,6 +1670,12 @@ async function crawl(
         queue.completeRead(entry.stateId, { structureKey: unreadStructureKeyOf(visit.kind), edges: [] });
         if (!entry.rebuild) unreadReasons.set(entry.stateId, visit.kind);
       }
+      // PERF-06 の D2: 待ち行列で読み終えた画面の予約を確定する。セッションの切れで読んでいる途中のまま残した画面（続きで読み直す）の予約は外す（書き出さない）。
+      if (visit.kind === 'SESSION_LOST') {
+        runMemory.release(work);
+      } else {
+        runMemory.confirm(work);
+      }
       // DEF-200: この画面を終えた状態を保存する（セッションの切れた画面は、続きで読み直す）。
       await persist();
       // DEF-195: 画面を読み終えた進み具合を 1 回送る（セッションの切れた画面は、続きで読み直すので終えた数に入れない。作り直しは数えない）。
@@ -1204,10 +1687,13 @@ async function crawl(
       if (replayStop !== null) {
         visit = replayStop;
       }
+      // PERF-06 の D6: 止める理由の順は点検の段と同じ（違反が先。利用者の停止と上限の後に確定した作業の違反・切れ・不調は、その理由に替える）。違反の中身は最初のもの。
       if (visit.violation) {
-        stopViolation = visit.safetyViolation;
-        endReason = 'SAFETY_VIOLATION';
-        break;
+        if (endReason !== 'SAFETY_VIOLATION') {
+          stopViolation = visit.safetyViolation;
+          endReason = 'SAFETY_VIOLATION';
+        }
+        return 'COMMITTED';
       }
       // DEF-144: 読み込み直しでセッションが切れたら、セッションの切れと同じく止める（その画面は、読み込み直しの前に読めた分を残す）。
       if (continued?.stop?.kind === 'SESSION_LOST') {
@@ -1216,12 +1702,12 @@ async function crawl(
         endReason = 'AUTH_SESSION_LOST';
         endReasonDetail = lost.detail;
         sessionLoss = lost.sessionLoss;
-        break;
+        return 'COMMITTED';
       }
       // DEF-136: 確かめ直しでも不調なら、ジョブを止める（残りの画面は読まない）。
-      if (rechecked.kind === 'SITE_UNAVAILABLE') {
+      if (result.siteUnavailable) {
         endReason = 'SITE_UNAVAILABLE';
-        break;
+        return 'COMMITTED';
       }
       if (visit.kind === 'SESSION_LOST') {
         // COV-2b: 読もうとした画面のままなら、待ち行列の伏せた形（押下の目印の値も伏せる）で知らせる。
@@ -1229,14 +1715,20 @@ async function crawl(
         endReason = 'AUTH_SESSION_LOST';
         endReasonDetail = visit.detail;
         sessionLoss = visit.sessionLoss;
-        break;
+        return 'COMMITTED';
       }
-      // COV-2c（SREV-COV の I-1 の 3）: この画面の押す輪を停止か時間の上限で途中で終えたら、次の画面を待たずに止める（その画面は読めた分を残す）。
-      if (probeCut) {
+      // COV-2c（SREV-COV の I-1 の 3）: この画面の押す輪を停止か時間の上限で途中で終えたら、次の画面を待たずに止める（DEF-316: 読めた画面は上で読み直しに
+      // 残した。ここに来るのは、読めなかった画面と、違反を持つ画面）。
+      if (item.visiting?.probe.cut === true && endReason === 'COMPLETED') {
         endReason = stopSignal.aborted ? 'STOPPED' : 'MAX_RUNTIME_REACHED';
-        break;
       }
-    }
+      return 'COMMITTED';
+    };
+    // PERF-06 の D4: 並列度は依存の注入（`discoveryParallelism`。既定 1。利用者の口は作らない）。
+    await schedulePageWorks<DiscoveryWorkItem, DiscoveryWorkResult>(
+      { claim: claimWork, run: runWork, commit: commitWork },
+      laneSchedulerOptionsOf(parallelism, request.runLaneGovernor, { decelerated: intervalTracking.slowed, debugTiming, stopSignal }),
+    );
     // 読まなかった画面（見つけた順）: 読み込みの失敗、止まった後に残った画面、除外に当たるリンク。L7（N34）: 件数で打ち切らず、全部を記録する。
     // COV-2: URL は待ち行列の伏せた形（秘密に見える名前の query の値を伏せたもの）。
     const unread: DiscoveryPageEntry[] = [];
@@ -1250,6 +1742,7 @@ async function crawl(
     for (const url of excluded) {
       unread.push({ url, state: 'NOT_READ', reason: 'EXCLUDED' });
     }
+    carriedLaneSeries = laneSeries.carriedSeries;
     return {
       endReason,
       pages: [...readPages, ...unread],
@@ -1263,11 +1756,13 @@ async function crawl(
       safetyViolation: endReason === 'SAFETY_VIOLATION' ? stopViolation : null,
       // DEF-190・OP-J: ページの上限に数えない画面（先に読む登録の画面・移った先の編集の画面）の数も、上限に足す（読んだ画面の数がこの値を超えない）。
       ...maxPagesItem(uncounted.size),
+      discoveryLanesDecision: laneSeries.decision,
     };
   } finally {
     await session.close();
     // FM2d: Browser を閉じた（RB-5: lease に返した）後に、factory の最新の状態と窓を持ち越しの口へ渡す（メモリの中だけ）。
-    recordRunStageCarry(request.stageCarry, session.carry, auditStage, navigationCarry());
+    // PERF-07 の R5: 判断 `P2` で 2 系列とも生きていれば、その 2 系列の状態も持ち越す（ほかは今どおり 1 系列）。
+    recordRunStageCarry(request.stageCarry, session.carry, auditStage, navigationCarry(), carriedLaneSeries);
   }
 }
 
@@ -1335,6 +1830,8 @@ async function visitPage(
     readonly sharedLayout?: SubmissionProbeOptions['sharedLayout'];
     /** COV-2: 操作さがし全体の押した組の記録（待ち行列。押す部品の `pressRegistry`）。 */
     readonly pressRegistry?: SubmissionProbeOptions['pressRegistry'];
+    /** PERF-06 の D3: 押下の移り先（移った先・同じ文書のまま変わった URL・開き手の移り先）に載った目印の値を、押す部品が知らせた時点で受ける（省略は知らせない）。 */
+    readonly onMarkerValues?: ((values: readonly string[]) => void) | undefined;
     /** COV-2: 読み戻した後の作り直し（リンクと辺だけを読み、押さない）。 */
     readonly linksOnly?: boolean;
     /**
@@ -1342,6 +1839,8 @@ async function visitPage(
      * 省略すると、今までどおりの 1 画面の発見。
      */
     readonly reprobe?: PageReprobe | undefined;
+    /** DEF-340: 読み込み直した画面の後に、同じ画面をもう読み込み直さないか（`reprobeRemaining` が渡す。閉じる前に見せたまま待つかを決める）。 */
+    readonly reprobeEndsScreen?: ReprobeEndsScreen | undefined;
     /** COV-2c（SREV-COV の I-1 の 3）: 利用者の停止か Run の時間の上限に届いたか（押す部品の `shouldStop`）。 */
     readonly shouldStop?: (() => boolean) | undefined;
     /**
@@ -1368,6 +1867,16 @@ async function visitPage(
     readonly frozenFromStart?: true | undefined;
     /** DTIME: この画面の時間の内訳を測る口（`visitGuardedPage` が読み込みと間隔の待ちを測り、page ごとの口で、深い部品が待ちを測る）。 */
     readonly timing?: PageTimeRecorder | undefined;
+    /**
+     * PERF-06 の D5: この画面の作業のレーンに結んだ pacer（巡回が作業ごとに渡す。`visitGuardedPage` と凍結の中のたどり `loadHop` の読み込みが使い、許可を読む Context に
+     * 明示して結ぶ）。省略すると、今どおり `pacer` だけを使う。
+     */
+    readonly lanePacer?: LaneBoundNavigationPacer | undefined;
+    /**
+     * PERF-06 L5: この画面の作業のレーンと認証の系列（巡回が作業ごとに渡す）。あれば、この読み込みの Context（Passive と最初から凍結した Context）を、その帰属の
+     * `WorkContextFactory` で開き、監査の段の数・401・鍵の消失をその帰属で読む（`GuardedPageLoadOptions.work`）。省略すると今どおり Run の数。
+     */
+    readonly laneAttribution?: { readonly lane: number; readonly authSeries: number } | undefined;
   },
 ): Promise<PageVisit> {
   // DEF-144: この画面の Context の違反の中身（閉じた後に `visitGuardedPage` が渡す）と、probe の押下の事実。
@@ -1381,15 +1890,31 @@ async function visitPage(
   } = { culprit: null, continuation: null, current: null, pressed: 0, leftBehind: new Map(), candidateKeys: undefined, optionStages: [] };
   /** DEF-248: 根より後の読み込みが読めなかったか（`PageVisitLoadFailure`）。 */
   let failedAfterRoot = false;
+  /**
+   * DEF-340: この読み込みの後に、同じ画面を読み直さないか（読み直すなら、見せたまま次の画面の間隔を待たない）。作り直しと押し直し（`linksOnly`・`replayMove`）と、
+   * 最初から凍結して読めず今の形に戻しうる読み込みは、続くとみなす。不調は確かめ直す。押した結果は、残りの候補と選択肢の段が残るかで決める。
+   */
+  let endsScreen = options.linksOnly !== true && options.replayMove === undefined && options.frozenFromStart !== true;
+  const endsScreenAfterProbe = (record: DiscoveryReadPageRecord): boolean => options.linksOnly !== true && options.replayMove === undefined
+    && probe.culprit === null
+    && !(options.frozenFromStart === true && record.incompleteReasons.includes(NOTIFICATION_DISMISSAL_NAVIGATION_BLOCKED_REASON))
+    && (options.reprobeEndsScreen ?? (({ leftBehind, optionStages }) => optionStages.length === 0 && remainingCandidatesOf(record, leftBehind).size === 0))(
+      { record, leftBehind: probe.leftBehind, optionStages: probe.optionStages },
+    );
+  const { laneAttribution } = options;
   const guardedOptions = {
     ...options,
+    // PERF-06 L5: 読み込みごとの作業の帰属（数は読み込みの前と後、鍵の消失はこの読み込みの Context のもの）。
+    work: laneAttribution === undefined ? undefined : new WorkContextFactory(factory, laneAttribution.lane, laneAttribution.authSeries),
     onSafetyViolation: (violation: JobSafetyViolation): void => { safety.violation ??= violation; },
+    // DEF-340: 次の読み込みが別の画面のときだけ、見せたまま待つ。
+    pacingWaitBeforeClose: (): boolean => options.pacingWaitBeforeClose !== false && endsScreen,
     // DEF-233（設計書 2.3）: 承認したサービスの Origin の 401 で描けなかった画面は、セッションの切れにする（DEF-200 のログインし直しへ回す）。
     serviceUnauthorizedSessionLoss: true,
   };
-  const visit = await visitGuardedPage(factory, pacer, options.frozenPath?.rootUrl ?? url, guardedOptions, async ({
+  const readView = async ({
     page, ledger, counter, navigation, enterSubmissionProbe, stopIfSessionLostAfterSettling,
-  }) => {
+  }: GuardedPageView) => {
     // DEF-136: 判定の順は、セッションの切れ（読み込みの部品が先に見分ける）→ 不調 → 読み込みの失敗 → エラーの状態。不調とエラーの状態の画面からは、
     // 候補もリンクも拾わない。
     const verdict = pageLoadVerdictOf(navigation);
@@ -1439,12 +1964,21 @@ async function visitPage(
             return root.freeze.status === 'FROZEN';
           },
           loadHop: async (hop) => {
-            // 読み込みの間隔は今どおり守る。L6/L3-1: 凍結の中の読み込みも、返ったら進みの印を付ける（読み込みの間の通信と画面の変化も、見張りが見る）。
+            // DEF-340: たどりは同じ画面の中の読み込み（レーンに結んだ pacer は待たない。減速・不調の後は Run 全体の間隔）。L6/L3-1: 凍結の中の読み込みも、返ったら進みの印を付ける（読み込みの間の通信と画面の変化も、見張りが見る）。
             // DTIME: 間隔の待ちと読み込みを測る。
-            await timedOnScreen(page, 'PACING_WAIT', () => pacer.beforeNavigation());
-            return pageLoadVerdictOf(await timedOnScreen(page, 'LOAD', () => trackOnScreen(page, factory.loadFrozenDocument(page, hop, () => navigatePage(page, hop, {
-              timeoutMs: options.config.crawl.navigationTimeoutMs, ledger, allowedQueryParameters: options.allowedQueryParameters,
-            }))))).kind;
+            // PERF-06 の D5: レーンに結んだ pacer があれば、その口で待ち、許可をこの Context に明示して結び、読み込みの後に決着させる。
+            const { lanePacer } = options;
+            await timedOnScreen(page, 'PACING_WAIT', () => (lanePacer ?? pacer).beforeNavigation());
+            lanePacer?.bindNavigationPermit(page.context());
+            try {
+              const { kind } = pageLoadVerdictOf(await timedOnScreen(page, 'LOAD', () => trackOnScreen(page, factory.loadFrozenDocument(page, hop, () => navigatePage(page, hop, {
+                timeoutMs: options.config.crawl.navigationTimeoutMs, ledger, allowedQueryParameters: options.allowedQueryParameters,
+              })))));
+              if (kind === 'SITE_UNAVAILABLE') noteSiteUnavailable(pacer);
+              return kind;
+            } finally {
+              lanePacer?.releaseNavigationPermit();
+            }
           },
           // DF-3（DEF-167）: 根の落ち着きの後と、hop ごとに、セッションの切れを確かめる。
           afterStep: stopIfSessionLostAfterSettling,
@@ -1627,7 +2161,10 @@ async function visitPage(
           const opened = openedEditPageOf(url, movedUrl, {
             allowedQueryParameters: options.allowedQueryParameters, allowedOrigins: options.linkPolicy.allowedOrigins, authentication: options.authentication,
           });
-          if (opened !== null) openedEditPages.push({ ...opened, ...move });
+          if (opened !== null) {
+            openedEditPages.push({ ...opened, ...move });
+            options.onMarkerValues?.(move.markerValues);
+          }
         }),
         // DEF-221（設計書 `2026-11-08-beaksight-same-origin-api-and-spa-routes-design.md` 3.2 の 1）: 同じ文書のまま変わった URL が、承認したテストの Origin の中の
         // 読んでよい画面なら覚える（条件は `spaRoutePageOf` の 1 か所。DEF-190 と共通の条件を使う）。
@@ -1637,7 +2174,10 @@ async function visitPage(
             allowedQueryParameters: options.allowedQueryParameters, allowedOrigins: options.linkPolicy.allowedOrigins, authentication: options.authentication,
             approvedTestOrigins: options.classificationPolicy.allowedOrigins,
           });
-          if (route !== null && !spaRoutePages.some((other) => other.url === route)) spaRoutePages.push({ url: route, ...move });
+          if (route !== null && !spaRoutePages.some((other) => other.url === route)) {
+            spaRoutePages.push({ url: route, ...move });
+            options.onMarkerValues?.(move.markerValues);
+          }
         }),
         // COV-2c（SREV-COV の I-1 の 3）: 押す輪の中でも、停止と Run の時間の上限を見る。
         shouldStop: options.shouldStop,
@@ -1646,7 +2186,10 @@ async function visitPage(
           const readable = movedPageOf(url, moved.url, {
             allowedQueryParameters: options.allowedQueryParameters, allowedOrigins: options.linkPolicy.allowedOrigins, authentication: options.authentication,
           });
-          if (readable !== null && !movedPages.some((other) => other.url === moved.url)) movedPages.push(moved);
+          if (readable !== null && !movedPages.some((other) => other.url === moved.url)) {
+            movedPages.push(moved);
+            options.onMarkerValues?.(moved.markerValues);
+          }
         }),
         // L6/L3-1: 見張りが画面を終えたときの記録の作り方を受け取る。
         // L10 の調べの直し: 押す輪の中で外部スキーム・frame の判定の失敗の記録が入ったら、この文書を使うのをやめる（今の候補は記録から `EXTERNAL_SCHEME`、残りは
@@ -1668,7 +2211,7 @@ async function visitPage(
       case 'ENDED': {
         // L6/L3-1: 見張りが画面を終えた。押しにかかった対象の記録を残し、残りの対象と画面の記録に理由を付けて、次の画面へ進む。
         // DEF-289（DQ の案 3）: 対象を押している途中で終えたときは、理由はその対象だけに付き、残りの対象は押下の並びつきで残る（呼ぶ側の `reprobeRemaining` が、
-        // 読み込み直した Context で続きを押す。読み込みの間隔は今の決まりのまま）。押している対象がなければ、今までどおり読み込み直さない。
+        // 読み込み直した Context で続きを押す）。押している対象がなければ、今までどおり読み込み直さない。
         screen.ended = true;
         const end = watched.end === 'STAGE_NEVER_QUIET' ? 'STAGE_NEVER_QUIET' : 'STAGE_UNRESPONSIVE';
         const ended = screen.snapshot?.(end) ?? null;
@@ -1686,6 +2229,11 @@ async function visitPage(
         };
       }
     }
+  };
+  const visit = await visitGuardedPage(factory, pacer, options.frozenPath?.rootUrl ?? url, guardedOptions, async (view) => {
+    const value = await readView(view);
+    endsScreen = typeof value === 'string' ? endsScreen && value !== 'SITE_UNAVAILABLE' : endsScreenAfterProbe(value.record);
+    return value;
   });
   const safetyOf = (violation: boolean): PageVisitSafety => ({ violation, safetyViolation: violation ? safety.violation : null });
   switch (visit.kind) {
@@ -1808,7 +2356,7 @@ export interface ContinuedPage {
  */
 export async function reprobeRemaining(
   first: Extract<PageVisit, { readonly kind: 'READ' }>,
-  reload: (reprobe: PageReprobe) => Promise<PageVisit>,
+  reload: (reprobe: PageReprobe, endsScreen: ReprobeEndsScreen) => Promise<PageVisit>,
   /** COV-2c（SREV-COV の I-1 の 3）: 利用者の停止か Run の時間の上限に届いたか（真なら読み込み直さない）。 */
   shouldStop: () => boolean,
 ): Promise<ContinuedPage | null> {
@@ -1855,7 +2403,12 @@ export async function reprobeRemaining(
       const replayText = JSON.stringify(replay);
       group = new Set([...remaining].flatMap(([index, steps]) => (JSON.stringify(steps) === replayText ? [index] : [])));
     }
-    const second = await reload({ record: visit.record, candidates: group, replay, candidateKeys });
+    // DEF-340: この読み込み直しの後に、候補も選択肢の段も残らなければ、同じ画面はもう読み込み直さない。
+    const keptLeftBehind = [...leftBehind].filter(([index]) => !group.has(index));
+    const second = await reload({ record: visit.record, candidates: group, replay, candidateKeys }, (after) => (
+      optionStages.length === 0 && after.optionStages.length === 0
+        && [...remainingCandidatesOf(after.record, new Map([...keptLeftBehind, ...after.leftBehind])).keys()].every((index) => givenUp.has(index))
+    ));
     reloaded = true;
     if (second.kind === 'SESSION_LOST') {
       stop = second;
@@ -1882,7 +2435,7 @@ export async function reprobeRemaining(
       // SAFE-2 の 4: 読み込み直しでも記録が出たら、その候補の結果を当てる。
       visit = { ...visit, ...merged, record: withRecordCulprit(second.record, second) };
     }
-    leftBehind = new Map([...leftBehind].filter(([index]) => !group.has(index)));
+    leftBehind = new Map(keptLeftBehind);
     for (const [index, steps] of second.probe.leftBehind) leftBehind.set(index, steps);
     candidateKeys = second.probe.candidateKeys ?? candidateKeys;
     optionStages.push(...second.probe.optionStages);
@@ -1897,7 +2450,8 @@ export async function reprobeRemaining(
 }
 
 /**
- * DEF-200: 状態の保存が、続きにしてよいものか（Run の ID が Run のディレクトリの名前と同じ、前のジョブの ID、認証の設定とターゲット設定の SHA-256 が同じ）。
+ * DEF-200: 状態の保存が、続きにしてよいものか（Run の ID が Run のディレクトリの名前と同じ、前のジョブの ID（RS2: 前のジョブのどれか）、認証の設定と
+ * ターゲット設定の SHA-256 が同じ。RS2b: 安全の違反の印がない。続けるかの判定の持ち主は親の `chainStartPointOf` で、ここは使えない保存を拒むだけ）。
  * 形は読む口（`readDiscoveryCheckpoint`）がスキーマで確かめた。合わなければ `null`（壊れた・別の Run の保存を使わない。SFIX-1104 の M-2: 呼ぶ側は止める）。
  */
 const usableDiscoveryCheckpointOf = (
@@ -1911,8 +2465,9 @@ const usableDiscoveryCheckpointOf = (
   }
   const document = value as DiscoveryCheckpointDocument;
   if (
-    document.runId !== basename(runDirectory)
-    || document.jobId !== options.resume.previousJobId
+    document.safetyViolationDetected === true
+    || document.runId !== basename(runDirectory)
+    || !options.resume.previousJobIds.includes(document.jobId)
     || document.authenticationSha256 !== options.identity.authenticationSha256
     || document.targetConfigSha256 !== options.identity.targetConfigSha256
   ) {
@@ -1973,8 +2528,8 @@ export async function executeDiscoveryRun(request: DiscoveryRunRequest, observer
     return resumed;
   }
   // SFIX-1104（SREV-1104 の M-2）: ログインし直した続きで、状態の保存が使えない・その Run を続けられないときは、新しい Run を始めずに止める（読む数を増やさない。
-  // 前の Run はセッションの切れで止まったまま）。
-  if (resumeRunDirectory !== null && resumed === null) {
+  // 前の Run はセッションの切れで止まったまま）。RS2: もう一度の開始の続きは、新しい Run を始める。
+  if (resumeRunDirectory !== null && resumed === null && resume?.newRunWhenUnusable !== true) {
     return { kind: 'RESUME_UNAVAILABLE', runId: basename(resumeRunDirectory) as RunId, runDirectory: resumeRunDirectory, exitCode: RUN_UNAVAILABLE_EXIT_CODE };
   }
   const run = resumed ?? await startWorkerRun(outputDirectory, config.target.id, request.clock);
@@ -1982,21 +2537,16 @@ export async function executeDiscoveryRun(request: DiscoveryRunRequest, observer
     return run;
   }
   const { runId, runDirectory, startedAt } = run;
-  // DEF-200: 1 画面ごとの状態の保存（ワーカーが続きの値を渡したときだけ）。
+  // DEF-200: 1 画面ごとの状態の保存（ワーカーが続きの値を渡したときだけ）。Q54a: 待ち行列などは、変わった分だけを journal に足す。
   const saveCheckpoint = checkpointOptions === undefined
     ? null
-    : async (state: DiscoveryCrawlCheckpoint): Promise<void> => {
-      const document: DiscoveryCheckpointDocument = {
-        schemaVersion: DISCOVERY_CHECKPOINT_SCHEMA_VERSION,
-        runId,
-        jobId: request.jobId,
-        authenticationSha256: checkpointOptions.identity.authenticationSha256,
-        targetConfigSha256: checkpointOptions.identity.targetConfigSha256,
-        startedAt: formatCompactUtcTimestamp(startedAt, DISCOVERY_TIME_SUBJECT),
-        ...state,
-      };
-      await writer.writeDiscoveryCheckpoint(runDirectory, document);
-    };
+    : createDiscoveryCheckpointSaver(writer, runDirectory, {
+      runId,
+      jobId: request.jobId,
+      authenticationSha256: checkpointOptions.identity.authenticationSha256,
+      targetConfigSha256: checkpointOptions.identity.targetConfigSha256,
+      startedAt: formatCompactUtcTimestamp(startedAt, DISCOVERY_TIME_SUBJECT),
+    }, resumed === null ? null : saved);
   try {
     // 知らせの口の例外でも、監査中の印を離す（finally の `endWorkerRun`。REV-SPEC2 第 2 回の M-6）。
     observer.onRunStarted({ runId, runDirectory });
@@ -2038,6 +2588,8 @@ export async function executeDiscoveryRun(request: DiscoveryRunRequest, observer
       ...(crawled.safetyViolation === null ? {} : { safetyViolation: crawled.safetyViolation }),
       // DEF-144: 外部スキームで押さなかった候補の数と、読み込み直した画面の数（画面の記録から数える）。
       externalSchemeProbes: externalSchemeProbesOf(crawled.pages),
+      // PERF-06 L6: 操作のさがしのレーンの判断（判断が出た Run だけ。画面と報告には出さない）。
+      ...(crawled.discoveryLanesDecision === null ? {} : { discoveryLanes: { decision: crawled.discoveryLanesDecision } }),
       // COV-1b: 押す数の上限はないので、押す数の上限で押せなかった候補の数（`pressLimitProbes`）は書かない。COV-2: 伏せた URL は祖先の読み直しで埋めるので、
       // 伏せた URL をその形のまま読んだ画面の数（`resumedRedactedUrlPages`）も書かない（どちらも古い版の成果物を読むための項目）。
     };
@@ -2050,6 +2602,7 @@ export async function executeDiscoveryRun(request: DiscoveryRunRequest, observer
       exitCode: EXIT_CODES[document.runStatus],
       summary: discoverySummaryOf(document),
       endReason: document.endReason,
+      ...(crawled.discoveryLanesDecision === null ? {} : { discoveryLanesDecision: crawled.discoveryLanesDecision }),
     };
   } finally {
     // 保存の状態は書かない（再開の対象にしない）。出力先のロックを離す。

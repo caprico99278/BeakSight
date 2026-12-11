@@ -195,9 +195,9 @@ describe('Worker boundary (Task 24 design 4.3)', () => {
   it('(k) nothing src/worker/ loads at run time reaches src/control/store/, src/control/job/ or node:sqlite', () => {
     const files = new Map<string, ScannedSource>(SOURCE_FILES.map((file) => [file.path, file]));
     expect(findTransitiveViolations(files, WORKER_FILES.map((file) => file.path), WORKER_FORBIDDEN_DIRECTORIES, true)).toEqual([]);
-    // たどり方が実際のファイルで働いていることの確かめ（ワーカーから、監査の中核を通って src/orchestration/ に届く）。
+    // たどり方が実際のファイルで働いていることの確かめ（ワーカーから、src/orchestration/ の監査の中核に届く。Q26 で中核を src/cli/ から移した）。
     const reached = findTransitiveViolations(files, ['src/worker/audit-worker.ts'], ['src/orchestration/'], false);
-    expect(reached.some((chain) => chain.includes(' -> src/cli/audit-run.ts -> '))).toBe(true);
+    expect(reached.some((chain) => chain.endsWith(' -> src/orchestration/audit-run.js'))).toBe(true);
   });
 
   it('(l) src/control/ never refers to src/worker/', () => {

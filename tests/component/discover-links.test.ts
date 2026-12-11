@@ -6,7 +6,7 @@ import {
   LINK_COLLECTION_PART_SIZE,
   discoverLinks,
   type LinkDiscoveryPolicy,
-} from '../../src/crawl/discover-links.js';
+} from '../../src/browser/discover-links.js';
 import { launchHeadlessChromium } from '../helpers/chromium.js';
 
 /** URL-LEN: 前の URL の上限（2,048）を超える長さ。 */
@@ -52,6 +52,7 @@ describe('discoverLinks', () => {
         normalized: { ok: true, url: 'https://example.test/pricing?page=2' },
         admission: { kind: 'INTERNAL_NAVIGABLE', url: 'https://example.test/pricing?page=2' },
         truncated: false,
+        place: 'NONE',
       },
       {
         sourcePageId,
@@ -62,6 +63,7 @@ describe('discoverLinks', () => {
         normalized: { ok: true, url: 'https://external.test/contact' },
         admission: { kind: 'EXTERNAL_RECORD_ONLY', url: 'https://external.test/contact' },
         truncated: false,
+        place: 'NONE',
       },
       {
         sourcePageId,
@@ -72,6 +74,7 @@ describe('discoverLinks', () => {
         normalized: { ok: false, rawUrl: 'mailto:help@example.test', reason: 'UNSUPPORTED_SCHEME' },
         admission: { kind: 'SPECIAL_SCHEME_RECORD_ONLY', rawUrl: 'mailto:help@example.test', scheme: 'mailto' },
         truncated: false,
+        place: 'NONE',
       },
       {
         sourcePageId,
@@ -82,6 +85,7 @@ describe('discoverLinks', () => {
         normalized: { ok: false, rawUrl: 'http://[::1', reason: 'INVALID_URL' },
         admission: { kind: 'REJECTED_INVALID', rawUrl: 'http://[::1', reason: 'INVALID_URL' },
         truncated: false,
+        place: 'NONE',
       },
     ]);
     expect(links.filter((link) => link.admission.kind === 'INTERNAL_NAVIGABLE')).toHaveLength(1);
@@ -152,6 +156,7 @@ describe('discoverLinks', () => {
         normalized: { ok: false, rawUrl: 'https://[REDACTED]@example.test/private', reason: 'CREDENTIALS_NOT_ALLOWED' },
         admission: { kind: 'REJECTED_INVALID', rawUrl: 'https://[REDACTED]@example.test/private', reason: 'CREDENTIALS_NOT_ALLOWED' },
         truncated: false,
+        place: 'NONE',
       },
       {
         sourcePageId,
@@ -162,6 +167,7 @@ describe('discoverLinks', () => {
         normalized: { ok: false, rawUrl: '//[REDACTED]@example.test/scheme-relative', reason: 'CREDENTIALS_NOT_ALLOWED' },
         admission: { kind: 'REJECTED_INVALID', rawUrl: '//[REDACTED]@example.test/scheme-relative', reason: 'CREDENTIALS_NOT_ALLOWED' },
         truncated: false,
+        place: 'NONE',
       },
       {
         sourcePageId,
@@ -172,6 +178,7 @@ describe('discoverLinks', () => {
         normalized: { ok: false, rawUrl: 'ftp://[REDACTED]@example.test/file', reason: 'UNSUPPORTED_SCHEME' },
         admission: { kind: 'SPECIAL_SCHEME_RECORD_ONLY', rawUrl: 'ftp://[REDACTED]@example.test/file', scheme: 'ftp' },
         truncated: false,
+        place: 'NONE',
       },
       {
         sourcePageId,
@@ -182,6 +189,7 @@ describe('discoverLinks', () => {
         normalized: { ok: false, rawUrl: 'http://[REDACTED]@bad host/', reason: 'INVALID_URL' },
         admission: { kind: 'REJECTED_INVALID', rawUrl: 'http://[REDACTED]@bad host/', reason: 'INVALID_URL' },
         truncated: false,
+        place: 'NONE',
       },
     ]);
     expect(JSON.stringify(links)).not.toContain('secret');

@@ -35,6 +35,7 @@ import {
   type RunCheckpoint,
   type RunCheckpointPage,
   type RunCheckpointStore,
+  type RunCheckpointStoredState,
 } from '../../src/orchestration/run-checkpoint.js';
 import { RunCheckpointSession } from '../../src/orchestration/run-checkpoint-session.js';
 import {
@@ -54,6 +55,8 @@ import {
   readRunAudit,
   RUN_IDENTITY_AUDIT_OVERRIDES,
 } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -88,9 +91,9 @@ interface StoreOptions {
   /** この回数目（1から）のページの保存の前に、`SimulatedInterruption` を投げる（ページの保存は書かない）。 */
   readonly interruptBeforePage?: number;
   /** 状態の保存を書く前に、書く値を、この関数が返した値に置き換える（R4a2b-fix-round-1。保存の値を書き換えた形の守りのテストのため）。 */
-  readonly rewriteState?: (state: RunCheckpoint) => RunCheckpoint;
+  readonly rewriteState?: (state: RunCheckpointStoredState) => RunCheckpointStoredState;
   /** 状態の保存を書いた後に、書いた値で呼ぶ。 */
-  readonly afterState?: (state: RunCheckpoint) => void;
+  readonly afterState?: (state: RunCheckpointStoredState) => void;
 }
 
 /** 本物の `ArtifactWriter` を包み、頼まれた操作を `calls` に記録する書き手。 */
@@ -105,6 +108,7 @@ function wrappedStore(target: ArtifactWriter, calls: StoreCall[], options: Store
       calls.push({ kind: 'page', pageId: page.pageId });
       return target.writeCheckpointPage(directory, page);
     },
+    appendCheckpointJournal: async (directory, from, lines) => target.appendCheckpointJournal(directory, from, lines),
     writeCheckpointState: async (directory, requested) => {
       const state = options.rewriteState?.(requested) ?? requested;
       calls.push({ kind: 'state', completedPageIds: state.completedPageIds });
@@ -205,11 +209,11 @@ async function runCoordinator(input: {
   readonly stageCarry?: RunStageCarry;
 }): Promise<AuditRunResult> {
   return await auditRunArrayOf(await new RunCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config: input.config,
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: input.createSafetyLedger ?? (() => new SafetyLedger()),
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     outputDirectory: input.outputDirectory,
     checkpointSession: input.session,
     ...(input.resumeFrom === undefined ? {} : { resumeFrom: input.resumeFrom }),
@@ -398,6 +402,10 @@ describe('R4a2b: a Run interrupted after the k-th page checkpoint and resumed is
       { startedAt: saved.state.executions[0].startedAt, finishedAt: saved.state.savedAt, endReason: 'INTERRUPTED_ABNORMALLY' },
       { startedAt: state.executions[1]?.startedAt, finishedAt: resumed.run.finishedAt, endReason: 'COMPLETED' },
     ]);
+    // SWAP-3: 画面ごとに、結果を作った実行の番号が残る（保存から読み直しても同じ）。
+    const expected = pageIds.map((_, index) => (index < PAGES_BEFORE_INTERRUPTION ? 0 : 1));
+    expect(pages.map(({ result }) => result.executionIndex)).toEqual(expected);
+    expect(resumed.pages.map(({ executionIndex }) => executionIndex)).toEqual(expected);
   });
 });
 
@@ -448,7 +456,7 @@ describe.each([
       wrappedStore(new ArtifactWriter(), [], {
         // 守りの形では、状態の保存の「違反の検出」のフラグだけを偽にして書く。
         ...(rewriteSavedFlag
-          ? { rewriteState: (state: RunCheckpoint): RunCheckpoint => ({ ...state, progress: { ...state.progress, safetyViolationDetected: false } }) }
+          ? { rewriteState: (state: RunCheckpointStoredState): RunCheckpointStoredState => ({ ...state, progress: { ...state.progress, safetyViolationDetected: false } }) }
           : {}),
         afterState: (state) => {
           if (state.completedPageIds.length === VIOLATION_PAGE - 1 && violationPageLedgers === null) {
@@ -542,11 +550,11 @@ describe('R7b: a resumed execution whose PREFLIGHT fails writes the pages finish
     };
     const resumedSession = newSession(new ArtifactWriter());
     const coordinator = new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config,
       launchBrowser: failingLauncher,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory: join(workDirectory, 'preflight-failed-resumed-output-root'),
       checkpointSession: resumedSession,
       resumeFrom: { runDirectory, checkpoint: saved.state, pages: saved.pages },

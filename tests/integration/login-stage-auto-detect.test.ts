@@ -16,7 +16,6 @@ import { AUTH_SITE_LOGIN_FIELDS, AUTH_SITE_PATHS, startAuthenticatedSite, type A
 import { SPA_APP_PATHS, SPA_LOGIN_FIELDS, startSpaAuthSite, type SpaAuthSite } from '../helpers/spa-auth-site-fixture.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 const UI_TIMEOUT_MS = 15_000;
 const LOGIN_STAGE_TIMEOUT_MS = 30_000;
 const SHORT_LOGIN_STAGE_TIMEOUT_MS = 4_000;
@@ -108,7 +107,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('OP-1 D3: the manual login stage detec
     expect(result.kind).toBe('AUTHENTICATED');
     expect(loginsWhenEnded).toEqual([1]);
     expectNoSecretsInRecords(site.secretValues(), result);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('SPA login (the token comes from another origin): without a success condition, succeeds only after the login', async () => {
     const site = await startSpaAuthSite({ preLoginRpc: 'required' });
@@ -122,7 +121,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('OP-1 D3: the manual login stage detec
     expect(result.kind).toBe('AUTHENTICATED');
     expect(site.successfulLogins).toBe(1);
     expectNoSecretsInRecords(site.secretValues(), result);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('DEF-181: without a success condition and without a login, does not succeed (waits until the time limit)', async () => {
     const site = await startAuthenticatedSite({ loginForm: true });
@@ -131,5 +130,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('OP-1 D3: the manual login stage detec
       SHORT_LOGIN_STAGE_TIMEOUT_MS);
     expect(result.kind).toBe('LOGIN_TIMEOUT');
     expect(site.successfulLogins).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });

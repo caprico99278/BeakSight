@@ -4,7 +4,6 @@ import { useServerFn } from '@tanstack/react-start';
 import { formatDateTime } from '../../../../../../src/presentation/format.js';
 import {
   LOCAL_UI_READ_CHECK_TEXT,
-  LOCAL_UI_TEXT,
   READ_CHECK_DEFINITION_REJECTION_DESCRIPTIONS,
   READ_CHECK_TARGET_KIND_LABELS,
 } from '../../../../../../src/presentation/messages.js';
@@ -12,14 +11,20 @@ import { AdvancedSettings } from '../../../components/AdvancedSettings';
 import { ConfirmDialog } from '../../../components/ConfirmDialog';
 import { Notice } from '../../../components/Notice';
 import { PageFrame, readChecksTrail } from '../../../components/PageFrame';
+import { RequestFailedNotice } from '../../../components/RequestFailedNotice';
 import { ReadCheckForm } from '../../../components/ReadCheckForm';
 import { expectationText, parametersText } from '../../../display/read-checks';
+import { closedListRejection, settleServerFunction } from '../../../display/server-function-outcome';
 import {
   cancelReadCheckFn,
   readCheckPageFn,
   updateReadCheckFn,
   type ReadCheckCancelView,
 } from '../../../server/read-check-functions';
+
+/** READ の確かめの削除を拒んだ結果。読み方は共通の部品（`settleServerFunction`。D-03）。 */
+type CancelRejection = Extract<ReadCheckCancelView, { ok: false }>;
+const isCancelRejection = closedListRejection<CancelRejection['reason'], CancelRejection>(READ_CHECK_DEFINITION_REJECTION_DESCRIPTIONS);
 
 export const Route = createFileRoute('/read-checks/$profileId/$readCheckId')({
   loader: async ({ params }) => {
@@ -47,7 +52,8 @@ function EditReadCheckPage() {
   const router = useRouter();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [removing, setRemoving] = useState(false);
-  const [removeRejection, setRemoveRejection] = useState<Extract<ReadCheckCancelView, { ok: false }> | null>(null);
+  const [removeRejection, setRemoveRejection] = useState<CancelRejection | null>(null);
+  const [removeRequestFailed, setRemoveRequestFailed] = useState(false);
   const { profile } = page;
   const backToList = (notice: 'saved' | 'removed'): void => {
     void router.invalidate().then(() =>
@@ -84,7 +90,7 @@ function EditReadCheckPage() {
       </section>
       {/* 3 章の 1: 詳しい内容 1 つ（今の定義と、削除。何回目の変更かは出さない）。 */}
       <section className="panel">
-        <AdvancedSettings testId="read-check-advanced" openRequested={removeRejection !== null}>
+        <AdvancedSettings testId="read-check-advanced" openRequested={removeRejection !== null || removeRequestFailed}>
         <dl className="facts" data-testid="read-check-current" data-revision={String(definition.revision)}>
           <dt>{text.page.target}</dt>
           <dd data-testid="read-check-current-target" data-target-kind={definition.targetKind}>
@@ -110,6 +116,7 @@ function EditReadCheckPage() {
             <p>{READ_CHECK_DEFINITION_REJECTION_DESCRIPTIONS[removeRejection.reason].action}</p>
           </Notice>
         )}
+        {removeRequestFailed ? <RequestFailedNotice testId="read-check-remove-request-failed" /> : null}
         <button type="button" className="button button--danger" data-testid="read-check-remove" onClick={() => setDialogOpen(true)}>
           {text.remove}
         </button>
@@ -125,14 +132,16 @@ function EditReadCheckPage() {
           onCancel={() => setDialogOpen(false)}
           onConfirm={() => {
             setRemoving(true);
-            void cancel({ data: { readCheckId: definition.readCheckId, expectedRevision: definition.revision } })
-              .then((result) => {
+            void settleServerFunction<Extract<ReadCheckCancelView, { ok: true }>, CancelRejection>(
+              cancel({ data: { readCheckId: definition.readCheckId, expectedRevision: definition.revision } }),
+              isCancelRejection,
+            )
+              .then((outcome) => {
                 setDialogOpen(false);
-                if (result.ok) {
-                  setRemoveRejection(null);
+                setRemoveRejection(outcome.kind === 'REJECTED' ? outcome.rejection : null);
+                setRemoveRequestFailed(outcome.kind === 'REQUEST_FAILED');
+                if (outcome.kind === 'ACCEPTED') {
                   backToList('removed');
-                } else {
-                  setRemoveRejection(result);
                 }
               })
               .finally(() => setRemoving(false));

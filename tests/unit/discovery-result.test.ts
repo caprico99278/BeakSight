@@ -3,7 +3,7 @@
 // - 同じジョブの中の、同じ識別の digest の候補のまとめ（同じ中身は 1 件、違う中身は `DISPLAY_ONLY`・`DUPLICATE_IDENTITY_CONFLICT` の 1 件）。
 // - 読んだ画面の path（ドリフトの `MISSING` と `NOT_REVISITED` を分ける入力）、件数の要約、Run Status。
 // - CCX-10: 「この画面の記録は読み切れたか」の唯一の判定（`isDiscoveryPageReadInFull`）。読んだ画面の path と、READ の確かめの対象の画面の
-//   読み取り（`src/discovery/read-executor.ts`）の両方が使う。
+//   読み取り（`src/browser/discovery/read-executor.ts`）の両方が使う。
 // - 成果物のスキーマ（`schemas/discovery.schema.json`。候補は `candidate.schema.json` を参照する）に通る。
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';

@@ -433,7 +433,7 @@ export const SAFETY_EVENT_KIND_CATALOG = deepFreeze({
     tone: 'shield',
     // C18g: 理由のコードごとの意味を示す（レポートは、事象の理由のコードをそのまま表示する）。
     description:
-      '外部スキーム（tel:、mailto: など）への移動の記録です。理由が EXTERNAL_SCHEME_NAVIGATION の記録は、ページが移動を試みたものです。ブラウザの設定が移動を止め、外部のアプリへは渡していませんが、ページが外部のアプリを開こうとしたので、安全の不変条件の違反として記録し、Run を止めます。理由が EXTERNAL_SCHEME_REDIRECT_BLOCKED の記録は、サーバのリダイレクトを、ブラウザがたどる前に止めたものです。',
+      '外部スキーム（tel:、mailto: など）への移動の記録です。理由が EXTERNAL_SCHEME_NAVIGATION の記録は、ページが移動を試みたものです。ブラウザの設定が移動を止め、外部のアプリへは渡していません。違反にはせず記録だけを残します。ページ全体（main frame）の移動なら、そのページの点検をそこでやめますが、Run は止めません。理由が EXTERNAL_SCHEME_REDIRECT_BLOCKED の記録は、サーバのリダイレクトを、ブラウザがたどる前に止めたものです。',
   },
 } as const satisfies Record<SafetyEventKind, DisplaySpec>);
 
@@ -1324,7 +1324,7 @@ export const CREDENTIAL_ENVIRONMENT_CATALOG = deepFreeze({
 // ---------------------------------------------------------------------------------------------------------------
 // シナリオの承認（ローカルの管理画面。Task 28 の設計書 4.1、4.3、4.6。T28e）
 // 値の一覧と意味は `src/control/approval/`（画面へは `src/control/approval-view.ts` から公開し直す）と、画面の表示の状態の一覧
-// （`apps/local-ui/src/display/scenarios.ts`）が持ち、ここは表示だけを持つ。書き漏れと余分は、画面の側
+// （`apps/local-ui/src/shared/scenarios.ts`）が持ち、ここは表示だけを持つ。書き漏れと余分は、画面の側
 // （`apps/local-ui/src/display/catalog-coverage.ts`）で型で確かめる。
 // ---------------------------------------------------------------------------------------------------------------
 
@@ -1335,7 +1335,7 @@ export const SCENARIO_KIND_CATALOG = deepFreeze({
 } as const satisfies Record<string, DisplaySpec>);
 
 /**
- * シナリオの表示の状態（`apps/local-ui/src/display/scenarios.ts` の `SCENARIO_DISPLAY_STATES`。保存した状態と、再承認の判定の結果から、画面の
+ * シナリオの表示の状態（`apps/local-ui/src/shared/scenarios.ts` の `SCENARIO_DISPLAY_STATES`。保存した状態と、再承認の判定の結果から、画面の
  * サーバが 1 つ選ぶ）の表示。
  */
 export const SCENARIO_DISPLAY_STATE_CATALOG = deepFreeze({
@@ -1406,7 +1406,7 @@ export const APPROVAL_INVALIDITY_REASON_CATALOG = deepFreeze({
     label: '送信の形を確かめられない',
     order: 10,
     tone: 'caution',
-    description: '対象の操作の送信の形の記録が、BeakSight の管理データにまだありません。「操作さがしを始める」をもう一度行ってください。',
+    description: '前回の「操作さがしを始める」で対象のボタンを押せなかったなどで、送信の形を確かめられていません。「操作さがしを始める」をもう一度行ってください。',
   },
   // T38R-fix: 鍵と欄の対応（I-1）、Origin と最新の発見の改訂（C-2）。
   CANDIDATE_FIELDS_CHANGED: {
@@ -1969,7 +1969,7 @@ export const FIELD_RULE_STATUS_CATALOG = deepFreeze({
   },
 } as const satisfies Record<string, DisplaySpec>);
 
-/** シナリオの入力の規則の状態（`apps/local-ui/src/display/data-rules.ts` の `INPUT_RULE_STATES`）の表示。 */
+/** シナリオの入力の規則の状態（`apps/local-ui/src/shared/data-rules.ts` の `INPUT_RULE_STATES`）の表示。 */
 export const INPUT_RULE_STATE_CATALOG = deepFreeze({
   NOT_SET: { label: 'まだ決めていない', order: 1, tone: 'caution', description: '入れる値の決まりを作るまで、書き込みの OK は出せません。' },
   DECIDED: { label: 'すべて決まった', order: 2, tone: 'positive', description: '送る欄すべてに、値の作り方が決まっています。' },

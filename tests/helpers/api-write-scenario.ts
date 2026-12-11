@@ -27,7 +27,8 @@ import { inferRuleSetContent } from '../../src/control/data-rules/rule-set-infer
 import { readLatestRuleSet, saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
 import { generateScenarioData } from '../../src/control/data-rules/scenario-data.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
+import { createStartingJob } from '../../src/control/job/job-store.js';
+import { recordJobRanToEnd } from './job-test-support.js';
 import { createReadCheck, listReadChecks } from '../../src/control/job/read-check-store.js';
 import { writeStartSpecOf } from '../../src/control/job/write-job-start.js';
 import type { ProfileValidationContext } from '../../src/control/profile-policy.js';
@@ -138,10 +139,11 @@ export const discoverSpaMemberScreens = async (
   return JSON.parse(readFileSync(join(outcome.runDirectory, 'discovery.json'), 'utf8')) as DiscoveryDocument;
 };
 
-/** 画面の保存のボタンの、probe の結果を持つ候補（まとめた後）。 */
+/** 画面の保存のボタンの、probe の結果を持つ候補（まとめた後。DEF-367: ボタンの候補がなければ、保存を包む form の候補）。 */
 export const saveButtonOf = (document: DiscoveryDocument, path: string): DiscoveryCandidate => {
-  const found = mergeDiscoveryCandidates(discoveryCandidatesOf(document)).find((candidate) =>
-    candidate.page.path === path && candidate.kind === 'BUTTON' && candidate.submitterWords.includes(SAVE_WORD) && candidate.submissionProbe !== undefined);
+  const saves = mergeDiscoveryCandidates(discoveryCandidatesOf(document)).filter((candidate) =>
+    candidate.page.path === path && candidate.submitterWords.includes(SAVE_WORD) && candidate.submissionProbe !== undefined);
+  const found = saves.find(({ kind }) => kind === 'BUTTON') ?? saves[0];
   if (found === undefined) throw new Error(`the page ${path} has no save button with a probe`);
   return found;
 };
@@ -294,7 +296,7 @@ export const recordSpaDiscoveryJob = (database: ControlDatabase, profileId: stri
   expect(createStartingJob(database, {
     jobId: document.jobId, jobKind: 'DISCOVERY', profileId, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: at,
   }, () => null)).toEqual({ ok: true });
-  expect(recordLoginCheckFinished(database, document.jobId, 0, at)).toBe(true);
+  recordJobRanToEnd(database, document.jobId, at);
   const candidates = mergeDiscoveryCandidates(discoveryCandidatesOf(document));
   recordDiscoveryCandidates(database, {
     profileId, jobId: document.jobId, at, entries: candidates.map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(document),

@@ -16,7 +16,7 @@ export const AUDIT_JOB_START_REJECTION_REASONS = Object.freeze([
   /** そのジョブの種類を、このモードでは実行できない（`execution-policy.ts` の `PROFILE_OPERATION_POLICY` の行にない。T28b）。 */
   'MODE_NOT_EXECUTABLE',
   /**
-   * 今は実行できない認証の方式（T25d。`EXECUTABLE_AUTH_STRATEGIES`）。T26d-2: ログインの検証を、自動ログインでないプロファイルで始めようとした
+   * 今は実行できない認証の方式（T25d。`PROFILE_OPERATION_POLICY` の `AUDIT` の行）。T26d-2: ログインの検証を、自動ログインでないプロファイルで始めようとした
    * ときも、この理由（Windows 以外の自動ログインは、資格情報の暗号化の確かめで `CREDENTIAL_PROTECTION_UNAVAILABLE`）。
    */
   'AUTH_STRATEGY_NOT_EXECUTABLE',

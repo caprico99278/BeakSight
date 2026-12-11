@@ -5,18 +5,16 @@
  * - 画面のサーバ（`server.js`）と同じ process で読むので、管理データの接続（`control-store`）は 1 つを共有する。
  * - 監査のジョブの管理（`audit-jobs`）の起動のときの準備（中断に直す）と、終わりのときの後始末も、ここから受け取る（T24f）。
  */
-import type { AuditJobState } from '../../../../src/core/audit-job-values.js';
-import { ACTIVE_AUDIT_JOB_STATES } from '../../../../src/control/job/job-records.js';
-import { readAllJobs } from '../../../../src/control/job/job-store.js';
+import { readActiveJobs } from '../../../../src/control/job/job-store.js';
 import { RETIRED_PROFILE_STATUS } from '../../../../src/control/store/profile-records.js';
 import { getProfile } from '../../../../src/control/store/profile-store.js';
-import { localUiAuditJobs, prepareLocalUiAuditJobs as prepareAuditJobs, type LocalUiAuditJobsPreparation } from './audit-jobs';
+import { prepareLocalUiAuditJobs as prepareAuditJobs, type LocalUiAuditJobsPreparation } from './audit-jobs';
 import { localUiStore } from './control-store';
 import { localUiCredentialBaseDependencies } from './credential-dependencies';
 import { removeCredentialOfRetiredProfile } from './credential-service';
 import { retireUnusableProfiles, unusableProfileRetirementLinesOf } from './unusable-profile-retirement';
 
-export { closeLocalUiStore, prepareLocalUiStore, type LocalUiStorePreparation } from './control-store';
+export { closeLocalUiStore, prepareLocalUiStore } from './control-store';
 export { runningLocalUiAuditJobCount, shutdownLocalUiAuditJobs } from './audit-jobs';
 // T26e（Task 26 の設計書 4.1 の「起動のとき」）: 資格情報のフォルダの一時のファイルの片付けと、暗号化の確かめ（待ち受けの前に 1 回）。
 export { prepareLocalUiCredentials } from './credential-runtime';
@@ -24,7 +22,11 @@ export { prepareLocalUiCredentials } from './credential-runtime';
 // 起動の部品（`launcher/serve.ts`）は呼ばない（Gate `local-ui-runtime-boundary`）。
 export { installLocalUiRuntime } from './local-ui-runtime';
 
-const ACTIVE_JOB_STATES: ReadonlySet<AuditJobState> = new Set(ACTIVE_AUDIT_JOB_STATES);
+/**
+ * Q07: 起動のときに要るのは、終わっていないジョブのプロファイルだけ（ジョブの ID とプロファイルの 2 列だけを読む `readActiveJobs`）。ジョブの行の全体
+ * （`readAllJobs`）を読まないので、前の版が書いた行の値で起動が止まらない。
+ */
+const activeJobProfileIds = (): readonly string[] => readActiveJobs(localUiStore()).map(({ profileId }) => profileId);
 
 /**
  * MI-F5（再レビュー MI-R2 の Minor M-2）: 起動のときに中断に直したジョブの、プロファイルの ID（ジョブごと）。中断に直す前の、終わっていないジョブの行から求める
@@ -38,7 +40,7 @@ let recoveredJobProfileIds: readonly string[] = [];
  * ジョブのプロファイル）。結果は今の準備のまま。
  */
 export const prepareLocalUiAuditJobs = (port: number | null = null): LocalUiAuditJobsPreparation => {
-  const active = readAllJobs(localUiStore()).filter((job) => ACTIVE_JOB_STATES.has(job.state)).map((job) => job.profileId);
+  const active = activeJobProfileIds();
   const prepared = prepareAuditJobs(port);
   recoveredJobProfileIds = prepared.ok && prepared.recovered > 0 ? Object.freeze(active) : Object.freeze([]);
   return prepared;
@@ -56,12 +58,12 @@ export const resumableRecoveredLocalUiJobCount = (): number => {
 /**
  * MI-F3 項目 6（ユーザーの指示 2026-10-26「フォームやボタンは増やさない。基本的に自動化を厳守する」）: 起動のときに 1 回、使えないプロファイルを自動で取り消し、
  * 画面のサーバのログに出す行（取り消したプロファイルごとに 1 行）を返す。起動の部品が、管理データの準備・ジョブの管理の準備（管理のロック、中断に直す）・資格情報の
- * 準備の後、待ち受けの前に呼ぶ。処理は `unusable-profile-retirement.ts`、本番の部品（管理データ、終わっていないジョブ、資格情報の片付け
+ * 準備の後、token の URL を出す前に呼ぶ。処理は `unusable-profile-retirement.ts`、本番の部品（管理データ、終わっていないジョブ、資格情報の片付け
  * `removeCredentialOfRetiredProfile`。画面の「取り消す」と同じ部品）はここで組み立てる。
  */
 export const retireUnusableLocalUiProfiles = async (): Promise<readonly string[]> => {
   const credentialDependencies = localUiCredentialBaseDependencies();
-  const activeProfiles = new Set(localUiAuditJobs().listAuditJobs().filter((job) => ACTIVE_JOB_STATES.has(job.state)).map((job) => job.profileId));
+  const activeProfiles = new Set(activeJobProfileIds());
   return unusableProfileRetirementLinesOf(await retireUnusableProfiles({
     database: localUiStore(),
     hasActiveJob: (profileId) => activeProfiles.has(profileId),

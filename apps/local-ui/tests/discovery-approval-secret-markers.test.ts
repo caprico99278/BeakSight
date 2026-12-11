@@ -31,6 +31,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { strToU8, zipSync } from 'fflate';
+import type { Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_MAX_CREATES_PER_RUN, updateLedgerScenarioIdOf } from '../../../src/control/approval/scenario-contracts.js';
 import {
@@ -47,7 +48,7 @@ import { CONTROL_DATA_DIRECTORY_NAME } from '../../../src/control/store/database
 import { isSecretUrlQueryParameterName } from '../../../src/core/secret-query-names.js';
 import { DISCOVERY_ARTIFACT_FILE_NAME, READ_EVIDENCE_ARTIFACT_FILE_NAME } from '../../../src/core/artifact-layout.js';
 import { READ_CHECK_EXPECTATION_KIND_CATALOG } from '../../../src/presentation/catalog.js';
-import { LOCAL_UI_READ_CHECK_TEXT } from '../../../src/presentation/messages.js';
+import { LOCAL_UI_DISCOVERY_TEXT, LOCAL_UI_READ_CHECK_TEXT, LOCAL_UI_WRITE_STAGE_TEXT } from '../../../src/presentation/messages.js';
 import { openWalControlDatabase, shiftAutoLoginAttemptsBack } from '../../../tests/helpers/control-data-test-writes.js';
 import {
   DISCOVERY_SITE_EXTRA_PATHS,
@@ -62,6 +63,8 @@ import {
 } from '../../../tests/helpers/discovery-site-fixture.js';
 import { READ_METHODS } from '../../../tests/helpers/leak-places.js';
 import { WORKER_PARENT_MESSAGE_RECORD, WORKER_RECORD_FILES } from './helpers/auth-worker.ts';
+import { BUILT_SERVER_ENTRY } from './helpers/local-server.ts';
+import { LOAD_FAILURE_PATTERN, abortRequest, expectRequestFailedLine } from './helpers/request-failure.ts';
 import {
   FIRST_REVISION,
   JOB_TIMEOUT_MS,
@@ -76,11 +79,12 @@ import {
   type JobDetail,
 } from './helpers/scenario-marker-flow.ts';
 import { databaseRowsPlace, filesUnder, leakedPlaces, textPlace, type SearchedPlace } from './helpers/secret-markers.ts';
+import { isServerFunctionUrlOf, readServerFunctionIds } from './helpers/server-functions.ts';
 
 const IS_WINDOWS = process.platform === 'win32';
 const AUTOMATED_SKIP_REASON = 'the automated login saves the credential with the real DPAPI, which exists only on Windows';
 
-/** 1 つの場面の上限（ms）。 */
+/** 束の準備（`beforeAll`）を待つ上限（ms）。場面の上限は、表（`tests/test-time-limits.json`）で決める。 */
 const SCENARIO_TIMEOUT_MS = 900_000;
 /** 一時の root の検索で読まないフォルダ（リポジトリの `node_modules` への junction）。 */
 const SKIPPED_DIRECTORY_NAMES = Object.freeze(['node_modules']);
@@ -482,6 +486,62 @@ const isSendValueAllowedPlace = (place: string): boolean =>
   || place.startsWith('function:readCheckPageFn:')
   || place === `root:${RECORD_DIRECTORY_NAME}/${WORKER_PARENT_MESSAGE_RECORD}`;
 
+/** Server Function の名前から id への表（ビルドした画面のサーバの一覧。初めて使うときに読む）。 */
+let serverFunctionIds: ReadonlyMap<string, string> | undefined;
+/** 画面が送る、名前の Server Function の要求か（`page.route` の判定）。 */
+const isRequestOf = (name: string) => (url: URL): boolean => {
+  serverFunctionIds ??= readServerFunctionIds(BUILT_SERVER_ENTRY);
+  return isServerFunctionUrlOf(serverFunctionIds, name, url);
+};
+
+/** ページの console の誤りのうち、わざと止めた要求の読み込みの誤り（`LOAD_FAILURE_PATTERN`）を集める（目印の検査のページは記録を付けずに開くので、ここで集める）。 */
+const loadFailuresOf = (page: Page): readonly string[] => {
+  const failures: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error' && LOAD_FAILURE_PATTERN.test(message.text())) {
+      failures.push(message.text());
+    }
+  });
+  return failures;
+};
+
+/** 開始のボタンの要求を止める場面の設定。 */
+interface StartAbortScene {
+  /** 開く画面のパス（押した後も、このパスのまま）。 */
+  readonly path: string;
+  /** 開始のボタンが呼ぶ Server Function の名前。 */
+  readonly functionName: string;
+  /** 開始のボタンの test id（失敗の 1 行は `<test id>-request-failed`）。 */
+  readonly startTestId: string;
+  /** 開始のボタンのふつうの語。 */
+  readonly label: string;
+  readonly site: DiscoverySite;
+}
+
+/**
+ * 開始のボタンの要求を通信の誤りで止めて（テストだけの操作）押すと、失敗の 1 行が出て、ボタンがふつうの語で押せるまま戻り、画面は移らず、拒まれた理由の欄も
+ * 出ないことを確かめる。止めた要求は画面のサーバに届かないので、管理データとサイトは変わらない（後の場面が見るものを変えない）。
+ */
+const expectStartRequestFailed = async ({ path, functionName, startTestId, label, site }: StartAbortScene): Promise<void> => {
+  const siteRequestsBefore = site.requests.length;
+  const page = await openPage(path);
+  const loadFailures = loadFailuresOf(page);
+  await page.route(isRequestOf(functionName), abortRequest);
+  const button = page.getByTestId(startTestId);
+  await button.waitFor({ timeout: UI_TIMEOUT_MS });
+  expect(await button.isDisabled(), `${path}: before the press`).toBe(false);
+  await button.click();
+  await expectRequestFailedLine(page, `${startTestId}-request-failed`, UI_TIMEOUT_MS, path);
+  await expect.poll(async () => button.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+  expect(await button.textContent(), path).toBe(label);
+  expect(new URL(page.url()).pathname, path).toBe(path);
+  expect(await page.getByTestId('start-reason').count(), path).toBe(0);
+  await page.close();
+  // わざと止めた要求の読み込みの誤りが出た（要求を確かに止めた）。サイトへの要求は増えない。
+  expect(loadFailures.length, path).toBeGreaterThan(0);
+  expect(site.requests.length, path).toBe(siteRequestsBefore);
+};
+
 /** 目印の検索の結果。 */
 interface MarkerSearch {
   readonly places: readonly SearchedPlace[];
@@ -615,12 +675,46 @@ describe('T27g and T28f: no secret marker anywhere and no write request in the d
     await autoSite?.close();
   }, SCENARIO_TIMEOUT_MS);
 
+  // まだ発見をしていない手動のログインのプロファイル（開始できる）で、操作さがしの開始の要求を止める。止めた要求は届かないので、次の場面の発見は変わらない。
+  it('shows the request error on the discovery screen when the discovery start request fails to reach the screen server', async () => {
+    await expectStartRequestFailed({
+      path: `/discovery/${MANUAL_PROFILE}`,
+      functionName: 'startDiscoveryFn',
+      startTestId: 'discovery-start',
+      label: LOCAL_UI_DISCOVERY_TEXT.submit,
+      site: siteOf(manualSite),
+    });
+  });
+
+  // 書き込みの手順が 0 件で、発見の結果もない一覧は、「書き込みの手順を作る」で操作さがしを始める（同じ開始のボタン）。
+  it('shows the request error on the empty scenario list when the discovery start request fails to reach the screen server', async () => {
+    await expectStartRequestFailed({
+      path: `/scenarios/${MANUAL_PROFILE}`,
+      functionName: 'startDiscoveryFn',
+      startTestId: 'discovery-start',
+      label: LOCAL_UI_WRITE_STAGE_TEXT.discovery.createDrafts,
+      site: siteOf(manualSite),
+    });
+  });
+
   it('with the manual login: discovers, defines and runs READ checks, checks and unchecks the screen on the list, and no secret marker is anywhere', async () => {
     const site = siteOf(manualSite);
     await runScene(MANUAL_PROFILE, site, false, SEND_VALUE_MANUAL, REJECTED_VALUE_MANUAL, async () => {
       flow.relayOf().provide(await credentialsOf(site));
     });
-  }, SCENARIO_TIMEOUT_MS);
+  });
+
+  // 手動のログインの場面の後（定義があり、ジョブは終わっている。開始できる）に、READ の確かめの開始の要求を止める。止めた要求は届かないので、後の場面と
+  // ジョブの窓の確かめは変わらない。
+  it('shows the request error on the READ check screen when the READ check start request fails to reach the screen server', async () => {
+    await expectStartRequestFailed({
+      path: `/read-checks/${MANUAL_PROFILE}`,
+      functionName: 'startReadCheckFn',
+      startTestId: 'read-check-start',
+      label: readText.submit,
+      site: siteOf(manualSite),
+    });
+  });
 
   it.skipIf(!IS_WINDOWS)(`with the automated login: registers on the screen, discovers, defines and runs READ checks, checks and unchecks the screen on the list, and no secret marker is anywhere${IS_WINDOWS ? '' : ` [skipped: ${AUTOMATED_SKIP_REASON}]`}`, async () => {
     const site = siteOf(autoSite);
@@ -629,7 +723,7 @@ describe('T27g and T28f: no secret marker anywhere and no write request in the d
     await runScene(AUTO_PROFILE, site, true, SEND_VALUE_AUTO, REJECTED_VALUE_AUTO, async () => undefined);
     // 自動ログインは、手動のログインの段（受け渡しのサーバ）を使わない。
     expect(flow.relayOf().requested()).toBe(relayRequestsBefore);
-  }, SCENARIO_TIMEOUT_MS);
+  });
 
   it('sent only reads besides one login POST per job, with no request to the excluded paths and nothing outside the jobs (no write request)', () => {
     expect(windows.map(({ label }) => label)).toEqual([
@@ -698,5 +792,5 @@ describe('T27g and T28f: no secret marker anywhere and no write request in the d
       // SPEC-4: 一覧のチェックの保存の応答と、一覧の値も検索した（行の鍵が見つかる）。
       expect(found(record.rowKey).some((place) => place.startsWith('function:writeScreensFn:'))).toBe(true);
     }
-  }, SCENARIO_TIMEOUT_MS);
+  });
 });

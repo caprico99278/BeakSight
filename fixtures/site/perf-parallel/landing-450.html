@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>移った先の画面</title>
+<style>body { margin: 0; font: 16px/1.5 sans-serif; } main { padding: 16px; }</style>
+</head>
+<body>
+<!-- PERF-03 fix round 1（C-1a）: /perf-parallel/redirect-450 の 302 の先（リダイレクトの 2 歩目）。 -->
+<header><nav><a href="/perf-parallel/index.html">トップ</a> <button type="button" id="help" aria-haspopup="dialog">ヘルプ</button></nav></header>
+<main>
+  <h1>移った先の画面</h1>
+  <p>リダイレクトの先の、一つ目の画面です。</p>
+</main>
+<div id="help-window" role="dialog" aria-modal="true" aria-label="ヘルプ" hidden style="position: fixed; left: 10%; top: 10%; width: 80%; height: 60%; background: #fff; border: 1px solid #333;"><p>ヘルプの文です。</p><button type="button" id="help-inner">わかった</button></div>
+<script src="/perf-parallel/help.js"></script>
+</body>
+</html>

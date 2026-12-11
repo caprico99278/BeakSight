@@ -7,7 +7,7 @@
  *   `validateArtifact`。ジョブの管理が、発見のジョブの `discovery.json` を確かめる）も、自分の場所から `../../schemas/` の
  *   `<名前>.schema.json`（と、参照する `control/candidate.schema.json`）を読む。その部品の入った chunk の場所から同じ相対の位置に、
  *   成果物のスキーマ（`schemas/` の直下の `*.schema.json`）と Control のスキーマを写す。スキーマのファイルは、リポジトリの 1 つのまま（写すだけ）。
- * - 写す先は、ビルドの出力のフォルダ（`apps/local-ui/dist/`）の中でなければ、ビルドを止める（ほかの場所に書かない）。
+ * - 写す先は、ビルドの出力のフォルダ（Vite の `build.outDir`。`npm run build:ui` では、作りかけの版の `dist/`。SWAP-1）の中でなければ、ビルドを止める（ほかの場所に書かない）。
  * - 開発のサーバでは、部品はソースの場所（`src/control/`、`src/core/`）から読むので、何もしない。
  */
 import { cpSync, readdirSync } from 'node:fs';
@@ -35,7 +35,8 @@ const isInside = (path: string, directory: string): boolean => {
 };
 
 /** スキーマを、ビルドした画面のサーバの chunk から読める位置に写す。 */
-export function controlSchemasPlugin(repositoryRoot: string, distributionDirectory: string): Plugin {
+export function controlSchemasPlugin(repositoryRoot: string): Plugin {
+  let distributionDirectory: string | undefined;
   const moduleIdOf = (path: string): string => resolve(repositoryRoot, path).replaceAll('\\', '/');
   const controlValidatorId = moduleIdOf(CONTROL_SCHEMA_VALIDATOR_MODULE);
   const artifactValidatorId = moduleIdOf(ARTIFACT_SCHEMA_VALIDATOR_MODULE);
@@ -44,17 +45,22 @@ export function controlSchemasPlugin(repositoryRoot: string, distributionDirecto
     name: 'beaksight-control-schemas',
     apply: 'build',
     applyToEnvironment: (environment) => environment.config.consumer === 'server',
+    // 環境ごとの出力先（`client`・`server`）に分かれる前の値を読む（TanStack Start と同じ読み方。既定も同じ）。
+    config(config) {
+      distributionDirectory = resolve(config.root ?? '', config.build?.outDir ?? 'dist');
+    },
     writeBundle(outputOptions, bundle) {
       const outputDirectory = outputOptions.dir;
-      if (outputDirectory === undefined) {
+      const distribution = distributionDirectory;
+      if (outputDirectory === undefined || distribution === undefined) {
         this.error('the server build has no output directory');
       }
       const chunksWith = (moduleId: string) => Object.values(bundle).filter((output) => output.type === 'chunk'
         && Object.keys(output.modules).some((id) => id.replaceAll('\\', '/') === moduleId));
       const targetOf = (fileName: string): string => {
         const target = resolve(outputDirectory, dirname(fileName), SCHEMA_DIRECTORY_FROM_MODULE);
-        if (!isInside(target, resolve(distributionDirectory))) {
-          this.error(`the schemas would be copied outside ${distributionDirectory}: ${target}`);
+        if (!isInside(target, distribution)) {
+          this.error(`the schemas would be copied outside ${distribution}: ${target}`);
         }
         return target;
       };

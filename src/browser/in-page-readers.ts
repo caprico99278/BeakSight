@@ -15,7 +15,7 @@
 // - CC-128・CC-129（2026-11-06）: 枠の landmark の判定（`isLayoutLandmark`）と、要素が描く面の事実の読み方（`ownSurfaceFactsOf`）も、ここで 1 か所に持つ。
 //   部品は呼ばれた関数の中に本文として入るので、読み取りが main world か isolated world かは、呼ぶ側の今までのまま変わらない。
 
-import type { LoadingIndicatorEvidence } from '../core/evidence-types.js';
+import { PAGE_PLACES, type LoadingIndicatorEvidence, type PagePlace } from '../core/evidence-types.js';
 import type { OwnSurfaceFacts } from '../core/own-surface.js';
 import type { DestructiveActionFacts } from '../discovery/destructive-action.js';
 import type { StateStructureField } from '../discovery/state-keys.js';
@@ -39,7 +39,7 @@ export interface StateFieldCriteria {
 
 /**
  * SKIP-1（設計書 `2026-11-20-beaksight-discovery-skip-and-debug-timing-design.md` 2.1）: 操作さがしの候補になる要素の基準（`input` のうちボタンの形の型と、そのうち
- * 送信ボタンになる型）。操作さがしの probe（`src/discovery/probe.ts`）と、点検の段の DOM の数え方（`src/evidence/dom-collector.ts`）が、この値を部品
+ * 送信ボタンになる型）。操作さがしの probe（`src/browser/discovery/probe.ts`）と、点検の段の DOM の数え方（`src/evidence/dom-collector.ts`）が、この値を部品
  * （`discoveryCandidateElementOf`・`discoveryCandidateCountIn`）に渡す。
  */
 export interface DiscoveryCandidateElementCriteria {
@@ -52,6 +52,41 @@ export interface DiscoveryCandidateElementCriteria {
  * （`OVERSIZED_FIXED_ELEMENT_MIN_VIEWPORT_RATIO`）と同じく、内容の 3 割以上を覆う窓にする（日付の選択などの小さな小窓を前面の窓にしない）。
  */
 export const FRONT_WINDOW_MIN_VIEWPORT_RATIO = 0.3;
+
+/** 区分の中では landmark にならない要素の名前（ARIA の決まり。HTML-AAM）。 */
+export const SCOPED_LANDMARK_NAMES = Object.freeze(['header', 'footer'] as const);
+/** `header`・`footer` を landmark にしない、区分の要素と role（ARIA の決まり）。 */
+export const SECTIONING_SCOPE_SELECTOR = [
+  'article', 'aside', 'main', 'nav', 'section',
+  '[role="article"]', '[role="complementary"]', '[role="main"]', '[role="navigation"]', '[role="region"]',
+].join(', ');
+
+/**
+ * R12-U6: ページの中の置き場所の決め方の基準（要素の名前と role ごとの置き場所、区分の中では landmark にならない要素の名前と、その区分の selector）。
+ * 対応は名前と置き場所の組の並び（ページの中で object の鍵で引かない。`constructor` などの名前の要素で prototype の値を拾わない）。
+ */
+export interface PagePlaceCriteria {
+  readonly names: readonly (readonly [string, PagePlace])[];
+  readonly roles: readonly (readonly [string, PagePlace])[];
+  readonly scopedNames: readonly string[];
+  readonly sectioningScopeSelector: string;
+}
+
+/** R12-U6: ページの中の置き場所の基準の値（唯一の所）。 */
+export const PAGE_PLACE_CRITERIA: PagePlaceCriteria = Object.freeze({
+  names: Object.freeze([
+    ['header', 'HEADER'], ['nav', 'NAV'], ['main', 'MAIN'], ['aside', 'ASIDE'], ['footer', 'FOOTER'], ['dialog', 'DIALOG'],
+  ] as const),
+  roles: Object.freeze([
+    ['banner', 'HEADER'], ['navigation', 'NAV'], ['main', 'MAIN'], ['complementary', 'ASIDE'], ['contentinfo', 'FOOTER'], ['dialog', 'DIALOG'],
+    ['alertdialog', 'DIALOG'],
+  ] as const),
+  scopedNames: SCOPED_LANDMARK_NAMES,
+  sectioningScopeSelector: SECTIONING_SCOPE_SELECTOR,
+});
+
+/** R12-U6: ページの中で読んだ置き場所の値を確かめる（閉じた一覧にない値は、ページの JS が偽った値なので `NONE`）。 */
+export const pagePlaceOfRead = (raw: unknown): PagePlace => (PAGE_PLACES as readonly unknown[]).includes(raw) ? raw as PagePlace : 'NONE';
 
 /** SKIP-1: 操作さがしの候補になる要素の基準の値（唯一の所）。 */
 export const DISCOVERY_CANDIDATE_ELEMENT_CRITERIA: DiscoveryCandidateElementCriteria = Object.freeze({
@@ -112,7 +147,7 @@ export interface StandardReaders {
   readonly documentProperty: <T = unknown>(name: string) => T;
   /**
    * 要素の位置（文書の根からの、要素の子の中の番号の並び。XPath の `/*[n]` の並びと同じ数え方）。shadow root の中と、文書につながって
-   * いない要素は `null`（T32j-4。要素の橋渡し `src/discovery/isolated-read.ts` と、書き込みの form の読み取りが共有する）。
+   * いない要素は `null`（T32j-4。要素の橋渡し `src/browser/discovery/isolated-read.ts` と、書き込みの form の読み取りが共有する）。
    */
   readonly elementPathOf: (element: Element) => number[] | null;
   /** 位置（`elementPathOf` の並び）の要素。なければ `null`（空の並びも `null`）。 */
@@ -124,7 +159,7 @@ export interface StandardReaders {
   readonly openRoots: () => (Document | ShadowRoot)[];
   /**
    * PRE42-CC 組 5b（CC-099）: `openRoots` と同じ根を同じ順で返すが、`Element.prototype` の `shadowRoot` の標準の getter がない（ページの JS が
-   * 消した）ときは、例外にせず shadow root を飛ばす（文書だけになる）。link の取り出し（`src/crawl/discover-links.ts`）が使う（細工したページで
+   * 消した）ときは、例外にせず shadow root を飛ばす（文書だけになる）。link の取り出し（`src/browser/discover-links.ts`）が使う（細工したページで
    * 発見が止まらない。今までの link の取り出しの振る舞い）。
    */
   readonly optionalOpenRoots: () => (Document | ShadowRoot)[];
@@ -159,6 +194,12 @@ export interface StandardReaders {
    * 枠の部分の事実の読み取りが共有する。
    */
   readonly layoutLandmarksOf: (element: Element, criteria: LayoutLandmarkCriteria) => { readonly landmarks: string[]; readonly frame: Element | null };
+  /**
+   * R12-U6: 要素のページの中の置き場所（`PagePlace`）。要素そのものから外へ（shadow root では host へ移る）たどり、最初に当たる landmark で決める。ARIA の決まり
+   * （`isLayoutLandmark` と同じ）: 明示の `role` がある要素は `role`（最初の語）だけで決める。`criteria.scopedNames` の要素は、区分の要素の中にないときだけ
+   * landmark にする。当たらなければ `NONE`。link の取り出し・DOM の読み取り（重複の id）・axe の対象の読み取り（見出しの順）が共有する。
+   */
+  readonly pagePlaceOf: (element: Element, criteria: PagePlaceCriteria) => PagePlace;
   /**
    * COV-1・SLK-1: `root`（文書か要素）の中の見える欄の事実（名前・型・必須・無効・選択肢の値。文字の値は読まない）。状態の構造の鍵の読み取りと、共通の枠の
    * 部分の事実の読み取りが共有する。
@@ -418,6 +459,33 @@ function createStandardReadersInPage(): StandardReaders {
       }
     }
     return { landmarks, frame };
+  };
+  const pagePlaceOf = (element: Element, criteria: PagePlaceCriteria): PagePlace => {
+    const localNameOf = standardGetter<string>(Element.prototype, 'localName');
+    const parentElementOf = standardGetter<Element | null>(Node.prototype, 'parentElement');
+    const parentNodeOf = standardGetter<Node | null>(Node.prototype, 'parentNode');
+    const hostOf = standardGetter<Element>(ShadowRoot.prototype, 'host');
+    const flatTreeParentOf = (node: Element): Element | null => {
+      const parent = parentElementOf(node);
+      if (parent !== null) return parent;
+      const parentNode = parentNodeOf(node);
+      return parentNode instanceof ShadowRoot ? hostOf(parentNode) : null;
+    };
+    for (let node: Element | null = element; node !== null; node = flatTreeParentOf(node)) {
+      const roleValue: unknown = Element.prototype.getAttribute.call(node, 'role');
+      const role = typeof roleValue === 'string' ? (roleValue.trim().toLowerCase().split(/\s+/u)[0] ?? '') : '';
+      let place: PagePlace | undefined;
+      if (role !== '') {
+        place = criteria.roles.find(([candidate]) => candidate === role)?.[1];
+      } else {
+        const name = localNameOf(node);
+        const parent = parentElementOf(node);
+        const scoped = criteria.scopedNames.includes(name) && parent !== null && Element.prototype.closest.call(parent, criteria.sectioningScopeSelector) !== null;
+        place = scoped ? undefined : criteria.names.find(([candidate]) => candidate === name)?.[1];
+      }
+      if (place !== undefined) return place;
+    }
+    return 'NONE';
   };
   const eachIn = (root: Document | Element, selector: string, visit: (element: Element) => void): void => {
     const nodeListLengthOf = standardGetter<number>(NodeList.prototype, 'length');
@@ -993,7 +1061,7 @@ function createStandardReadersInPage(): StandardReaders {
   };
   return {
     standardGetter, optionalStandardGetter, standardProperty, documentProperty, elementPathOf, elementAtPath, openRoots, optionalOpenRoots, queryAllInRoots,
-    hasLinkAncestor, isVisible, isLayoutLandmark, layoutLandmarksOf, visibleStateFieldsIn, visibleHeadingLevelsIn, ownSurfaceFactsOf, destructiveActionFactsOf,
+    hasLinkAncestor, isVisible, isLayoutLandmark, layoutLandmarksOf, pagePlaceOf, visibleStateFieldsIn, visibleHeadingLevelsIn, ownSurfaceFactsOf, destructiveActionFactsOf,
     pressableButtonFactsOf,
     scrollAncestorsOf, isScrollableBox, clippingAncestorsOf, selectorOf, hitPointsOf, loadingIndicatorsIn, openModalDialogs, frontWindows,
     isValueEntryFocus, discoveryCandidateElementOf, discoveryCandidateCountIn,
@@ -1009,15 +1077,30 @@ const STANDARD_READERS_SOURCE = String(createStandardReadersInPage);
  */
 export type InPageArguments = readonly [unknown?, unknown?];
 
-/** ページの中で読む関数。最初の引数で部品を受け取る。関数の外の値（定数・関数）を参照してはいけない（必要な値は入力で渡す）。 */
-export type InPageReader<A extends InPageArguments, O> = (readers: StandardReaders, ...args: A) => O;
+/**
+ * A-07: 呼ぶ側が部品に足す、ページの中の関数（名前 → 関数）。1 つの読み取りの関心ごとを別の関数に分けるときに使う。読む関数と同じく、関数の外の値を
+ * 参照してはいけない。名前は `StandardReaders` の名前と重ねない。
+ */
+export type InPageParts = Readonly<Record<string, (...args: never[]) => unknown>> & { readonly [K in keyof StandardReaders]?: never };
+
+/** ページの中で読む関数。最初の引数で部品（と、足した関数 `P`）を受け取る。関数の外の値（定数・関数）を参照してはいけない（必要な値は入力で渡す）。 */
+export type InPageReader<A extends InPageArguments, O, P extends InPageParts = Record<never, never>> = (readers: StandardReaders & P, ...args: A) => O;
 
 /**
  * 読む関数 `reader` に部品を組み込み、ページの中で動く 1 つの関数を返す（入力と出力の型は `reader` のまま）。返した関数を、今までの
  * ページの中の関数と同じく `page.evaluate`・`ElementHandle.evaluate`・`page.evaluateHandle`・`readInIsolatedWorld` に渡す。
  * 組み立ては Node の側で行う（呼ぶ側はモジュールの読み込みのときに 1 回だけ呼び、結果を定数に持つ）。
+ * A-07: `parts` を渡すと、その関数を部品に足す（読む関数は `R.<名前>` で呼ぶ）。evaluate の回数は変わらない。
  */
-export function composeInPage<A extends InPageArguments, O>(reader: InPageReader<A, O>): (...args: A) => O {
-  // Node の側で、本文の文字列から関数を作る（ページの中では eval しない）。部品はページの中で、呼ばれるたびに作る。
-  return new Function('first', 'second', `return (${String(reader)})((${STANDARD_READERS_SOURCE})(), first, second);`) as (...args: A) => O;
+export function composeInPage<A extends InPageArguments, O, P extends InPageParts = Record<never, never>>(
+  reader: InPageReader<A, O, P>,
+  parts?: P,
+): (...args: A) => O {
+  // Node の側で、本文の文字列から関数を作る（ページの中では eval しない）。部品はページの中で、呼ばれるたびに作る。足す関数は、オブジェクトの
+  // リテラルで部品に並べる（ページの JS が書き換えられる `Object.assign` などを通さない）。
+  const partSources = Object.entries(parts ?? {}).map(([name, part]) => `${JSON.stringify(name)}: (${String(part)})`);
+  const readers = partSources.length === 0
+    ? `(${STANDARD_READERS_SOURCE})()`
+    : `{ ...(${STANDARD_READERS_SOURCE})(), ${partSources.join(', ')} }`;
+  return new Function('first', 'second', `return (${String(reader)})(${readers}, first, second);`) as (...args: A) => O;
 }

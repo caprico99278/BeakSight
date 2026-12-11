@@ -98,7 +98,8 @@ const SCHEMA_VERSION_GOLDEN: readonly (readonly [name: string, id: string, schem
   ['audit', 'urn:beaksight:schema:audit:2.0', 'audit-schema/2.0'],
   // REC-3: ディスクの形は 2.0（メモリの形は 1.1）。保存のページは 1.1（中身がディスクの形）。`$id` は変えない。
   ['page', 'urn:beaksight:schema:page:1.0', ['page-schema/1.1', 'page-schema/2.0']],
-  ['checkpoint', 'urn:beaksight:schema:checkpoint:1.0', 'checkpoint-schema/1.0'],
+  // Q41: 2.0 は巡回の記録を journal（`checkpoint/frontier.jsonl`）に置ける版（書く版）。1.0 の保存も読む（`$id` は変えない）。
+  ['checkpoint', 'urn:beaksight:schema:checkpoint:1.0', ['checkpoint-schema/1.0', 'checkpoint-schema/2.0']],
   ['checkpoint-page', 'urn:beaksight:schema:checkpoint-page:1.0', 'checkpoint-page-schema/1.1'],
   // AUD-9a: Finding に groupingKeys を足し、新しい Finding は 1.1 を書く（`$id` は変えない）。欄のない古い Run の 1.0 も読む。
   ['finding', 'urn:beaksight:schema:finding:1.0', ['finding-schema/1.0', 'finding-schema/1.1']],

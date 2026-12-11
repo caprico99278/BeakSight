@@ -45,8 +45,9 @@
  *    T32f: 続けて、HTML の報告（`action-report.html`）と書き込みのバンドル（ZIP）を `writeActionPresentation` で書く（伏せ字の後の文書から
  *    `createActionPresentation` で 1 回だけ組み立てる）。`action-run.json` は最後。
  * 読み込み: 画面の確かめ（GET 1）、書き込みの画面（GET 1）、POST（と結果の画面への redirect）、照合の READ（対象の画面と READ の URL の GET 2）。
- * どれも設定の間隔（`crawl.minNavigationIntervalMs`。`NavigationPacer`）を守る。読み込み直しはしない。止める要求は、押す前の各段の前で確かめる
- * （押した後は止めない）。
+ * 読み込み直しはしない。止める要求は、押す前の各段の前で確かめる（押した後は止めない）。
+ * DEF-340（設計書 `2026-11-30-beaksight-def-338-interval-between-pages-design.md` 5 章）: 設定の間隔（`crawl.minNavigationIntervalMs`。`NavigationPacer`）は、この書き込みの
+ * 最初の読み込み（別の画面からの移り）の前だけ空ける。1 件の書き込みの前後の読み込みと押す前は待たない（不調・減速の後は、どの読み込みの前も空ける）。
  *
  * PL-6a（設計書 `doc/design/2026-10-26-beaksight-plain-ui-design.md` 8.1。調査 FV-0 の案 (b2)）: form の書き込みの結果の判定を、人が入れる条件（検証の
  * 指定の成功の条件と入力の誤りの条件。契約から外し、結果の判定のしかたの印 `FORM_STRUCTURE` に置き換えた）から、構造の判定に変えた。form の登録の ID は、
@@ -195,7 +196,7 @@ import {
   type WriteFormSpec,
   type WriteUpdateFormSpec,
 } from '../browser/write-form-submitter.js';
-import { EXIT_CODES } from '../cli/exit-codes.js';
+import { EXIT_CODES } from '../core/exit-codes.js';
 import type { AuditConfig } from '../config/types.js';
 import { actionApiSummaryOf } from '../control/actions/action-api-summary.js';
 import {
@@ -255,14 +256,16 @@ import { lastRecordIdLikePathSegmentIndexOf, type ApiJsonValueType } from '../co
 import type { RunId, RunStatus } from '../core/contracts.js';
 import { jsonValueOf } from '../core/json-value.js';
 import { wait } from '../core/deadline.js';
-import { ERROR_HTTP_STATUS_RANGE, isHttpStatusInRange, type HttpStatusRange } from '../core/http-status.js';
+import { ERROR_HTTP_STATUS_RANGE, isHttpStatusInRange, SITE_UNAVAILABLE_HTTP_STATUSES, type HttpStatusRange } from '../core/http-status.js';
 import { CONTEXT_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import { observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
 import { watchProgress } from '../core/progress-watch.js';
 import { attachPageProgressSignals } from '../browser/page-progress-signals.js';
 import { deriveRunStatus } from '../core/status.js';
 import { formatCompactUtcTimestamp } from '../core/utc-timestamp.js';
-import { createNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
+import {
+  createNavigationPacer, createScreenNavigationPacers, noteSiteUnavailable, type LaneBoundNavigationPacer, type NavigationPacer,
+} from '../crawl/navigation-pacer.js';
 import {
   FORM_SCENARIO_TRANSPORT,
   SCENARIO_API_FIELD_TYPES,
@@ -276,7 +279,7 @@ import {
   type CandidateLocation,
   type DiscoveredCandidate,
 } from '../discovery/candidate-contracts.js';
-import { DISCOVERY_READ_TIMEOUT_MS } from '../discovery/discover-page.js';
+import { DISCOVERY_READ_TIMEOUT_MS, readCandidatePage, type ReadCandidatePage } from '../browser/discovery/discover-page.js';
 import {
   formShapeKeyOf,
   listRowFormTemplatedIdentityDigestOf,
@@ -284,34 +287,34 @@ import {
   recordIdOfPathPattern,
   templatedIdentityDigestForRecordIdOf,
 } from '../discovery/fingerprint.js';
-import { locationOfUrl, probePageCandidates } from '../discovery/probe.js';
+import { locationOfUrl, probePageCandidates } from '../browser/discovery/probe.js';
 import type { ReadCheckExecutedEvidence } from '../discovery/read-check-evaluation.js';
 import {
   findListRowsContainingValue,
   listRowOfFormPath,
-  readCandidatePage,
   readListRowPaths,
   type ListRowReference,
   type ListRowSearchOutcome,
-  type ReadCandidatePage,
-} from '../discovery/read-executor.js';
+} from '../browser/discovery/read-executor.js';
 import {
   InFlightRequestCounter,
   discoverySettlePolicyOf,
   settlePolicyOfWindows,
   waitForDiscoverySettled,
   type QuietSource,
-} from '../discovery/settle.js';
+} from '../browser/discovery/settle.js';
 import {
+  intervalTrackingNavigationPacer,
   jobContextFactoryOptions,
   recordRunStageCarry,
   sessionKeyLostDetailOf,
   type AuditStageRunState,
   type RunStageCarry,
 } from '../orchestration/audit-stage-run.js';
-import { auditSendOptionsOf } from '../orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../browser/audit-send-options.js';
 import { sessionLostUrlOf, type RunAuthentication } from '../orchestration/authenticated-run.js';
 import { navigatePage } from '../orchestration/page-navigation.js';
+import { siteUnavailabilityOf } from '../orchestration/site-availability.js';
 import { closePassiveContextBeforeDeadline } from '../orchestration/passive-session-close.js';
 import type { BrowserLauncher, BrowserLease } from '../orchestration/preflight.js';
 import { createActionPresentation } from '../report/action-bundle.js';
@@ -353,6 +356,7 @@ import {
   type GuardedPageVisitOptions,
 } from './worker-run-session.js';
 import type { WorkerWriteRecheckOutcome, WorkerWriteSubmissionReport } from './write-ipc.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 日時の名前（誤りの文に使う）。 */
 const WRITE_CREATE_TIME_SUBJECT = 'write create run time';
@@ -971,7 +975,7 @@ interface ApiUpdateQuietMemory {
 /** RB-11: 画面の、要求が止んだかの確かめ（最後の終わりから、落ち着きの待ちの静かな時間が過ぎたか）。止んでいなければ、残りの読み取りで待ちを省く。 */
 const rememberQuietTimedOut = (counter: QuietSource, quiet: ApiUpdateQuietMemory): void => {
   const quietSince = counter.quietSinceMs();
-  if (quietSince === null || Date.now() - quietSince < quiet.windows.discoverySettle.networkQuietMs) {
+  if (quietSince === null || SYSTEM_CLOCK.now() - quietSince < quiet.windows.discoverySettle.networkQuietMs) {
     quiet.quietTimedOut = true;
   }
 };
@@ -1550,7 +1554,7 @@ async function apiListRowWriteOnStage(
  * 一覧の画面の照合の READ（行の確かめつき）が一致したときだけ一致（ほかは照合できない null）。窓を開き直さないので、保つ欄とページが決める鍵は照合せず、証拠に
  * 入れない（送る時に Guard が前の値と照らしている）。前の値がなければ null。
  */
-export const apiListRowUpdateEvidenceOf = (
+const apiListRowUpdateEvidenceOf = (
   prior: ApiUpdateFieldValues | null,
   values: Readonly<Record<string, string | null>>,
   readResult: ActionRunReadVerification['result'] | null,
@@ -1649,7 +1653,7 @@ const NO_BINDING: CandidateJsBinding = Object.freeze({ form: [], submitter: [], 
  * の候補。同じなら、その候補の送信ボタンの語（承認の候補の語と同じ）を返す。違う・読めないときは理由。
  */
 async function rowFormIdentityOf(page: Page, formPath: readonly number[], approvedDigest: string): Promise<RowFormLocation> {
-  const probe = await probePageCandidates(page, Date.now() + DISCOVERY_READ_TIMEOUT_MS);
+  const probe = await probePageCandidates(page, SYSTEM_CLOCK.now() + DISCOVERY_READ_TIMEOUT_MS);
   // L13（N28〜N30）: probe は数と長さで切らなくなった（前は上限で読み切れなければ `FORM_UNREADABLE`）。識別の digest は全部の欄で比べる。
   if (probe.status !== 'READ') {
     return { ok: false, reason: 'FORM_UNREADABLE' };
@@ -1969,6 +1973,8 @@ interface WriteStageInput {
   readonly watch: WriteStageWatch;
   readonly factory: BrowserContextFactory;
   readonly pacer: NavigationPacer;
+  /** DEF-340: この書き込みに結んだ読み込みの口（`WriteStageRequest.screenPacer`）。 */
+  readonly screenPacer: LaneBoundNavigationPacer;
   readonly monitor: WriteStageMonitor;
   readonly context: BrowserContext;
   readonly page: Page;
@@ -2091,14 +2097,17 @@ async function formWriteFillAndPress(input: WriteStageInput, write: WorkerStartW
  * 送らずに止める結果を返す。続けてよければ null。
  */
 async function openWriteStagePage(input: WriteStageInput, formPage: CandidateLocation): Promise<WriteStageResult | null> {
-  const { request, pacer, page, ledger } = input;
+  const { request, pacer, screenPacer, context, page, ledger } = input;
   const { config, authentication } = request;
-  await pacer.beforeNavigation();
+  // DEF-340: 書き込みの画面は、送る前の確かめと同じ書き込みの中の読み込み（待たない。不調・減速の後は Run 全体の間隔）。許可は、この Context に結ぶ。
+  await screenPacer.beforeNavigation();
+  screenPacer.bindNavigationPermit(context);
   const navigation = await navigatePage(page, pageUrlOf(formPage), {
     timeoutMs: config.crawl.navigationTimeoutMs,
     ledger,
     allowedQueryParameters: new Set(config.crawl.allowedQueryParameters),
   });
+  if (siteUnavailabilityOf(navigation.loadObservation) !== null) noteSiteUnavailable(pacer);
   const lostBeforeWrite = sessionLostUrlOf(page, ledger, authentication.sessionLostPathPrefix);
   if (lostBeforeWrite !== null) {
     return { ...precheckStopped('SESSION_LOST'), sessionLostUrl: lostBeforeWrite };
@@ -2123,7 +2132,7 @@ async function submissionWindowDetailOf(input: WriteStageInput): Promise<Prechec
 }
 
 /**
- * 押す直前の確かめ（form と API で共通。T40b-1 で取り出した）。押す前の最後の読み込みの間隔を守り、止める印 → 監査の段 → 送る直前の確かめ直し（IPC の
+ * 押す直前の確かめ（form と API で共通。T40b-1 で取り出した）。押す前の読み込みの口を通り（DEF-340: 同じ書き込みの中なので、不調・減速の後だけ間隔を待つ）、止める印 → 監査の段 → 送る直前の確かめ直し（IPC の
  * 往復）→ 止める印と監査の段、の順に確かめる。押してよければ真。
  * T30R-fix-1（DEF-103）: 最後の待ちの後に止める印を確かめ、送る直前の確かめ直しをしてから押す（その間に待ちと読み込みを入れない）。
  * T37a fix round 1: 押す直前（確かめ直しの前と後）に、鍵の消失と上限を確かめる（書き込みの段の読み込みで上限に届いた回を含む）。
@@ -2135,7 +2144,7 @@ async function readyToPress(
   input: WriteStageInput,
   beforeRecheck?: () => Promise<PrecheckFailureDetail | null>,
 ): Promise<PrecheckFailureDetail | null> {
-  const { request, pacer } = input;
+  const { request, screenPacer, context } = input;
   const { stopSignal } = request;
   // T44e（Task 44 の設計書 P2-4）: 押さないときは、具体的な理由を返す（押してよければ null。確かめの順と、押す・押さないは今のまま）。
   const stopOrAuditStage = (): PrecheckFailureDetail | null => {
@@ -2144,7 +2153,8 @@ async function readyToPress(
     }
     return auditStageStopsWrite(input.auditStage) ? 'AUDIT_STAGE_STOPPED' : null;
   };
-  await pacer.beforeNavigation();
+  await screenPacer.beforeNavigation();
+  screenPacer.bindNavigationPermit(context);
   const first = stopOrAuditStage();
   if (first !== null) {
     return first;
@@ -2865,6 +2875,8 @@ export interface WriteStageRequest {
   readonly request: WriteCreateRunRequest;
   readonly plan: Extract<WriteStagePlan, { readonly kind: 'STAGE' }>;
   readonly auditStage: AuditStageRunState | null;
+  /** DEF-340: この書き込みに結んだ読み込みの口（送る前の確かめ・照合の READ と同じもの。最初の読み込みだけが画面の移り）。 */
+  readonly screenPacer: LaneBoundNavigationPacer;
   /** 書き込みの段の Context を開けた（ここから後の例外は、送信の報告を「分からない」にする）。 */
   readonly onEntered: () => void;
   /**
@@ -2937,13 +2949,21 @@ async function performWrite(
     return facts;
   };
   // DEF-100 fix: pacer は PREFLIGHT の前に作り、factory にも渡す（Guard が main frame の文書の要求を送った時刻を記録する）。
-  const pacer = request.navigationPacer ?? createNavigationPacer({ minIntervalMs: config.crawl.minNavigationIntervalMs, now, sleep: wait });
+  // DEF-340: 発見・READ の段と同じく、前の段で上げた間隔（減速）を覚えて、次の段へ持ち越す。
+  const intervalTracking = intervalTrackingNavigationPacer(
+    request.navigationPacer ?? createNavigationPacer({ minIntervalMs: config.crawl.minNavigationIntervalMs, now, sleep: wait }),
+    config.crawl.minNavigationIntervalMs,
+    request.navigationPacer === undefined ? undefined : request.stageCarry?.carriedMinIntervalMs,
+  );
+  const { pacer } = intervalTracking;
+  // DEF-340: 1 件の書き込みの読み込みは、1 つの画面の印で数える（最初の読み込みだけが画面の移り）。
+  const screenPacer = createScreenNavigationPacers(pacer)(undefined, Symbol('write'));
   // T35R2-fix（T35R2 の C-1）: 監査の段の口があれば、Run と同じ部品で作った上限の部品も渡す。T37a（Task 37 の設計書 3.1）: 書き込みのジョブは、Task 39
   // まで登録した読み取りの手続きの呼び出しを通さない（`NONE`）。T37a fix round 1: 作った状態で、書き込みの段を開く前と押す直前に、鍵の消失と上限を
   // 確かめ、当たれば送らずに「送っていない」で終える。
   const { factoryOptions, state: auditStage } = jobContextFactoryOptions(authentication, now, 'NONE', request.stageCarry?.serviceRequestWindowMs ?? []);
-  // OP-2: まとめて実行の書き込みの段の持ち越し（読み込みの間隔は、この段の pacer と設定の最小の間隔。書き込みの段は間隔を上げない）。
-  const navigationCarry = (): Parameters<typeof recordRunStageCarry>[3] => ({ pacer, minIntervalMs: config.crawl.minNavigationIntervalMs, now });
+  // OP-2: まとめて実行の書き込みの段の持ち越し（読み込みの間隔は、この段の pacer と最小の間隔。書き込みの段は間隔を上げない。前の段で上げた間隔は持ち越す）。
+  const navigationCarry = (): Parameters<typeof recordRunStageCarry>[3] => ({ pacer, minIntervalMs: intervalTracking.minIntervalMs(), now });
   // RB-11: Run の前の確認・送る前の確かめ・書き込みの段・照合の READ は、段の口に頼む（省略は本物）。
   const ports = request.writePorts ?? PLAYWRIGHT_WRITE_PORTS;
   const session = await ports.open({
@@ -2962,6 +2982,8 @@ async function performWrite(
       // LU-SFIX5（LU-SREV4 の Important-1）: 書き込みのジョブの factory の印（ジョブの中のどの Context の後も、ページが書ける状態をジョブの始まりの世代に固定する）。
       writeJob: true,
       navigationPacer: pacer,
+      // RB-2: 差し込まれた観察の窓の一式（閉じる前の待ち）を factory にも渡す（なければ本番の値。Run Coordinator と同じ）。
+      ...(request.observationWindows === undefined ? {} : { observationWindows: request.observationWindows }),
       ...(request.writeSubmissionCertificates === undefined ? {} : { writeSubmissionCertificates: request.writeSubmissionCertificates }),
     },
   }, pacer);
@@ -2975,6 +2997,8 @@ async function performWrite(
     const options: ReadCheckPageVisitOptions = {
       config, allowedQueryParameters: new Set(config.crawl.allowedQueryParameters), authentication,
       settlePolicy: discoverySettlePolicyOf(request.observationWindows),
+      // DEF-236・DEF-340: 1 件の書き込みの中の読み込みは、見せたまま待たずに閉じる（次の読み込みは同じ書き込みの中か、ない）。
+      lanePacer: screenPacer, pacingWaitBeforeClose: false,
     };
     if (stopSignal.aborted) {
       return report(notSent(PRECHECK_FAILED, { precheckDetail: 'STOPPED' }));
@@ -2993,7 +3017,7 @@ async function performWrite(
     // REV-RB8911 M-3（DEF-280）: 押した時刻は段の外の入れ物に受ける（押した後に段の本体が例外で終わっても、記録に残す）。
     const pressed: { at: Date | null } = { at: null };
     const ran = await session.runWriteStage({
-      request, plan, auditStage, onEntered: () => { reporting.stageEntered = true; }, onPressed: (at) => { pressed.at = at; },
+      request, plan, auditStage, screenPacer, onEntered: () => { reporting.stageEntered = true; }, onPressed: (at) => { pressed.at = at; },
     });
     if (ran.kind === 'NOT_OPENED') {
       return report(notSent(PRECHECK_FAILED, { candidateDigestMatched: true, precheckDetail: 'PAGE_UNAVAILABLE' }));
@@ -3014,6 +3038,8 @@ async function performWrite(
     // 外なら記録しない（`apiResponseFactsOf`）。
     const unjudgedStatus = isWorkerStartApiWrite(write) ? apiResponseFactsOf(guardReport).httpStatus : guardReport.responseStatus;
     const httpStatus = guardReport.responseReceived ? stage.httpStatus ?? unjudgedStatus : null;
+    // DEF-340: 送った書き込みの応答がないか 429・503 などなら、この後の読み込み（次の段を含む）は Run 全体の間隔。
+    if (httpStatus === null || SITE_UNAVAILABLE_HTTP_STATUSES.some((status) => status === httpStatus)) noteSiteUnavailable(pacer);
     const responseJudgement = httpStatus === null ? null : stage.responseJudgement ?? 'NO_CONDITION_MATCHED';
     /** 送った回の事実（照合の READ の証拠と UPDATE の証拠と違反は、段ごとに決める）。 */
     const sentFacts = (readEvidence: ReadCheckExecutedEvidence | null, updateEvidence: WriteUpdateEvidence | null, sentViolation: boolean): WriteFacts =>
@@ -3047,7 +3073,7 @@ async function performWrite(
         // LU-10（設計書 4.0.1 の K3、5.5 の 7）: 一覧の行の更新の照合は、窓を開き直さず、新しい Context で一覧の画面を 1 回読み、行を選ぶ値で選んだ行に変えた欄の
         // 新しい値があるかを確かめる（照合の READ の唯一の部品 `verifyRecordPageReadCheck` に行の選び方を渡す）。行がちょうど 1 つでない・値がないときは、照合
         // できない（「送ったが確かめられませんでした」の側）。
-        const listVerified = await session.visitAndReadRecordPage(write.readVerification, recordId, { ...options, auditStage, ...LAST_LOAD_OF_JOB }, {
+        const listVerified = await session.visitAndReadRecordPage(write.readVerification, recordId, { ...options, auditStage }, {
           rowKeyValue: apiUpdate.listRow.rowKeyValue,
         });
         if (listVerified.sessionLostUrl !== null) {
@@ -3069,7 +3095,7 @@ async function performWrite(
           return sentFacts(null, apiUpdateEvidence, violation || after.violation);
         }
       }
-      const verified = await session.visitAndReadRecordPage(write.readVerification, recordId, { ...options, auditStage, ...LAST_LOAD_OF_JOB });
+      const verified = await session.visitAndReadRecordPage(write.readVerification, recordId, { ...options, auditStage });
       if (verified.sessionLostUrl !== null) {
         observer.onSessionLost(redactUrlSecrets(verified.sessionLostUrl));
       }
@@ -3102,7 +3128,7 @@ async function runWriteStageOn(factory: BrowserContextFactory, pacer: Navigation
   try {
     const page = await factory.createPassivePage(context);
     const stageInput: WriteStageInput = {
-      request, onPressed: input.onPressed, watch: writeStageWatchOf(request), factory, pacer, monitor, context, page, ledger, update: plan.updateStage, apiUpdate: plan.apiUpdate, auditStage,
+      request, onPressed: input.onPressed, watch: writeStageWatchOf(request), factory, pacer, screenPacer: input.screenPacer, monitor, context, page, ledger, update: plan.updateStage, apiUpdate: plan.apiUpdate, auditStage,
       formShapeKey: plan.formShapeKey, formListRow: plan.formListRow,
     };
     stage = isWorkerStartApiWrite(write) ? await apiWriteOnStage(stageInput, write) : await writeOnStage(stageInput, write);
@@ -3119,13 +3145,7 @@ async function runWriteStageOn(factory: BrowserContextFactory, pacer: Navigation
   };
 }
 
-/**
- * DEF-236（設計書 `2026-11-09-beaksight-visible-pacing-wait-design.md` 3.2）: 送った後の照合の READ は、書き込みのジョブの最後の読み込みなので、画面を見せたまま
- * 次の読み込みの間隔を待たずに閉じる（`pacingWaitBeforeClose`。`verifyReadCheck` は、候補の画面の後には今どおり待つ）。送る前の読み込みは、送る段が続くので待つ。
- */
-const LAST_LOAD_OF_JOB = Object.freeze({ pacingWaitBeforeClose: false });
-
-/** PL-6a: form の送った後の照合で使うもの（書き込みの段を閉じた後。凍結した Context と READ の URL の Context を、間隔を守って開く）。 */
+/** PL-6a: form の送った後の照合で使うもの（書き込みの段を閉じた後。凍結した Context と READ の URL の Context を、同じ書き込みの中として開く）。 */
 interface FormSentInput {
   readonly request: WriteCreateRunRequest;
   readonly session: WriteSession;
@@ -3172,7 +3192,7 @@ async function formSentFactsOf(
   const structural = isFormStructureStatus(formFacts.httpStatus) && !violation;
   /** 照合の READ（監査の段の判定できない決まりを当てる。鍵の消失はセッションの切れ）。証拠の全体を残す（実行しなかった定義は残さない）。 */
   const readVerification = async (): Promise<ReadCheckExecutedEvidence | null> => {
-    const verified = await verifyReadCheck(session, write.readVerification, { ...options, auditStage, ...LAST_LOAD_OF_JOB });
+    const verified = await verifyReadCheck(session, write.readVerification, { ...options, auditStage });
     if (verified.sessionLostUrl !== null) {
       observer.onSessionLost(redactUrlSecrets(verified.sessionLostUrl));
     }
@@ -3191,7 +3211,7 @@ async function formSentFactsOf(
   if (write.update !== undefined && formListRow !== undefined) {
     let readEvidence: ReadCheckExecutedEvidence | null = null;
     if (structural) {
-      const verified = await verifyReadCheck(session, write.readVerification, { ...options, auditStage, ...LAST_LOAD_OF_JOB }, {
+      const verified = await verifyReadCheck(session, write.readVerification, { ...options, auditStage }, {
         rowKeyValue: formListRow.listRow.rowKeyValue,
       });
       if (verified.sessionLostUrl !== null) {

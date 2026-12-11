@@ -280,6 +280,31 @@ describe('scenario store (T28c): revisions', () => {
 });
 
 describe('scenario store (T28c): approval and revocation', () => {
+  // RS2（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D5）: 止めた操作さがしの結果をすぐ記録すると、読まなかった画面の候補が `NOT_REVISITED` に
+  // なり、その承認は使えない。続きが Run の全体を続きのジョブとして記録し直すと、候補が戻り、承認は再び使える。
+  it('makes the approval usable again when the continued discovery records the whole Run after the stopped one (RS2)', () => {
+    create();
+    expect(approve().ok).toBe(true);
+    const stopped: DiscoveryDocument = {
+      ...discoveryDocument('job-stopped', []),
+      runStatus: 'PARTIAL',
+      endReason: 'STOPPED',
+      pages: [{
+        url: 'http://127.0.0.1:4173/members',
+        state: 'READ',
+        record: { location: { origin: 'http://127.0.0.1:4173', path: '/members' }, incompleteReasons: [], candidates: [] },
+        blockedRequests: 0,
+      }],
+    };
+    recordDiscoveryCandidates(database, {
+      profileId: PROFILE_ID, jobId: 'job-stopped', at: '20261012030500', entries: [], readPagePaths: discoveryReadPagePaths(stopped),
+    });
+    expect(readScenarioApprovalStatus(database, 'scenario-1', EXTERNAL, IN_TTL)?.validity).toEqual({ approved: false, reasons: ['CANDIDATE_MISSING'] });
+
+    discover('job-continued', [CREATE_CANDIDATE, UPDATE_CANDIDATE, READ_CANDIDATE], '20261012031000');
+    expect(readScenarioApprovalStatus(database, 'scenario-1', EXTERNAL, IN_TTL)?.validity).toMatchObject({ approved: true });
+  });
+
   it('appends an approval of LOCAL_OPERATOR when the revision and the digest match, and the approval is valid', () => {
     create();
     const digest = digestOf();
@@ -591,6 +616,33 @@ describe('scenario store (T31b): UPDATE scenarios', () => {
     update: { targetCreateScenarioId: 'scenario-1', formPathTemplate: '/members/{id}/edit', actionPathTemplate: '/members/{id}', keepFieldNames: [] },
   });
 
+  /** 照合の READ を持つ、承認できる UPDATE の下書き（DEF-351: 照合のない更新は承認しない）。 */
+  const approvableUpdateDraft = (): Record<string, unknown> => {
+    expect(createReadCheck(database, {
+      readCheckId: 'rc-update', profileId: PROFILE_ID, at: CREATED_AT,
+      definition: { targetIdentityDigest: READ_CANDIDATE.identityDigest, parameters: { q: 'x' }, expectations: [{ kind: 'ROW_COUNT_AT_LEAST', count: 1 }] },
+    }).ok).toBe(true);
+    return {
+      ...UPDATE_DRAFT,
+      sideEffectConfirmations: ALL_CONFIRMED,
+      verification: {
+        resultJudgement: 'FORM_STRUCTURE',
+        recordId: null,
+        readVerification: {
+          readCheckId: 'rc-update', revision: 1, bindings: [{ parameterName: 'q', fieldName: 'name' }], expectations: [{ kind: 'ROW_COUNT_EQUALS', count: 1 }],
+        },
+      },
+    };
+  };
+
+  it('does not approve an UPDATE scenario without a verification (DEF-351)', () => {
+    expect(create().ok).toBe(true);
+    expect(create({ ...UPDATE_DRAFT, sideEffectConfirmations: ALL_CONFIRMED }, 'scenario-update').ok).toBe(true);
+    const result = approve({ scenarioId: 'scenario-update', expectedApprovalDigest: digestOf('scenario-update') });
+    expect(result.ok ? null : [result.reason, result.invalidityReasons]).toEqual(['SCENARIO_NOT_APPROVABLE', []]);
+    expect(readScenario(database, 'scenario-update')?.state).toBe('DRAFT');
+  });
+
   /** 保存した版から UPDATE の指定を除く（UPDATE の指定の前に保存した版の形）。 */
   /** UPDATE の指定の前に保存した版の形に書き換える（`omit` なら項目をなくし、そうでなければ null にする）。 */
   const dropUpdateSpec = (scenarioId: string, omit: boolean): void => {
@@ -655,7 +707,7 @@ describe('scenario store (T31b): UPDATE scenarios', () => {
 
   it('approves an UPDATE scenario with the templated digests of the index (version 9. T31e)', () => {
     expect(create().ok).toBe(true);
-    expect(create({ ...UPDATE_DRAFT, sideEffectConfirmations: ALL_CONFIRMED }, 'scenario-update').ok).toBe(true);
+    expect(create(approvableUpdateDraft(), 'scenario-update').ok).toBe(true);
     expect(readScenarioApprovalStatus(database, 'scenario-update', EXTERNAL, IN_TTL)?.validity)
       .toEqual({ approved: false, reasons: ['NOT_APPROVED'] });
     const result = approve({ scenarioId: 'scenario-update', expectedApprovalDigest: digestOf('scenario-update') });
@@ -664,7 +716,7 @@ describe('scenario store (T31b): UPDATE scenarios', () => {
 
   it('keeps an UPDATE approval valid with the index of another record page only (T31e)', () => {
     expect(create().ok).toBe(true);
-    expect(create({ ...UPDATE_DRAFT, sideEffectConfirmations: ALL_CONFIRMED }, 'scenario-update').ok).toBe(true);
+    expect(create(approvableUpdateDraft(), 'scenario-update').ok).toBe(true);
     expect(approve({ scenarioId: 'scenario-update', expectedApprovalDigest: digestOf('scenario-update') }).ok).toBe(true);
     // 次の発見で、レコード 1 の画面は読まず、レコード 2 の画面だけを読んだ（レコード 1 の候補は `NOT_REVISITED`）。
     latest = discover('job-d2', [CREATE_CANDIDATE, OTHER_RECORD_UPDATE_CANDIDATE, READ_CANDIDATE], '20261012000500');
@@ -673,7 +725,7 @@ describe('scenario store (T31b): UPDATE scenarios', () => {
 
   it('does not approve an UPDATE scenario with an index written before version 9 (CANDIDATE_TEMPLATES_UNAVAILABLE)', () => {
     expect(create().ok).toBe(true);
-    expect(create({ ...UPDATE_DRAFT, sideEffectConfirmations: ALL_CONFIRMED }, 'scenario-update').ok).toBe(true);
+    expect(create(approvableUpdateDraft(), 'scenario-update').ok).toBe(true);
     dropTemplatedDigests();
     const result = approve({ scenarioId: 'scenario-update', expectedApprovalDigest: digestOf('scenario-update') });
     expect(result.ok ? null : [result.reason, result.invalidityReasons]).toEqual(['SCENARIO_NOT_APPROVABLE', ['CANDIDATE_TEMPLATES_UNAVAILABLE']]);

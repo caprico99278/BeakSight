@@ -5,8 +5,9 @@
 import { unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { CROSS_PAGE_RULES } from '../../src/audit/cross-page-rules.js';
-import { RULE_CATALOG } from '../../src/audit/rule-catalog.js';
+import { RULE_CATALOG, isFindingRuleIdOf } from '../../src/audit/rule-catalog.js';
 import {
+  RULE_UNAVAILABLE_INFORMATION_TABLE,
   RULE_VERIFICATION_BASES,
   RULE_VERIFICATION_BASIS_TABLE,
   ruleVerificationBasisOf,
@@ -14,7 +15,12 @@ import {
 import { RUN_ARTIFACT_FILE_NAMES, pageArtifactRelativePath } from '../../src/core/artifact-layout.js';
 import type { AuditRunResult, EvidencePayloadByType, PageId, ViewportProfile } from '../../src/core/contracts.js';
 import { createEvidenceId } from '../../src/core/ids.js';
-import { CHATGPT_BUNDLE_GUIDE_TEXT, FINDING_UNVERIFIED_NEXT_STEP_TEXT } from '../../src/presentation/messages.js';
+import {
+  CHATGPT_BUNDLE_GUIDE_TEXT,
+  FINDING_UNVERIFIED_NEXT_STEP_TEXT,
+  UNAVAILABLE_INFORMATION_CODES,
+  UNAVAILABLE_INFORMATION_TEXT,
+} from '../../src/presentation/messages.js';
 import { createChatGptBundle, type ReadArtifactFile } from '../../src/report/chatgpt-bundle.js';
 import { buildReportViewModel, type ReportViewModel } from '../../src/report/view-model.js';
 import { PAGE_1, PAGE_2, auditRun, dom, edgeCaseAuditRun, finding, idOf, page, record } from '../helpers/audit-run-fixture.js';
@@ -102,7 +108,10 @@ describe('AUD-6a: the verification of each Finding in the view model', () => {
     // AUD-2d で、検証の状態に確かめ直しの印（`recheck`）の欄が増えた（この見本に確かめ直しの表はないので `NOT_RECHECKED`）。期待が古いままだったので、
     // その欄だけを足した（根拠・状態・理由の期待は変えていない）。
     // PAGE-000002 の指摘（HTTP_4XX にした）は、欠けがないので、Rule の根拠のまま。
-    expect(byId.get(base.findings[4]!.findingId)).toEqual({ status: 'NAVIGATION_OBSERVED', basis: 'NAVIGATION_OBSERVED', reason: null, recheck: 'NOT_RECHECKED' });
+    // R12-U2: HTTP_4XX の指摘には、BeakSight では取れない情報の符号が付く（根拠・状態・理由の期待は変えていない）。
+    expect(byId.get(base.findings[4]!.findingId)).toEqual({
+      status: 'NAVIGATION_OBSERVED', basis: 'NAVIGATION_OBSERVED', reason: null, recheck: 'NOT_RECHECKED', unavailableInformation: ['PUBLISHING_HISTORY'],
+    });
     // PAGE-000001 の Desktop の画像が欠けたので、その画像に関係する指摘は UNVERIFIED。AUD-6b: 検証できなかった指摘には、次に要る手順（やさしい文）を付ける。
     expect(byId.get(base.findings[0]!.findingId)).toEqual({
       status: 'UNVERIFIED', basis: 'STATIC_CANDIDATE', reason: 'EVIDENCE_FILE_MISSING', recheck: 'NOT_RECHECKED',
@@ -138,10 +147,50 @@ describe('AUD-6a: the verification of each Finding in the view model', () => {
   });
 
   it('does not put the codes of the verification in the HTML body', async () => {
-    const { renderHtmlReport } = await import('../../src/report/html-report.js');
+    const { renderHtmlReport } = await import('../helpers/html-report-text.js');
     const html = renderHtmlReport(buildReportViewModel(edgeCaseAuditRun()));
     for (const code of ['STATIC_CANDIDATE', 'NAVIGATION_OBSERVED', 'INTERACTION_REPRODUCED', 'UNVERIFIED']) {
       expect(html, code).not.toContain(code);
+    }
+  });
+});
+
+describe('R12-U2: the information BeakSight cannot get', () => {
+  it('keys the table by the ruleIds of the catalogs, and uses every code of the closed list', () => {
+    const rules = [...RULE_CATALOG, ...CROSS_PAGE_RULES];
+    for (const [ruleId, codes] of RULE_UNAVAILABLE_INFORMATION_TABLE) {
+      expect(rules.some((rule) => isFindingRuleIdOf(rule, ruleId)), ruleId).toBe(true);
+      expect(UNAVAILABLE_INFORMATION_CODES, ruleId).toEqual(expect.arrayContaining([...codes]));
+    }
+    const used = new Set([...RULE_UNAVAILABLE_INFORMATION_TABLE.values()].flat());
+    expect([...used].sort()).toEqual([...UNAVAILABLE_INFORMATION_CODES].sort());
+  });
+
+  it('puts the codes on the Findings of the listed Rules (read from the ruleId of a previous record) and in the bundle, and leaves other Findings as before', async () => {
+    const base = edgeCaseAuditRun();
+    const performanceFindingId = base.findings[1]!.findingId;
+    const result: AuditRunResult = {
+      ...base,
+      findings: base.findings.map((value) => (value.findingId === performanceFindingId ? { ...value, ruleId: 'POOR_LCP' } : value)),
+    };
+    const model = buildReportViewModel(result);
+    const entries = unzipSync(await createChatGptBundle(model, result, readAll(result)));
+    const bundled = new Map([...bundledFindingsOf<{ readonly finding: { readonly findingId: string; readonly ruleId: string }; readonly verification: object }>(entries, 'main'),
+      ...bundledFindingsOf<{ readonly finding: { readonly findingId: string; readonly ruleId: string }; readonly verification: object }>(entries, 'excluded')]
+      .map((entry) => [entry.finding.findingId, entry]));
+
+    expect(bundled.get(performanceFindingId)?.verification).toMatchObject({ unavailableInformation: ['MEASUREMENT_VARIANCE'] });
+    for (const { finding: { ruleId }, verification } of bundled.values()) {
+      if (ruleId === 'HTTP_4XX') {
+        expect(verification).toMatchObject({ unavailableInformation: ['PUBLISHING_HISTORY'] });
+      } else if (ruleId !== 'POOR_LCP') {
+        expect(verification, ruleId).not.toHaveProperty('unavailableInformation');
+      }
+    }
+    const guide = decoder.decode(entries['README.md']);
+    expect(guide).toContain(CHATGPT_BUNDLE_GUIDE_TEXT.unavailableInformationNote);
+    for (const code of UNAVAILABLE_INFORMATION_CODES) {
+      expect(guide, code).toContain(`| \`${code}\` | ${UNAVAILABLE_INFORMATION_TEXT[code].information} | ${UNAVAILABLE_INFORMATION_TEXT[code].reason} |`);
     }
   });
 });

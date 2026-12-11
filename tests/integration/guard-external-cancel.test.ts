@@ -23,7 +23,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { DEFAULT_CONFIG } from '../../src/config/defaults.js';
 import { wait } from '../../src/core/deadline.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import {
@@ -44,6 +44,8 @@ import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** ブラウザが文書の要求を取り消したときの、失敗の理由（Playwright の `requestfailed` と CDP の `Network.loadingFailed` の `errorText`）。 */
 const ABORTED = 'net::ERR_ABORTED';
@@ -51,8 +53,6 @@ const ABORTED = 'net::ERR_ABORTED';
 const SETTLE_AFTER_CANCEL_MS = CANCELED_DOCUMENT_EVIDENCE_WAIT_MS * 2;
 /** 違反が記録されるのを待つ上限（ms）。Guard が証拠を待つ時間を過ぎてから記録される違反を待つ。 */
 const VIOLATION_POLL_TIMEOUT_MS = CANCELED_DOCUMENT_EVIDENCE_WAIT_MS * 4;
-/** Page Auditor を通すテストの上限（ms）。 */
-const AUDIT_TEST_TIMEOUT_MS = 120_000;
 /**
  * ページのスクリプトが、1回目の `location.replace` から2回目の `location.replace` までに待つ時間（ms）。1回目の移動の要求が、Guard に
  * 許可されてサーバに届いた（数 ms）後に、2回目の移動で取り消すための余裕である（届いたことは、テストがサーバの記録で確かめる）。
@@ -509,11 +509,11 @@ describe('DEF-027: Page Auditor, when the tab is closed from outside while a vie
     workDirectories.push(screenshotRootDirectory);
     const allocator = new IdAllocator();
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: factory,
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory,
       navigationPacer: createTestNavigationPacer(config),
       // 本番と同じく、違反が記録されたら、次の監査を始めない（Run Coordinator が渡す関数と同じ答え方）。
@@ -547,7 +547,7 @@ describe('DEF-027: Page Auditor, when the tab is closed from outside while a vie
     expect(outcome.safety.invariantViolationCount).toBe(outcome.safety.invariantViolations.length);
     expectOnlySessionDetached(ledgers.flatMap((ledger) => ledger.snapshot().invariantViolations));
     expect(testContextsOf(browser)).toHaveLength(0);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('DEF-027 controls: cancellations that stay violations (before and after the fix)', () => {

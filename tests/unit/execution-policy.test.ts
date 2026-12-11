@@ -11,11 +11,8 @@ import { AUDIT_MODES, AUTH_STRATEGIES, type AuditMode, type AuthStrategy } from 
 import {
   AUTH_SETUP_FREE_OPERATIONS,
   AUTH_SETUP_REQUIRED_AUDIT_MODES,
-  EXECUTABLE_AUDIT_MODES,
   PROFILE_OPERATION_POLICY,
   PROFILE_OPERATIONS,
-  isExecutableAuditMode,
-  isExecutableAuthStrategy,
   isProfileOperationAllowed,
   operationRequiresAuthSetup,
   profileOperationRejectionOf,
@@ -26,11 +23,18 @@ import {
 import { WORKER_JOB_KINDS } from '../../src/control/worker-protocol.js';
 import { scanSource } from '../architecture/source-scan.js';
 
+// Q32b（F-05）: 今実行できる監査モードと方式は、表（`PROFILE_OPERATION_POLICY`）の `AUDIT` の行と、本番の判定（`profileOperationRejectionOf`・
+// `isProfileOperationAllowed` の `AUDIT`）で確かめる（テストだけが使っていた別名の一覧と判定は消した）。
+/** 監査（`AUDIT`）のモードとして実行できるか（モードの拒みでない）。 */
+const isExecutableAuditMode = (mode: unknown): boolean => profileOperationRejectionOf('AUDIT', mode, null) !== 'MODE_NOT_EXECUTABLE';
+const isExecutableAuthStrategy = (mode: unknown, auth: unknown): boolean => isProfileOperationAllowed('AUDIT', mode, auth);
+
 describe('executable audit modes', () => {
   it('lists every audit mode (MI-5: the write mode too), as a frozen subset of the audit modes', () => {
-    expect(EXECUTABLE_AUDIT_MODES).toEqual(['PUBLIC_PASSIVE', 'TEST_AUTH_PASSIVE', 'TEST_APPROVED_WRITE']);
-    expect(Object.isFrozen(EXECUTABLE_AUDIT_MODES)).toBe(true);
-    expect(EXECUTABLE_AUDIT_MODES.every((mode) => AUDIT_MODES.includes(mode))).toBe(true);
+    const executableAuditModes = Object.keys(PROFILE_OPERATION_POLICY.AUDIT);
+    expect(executableAuditModes).toEqual(['PUBLIC_PASSIVE', 'TEST_AUTH_PASSIVE', 'TEST_APPROVED_WRITE']);
+    expect(Object.isFrozen(PROFILE_OPERATION_POLICY.AUDIT)).toBe(true);
+    expect(executableAuditModes.every((mode) => (AUDIT_MODES as readonly string[]).includes(mode))).toBe(true);
   });
 
   it('accepts only the listed modes (MI-5: the write mode too), and rejects values that are not modes', () => {
@@ -62,7 +66,7 @@ describe('executable audit modes', () => {
   });
 
   // T28b（Task 28 の設計書 2 章のユーザーの判断 1、4.5）: 書き込みのモード（`TEST_APPROVED_WRITE`）のプロファイルも、認証の設定を使う（発見・READ の
-  // 確かめ・ログインの確かめの前に、有効な認証の設定が要る）。公開の監査は、引き続き認証の設定を使わない。
+  // 確かめの前に、有効な認証の設定が要る）。公開の監査は、引き続き認証の設定を使わない。
   it('requires an auth setup for the authenticated audit (T25d) and the write mode (T28b), not for the public audit', () => {
     expect(AUTH_SETUP_REQUIRED_AUDIT_MODES).toEqual(['TEST_AUTH_PASSIVE', 'TEST_APPROVED_WRITE']);
     expect(Object.isFrozen(AUTH_SETUP_REQUIRED_AUDIT_MODES)).toBe(true);
@@ -105,10 +109,8 @@ describe('profile operations by mode (T28b)', () => {
   const EXPECTED: Readonly<Record<ProfileOperation, readonly (ProfileOperationRejection | null)[]>> = {
     // MI-5（設計書 3 章の判断 1、4.5）: 認証つきの監査は、書き込みのモードでも始められる（ログインを使う方式。監査のジョブは読み取りだけ）。
     // NL-1: ログインのないテスト用のサイト（最後の 2 列）も、AUDIT・DISCOVERY・READ_CHECK・SCENARIO・WRITE_CREATE・WRITE_UPDATE・ENTRY_CHECK を許す。
-    // AUTH_SETUP・CREDENTIAL・LOGIN_CHECK は、方式の理由で拒む（ログインをしないので、認証の設定も資格情報もログインの確かめもない）。
+    // AUTH_SETUP・CREDENTIAL は、方式の理由で拒む（ログインをしないので、認証の設定も資格情報もない）。
     AUDIT: [ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED],
-    // ログインの確かめは、自動ログインのプロファイルだけ（公開の監査と手動のログインは、今までどおり方式の理由）。
-    LOGIN_CHECK: [AUTH, AUTH, ALLOWED, AUTH, ALLOWED, AUTH, AUTH],
     DISCOVERY: [MODE, ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED],
     READ_CHECK: [MODE, ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED, ALLOWED],
     AUTH_SETUP: [MODE, ALLOWED, ALLOWED, ALLOWED, ALLOWED, AUTH, AUTH],
@@ -140,13 +142,14 @@ describe('profile operations by mode (T28b)', () => {
     for (const operation of PROFILE_OPERATIONS) {
       expect(Object.isFrozen(PROFILE_OPERATION_POLICY[operation]), operation).toBe(true);
     }
-    // T30e: 書き込みのジョブ `WRITE_CREATE` にも操作の行を足した（T30d では行がなく、どのモードでも拒んでいた）。ジョブの種類は、すべて操作の行がある。
-    expect(WORKER_JOB_KINDS.filter((kind) => !(PROFILE_OPERATIONS as readonly string[]).includes(kind))).toEqual([]);
-    // 書き込みのモードで許すのは、認証の設定・資格情報・ログインの確かめ・発見・READ の確かめ（10 章の 5）と、書き込みのシナリオ（T28e fix round 1。
+    // T30e: 書き込みのジョブ `WRITE_CREATE` にも操作の行を足した（T30d では行がなく、どのモードでも拒んでいた）。Q55: ジョブの種類のうち、操作の行が
+    // ないのは、始める口を製品から外したログインの確かめだけ（前に作った行を読むために種類の一覧には残る。どのモードでも始められない）。
+    expect(WORKER_JOB_KINDS.filter((kind) => !(PROFILE_OPERATIONS as readonly string[]).includes(kind))).toEqual(['LOGIN_CHECK']);
+    // 書き込みのモードで許すのは、認証の設定・資格情報・発見・READ の確かめ（10 章の 5）と、書き込みのシナリオ（T28e fix round 1。
     // シナリオは書き込みのモードの機能そのもので、書き込みは実行しない）と、承認された CREATE の書き込み（T30e）と、承認された UPDATE の書き込み
     // （T31e fix round 1）と、読み取りの監査（MI-5）。
     expect(PROFILE_OPERATIONS.filter((operation) => Object.hasOwn(PROFILE_OPERATION_POLICY[operation], 'TEST_APPROVED_WRITE')))
-      .toEqual(['AUDIT', 'LOGIN_CHECK', 'DISCOVERY', 'READ_CHECK', 'AUTH_SETUP', 'CREDENTIAL', 'SCENARIO', 'WRITE_CREATE', 'WRITE_UPDATE', 'ENTRY_CHECK']);
+      .toEqual(['AUDIT', 'DISCOVERY', 'READ_CHECK', 'AUTH_SETUP', 'CREDENTIAL', 'SCENARIO', 'WRITE_CREATE', 'WRITE_UPDATE', 'ENTRY_CHECK']);
     // T43c: 入口の確かめの行は、公開のモード × `NONE`、テストの 2 つのモード × ログインを使う方式。NL-1: テストの 2 つのモードに `NONE` を足した。
     expect(PROFILE_OPERATION_POLICY.ENTRY_CHECK).toEqual({
       PUBLIC_PASSIVE: ['NONE'],
@@ -172,13 +175,6 @@ describe('profile operations by mode (T28b)', () => {
     }
   });
 
-  it('keeps the existing owner of the audit: the executable modes and strategies are the AUDIT row of the table', () => {
-    expect(EXECUTABLE_AUDIT_MODES).toEqual(Object.keys(PROFILE_OPERATION_POLICY.AUDIT));
-    for (const [mode, auth] of PROFILE_KINDS) {
-      expect(isExecutableAuthStrategy(mode, auth), `${mode}/${auth}`).toBe(isProfileOperationAllowed('AUDIT', mode, auth));
-    }
-  });
-
   it('rejects values that are not modes, strategies or operations (fail-closed)', () => {
     for (const [operation, mode, auth] of [
       ['DISCOVERY', 'constructor', 'MANUAL_SESSION'],
@@ -199,7 +195,6 @@ describe('profile operations by mode (T28b)', () => {
     for (const auth of ['MANUAL_SESSION', 'AUTOMATED_LOGIN'] as const) {
       expect(AUDIT_MODES.map((mode) => operationRequiresAuthSetup('AUDIT', mode, auth)), auth).toEqual([false, true, true]);
       expect(AUDIT_MODES.map((mode) => operationRequiresAuthSetup('DISCOVERY', mode, auth)), auth).toEqual([false, true, true]);
-      expect(AUDIT_MODES.map((mode) => operationRequiresAuthSetup('LOGIN_CHECK', mode, auth)), auth).toEqual([false, true, true]);
     }
     expect(operationRequiresAuthSetup('DISCOVERY', 'constructor', 'MANUAL_SESSION')).toBe(false);
     // NL-1（設計書 3.1 の 4）: ログインのない方式は、どの操作・どのモードでも認証の設定が要らない。

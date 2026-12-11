@@ -397,7 +397,7 @@ describe('approval SSOT and boundary (Task 28 design 5, 6)', () => {
   it('(d) the screen re-export publishes only names of src/control/approval/, without the TTL day length and the execution paths (T28e)', () => {
     const view = fileOf(APPROVAL_VIEW_FILE);
     // 読み方が実際のファイルで働いていることの確かめ（公開し直す名前が見えている）。
-    expect(countIdentifier(view.bare, 'approveScenario')).toBeGreaterThan(0);
+    expect(countIdentifier(view.bare, 'readScenarioApprovalStatus')).toBeGreaterThan(0);
     expect(approvalViewViolationsOf(view.path, view)).toEqual([]);
   });
 });

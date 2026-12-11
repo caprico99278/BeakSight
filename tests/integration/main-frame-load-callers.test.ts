@@ -1,7 +1,7 @@
 // CCX-7a（共通化の台帳の CC-045）: `page.goto` の結果を読み込みの終わり方（`MainFrameLoadSettlement`）に変える処理を
 // `src/browser/main-frame-load.ts` に 1 つにまとめる前後で、3 つの呼ぶ側の観測（`observeMainFrameLoad` の結果）が変わらないことを固定する。
 // - `navigatePage`（`src/orchestration/page-navigation.ts`。`waitUntil: 'domcontentloaded'`）
-// - `collectSiteMetadata` の各ファイルの取得（`src/crawl/site-metadata.ts`。`waitUntil: 'domcontentloaded'`。受け口 `afterNavigation`）
+// - `collectSiteMetadata` の各ファイルの取得（`src/orchestration/site-metadata.ts`。`waitUntil: 'domcontentloaded'`。受け口 `afterNavigation`）
 // - `auditInteraction` の候補の読み込み（`src/interaction/isolated-auditor.ts`。`waitUntil: 'load'`。受け口 `afterTargetLoad`）
 // 終わり方の表: 応答あり（2xx・4xx・5xx）、応答なし（`null`。同じ文書の中のナビゲーション）、期限切れの例外、読み込みの失敗の例外
 // （サーバが接続を切る）、ページを閉じた後。呼ぶ側の作りで起こせない行は、表に載せない（理由を各表に書く）。
@@ -14,10 +14,10 @@ import type { Browser, BrowserContext, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { settleMainFrameLoad, type MainFrameLoadObservation } from '../../src/browser/main-frame-load.js';
-import { isPlaywrightTimeoutError } from '../../src/browser/playwright-errors.js';
+import { isPlaywrightTimeoutError } from '../../src/safety/playwright-errors.js';
 import type { Viewport } from '../../src/config/types.js';
 import { safeErrorMessage } from '../../src/core/errors.js';
-import { collectSiteMetadata } from '../../src/crawl/site-metadata.js';
+import { collectSiteMetadata } from '../../src/orchestration/site-metadata.js';
 import { auditInteraction } from '../../src/interaction/isolated-auditor.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { chromiumNetErrorCode, navigatePage } from '../../src/orchestration/page-navigation.js';

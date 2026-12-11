@@ -15,7 +15,7 @@ import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
@@ -35,8 +35,8 @@ import {
   startSpaAuthSite,
   type SpaAuthSite,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 const LATE_REQUEST_WAIT_MS = 1_000;
 /** 監査する画面の数（管理画面と、会員の登録と更新の画面。どれも開くたびに token を更新する）。 */
 const MAX_PAGES = 3;
@@ -89,7 +89,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('AS-c: the token refresh and the state
     });
     const config: AuditConfig = { ...base, site: { startUrl: `${site.appOrigin}${SPA_APP_PATHS.admin}`, allowedOrigins: [site.appOrigin] } };
     const outcome = await executeAuditRun(config, {
-      launchBrowser: () => launch(), clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: () => launch(), clock: SYSTEM_CLOCK, authentication,
     }, { startNew: true });
     if (outcome.kind !== 'RAN') {
       throw new Error(`the audit did not run: ${outcome.kind}`);
@@ -113,5 +113,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('AS-c: the token refresh and the state
     expect(run.safety.auditSend?.passedRequests).toBeGreaterThanOrEqual(site.refreshes);
     // token・API の鍵・資格情報は、保存と run.json を含む成果物に出ない（ZIP の中身も）。
     expect(placesWithMarkers(filesUnder(runDirectory), site.secretValues())).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

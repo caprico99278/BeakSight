@@ -51,7 +51,6 @@ import {
 } from '../helpers/spa-auth-site-fixture.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
-const TEST_TIMEOUT_MS = 120_000;
 const BASE_DATE = '2026-11-09';
 const nowText = (): string => formatCompactUtcTimestamp(new Date(), 'test time');
 
@@ -240,7 +239,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('ARR-3 (DEF-234 A1): the rows of a lis
       const arrayKeyFields = approved?.revision.api?.keyFields.filter(({ type }) => type === 'array');
       expect(arrayKeyFields?.map(({ key, positions, rows }) => [key, positions ?? rows])).toEqual(keyRoles.map(([key, roles]) => [key, roles]));
       expect(approved?.revision.api?.pageKeys.filter(({ type }) => type === 'array')).toEqual([]);
-    }, TEST_TIMEOUT_MS);
+    });
 
     it(`sends the approved create once, with the generated value and the empty value in each list (${layout}, ${label})`, async () => {
       if (prepared === undefined) throw new Error('not prepared');
@@ -258,7 +257,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('ARR-3 (DEF-234 A1): the rows of a lis
         ...listsOf(values), name: values['name'], email: values['email'],
       })]);
       expect(spaNonReadCountOf(site) - nonReadsBefore).toBe(expectedNonReads);
-    }, TEST_TIMEOUT_MS);
+    });
 
     const ownHostileSaves = hostileSaves.filter((save) => FIRST_LAYOUT_OF_HOSTILE.get(hostileFamilyOf(layout, save)) === layout);
     it.runIf(ownHostileSaves.length > 0).each(ownHostileSaves.length > 0 ? ownHostileSaves : hostileSaves)(`does not send when the page changes the list (%s, ${layout}, ${label})`, async (hostile) => {
@@ -278,7 +277,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('ARR-3 (DEF-234 A1): the rows of a lis
       } finally {
         site.setHostileMemberSave(null);
       }
-    }, TEST_TIMEOUT_MS);
+    });
   });
 
   // ARR-5 fix round 1（SREV-ARR2 の C1）: 行の中に論理削除・削除の語の鍵（`purged: null`・`delete: ""`）を空の値で入れる形は、承認が拒み、書き込みに
@@ -300,7 +299,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('ARR-3 (DEF-234 A1): the rows of a lis
       expect(prepared.discoveryNonReads).toBe(0);
       expect(prepared.createPlan).toMatchObject({ status: 'REJECTED', reason: 'SCENARIO_API_ARRAY_INNER_KEY_NOT_ALLOWED' });
       expect(prepared.site.memberCreateBodies).toEqual([]);
-    }, TEST_TIMEOUT_MS);
+    });
   });
 
   // DEF-226・ARR-2（設計書 `2026-11-08-beaksight-api-array-keys-design.md` 3.3 の 2、3.4、7 章。W-FIX で `def-226-array-key-write.test.ts` から移した。
@@ -391,7 +390,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('ARR-3 (DEF-234 A1): the rows of a lis
       // ページが決める一覧の値は、記録に JSON の文字で残る。
       expect(written.api?.pageKeyValues).toEqual({ holders: JSON.stringify([SPA_ARRAY_KEYS.holderId]), makers: '[]' });
       expect(spaNonReadCountOf(site) - nonReadsBefore).toBe(expectedNonReads);
-    }, TEST_TIMEOUT_MS);
+    });
 
     it.runIf(originKind === 'APPROVED_TEST').each<readonly [string, SpaHostileMemberSave, string]>([
       ['changes the count of a page list', 'arrayCountChanged', 'BODY_VALUE_MISMATCH'],
@@ -411,6 +410,6 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('ARR-3 (DEF-234 A1): the rows of a lis
       } finally {
         site.setHostileMemberSave(null);
       }
-    }, TEST_TIMEOUT_MS);
+    });
   });
 });

@@ -20,10 +20,10 @@ const observedFields = [
 ] as const;
 
 /** 対象が `details` の子の `summary` のときの、親の `details` の開閉の状態の変化を表す、`changedFields` の値。 */
-export const DETAILS_OPEN_CHANGED_FIELD = 'detailsOpen';
+const DETAILS_OPEN_CHANGED_FIELD = 'detailsOpen';
 
 /** 対象自身の属性の変化を表す、`changedFields` の値。 */
-export const TARGET_ATTRIBUTES_CHANGED_FIELD = 'attributes';
+const TARGET_ATTRIBUTES_CHANGED_FIELD = 'attributes';
 
 // L2（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4）: Evidence（`changedAttributes`）に残す、変わった属性の名前の件数の上限（前は 32。R5 の N-5）は
 // 撤廃した（全部を残す。`changedAttributesTruncated` は常に偽）。定数は LZ-1 で消した。
@@ -77,6 +77,17 @@ export const CLASS_ATTRIBUTE_NAME = 'class';
  * `changedFields` の値。
  */
 export const MODAL_DIALOG_OPENED_CHANGED_FIELD = 'modalDialogOpened';
+
+/**
+ * DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2.2 章）: 押下が同一サイト（許可 Origin）の別の画面へ main frame を移したことを
+ * 表す、`changedFields` の値（移った時点で観察を終える。移動の先は `postInteractionUrl`）。
+ */
+export const NAVIGATED_SAME_SITE_CHANGED_FIELD = 'navigatedSameSite';
+
+/**
+ * DEF-318（設計書 2.2 章）: 押下が同一サイト（許可 Origin）の新しい窓を開こうとしたことを表す、`changedFields` の値（窓は中身を読み込まずに閉じる）。
+ */
+export const POPUP_SAME_SITE_CHANGED_FIELD = 'popupSameSite';
 
 export interface InteractionChangeEvidenceOptions {
   /** 候補の事実の外にある状態の変化。既定は、変化なし。 */
@@ -165,10 +176,12 @@ export function collectDisconnectedInteractionEvidence(
 ): InteractionChangeEvidence {
   const before = freezeInteractionCandidate(beforeInput);
   const matching = liveCandidates.filter((candidate) => candidate.candidateId === before.candidateId);
+  // DEF-335: 押す前から同じ ID の候補が 2 つ以上あれば、残った 1 つは別の要素かもしれない（置き換えとは言えない）。
+  const replaced = matching.length === 1 && before.identityOccurrence === undefined;
   return Object.freeze({
     before,
     after: null,
-    identityStatus: matching.length === 0 ? 'MISSING' : matching.length === 1 ? 'REPLACED' : 'AMBIGUOUS',
+    identityStatus: matching.length === 0 ? 'MISSING' : replaced ? 'REPLACED' : 'AMBIGUOUS',
     changedFields: Object.freeze([]),
     changedAttributes: Object.freeze([]),
     changedAttributesTruncated: false,

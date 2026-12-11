@@ -7,6 +7,12 @@
 指示書は作業記録置き場に `<サブタスクID>-brief.md`（修正依頼なら `<サブタスクID>-fix-round-N-brief.md`）として保存し、同じ内容をAgentツールの `prompt` に渡します。
 Agentツールでは `subagent_type: "general-purpose"` と `model: "opus"` を使い、`isolation: "worktree"` は指定しないでください（HEADから作業ツリーが作られ、未コミットの作業が含まれないため）。
 指示書はWriteツールで書いてください（Bashのヒアドキュメントは、本文の引用符で壊れることがあります）。
+指示書には、利用者のフォルダを含む一時の場所の絶対パス（scratchpad など）を書かず、Agent ツールの起動の文で渡してください（2026-12-05、指示書が伏せる語の検査に止められた）。
+
+どの指示書にも、次の 2 行を「流すもの」に加えてください（2026-12-05）。
+
+- 型の確かめは `npx tsc --noEmit -p . >/dev/null 2>&1; echo TSC_EXIT=$?` で、tsc 自身の終了コードが 0 であることを確かめる。`| tail` の後ろの終了コードで判定しない。
+- ブラウザを使う結合テストは `--no-file-parallelism` を付けて 1 本ずつ流す（`--maxWorkers=1` は結合と heavy の project に届かない）。
 
 安全に関わるサブタスクでは、次の行も「守ること」に加えてください。
 
@@ -147,6 +153,7 @@ Agentツールでは `subagent_type: "general-purpose"` と `model: "opus"` を�
 # 守ること
 
 - リポジトリのファイルを変えない。実験のファイルはscratchpadの `<パス>` に置く。
+- ソースの写しを作るときは、`node_modules` をリポジトリへの junction にする（実物を写さない）。片付けるときは junction だけを外し、中身ごと消さない。報告に、写しの置き場所と片付け方を書く。
 - Git は表示だけ。commit、push、HEADに戻す操作は禁止。
 - `local/` と `artifacts/` を読まない。実在の外部のサイトにアクセスしない（127.0.0.1だけ。中継を作るなら上流も127.0.0.1だけ）。Chromiumはheadlessだけ。依存を変えない。`npm run build`、`npm run verify` は実行しない。ほかのサブエージェントを起動しない。
 - 並行で動いている実装者がいれば、その範囲（`src/` の途中の変更の影響を受けうること）を書く。

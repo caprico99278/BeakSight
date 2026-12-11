@@ -19,7 +19,8 @@ import {
   LOCAL_UI_NEXT_STEP_TEXT,
 } from '../../../../src/presentation/messages.js';
 import { nextStepAfter, type ProfileAction, type ProfileNextStep } from '../display/next-steps';
-import { EntryCheckRejectedNotice, useEntryCheckStart } from './EntryCheckPanel';
+import type { AuditStartBlocker } from '../server/audit-start-check';
+import { EntryCheckRejectedNotice, EntryCheckRequestFailedNotice, useEntryCheckStart } from './EntryCheckPanel';
 
 /** サイトの画面の要点のパネルのアンカー（保存の後のリンクの行き先）。 */
 export const NEXT_STEPS_ANCHOR = 'next-steps';
@@ -37,8 +38,6 @@ function StepLink({ step, profileId, label, primary }: Readonly<{ step: ProfileN
       return <Link to="/auth-setup/$profileId" params={{ profileId }} {...attributes}>{label}</Link>;
     case 'CREDENTIAL':
       return <Link to="/credentials/$profileId" params={{ profileId }} {...attributes}>{label}</Link>;
-    case 'LOGIN_CHECK':
-      return <Link to="/login-check/$profileId" params={{ profileId }} {...attributes}>{label}</Link>;
     case 'AUDIT_START':
       return <Link to="/start/$profileId" params={{ profileId }} {...attributes}>{label}</Link>;
   }
@@ -73,7 +72,7 @@ export function ProfileActionLink({ action, profileId, primary }: Readonly<{ act
  * 移る。拒まれたら、開始の画面と同じ理由の部品で理由を出す。`revision` は画面が読んだサイトの改訂。
  */
 export function EntryCheckStartButton({ profileId, revision, primary }: Readonly<{ profileId: string; revision: number; primary: boolean }>) {
-  const { submitting, rejection, begin, clearRejection } = useEntryCheckStart(profileId, revision);
+  const { submitting, rejection, requestFailed, begin, clearRejection } = useEntryCheckStart(profileId, revision);
   return (
     <>
       <button
@@ -87,6 +86,7 @@ export function EntryCheckStartButton({ profileId, revision, primary }: Readonly
         {submitting ? LOCAL_UI_ENTRY_CHECK_TEXT.panel.starting : text.actions.RECHECK_ENTRY}
       </button>
       {rejection === null ? null : <EntryCheckRejectedNotice profileId={profileId} rejection={rejection} onCleared={clearRejection} />}
+      {requestFailed ? <EntryCheckRequestFailedNotice /> : null}
     </>
   );
 }
@@ -123,14 +123,19 @@ export function AuthSetupProposalNote({ profileId, state }: Readonly<{ profileId
 }
 
 /** 保存の後（と、ログインの確かめの成功の後）の、次の手順のリンク。 */
-export function NextStepLinks({ profileId, after, mode, auth }: Readonly<{
+export function NextStepLinks({ profileId, after, mode, auth, auditStartBlocker }: Readonly<{
   profileId: string;
   /** 済ませた手順。 */
   after: ProfileNextStep;
   mode: AuditMode;
   auth: AuthStrategy;
+  /**
+   * DEF-424: 開始の確かめの理由（始められるなら `null`）。渡したときは、ID とパスワードがないか合わないときだけ、ID とパスワードの手順へ進む（省けば今どおり。
+   * 決め方は `nextStepAfter`）。
+   */
+  auditStartBlocker?: AuditStartBlocker | null;
 }>) {
-  const next = nextStepAfter(after, mode, auth);
+  const next = nextStepAfter(after, mode, auth, auditStartBlocker);
   return (
     <section className="panel" data-testid="next-step-links">
       <h2 className="panel-heading">{text.after.heading}</h2>

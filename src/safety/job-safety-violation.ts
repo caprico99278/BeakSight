@@ -16,21 +16,11 @@ import {
 import { removeBidiControls, replaceControlOrLineSeparators, replaceLoneSurrogates } from '../core/text.js';
 import { redactValueLikePathSegments } from '../core/url-path-redaction.js';
 import { asHttpSchemeUrl } from '../core/url-redaction.js';
-import {
-  EXTERNAL_SCHEME_NAVIGATION_VIOLATION_CODE,
-  FRAME_CLASSIFICATION_FAILED_VIOLATION_CODE,
-  HTTP_MAIN_FRAME_DELIVERY_FAILED_VIOLATION_CODE,
-} from './passive-request-guard.js';
 import { isReadMethod } from './request-policy.js';
 import { absoluteUrlPattern, redactUrlSecretsInText } from './redact.js';
 import { summarizePageSafety, type SafetyLedgerSnapshot } from './safety-ledger.js';
 
-export {
-  JOB_SAFETY_VIOLATION_STAGES,
-  type JobSafetyViolation,
-  type JobSafetyViolationPress,
-  type JobSafetyViolationStage,
-} from '../core/contracts.js';
+export type { JobSafetyViolation, JobSafetyViolationPress } from '../core/contracts.js';
 
 /** 文の置き換えの文字（制御文字と行の区切り）。 */
 const TEXT_REPLACEMENT = ' ';
@@ -71,50 +61,17 @@ const pagePathOf = (url: string): string => {
   }
 };
 
-/** DEF-144: probe の段で発見を続けてよい違反の種類（外部スキームへの移動と、あわせて記録される frame の判定の失敗）。 */
-const PROBE_EXTERNAL_SCHEME_VIOLATION_CODES: ReadonlySet<string> = new Set([
-  EXTERNAL_SCHEME_NAVIGATION_VIOLATION_CODE,
-  FRAME_CLASSIFICATION_FAILED_VIOLATION_CODE,
-]);
-
 /**
- * DEF-144・DEF-145: probe の段の違反で、発見を止めずに続けてよい形。
+ * DEF-144・DEF-145・SAFE-2 の 4: probe の押下の後に、発見を止めずに続ける形（Safety の記録から決める。違反ではない）。
  * - `EXTERNAL_SCHEME`: 押下で外部スキームへ移ろうとした（DEF-144。その候補は `EXTERNAL_SCHEME`）。
  * - `READ_NAVIGATION_CANCELED`: 押下で始まった読み取り（GET・HEAD）の main frame の移動が、届いたか分からないまま失敗した（DEF-145。多くはページの JS が
  *   次の移動で取り消した `net::ERR_ABORTED`。その候補は `PAGE_CHANGED`）。
  */
 export type ProbeViolationContinuation = 'EXTERNAL_SCHEME' | 'READ_NAVIGATION_CANCELED';
 
-/** 違反 1 件が、probe の段で続けてよい種類か（外部スキームへの移動、frame の判定の失敗、要求が GET・HEAD と分かる main frame の配送の失敗）。 */
-const isContinuableProbeViolation = ({ code, request }: JobSafetyViolation['invariantViolations'][number]): boolean =>
-  PROBE_EXTERNAL_SCHEME_VIOLATION_CODES.has(code)
-  || (code === HTTP_MAIN_FRAME_DELIVERY_FAILED_VIOLATION_CODE && request !== undefined && isReadMethod(request.method));
-
 /**
- * DEF-144（設計書 `2026-10-20-beaksight-probe-external-scheme-design.md` 2.2）・DEF-145（設計書 `2026-10-21-beaksight-probe-navigation-and-dialog-design.md`
- * 2.1）: 発見を止めずに続けてよい違反なら、その形（ほかは `null`。今どおり止める）。最初に見た段が probe の押下の中（`SUBMISSION_PROBE`）で、記録が欠けて
- * おらず（数と一覧が同じ、上限で不完全でない）、どの違反も続けてよい種類で、外部スキームへの移動か、読み取りの main frame の配送の失敗を含むものだけ。
- * 配送の失敗は、失敗した要求の method が分からないもの・GET・HEAD でないものは続けない。
- */
-export function probeViolationContinuationOf(violation: JobSafetyViolation): ProbeViolationContinuation | null {
-  const codes = violation.invariantViolations.map(({ code }) => code);
-  if (
-    violation.stage !== 'SUBMISSION_PROBE'
-    || violation.recordTruncated
-    || violation.invariantViolationCount !== codes.length
-    || !violation.invariantViolations.every(isContinuableProbeViolation)
-  ) {
-    return null;
-  }
-  if (codes.includes(EXTERNAL_SCHEME_NAVIGATION_VIOLATION_CODE)) {
-    return 'EXTERNAL_SCHEME';
-  }
-  return codes.includes(HTTP_MAIN_FRAME_DELIVERY_FAILED_VIOLATION_CODE) ? 'READ_NAVIGATION_CANCELED' : null;
-}
-
-/**
- * SAFE-2 の 4（違反の区分の (3)。設計者の判断）: probe の押下の後に、発見をどう続けるかを、違反でなく Safety の記録から決める（`probeViolationContinuationOf` の
- * 後継。外部スキームの移動・frame の判定の失敗・読み取りの main frame の移動の失敗は、違反でなくなったので、発見は止まらない。押した候補の結果を決めるために使う）。
+ * SAFE-2 の 4（違反の区分の (3)。設計者の判断）: probe の押下の後に、発見をどう続けるかを、違反でなく Safety の記録から決める（外部スキームの移動・frame の
+ * 判定の失敗・読み取りの main frame の移動の失敗は違反でないので、発見は止まらない。押した候補の結果を決めるために使う）。
  * 凍結の後（時点 `INTERACTION`）の記録だけを見る（凍結の前の読み込みの記録と、Guard が止めたサーバのリダイレクトは使わない）。
  * - ページによる外部スキームの移動（`externalSchemeNavigations` の `EXTERNAL_SCHEME_NAVIGATION`）か、frame の判定の失敗（`window.open` の外部スキームなど）: `EXTERNAL_SCHEME`。
  * - 読み取り（GET・HEAD）の main frame の移動の失敗（DEF-145。届いたか分からない）: `READ_NAVIGATION_CANCELED`。

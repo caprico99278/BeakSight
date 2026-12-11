@@ -13,7 +13,7 @@ import type { PageAuditOutcome } from '../../src/core/contracts.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { createLoadMeter, type LoadMeter } from '../../src/crawl/load-meter.js';
 import { createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
@@ -22,8 +22,9 @@ import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { createTestConfig, type TestConfigOverrides } from '../helpers/test-config.js';
 import { createRunLauncher, expectOnlyReadRequests, runWithCoordinator } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const AUDIT_TEST_TIMEOUT_MS = 180_000;
 /** Interaction の候補が1つ（aria-expanded を切り替えるボタン）のページ。クリックの後に要求を送らない。 */
 const INTERACTION_TOGGLE_PAGE = '/page-auditor-interaction-toggle.html';
 /** 画像を1つ読むページ（文書と画像の2件の要求）。 */
@@ -85,11 +86,11 @@ async function auditWithMeter(
   const screenshotRootDirectory = await mkdtemp(join(tmpdir(), 'beaksight-load-meter-'));
   temporaryDirectories.push(screenshotRootDirectory);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory,
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     navigationPacer: pacer,
     safetyViolationRecorded: () => false,
@@ -120,7 +121,7 @@ describe('LoadMeter through the BrowserContextFactory and the Page Auditor (L4)'
       servedFromCache: 0,
       withheldOtherOrigins: 0,
     });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   it('counts the subresources as well (the document and its image on every load)', async () => {
     const server = await startServer();
@@ -131,7 +132,7 @@ describe('LoadMeter through the BrowserContextFactory and the Page Auditor (L4)'
     expect(received.filter(({ pathname }) => pathname === '/unsized-image.svg').length).toBe(pacer.snapshot().navigationCount);
     expect(meter.snapshot().allowedOrigins.count).toBe(received.length);
     expect(meter.snapshot().otherOrigins.count).toBe(0);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   it('does not count the requests the Guard blocked (they never reach the server)', async () => {
     const server = await startServer();
@@ -143,7 +144,7 @@ describe('LoadMeter through the BrowserContextFactory and the Page Auditor (L4)'
     expect(received.every(({ pathname }) => pathname === NON_READ_REQUESTS_PAGE)).toBe(true);
     expect(meter.snapshot().allowedOrigins.count).toBe(received.length);
     expect(meter.snapshot().otherOrigins.count).toBe(0);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 /** 長く使える（`Cache-Control: max-age`）画像を返す、この試験だけのサーバ（ループバック）。受け取った要求のパスを記録する。 */
@@ -227,7 +228,7 @@ describe('the load record of a Run through the Run Coordinator (L4)', () => {
     const outputDirectory = await mkdtemp(join(tmpdir(), 'beaksight-load-meter-run-'));
     temporaryDirectories.push(outputDirectory);
     try {
-      const result = await runWithCoordinator({ config, launchBrowser: launcher.launcher, outputDirectory });
+      const result = await runWithCoordinator({ observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS, config, launchBrowser: launcher.launcher, outputDirectory });
 
       // robots.txt と sitemap.xml、Passive の2回、幅の走査、Interaction の候補の読み込みの、どれも文書の1件だけを受け取る。
       const received = server.getRequestObservations();
@@ -248,5 +249,5 @@ describe('the load record of a Run through the Run Coordinator (L4)', () => {
     } finally {
       expect(await launcher.closeAll(), 'Browsers left connected after the Run').toBe(0);
     }
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });

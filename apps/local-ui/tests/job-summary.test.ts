@@ -41,6 +41,7 @@ const BASE: Facts = Object.freeze({
   forceStopAvailable: false,
   forceStopOfferAfterMs: 1,
   artifacts: [],
+  artifactsPending: false,
   lastAuthState: null,
   sessionLostUrl: null,
   sessionLoss: null,
@@ -115,6 +116,8 @@ const chainOf = (state: 'RUNNING' | 'FINISHED' | 'STOPPED', stages: readonly (re
   })),
   // OP-2: 書き込みの段は行っていない。
   writeStageJobIds: [],
+  writeUnknownScenarioIds: [],
+  loginOnlyJobId: null,
   pageScope: null,
 });
 
@@ -384,6 +387,51 @@ describe('PL-2: the estimate while waiting (13 章の 11。DEF-192: 2026-11-04 �
     }).estimate).toBeNull();
   });
 
+  describe('DEF-332: from the work time of the pages the audit sends', () => {
+    type Input = Parameters<typeof progressRemainingMs>[0];
+    const remainingOf = (pageWork: Input['pageWork'], input: Partial<Input> = {}) =>
+      progressRemainingMs({ pagesFinished: 4, pagesTotal: 10, elapsedMs: 400, maxRuntimeMs: undefined, baseline: FROM_START, ...input, pageWork });
+
+    it('is the remaining work (less the part of the pages in progress, up to the mean page) over the degree of parallel work', () => {
+      // 途中の画面がない: 平均 100、並びの度合い 400 ÷ 400 = 1。残り 6 画面 = 600。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] })).toBe(600);
+      // 途中の画面 1 つ（40）: 残りの仕事 600 − 40、度合い (400 + 40) ÷ 440 = 1。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [40] }, { elapsedMs: 440 })).toBe(560);
+      // 途中の画面が平均より長い（500）: 引くのは平均まで。度合い 900 ÷ 900 = 1。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [500] }, { elapsedMs: 900 })).toBe(500);
+      // 並列: 平均 100、度合い (400 + 200) ÷ 150 = 4。残りの仕事 600 − (50 + 100 + 0) = 450。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [50, 150, 0] }, { elapsedMs: 150 })).toBe(112.5);
+      // 時間の上限の残りとの小さい方。
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] }, { maxRuntimeMs: 450 })).toBe(50);
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] }, { maxRuntimeMs: 300 })).toBe(0);
+    });
+
+    it('asks for a page read in this run after a resume, and never divides by zero, is negative or is not finite', () => {
+      // 再開の後、まだ 1 画面も読み終えていない（前の実行の 4 画面の時間は入れない）。
+      expect(remainingOf({ finishedWorkMs: 0, finishedPages: 0, inProgressMs: [300] })).toBeNull();
+      // 再開の後の最初の 1 画面（100）: 基準からの進みが 0 でも求める。
+      expect(remainingOf({ finishedWorkMs: 100, finishedPages: 1, inProgressMs: [] }, { elapsedMs: 100, baseline: { pagesFinished: 4, elapsedMs: 100 } })).toBe(600);
+      expect(remainingOf({ finishedWorkMs: 0, finishedPages: 4, inProgressMs: [0] })).toBe(0);
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] }, { elapsedMs: 0 })).toBe(0);
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [100, 100] }, { pagesTotal: 5 })).toBe(0);
+      expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [] }, { pagesTotal: 3 })).toBe(0);
+      for (const bad of [Number.NaN, Number.POSITIVE_INFINITY]) {
+        expect(remainingOf({ finishedWorkMs: bad, finishedPages: 4, inProgressMs: [] })).toBeNull();
+        expect(remainingOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [bad] })).toBeNull();
+      }
+    });
+
+    it('is used by the estimate of the job, and without it the estimate stays the same', () => {
+      const estimateOf = (pageWork: Input['pageWork']) => jobSummaryOf(
+        { ...BASE, ...running, lastProgress: { ...progressOf(4, 10, 1000, 400), ...(pageWork === undefined ? {} : { pageWork }) } },
+        { estimateLimits: limits, awaitingRegistration: false },
+      ).estimate?.remainingMs;
+      expect(estimateOf({ finishedWorkMs: 800, finishedPages: 4, inProgressMs: [] })).toBe(600);
+      expect(estimateOf({ finishedWorkMs: 400, finishedPages: 4, inProgressMs: [100, 100] })).toBe(400 * 400 / 600);
+      expect(estimateOf(undefined)).toBe(600);
+    });
+  });
+
   it('divides by the found pages up to the page limit, which grows with the found pages', () => {
     const at = (pagesDiscovered: number) =>
       jobSummaryOf({ ...BASE, ...running, lastProgress: progressOf(140, pagesDiscovered, 1000, 140 * 50_000) }, { estimateLimits: limits, awaitingRegistration: false }).estimate;
@@ -451,6 +499,44 @@ describe('PL-2: the estimate while waiting (13 章の 11。DEF-192: 2026-11-04 �
   });
 });
 
+// D436（13 章の 11 の「まとめの段」）: 点検が全ページの作業を終えた後の終わりの処理の間は、ワーカーの段の知らせを要点に渡し、見積もりを出さない。段の知らせが
+// ないときは今のまま。まとめて実行の点検の段でも同じ。
+describe('D436: the finishing steps after the work on the pages', () => {
+  const progress = {
+    pagesFinished: 1071, pagesDiscovered: 1071, elapsedMs: 1_000_000, navigationCount: 1071, pacingWaitMs: 0,
+    requests: { allowedOrigins: { count: 3, peakPerMinute: 3 }, otherOrigins: { count: 0, peakPerMinute: 0 }, servedFromCache: 0, withheldOtherOrigins: 0 },
+    recentPerMinute: { allowedOrigins: 3, otherOrigins: 0 },
+  };
+  const limits = { estimateLimits: { maxRuntimeMs: undefined, baseline: { pagesFinished: 0, elapsedMs: 0 } }, awaitingRegistration: false };
+  const running: Partial<Facts> = { active: true, state: 'RUNNING', runStatus: null, finishedAt: null };
+  const report = { step: 'REPORT', bundleParts: { written: 120, total: 247 } } as const;
+
+  it('gives the step instead of the estimate, and keeps the estimate without the step', () => {
+    expect(jobSummaryOf({ ...BASE, ...running, lastProgress: { ...progress, finishing: { step: 'RECORD' } } }, limits))
+      .toMatchObject({ result: 'RUNNING', finishing: { step: 'RECORD' }, estimate: null });
+    expect(jobSummaryOf({ ...BASE, ...running, lastProgress: { ...progress, finishing: report } }, limits))
+      .toMatchObject({ finishing: report, estimate: null });
+    expect(jobSummaryOf({ ...BASE, ...running, lastProgress: progress }, limits))
+      .toMatchObject({ finishing: null, estimate: { jobKind: 'AUDIT', pagesFinished: 1071, pagesTotal: 1071 } });
+    // 止めている間は、止めた文のまま。
+    expect(jobSummaryOf({ ...BASE, ...running, state: 'STOPPING', lastProgress: { ...progress, finishing: report } }, limits).finishing).toBeNull();
+  });
+
+  it('gives the step of the audit stage of a running chain', () => {
+    const auditing = chainOf('RUNNING', [['RUNNING', 'job-d436-audit']]);
+    const stage = { jobId: 'job-d436-audit', kind: 'AUDIT', progress: { ...progress, finishing: report } } as const;
+    expect(jobSummaryOf({ ...BASE, jobKind: 'ENTRY_CHECK', stageChain: auditing, chainStageProgress: stage }, limits))
+      .toMatchObject({ chainStage: 'AUDIT', finishing: report, estimate: null });
+  });
+
+  it('words the summary and the steps in the catalog', () => {
+    const text = LOCAL_UI_JOB_SUMMARY_TEXT.finishing;
+    expect(text.summary).toBe('ページの点検は終わりました。結果をまとめています。');
+    expect(text.step).toEqual({ RECORD: '結果の記録を書いています（1 / 2）。', REPORT: '報告とまとめファイルを作っています（2 / 2）。' });
+    expect(text.bundleParts('120', '247')).toBe('まとめファイル 120 / 247 個');
+  });
+});
+
 // OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1 の D3・D11、4.1.3 の 3・4）:
 // - 手でのログインを待つ間、BeakSight がログインの終わりを判定できる（`loginEndDetection`）ときは、「ログインを終えた」を出さない。
 // - 印つきの下調べ（作成の画面の「点検を始める」）は、続けて始めた点検の作業へ移す。始めるのを待つ間は移さずに読み直す。始めなかったときはサイトの画面へ移す。
@@ -502,6 +588,14 @@ describe('OP-2 fix round 1: the inspection with the write stages', () => {
     expect(summaryOf({ ...readStage, stageChain: withWrites('RUNNING') }).advance).toBeNull();
     expect(summaryOf({ ...writeStage, stageChain: withWrites('STOPPED', 'SAFETY_VIOLATION') }).advance).toBeNull();
     expect(summaryOf({ ...writeStage, stopRequestedAt: '2026-10-27T00:00:00Z', stageChain: withWrites('STOPPED', 'USER_STOPPED') }).advance).toBeNull();
+  });
+
+  // RS6: 書き込みの段から続けたときの、ログインのためだけの読み取りの段の作業は、書き込みの段が始まったら、その作業の画面へ移す。
+  it('moves the login-only read stage of a resumed chain to the first write stage once it started', () => {
+    const resumed = (writeStageJobIds: readonly string[]): NonNullable<Facts['stageChain']> =>
+      ({ ...withWrites('RUNNING'), loginOnlyJobId: readStage.jobId, writeStageJobIds });
+    expect(summaryOf({ ...readStage, stageChain: resumed([]) }).advance).toBeNull();
+    expect(summaryOf({ ...readStage, stageChain: resumed(['job-op2-create']) }).advance).toEqual({ kind: 'JOB', jobId: 'job-op2-create' });
   });
 
   it('shows no guidance to the discovery, the read checks or the write procedures', () => {

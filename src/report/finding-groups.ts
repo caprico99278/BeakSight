@@ -11,7 +11,9 @@
  *   `target` の代わり。`groupKeyFieldsOf`）。名前の不一致は、その鍵と区分（`labelClass`）の両方で群にする。
  * - 確信度は `FINDING_GROUP_CONFIDENCE_BY_BASIS` と `findingGroupConfidenceOf` の 1 か所で決める。確信度は、並びに使わない（並びは severity の順のまま）。
  */
-import { groupKeyFieldsOf, hasLoweredFindingClass, labelClassOfKeys, roundSelectorNumbers } from '../audit/finding-grouping-keys.js';
+import {
+  groupKeyFieldsOf, hasLoweredFindingClass, labelClassOfKeys, PAGE_PLACE_KEY_NAME, pagePlaceKeysOf, roundSelectorNumbers,
+} from '../audit/finding-grouping-keys.js';
 import { isAvoidableOcclusion } from '../audit/fixed-overlap-classes.js';
 import { focusCheckLowersConfidence } from '../audit/focus-check.js';
 import { labelInNameLowersConfidence } from '../audit/label-in-name.js';
@@ -27,6 +29,7 @@ import {
   type Severity,
   type ViewportProfile,
 } from '../core/contracts.js';
+import { PAGE_PLACES, type PagePlace } from '../core/evidence-types.js';
 import { sha256HexOfText } from '../core/ids.js';
 import { isSecretLikeText } from '../core/secret-like-text.js';
 import { SEVERITY_CATALOG, VIEWPORT_PROFILE_CATALOG, sortByDisplayOrder } from '../presentation/catalog.js';
@@ -48,7 +51,7 @@ export const FINDING_GROUP_CONFIDENCE_BY_BASIS: Readonly<Record<RuleVerification
 });
 
 /** 発生がこの数より少ない、文書の構造から見た候補の群は、1 段下げる（同じ作りの所で繰り返し見えたことが、候補の裏づけになるため）。 */
-export const FINDING_GROUP_REPEATED_OCCURRENCE_COUNT = 2;
+const FINDING_GROUP_REPEATED_OCCURRENCE_COUNT = 2;
 
 const lower = (confidence: FindingGroupConfidence): FindingGroupConfidence =>
   FINDING_GROUP_CONFIDENCES[Math.min(FINDING_GROUP_CONFIDENCES.indexOf(confidence) + 1, FINDING_GROUP_CONFIDENCES.length - 1)] ?? 'LOW';
@@ -120,6 +123,11 @@ export interface FindingGroupView {
   readonly confidence: FindingGroupConfidence;
   /** 証拠の参照に欠けのある指摘（`verification.status` が `UNVERIFIED`）の数。 */
   readonly missingEvidenceFindingCount: number;
+  /**
+   * R12-U6: 群の指摘の要素のページの中の置き場所（指摘の `pagePlace` の鍵を重ねずに `PAGE_PLACES` の順）。ヘッダー・メニュー・フッターだけの群が多くのページに
+   * 出ていれば、共通の部品の候補。置き場所の鍵のある指摘がない群にはない。
+   */
+  readonly pagePlaces?: readonly PagePlace[];
 }
 
 /** 要素の作りの印（タグの名前は小文字、class は書かれた順。値（文字の中身・ほかの属性の値）は持たない）。 */
@@ -237,6 +245,9 @@ export function buildFindingGroups(
         byStatus[verification.status] = (byStatus[verification.status] ?? 0) + 1;
       }
       const missingEvidenceFindingCount = byStatus.UNVERIFIED ?? 0;
+      const pagePlaces = pagePlaceKeysOf(views.flatMap(({ finding }) => (finding.groupingKeys ?? [])
+        .filter(({ name, value }) => name === PAGE_PLACE_KEY_NAME && (PAGE_PLACES as readonly string[]).includes(value))
+        .map(({ value }) => value as PagePlace))).map(({ value }) => value);
       const basis = head.verification.basis;
       const group: FindingGroupView = {
         groupId: `FG-${sha256HexOfText(key).slice(0, 16)}`,
@@ -271,6 +282,7 @@ export function buildFindingGroups(
             || (verification.focusCheck !== undefined && focusCheckLowersConfidence(verification.focusCheck))),
         ),
         missingEvidenceFindingCount,
+        ...(pagePlaces.length > 0 ? { pagePlaces } : {}),
       };
       return { first, group };
     })

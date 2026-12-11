@@ -1,0 +1,93 @@
+{
+  "$id": "urn:beaksight:schema:checkpoint-journal:1.0",
+  "description": "Q41 (doc/design/2026-10-01-beaksight-resumable-run-design.md 4.3.3): the lines that one checkpoint save appends to checkpoint/frontier.jsonl (src/core/checkpoint-journal.ts). A line puts the whole crawl frontier with empty tables (at is empty), or puts or removes one record of a table of the frontier by its key. The records use the definitions of checkpoint.schema.json.",
+  "type": "array",
+  "items": {
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at", "value"],
+        "properties": {
+          "at": { "const": [] },
+          "value": { "$ref": "urn:beaksight:schema:checkpoint:1.0#/$defs/frontier" }
+        }
+      },
+      { "type": "object", "$ref": "#/$defs/put", "properties": { "at": { "const": ["entries"] }, "value": { "$ref": "urn:beaksight:schema:checkpoint:1.0#/$defs/frontierEntry" } } },
+      { "type": "object", "$ref": "#/$defs/put", "properties": { "at": { "const": ["coverage", "states"] }, "value": { "type": "object" } } },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": {
+          "at": { "const": ["coverage", "pending"] },
+          "value": { "$ref": "urn:beaksight:schema:checkpoint:1.0#/$defs/frontier/properties/coverage/properties/pending/items" }
+        }
+      },
+      { "type": "object", "$ref": "#/$defs/put", "properties": { "at": { "const": ["coverage", "pressed"] }, "value": { "type": "object" } } },
+      { "type": "object", "$ref": "#/$defs/put", "properties": { "at": { "const": ["coverage", "closedChains"] }, "value": { "type": "object" } } },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": {
+          "at": { "const": ["openedStructureKeys"] },
+          "value": { "$ref": "urn:beaksight:schema:checkpoint:1.0#/$defs/frontier/properties/openedStructureKeys/items" }
+        }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": {
+          "at": { "const": ["openedPresses"] },
+          "value": { "$ref": "urn:beaksight:schema:checkpoint:1.0#/$defs/frontier/properties/openedPresses/items" }
+        }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": {
+          "at": { "const": ["pageReferences"] },
+          "value": { "$ref": "urn:beaksight:schema:checkpoint:1.0#/$defs/frontier/properties/pageReferences/items" }
+        }
+      },
+      {
+        "type": "object",
+        "$ref": "#/$defs/put",
+        "properties": {
+          "at": { "const": ["representedBySample"] },
+          "value": { "$ref": "urn:beaksight:schema:checkpoint:1.0#/$defs/frontier/properties/representedBySample/items" }
+        }
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["at", "key", "remove"],
+        "properties": {
+          "at": { "$ref": "#/$defs/tablePath" },
+          "key": { "type": "string" },
+          "remove": { "const": true }
+        }
+      }
+    ]
+  },
+  "$defs": {
+    "put": {
+      "type": "object",
+      "required": ["at", "key", "value"],
+      "properties": { "at": true, "key": { "type": "string" }, "value": true },
+      "additionalProperties": false
+    },
+    "tablePath": {
+      "anyOf": [
+        { "const": ["entries"] },
+        { "const": ["coverage", "states"] },
+        { "const": ["coverage", "pending"] },
+        { "const": ["coverage", "pressed"] },
+        { "const": ["coverage", "closedChains"] },
+        { "const": ["openedStructureKeys"] },
+        { "const": ["openedPresses"] },
+        { "const": ["pageReferences"] },
+        { "const": ["representedBySample"] }
+      ]
+    }
+  }
+}

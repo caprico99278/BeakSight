@@ -20,7 +20,6 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 /** 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。 */
 const NAVIGATION_INTERVAL_MS = 400;
 /** ページの上限（Task 42 の段 C で、登録の画面に届かなかった値）。 */
@@ -135,5 +134,5 @@ describe('OP-I (I2): the discovery reads the create page first', () => {
     expect(requests.filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
     expect(requests.filter(({ path }) => Object.hasOwn(BODIES, path)).map(({ path }) => path)).toEqual(readPaths);
     expect(requests.filter(({ path }) => path === PATHS.logout)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

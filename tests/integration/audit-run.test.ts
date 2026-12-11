@@ -7,7 +7,7 @@
 //   サイトが応答しなくなると、k+1 ページ目の文書の GET（最初の試行と各確かめ直し）のほかはサイトに届かずに止まり、サイトが戻った後の同じ設定の実行で
 //   再開して終える。確かめ直しの知らせの文言・robots.txt の不調・戻る前の再開は、単体（`tests/unit/run-coordinator.test.ts` の SU の場面、
 //   `site-metadata-unresponsive.test.ts`）と `page-auditor-site-unavailability.test.ts`・`job-site-unavailability.test.ts`。
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { Agent, request as httpRequest, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -19,18 +19,22 @@ import {
   type AuditRunObserver,
   type AuditRunOutcome,
   type AuditRunStarted,
-} from '../../src/cli/audit-run.js';
-import { EXIT_CODES, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
+} from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, exitCodeForRunStatus } from '../../src/core/exit-codes.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { RUN_ARTIFACT_FILE_NAMES, artifactFilePath } from '../../src/core/artifact-layout.js';
+import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
 import { acquireRunExclusion } from '../../src/core/run-exclusion.js';
 import type { RunSummary } from '../../src/core/contracts.js';
-import { RunCoordinator, SITE_UNAVAILABLE_RECHECK_DELAYS_MS } from '../../src/orchestration/run-coordinator.js';
+import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
+import { SITE_UNAVAILABLE_RECHECK_DELAYS_MS } from '../../src/orchestration/site-availability.js';
 import { SITE_UNAVAILABLE_SKIP_REASON } from '../../src/orchestration/site-availability.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../helpers/chromium.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher, fastRunConfig, readJson, TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -64,7 +68,7 @@ const AUDIT_RUN_TARGET_ID = 'audit-run';
 
 /** 本物の headless Chromium で Run を行う依存。`stopAfterPages` を渡すと、そのページ数を終えたときに止める印を付ける。 */
 function realDependencies(stopAfterPages?: number): AuditRunDependencies {
-  const base: AuditRunDependencies = { launchBrowser: runLauncher.launcher, clock: () => new Date(), now: () => Date.now() };
+  const base: AuditRunDependencies = { launchBrowser: runLauncher.launcher, clock: SYSTEM_CLOCK };
   if (stopAfterPages === undefined) {
     return base;
   }
@@ -73,6 +77,7 @@ function realDependencies(stopAfterPages?: number): AuditRunDependencies {
     ...base,
     stopSignal: controller.signal,
     createRunCoordinator: (dependencies) => new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       ...dependencies,
       onProgress: (report) => {
         dependencies.onProgress?.(report);
@@ -149,16 +154,23 @@ describe('T24a: executeAuditRun with the real Run Coordinator and headless Chrom
     expect(outcome.runStatus).toBe(run.runStatus);
     expect(outcome.exitCode).toBe(exitCodeForRunStatus(run.runStatus));
     expect(observed.pagesFinished).toEqual(Array.from({ length: outcome.summary.coverage.audited }, (_, index) => index + 1));
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('stops the Run with the stop signal (PARTIAL), and resumes the same Run with the RESUME decision', async () => {
     const config = configFor('stop-and-resume');
     const first = observingObserver();
-    const stopped = ranOutcome(await executeAuditRun(config, realDependencies(PAGES_BEFORE_STOP), { startNew: false }, first.observer));
+    // Q45: 測りの記録を入にして、止めた後の終わりの処理の段が、止めた時から保存の終わりまで順に書かれることも確かめる（入切で振る舞いは変わらない）。
+    const stopped = ranOutcome(await executeAuditRun(config, { ...realDependencies(PAGES_BEFORE_STOP), debugTimingSwitch: async () => true }, { startNew: false }, first.observer));
 
     expect(stopped.runStatus).toBe('PARTIAL');
     expect(stopped.exitCode).toBe(EXIT_CODES.PARTIAL);
     expect(first.observed.pagesFinished).toEqual([1, PAGES_BEFORE_STOP]);
+    const rows = (await readFile(join(stopped.runDirectory, DEBUG_TIMING_FILE_NAME), 'utf8')).trim().split('\n')
+      .map((line) => JSON.parse(line) as { readonly point: string; readonly part?: string });
+    expect(rows.filter(({ point }) => point === 'RUN_FINISH').map(({ part }) => part)).toEqual([
+      'STOP_REQUESTED', 'PAGE_WORKS', 'TAB_STAGE_CLOSE', 'CRAWL_END_CONTENT', 'BROWSER_CLOSE', 'FINALIZE',
+      'WRITE_RUN', 'VIEW_MODEL', 'BUNDLE_PREPARE', 'REPORT_HTML', 'BUNDLE_PARTS', 'CHECKPOINT_FINISH',
+    ]);
 
     const second = observingObserver();
     const resumed = ranOutcome(await executeAuditRun(config, realDependencies(), { startNew: false }, second.observer));
@@ -168,7 +180,8 @@ describe('T24a: executeAuditRun with the real Run Coordinator and headless Chrom
     expect(second.observed.started).toEqual([{ runId: stopped.runId, runDirectory: stopped.runDirectory, resumeDecision }]);
     expect(await Promise.all(second.observed.lockHeldWhenStarted)).toEqual([true]);
     expect((await readRun(resumed.runDirectory)).executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL', 'COMPLETED']);
-  }, SUITE_TIMEOUT_MS);
+  });
+
   // 観測の口がすべて例外を投げても監査を続けることは、偽の Run Coordinator の `tests/unit/audit-run.test.ts`（SLIM-GROUP で結合の 2 回の Run を外した）。
 });
 
@@ -235,9 +248,9 @@ describe('SU3c: the site stops responding after the k-th page (design 3.1, 3.2, 
       // 確かめ直しの前の待ち（60 秒〜8 分）は差し替える（実際には待たずに、待った長さを記録する）。k ページの後に中継を `HANG` にする。
       const dependencies = (switchAfterPages: number | null): AuditRunDependencies => ({
         launchBrowser: runLauncher.launcher,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (coordinatorDependencies) => new RunCoordinator({
+          observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
           ...coordinatorDependencies,
           progressWatchQuietLimitMs: TEST_RUN_PROGRESS_QUIET_LIMIT_MS,
           onProgress: (report) => {
@@ -277,5 +290,5 @@ describe('SU3c: the site stops responding after the k-th page (design 3.1, 3.2, 
     } finally {
       await relay.close();
     }
-  }, SUITE_TIMEOUT_MS);
+  });
 });

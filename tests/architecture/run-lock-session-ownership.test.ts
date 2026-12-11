@@ -1,7 +1,7 @@
 /**
  * 出力先の監査中の印（SPEC-2 の作り直し。OS が放す排他）、セッションの切れの判定、内部のリンクの取り出しの Architecture Gate（CCX-6。共通化の
  * 台帳の CC-070）。
- * - (a) 出力先の排他を取る `acquireRunExclusion(`（owner は `src/core/run-exclusion.ts`）を呼ぶのは、CLI の監査（`src/cli/audit-run.ts`）と
+ * - (a) 出力先の排他を取る `acquireRunExclusion(`（owner は `src/core/run-exclusion.ts`）を呼ぶのは、CLI の監査（`src/orchestration/audit-run.ts`）と
  *   ワーカーの Run の始め方（`src/worker/worker-run-session.ts`、発見の続きの Run `src/worker/discovery-run.ts`）だけ（閉じた一覧）。
  * - (d) セッションの切れの path の判定 `isSessionLostUrl(` を呼ぶのは、owner（`src/orchestration/authenticated-run.ts`）だけ。読み込みの後の
  *   判定 `sessionLostUrlOf(` を呼ぶのは、owner の時機の補助（`sessionLostUrlAt`。DF-3）と、書き込みのジョブの流れ（`src/worker/write-create-run.ts`。
@@ -30,9 +30,11 @@ import { findCallSites, loadSourceFiles, scanSource, sourceFileAt, unusedExclusi
 const SOURCE_FILES = loadSourceFiles();
 
 /** (a) 出力先の排他を取ってよいファイル（閉じた一覧）。 */
-const RUN_EXCLUSION_USERS: readonly string[] = ['src/cli/audit-run.ts', 'src/worker/worker-run-session.ts', 'src/worker/discovery-run.ts'];
+const RUN_EXCLUSION_USERS: readonly string[] = ['src/orchestration/audit-run.ts', 'src/worker/worker-run-session.ts', 'src/worker/discovery-run.ts'];
 const AUTHENTICATED_RUN = 'src/orchestration/authenticated-run.ts';
 const PAGE_AUDITOR = 'src/orchestration/page-auditor.ts';
+/** Q37c: Page Auditor のビューポートのセッションの切れ（Page Auditor から分けた部品）。 */
+const PAGE_AUDIT_SESSION_LOSS = 'src/orchestration/page-audit/session-loss.ts';
 const WORKER_RUN_SESSION = 'src/worker/worker-run-session.ts';
 /** T30f: 書き込みのジョブの流れ（書き込みの段の Context の読み込みと、押した後の結果の判定で、セッションの切れを確かめる）。 */
 const WRITE_CREATE_RUN = 'src/worker/write-create-run.ts';
@@ -49,7 +51,7 @@ const INTERNAL_NAVIGABLE_USERS: readonly string[] = [
 /** (g) 発見の 1 画面分の記録の形の owner（CC-070 (a)）。 */
 const DISCOVERY_RESULT = 'src/discovery/discovery-result.ts';
 /** (g) 発見の入口（記録の形を使う側）。 */
-const DISCOVER_PAGE = 'src/discovery/discover-page.ts';
+const DISCOVER_PAGE = 'src/browser/discovery/discover-page.ts';
 
 /** 呼んでよいファイルの決まり。 */
 interface CallRule {
@@ -62,7 +64,7 @@ const CALL_RULES: readonly CallRule[] = [
   { name: 'isSessionLostUrl', allowed: [AUTHENTICATED_RUN] },
   // DF-3: 読み取りの流れは、時機の補助（`sessionLostUrlAt`）を通す。書き込みのジョブは、書き込みの段の判定（DF-3 の範囲の外）なので今のまま。
   { name: 'sessionLostUrlOf', allowed: [AUTHENTICATED_RUN, WRITE_CREATE_RUN] },
-  { name: 'sessionLostUrlAt', allowed: [PAGE_AUDITOR, WORKER_RUN_SESSION] },
+  { name: 'sessionLostUrlAt', allowed: [PAGE_AUDIT_SESSION_LOSS, WORKER_RUN_SESSION] },
 ];
 
 /** (i) 確かめる時機の一覧の本文（owner の `SESSION_LOSS_CHECK_POINTS = Object.freeze({ … })`。`bare` に当てる）。 */
@@ -331,7 +333,7 @@ describe('run lock and session lost ownership (CCX-6, CC-070)', () => {
     expect(callCount(sourceFile(AUTHENTICATED_RUN).bare, 'isSessionLostUrl')).toBeGreaterThan(0);
     // DF-3: 判定は owner の時機の補助が呼び、Page Auditor とワーカーの 1 画面の読み込みは補助を呼ぶ。
     expect(callCount(sourceFile(AUTHENTICATED_RUN).bare, 'sessionLostUrlOf')).toBeGreaterThan(0);
-    expect(callCount(sourceFile(PAGE_AUDITOR).bare, 'sessionLostUrlAt')).toBeGreaterThan(0);
+    expect(callCount(sourceFile(PAGE_AUDIT_SESSION_LOSS).bare, 'sessionLostUrlAt')).toBeGreaterThan(0);
     expect(callCount(sourceFile(WORKER_RUN_SESSION).bare, 'sessionLostUrlAt')).toBeGreaterThan(0);
   });
 

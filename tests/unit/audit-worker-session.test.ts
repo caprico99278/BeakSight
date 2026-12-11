@@ -7,11 +7,12 @@
 // - 信頼の境界: 形の違う `START`、2 回目の `START`、形の違うメッセージ、`START` が来ない、ワーカー自身が作った形の違うメッセージ。
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AuditRunDependencies, AuditRunObserver, AuditRunOptions, AuditRunOutcome } from '../../src/cli/audit-run.js';
-import { EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import type { AuditRunDependencies, AuditRunObserver, AuditRunOptions, AuditRunOutcome } from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE, INTERRUPTED_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { ConfigError } from '../../src/config/config-error.js';
 import type { AuditConfig, AuditConfigOverrides } from '../../src/config/types.js';
 import {
+  AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS,
   WORKER_PROTOCOL_VERSION,
   targetConfigDigestOf,
   validateWorkerToParentMessage,
@@ -30,6 +31,7 @@ import {
 } from '../../src/worker/audit-worker-session.js';
 import { HEADED_CONFIG_OVERRIDES, withAuditSendPolicyOverride } from '../../src/config/config-overrides.js';
 import { createDeferred, type Deferred } from '../helpers/deferred.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const OUTPUT_DIRECTORY = resolve('worker-session-output');
 const RUN_ID = 'RUN-20261009000001' as RunId;
@@ -67,6 +69,8 @@ const PROGRESS: RunProgressReport = Object.freeze({
     withheldOtherOrigins: 0,
   },
   recentPerMinute: { allowedOrigins: 4, otherOrigins: 0 },
+  // DEF-332: 点検の進みの、画面の作業の時間（任意）もそのまま送る。
+  pageWork: { finishedWorkMs: 90, finishedPages: 1, inProgressMs: [5] },
 });
 
 const ranOutcome = (exitCode: number = EXIT_CODES.COMPLETE): AuditRunOutcome => ({
@@ -154,6 +158,8 @@ function startHarness(options: {
   readonly createRunCoordinator?: AuditRunDependencies['createRunCoordinator'];
   /** RB-6: 設定の読み込みの最小の間隔（省略すると設定に `crawl` を入れない）。 */
   readonly minNavigationIntervalMs?: number;
+  /** Q57: 親を失った後に自分で終わるまでの上限（省略すると本番の値）。 */
+  readonly orphanedExitTimeoutMs?: number;
 } = {}): Harness {
   const reads = [...(options.targetConfigReads ?? [TARGET_CONFIG_BYTES])];
   const readCalls: string[] = [];
@@ -181,7 +187,7 @@ function startHarness(options: {
       }
       return Promise.resolve({
         output: { directory: OUTPUT_DIRECTORY },
-        ...(options.minNavigationIntervalMs === undefined ? {} : { crawl: { minNavigationIntervalMs: options.minNavigationIntervalMs } }),
+        crawl: options.minNavigationIntervalMs === undefined ? {} : { minNavigationIntervalMs: options.minNavigationIntervalMs },
       } as AuditConfig);
     },
     executeAuditRun: (_config, dependencies, runOptions, observer) => {
@@ -191,12 +197,12 @@ function startHarness(options: {
     },
     runDependencies: {
       launchBrowser: () => Promise.reject(new Error('not used')),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       ...(options.createRunCoordinator === undefined ? {} : { createRunCoordinator: options.createRunCoordinator }),
     },
     startTimeoutMs: START_TIMEOUT_MS,
     heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
+    ...(options.orphanedExitTimeoutMs === undefined ? {} : { orphanedExitTimeoutMs: options.orphanedExitTimeoutMs }),
   });
   workers.push(worker);
   return {
@@ -405,6 +411,29 @@ describe('audit worker session: from READY to FINISHED', () => {
     expect(harness.stderr).toEqual([]);
   });
 
+  // D436（設計書 `2026-10-26-beaksight-plain-ui-design.md` 13 章の 11 の「まとめの段」）: 中核が知らせる終わりの処理の段を、最後の進み具合に足して `PROGRESS` で
+  // 送る（進み具合をまだ送っていなければ送らない）。
+  it('D436: relays the finishing steps of the core as PROGRESS with the last progress', async () => {
+    const harness = startHarness();
+    harness.channel.emit(START);
+    await harness.runStarted;
+    const call = onlyRunCall(harness);
+    call.observer.onFinishingStep?.({ step: 'RECORD' });
+    call.observer.onProgress?.(PROGRESS);
+    call.observer.onFinishingStep?.({ step: 'RECORD' });
+    call.observer.onFinishingStep?.({ step: 'REPORT', bundleParts: { written: 120, total: 247 } });
+    harness.outcome.resolve(ranOutcome());
+
+    expect(await harness.worker.exited).toBe(EXIT_CODES.COMPLETE);
+    const reports = harness.channel.sent.flatMap((message) => (message.type === 'PROGRESS' ? [message.report] : []));
+    expect(reports).toEqual([
+      PROGRESS,
+      { ...PROGRESS, finishing: { step: 'RECORD' } },
+      { ...PROGRESS, finishing: { step: 'REPORT', bundleParts: { written: 120, total: 247 } } },
+    ]);
+    expect(harness.channel.sent.every((message) => validateWorkerToParentMessage(message).ok)).toBe(true);
+  });
+
   it('sends heartbeats at the interval while it lives, and stops them after it exits', async () => {
     // DEF-149（TS-d）: 間隔と待つ時間を壁時計で待たず、偽のタイマー（注入した時計）で進める。混雑でタイマーが遅れると、待ちの終わりと合図の
     // タイマーが同じ回に並び、数える前に合図が 1 つしか出ていないことがあった。偽のタイマーでは、進めた時間の分だけ合図が出る。
@@ -610,6 +639,48 @@ describe('audit worker session: stopping', () => {
 
     expect(await harness.worker.exited).toBe(EXIT_CODES.PARTIAL);
     expect(harness.exits).toEqual([EXIT_CODES.PARTIAL]);
+  });
+
+  // Q57（D-08）: 親を失ったワーカーは、終わりの段を含めて、上限（親が終わりの段を待つ上限と同じ）を過ぎたら、自分で終了コード 5 で終わる。
+  it('exits by itself with the exit code 5 when the Run has not ended within the limit after the parent disconnected', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const harness = startHarness();
+      harness.channel.emit(START);
+      await harness.runStarted;
+      harness.channel.disconnect();
+
+      await vi.advanceTimersByTimeAsync(AUDIT_JOB_FINALIZING_HEARTBEAT_TIMEOUT_MS - 1);
+      expect(harness.exits).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(harness.exits).toEqual([INTERRUPTED_EXIT_CODE]);
+      expect(await harness.worker.exited).toBe(INTERRUPTED_EXIT_CODE);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['the Run ends before the limit after the parent disconnected', true],
+    ['the parent stays connected', false],
+  ] as const)('does not exit by the limit when %s', async (_name, disconnects) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const orphanedExitTimeoutMs = 1_000;
+      const harness = startHarness({ orphanedExitTimeoutMs });
+      harness.channel.emit(START);
+      await harness.runStarted;
+      if (disconnects) {
+        harness.channel.disconnect();
+        harness.outcome.resolve(ranOutcome(EXIT_CODES.PARTIAL));
+        expect(await harness.worker.exited).toBe(EXIT_CODES.PARTIAL);
+      }
+
+      await vi.advanceTimersByTimeAsync(orphanedExitTimeoutMs * 2);
+      expect(harness.exits).toEqual(disconnects ? [EXIT_CODES.PARTIAL] : []);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

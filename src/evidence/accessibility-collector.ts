@@ -1,6 +1,7 @@
 import { AxeBuilder } from '@axe-core/playwright';
 import type { Page } from 'playwright';
 import { readDocumentScrollPosition } from '../browser/controlled-scroll.js';
+import { readAxeMinifiedSourceFrom } from '../browser/playwright/axe-source.js';
 import {
   ACCESSIBILITY_CHECK_GROUPS,
   type AccessibilityIncompleteReason,
@@ -11,6 +12,7 @@ import {
   type AccessibilityDisabledFactsEvidence,
   type AccessibilityDisabledPlace,
   type AccessibilityEvidence,
+  type AccessibilityHeadingPlaceEvidence,
   type AccessibilityLabelledByEvidence,
   type AccessibilityNodeEvidence,
   type AccessibilityRuleEvidence,
@@ -20,10 +22,11 @@ import {
   type RectangleEvidence,
   type ScrollPosition,
 } from '../core/evidence-types.js';
-import { composeInPage, type StandardReaders } from '../browser/in-page-readers.js';
+import { composeInPage, PAGE_PLACE_CRITERIA, pagePlaceOfRead, type PagePlaceCriteria, type StandardReaders } from '../browser/in-page-readers.js';
 import type { ProgressSignals } from '../core/progress-watch.js';
 import { watchCollection, type CollectorWatchOptions } from '../browser/collector-watch.js';
 import { readAccessibilityAxFacts } from './accessibility-ax.js';
+import { isRecord } from '../core/guards.js';
 
 // L2（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）: 期限を指定されなかったときの axe の実行の期限（前は 30 秒）は撤廃した（期限を
 // 受けないときは、進みの見張り `watchCollection` で待つ）。LZ-2: 文の長さの上限（前の `ACCESSIBILITY_LIMITS` の `maxHtmlSnippetLength`・
@@ -39,8 +42,19 @@ export interface AccessibilityCollectionOptions {
   // AUD-2e: 落ち着いた後の確かめ直しも全部のルールで流すので、ルールを絞る指定（AUD-2d の `runOnly`）は LZ-1 で消した。
 }
 
+let axeMinifiedSource: string | undefined;
+
+/**
+ * Q21（C-10）: 注入する axe の本文。`@axe-core/playwright` が既定で注入する axe-core（lock で 1 つだけ）と同じパッケージの圧縮形（`axe.min.js`）。
+ * 既定の本文は圧縮していない `axe.js` で、legacy の方式では 1 回の axe で 2 回注入するため、送る本文を小さくする。初めて使うときに 1 回だけ読む。
+ */
+const axeMinifiedSourceOf = (): string => {
+  axeMinifiedSource ??= readAxeMinifiedSourceFrom(import.meta.url);
+  return axeMinifiedSource;
+};
+
 /** axe を流す部品（全部のルール）。 */
-const axeBuilderFor = (page: Page): AxeBuilder => new AxeBuilder({ page }).setLegacyMode(true);
+const axeBuilderFor = (page: Page): AxeBuilder => new AxeBuilder({ page, axeSource: axeMinifiedSourceOf() }).setLegacyMode(true);
 
 /**
  * 検査の範囲。レガシーの方式の axe は対象の page の中だけで実行するので、同じOriginの文書だけを検査する。
@@ -82,9 +96,6 @@ const CONTRAST_AXE_RULE_IDS: ReadonlySet<string> = new Set(['color-contrast', 'c
 
 const CHECK_GROUPS: readonly AccessibilityCheckGroup[] = ACCESSIBILITY_CHECK_GROUPS;
 
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /** 確かめ 1 つ（許可した data の欄だけ）。 */
 function checkEvidence(
   check: unknown,
@@ -92,14 +103,14 @@ function checkEvidence(
   result: AccessibilityCheckResult,
   allowed: readonly string[],
 ): AccessibilityCheckEvidence | null {
-  if (!isPlainRecord(check) || typeof check['id'] !== 'string') {
+  if (!isRecord(check) || typeof check['id'] !== 'string') {
     return null;
   }
   const rawData = check['data'];
-  const rawMessageKey = isPlainRecord(rawData) ? rawData['messageKey'] : undefined;
+  const rawMessageKey = isRecord(rawData) ? rawData['messageKey'] : undefined;
   const messageKey = typeof rawMessageKey === 'string' ? rawMessageKey : null;
   const data: Record<string, AccessibilityCheckDataValue> = {};
-  if (isPlainRecord(rawData)) {
+  if (isRecord(rawData)) {
     for (const field of allowed) {
       const value = rawData[field];
       if (typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'boolean' || value === null) {
@@ -124,7 +135,7 @@ function checkEvidence(
  */
 const relatedNodeTargetsOf = (raw: unknown): readonly { readonly targetSelectors: readonly AccessibilityTargetSelector[] }[] =>
   Object.freeze((Array.isArray(raw) ? raw : []).flatMap((node: unknown) => {
-    const target = isPlainRecord(node) ? node['target'] : undefined;
+    const target = isRecord(node) ? node['target'] : undefined;
     const valid = Array.isArray(target) && target.length > 0
       && target.every((step: unknown) => typeof step === 'string' || (Array.isArray(step) && step.every((part: unknown) => typeof part === 'string')));
     return valid ? [Object.freeze({ targetSelectors: targetSelectorsOf(target as readonly (string | readonly string[])[]) })] : [];
@@ -158,7 +169,7 @@ function opaqueRgbOf(color: string): readonly [number, number, number] | null {
  * EV-1（設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.1）: 前景と背景の色から、WCAG 2 の相対輝度の式で計算した、丸める前のコントラスト比。
  * axe は比を小数 2 桁に丸めて渡すので、境目に近い値（4.4999 など）を基準に届いたと読まないよう、色から計算し直して残す。読めない色は `null`。
  */
-export function contrastRatioOfColors(foreground: string, background: string): number | null {
+function contrastRatioOfColors(foreground: string, background: string): number | null {
   const luminanceOf = (rgb: readonly [number, number, number]): number => {
     const [red, green, blue] = rgb.map((channel) => {
       const value = channel / 255;
@@ -253,7 +264,7 @@ interface RawDisabledFacts {
 const isPlace = (value: unknown): value is AccessibilityDisabledPlace | null => value === null || value === 'SELF' || value === 'ANCESTOR';
 
 const isRawDisabledFacts = (value: unknown): value is RawDisabledFacts =>
-  isPlainRecord(value)
+  isRecord(value)
   && typeof value['matchesDisabled'] === 'boolean'
   && isPlace(value['disabledAttribute'])
   && isPlace(value['ariaDisabled'])
@@ -311,7 +322,12 @@ interface AxeTargetRequest {
   readonly region: boolean;
   /** RVP-5: `aria-labelledby` の参照先を読むか（名前の規則の違反の要素）。省略は読まない。 */
   readonly labelledBy?: boolean;
+  /** R12-U6: 見出しの置き場所と 1 つ前の見出しの置き場所を読むか（見出しの順の違反の要素）。省略は読まない。 */
+  readonly headingPlace?: boolean;
 }
+
+/** R12-U6: 置き場所を読む axe の Rule の ID（見出しの順）。 */
+const HEADING_ORDER_AXE_RULE_ID = 'heading-order';
 
 /** AUD-3d の続き: ページの中で読んだ矩形（ビューポートの座標）か、読めなかった理由（`IN_FRAME`・`NOT_FOUND`・`NO_BOX`）。 */
 type RawTargetRegion =
@@ -326,6 +342,8 @@ interface RawAxeTargetFacts {
     readonly region?: RawTargetRegion;
     /** RVP-5: 参照先の事実（`aria-labelledby` がない・要素がないときは `null`）。 */
     readonly labelledBy?: { readonly idCount: number; readonly foundCount: number; readonly visibleCount: number } | null;
+    /** R12-U6: 見出しの置き場所と 1 つ前の見出しの置き場所（要素がないときは `null`）。 */
+    readonly headingPlace?: { readonly place: string; readonly previousPlace: string | null } | null;
   }[];
 }
 
@@ -345,9 +363,9 @@ export function readDisabledFactsReader(R: StandardReaders, { targets }: Disable
  * 対象の見つけ方は 1 つ（frame ごとの段の並び。shadow root をたどる）。iframe の中の要素の矩形は、ビューポートの座標に直せないので読まない（`IN_FRAME`）。
  * 部品（`R`）を `composeInPage` で組み込んで `page.evaluate` に渡すため、この関数の外にあるものを参照しない。
  */
-export function readAxeTargetsReader(
+function readAxeTargetsReader(
   R: StandardReaders,
-  { targets }: { readonly targets: readonly AxeTargetRequest[] },
+  { targets, placeCriteria }: { readonly targets: readonly AxeTargetRequest[]; readonly placeCriteria?: PagePlaceCriteria },
 ): RawAxeTargetFacts {
   // open な shadow root は、部品の `openRoots`（文書の中のすべての open な shadow root）から、host で引く（自分で木をたどらない。CC-099）。
   const openShadowRoots = R.openRoots().filter((root): root is ShadowRoot => root instanceof ShadowRoot);
@@ -459,14 +477,45 @@ export function readAxeTargetsReader(
     }
     return { idCount: ids.length, foundCount, visibleCount };
   };
+  // R12-U6: 支援技術に出る見出し（`h1`〜`h6` は明示の role がないとき、ほかは role の最初の語が `heading`。見えて、`aria-hidden="true"` の中にない）。
+  const isExposedHeading = (candidate: Element): boolean => {
+    const role = (attributeOf(candidate, 'role') ?? '').trim().toLowerCase().split(/\s+/u)[0] ?? '';
+    const name = R.standardGetter<string>(Element.prototype, 'localName')(candidate);
+    const heading = role === '' ? /^h[1-6]$/u.test(name) : role === 'heading';
+    return heading
+      && Element.prototype.checkVisibility.call(candidate, { visibilityProperty: true })
+      && Element.prototype.closest.call(candidate, '[aria-hidden="true"]') === null;
+  };
+  // R12-U6: 見出しの置き場所と、同じ根（文書か shadow root）の中で文書の順に 1 つ前の見出しの置き場所。
+  const headingPlaceOf = (element: Element | null, criteria: PagePlaceCriteria): { place: string; previousPlace: string | null } | null => {
+    if (element === null) {
+      return null;
+    }
+    const root = Node.prototype.getRootNode.call(element);
+    const selector = 'h1, h2, h3, h4, h5, h6, [role~="heading" i]';
+    const list = root instanceof ShadowRoot
+      ? DocumentFragment.prototype.querySelectorAll.call(root, selector)
+      : root instanceof Document ? Document.prototype.querySelectorAll.call(root, selector) : null;
+    let previous: Element | null = null;
+    for (const candidate of list === null ? [] : Array.from(list)) {
+      if (candidate === element) {
+        break;
+      }
+      if (isExposedHeading(candidate)) {
+        previous = candidate;
+      }
+    }
+    return { place: R.pagePlaceOf(element, criteria), previousPlace: previous === null ? null : R.pagePlaceOf(previous, criteria) };
+  };
   return {
     scrollPosition: { scrollX: window.scrollX, scrollY: window.scrollY },
-    items: targets.map(({ target, disabled, region, labelledBy }) => {
+    items: targets.map(({ target, disabled, region, labelledBy, headingPlace }) => {
       const element = locate(target);
       return {
         ...(disabled ? { disabled: element === null ? null : disabledFactsOf(element) } : {}),
         ...(region ? { region: regionOf(target, element) } : {}),
         ...(labelledBy === true ? { labelledBy: labelledByOf(element) } : {}),
+        ...(headingPlace === true && placeCriteria !== undefined ? { headingPlace: headingPlaceOf(element, placeCriteria) } : {}),
       };
     }),
   };
@@ -492,6 +541,8 @@ const axeTargetRequestsOf = (analyzed: AxeResults): AxeTargetRequest[] => [
     region: true,
     // RVP-5: 名前の規則の違反の要素は、`aria-labelledby` の参照先も読む。
     labelledBy: NAME_CONTEXT_AXE_RULE_IDS.has(rule.id),
+    // R12-U6: 見出しの順の違反の要素は、置き場所と 1 つ前の見出しの置き場所も読む。
+    headingPlace: rule.id === HEADING_ORDER_AXE_RULE_ID,
   }))),
   ...analyzed.incomplete.filter((rule) => CONTRAST_AXE_RULE_IDS.has(rule.id)).flatMap((rule) => rule.nodes.map((node): AxeTargetRequest => ({
     target: node.target as AxeTargetRequest['target'],
@@ -546,6 +597,11 @@ function attachTargetFacts(
       const item = items?.[index];
       index += 1;
       const region = targetRegionEvidenceOf(item === undefined ? null : (item as { readonly region?: unknown }).region);
+      if (rule.ruleId === HEADING_ORDER_AXE_RULE_ID) {
+        // R12-U6: 見出しの順の違反の要素には、置き場所を付ける（要素が見つからない・読めなかったときは付けない）。
+        const headingPlace = headingPlaceEvidenceOf(item === undefined ? null : (item as { readonly headingPlace?: unknown }).headingPlace);
+        return Object.freeze({ ...node, region, ...(headingPlace === null ? {} : { headingPlace }) });
+      }
       if (!NAME_CONTEXT_AXE_RULE_IDS.has(rule.ruleId)) {
         return Object.freeze({ ...node, region });
       }
@@ -563,6 +619,16 @@ function attachTargetFacts(
     : null;
   return { violations, incomplete: withDisabled.incomplete, regionScrollPosition, ...axeVersionFieldOf(lists) };
 }
+
+/** R12-U6: ページの中で読んだ見出しの置き場所の形を確かめて、Evidence にする（形が違う・なければ `null`）。 */
+const headingPlaceEvidenceOf = (raw: unknown): AccessibilityHeadingPlaceEvidence | null => {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  const place = pagePlaceOfRead(raw.place);
+  const previousPlace = raw.previousPlace === null ? null : pagePlaceOfRead(raw.previousPlace);
+  return Object.freeze({ place, previousPlace, crossesLandmark: previousPlace !== null && previousPlace !== place });
+};
 
 /** RVP-5: ページの中で読んだ `aria-labelledby` の参照先の形を確かめて、Evidence にする（形が違う・なければ `null`）。 */
 const labelledByEvidenceOf = (raw: unknown): AccessibilityLabelledByEvidence | null => {
@@ -623,18 +689,19 @@ const nameContextTargetsOf = (analyzed: AxeResults): AxeNode['target'][] =>
 async function readAxFactsOf(
   page: Page,
   analyzed: AxeResults,
-  track?: <T>(work: Promise<T>) => Promise<T>,
+  track: <T>(work: Promise<T>) => Promise<T>,
 ): Promise<AxFactsOfAnalyzed> {
   const contrast = contrastTargetsOf(analyzed);
   const mismatch = nameContextTargetsOf(analyzed);
   if (contrast.length === 0 && mismatch.length === 0) {
     return NO_AX_FACTS;
   }
-  const facts = await readAccessibilityAxFacts(page, [...contrast, ...mismatch] as unknown as readonly (readonly AccessibilityTargetSelector[])[], track);
-  return {
-    contrastAxDisabled: facts.slice(0, contrast.length).map((fact) => (fact.status === 'READ' ? fact.axDisabled : null)),
-    nameContexts: facts.slice(contrast.length),
-  };
+  // Q21（C-05）: 色差の要素は無効の状態だけを使うので、ラベルの文字を読む対象（名前の対象）と分けて渡す。
+  const facts = await readAccessibilityAxFacts(page, {
+    disabledTargets: contrast as unknown as readonly (readonly AccessibilityTargetSelector[])[],
+    nameContextTargets: mismatch as unknown as readonly (readonly AccessibilityTargetSelector[])[],
+  }, track);
+  return { contrastAxDisabled: facts.axDisabled, nameContexts: facts.nameContexts };
 }
 
 /** 色差の Rule の要素の axe の target（違反、要確認の順）。 */
@@ -756,7 +823,7 @@ export interface AccessibilityAxePort {
 const axePortOf = (page: Page): AccessibilityAxePort => Object.freeze({
   readScrollPosition: () => readDocumentScrollPosition(page),
   analyze: () => axeBuilderFor(page).analyze(),
-  readTargets: (requests: readonly AxeTargetRequest[]) => page.evaluate(readAxeTargetsInPage, { targets: requests }),
+  readTargets: (requests: readonly AxeTargetRequest[]) => page.evaluate(readAxeTargetsInPage, { targets: requests, placeCriteria: PAGE_PLACE_CRITERIA }),
   readAxFacts: (analyzed: AxeResults, track: <T>(work: Promise<T>) => Promise<T>) => readAxFactsOf(page, analyzed, track),
 });
 

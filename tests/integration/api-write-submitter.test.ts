@@ -20,8 +20,8 @@ import {
 } from '../../src/browser/api-write-submitter.js';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { AuditConfig, Viewport } from '../../src/config/types.js';
-import { probedCandidateIdentityDigestOf } from '../../src/discovery/discover-page.js';
-import { locationOfUrl, probePageCandidates } from '../../src/discovery/probe.js';
+import { probedCandidateIdentityDigestOf } from '../../src/browser/discovery/discover-page.js';
+import { locationOfUrl, probePageCandidates } from '../../src/browser/discovery/probe.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
 import { AuditStageMonitor, WriteStageMonitor } from '../../src/safety/passive-request-guard.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
@@ -46,7 +46,6 @@ import {
 } from '../helpers/spa-auth-site-fixture.js';
 import { TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 /** L12b: 回数の上限を撤廃した待ちの、L0 の見張りの反応なしの長さ（テストだけ短くする）。 */
 const TEST_WATCH = Object.freeze({ quietLimitMs: 3_000 });
 const UI_TIMEOUT_MS = 15_000;
@@ -199,7 +198,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
     expect(site.memberCount).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fills the fields of the form screen and presses its submit button (FORM)', async () => {
     const { site, page, monitor, ledger } = await openCreateScreen({}, '#member-form[data-state="ready"]');
@@ -209,7 +208,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site).length).toBeGreaterThan(0);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   const HOSTILE_CASES = [
     ['duplicateName', 'inspect', 'FIELD_AMBIGUOUS'],
@@ -228,7 +227,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site)).toEqual([]);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // OP-O（O1・O2）: 本物のテスト環境の SPA（React などで作られているとみられる）の、値を入れるときの振る舞い。送る中身と回数は変えない（値の入れ方だけ）。
   // 失敗したときは、段・理由・欄の位置・欄の種類・属性の有無・値の変わり方の区分を返す（値と、値の長さは返さない）。
@@ -264,7 +263,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site)).toHaveLength(1);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each([
     ['rerenders the fields at every input', 'rerenderOnEveryInput', { reason: 'ELEMENT_CHANGED', fieldIndex: 1, field: { type: 'email', attributes: [] } }],
@@ -281,7 +280,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site)).toEqual([]);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps a generated number value that the page formats, and tells the number form change of another value (O2 b, O1)', async () => {
     const { site, page, monitor, ledger } = await openCreateScreen({ memberScreenLayout: 'formless' }, SPA_READY, (target) => {
@@ -311,7 +310,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site)).toHaveLength(1);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // OP-P（P1・P2。本物のテスト環境の形）: 値を入れ終えた後、押す前に、SPA が保存のボタンか欄を作り直す（React の再描画）。押す直前に、上限の中で 1 回だけ、
   // 同じ指定（送信の要素は承認の識別の digest でちょうど 1 つ）で今の画面から探し直し、今の要素の値を読み直してから押す（押すのは 1 回だけ）。
@@ -347,7 +346,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site)).toHaveLength(1);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('reads the values of the current fields, not of the detached ones, and does not press when the rebuild emptied them (P2)', async () => {
     const { site, page, monitor, ledger } = await openCreateScreen({ memberScreenLayout: 'formless' }, SPA_READY, (target) => {
@@ -363,7 +362,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site)).toEqual([]);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not press a rebuilt save button that is not the approved submitter (P1)', async () => {
     const { site, page, monitor, ledger } = await openCreateScreen({ memberScreenLayout: 'formless' }, SPA_READY);
@@ -384,7 +383,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site)).toEqual([]);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not press the same save button when its words were rewritten just before the press (LU-SFIX2-A fix round 1)', async () => {
     const { site, page, monitor, ledger } = await openCreateScreen({ memberScreenLayout: 'formless' }, SPA_READY);
@@ -402,7 +401,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site)).toEqual([]);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops the press at the press time when the save button loses its name while being pressed (LU-SFIX3-A)', async () => {
     const { site, page, monitor, ledger } = await openCreateScreen({ memberScreenLayout: 'formless' }, SPA_READY);
@@ -423,7 +422,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(blockedMemberWrites(ledger(), site)).toEqual([]);
     expect(await reachedNonReads(site)).toEqual([]);
     expect(ledger().invariantViolations).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops a spec whose field or submitter is not on the screen', async () => {
     const { site, page } = await openCreateScreen({ memberScreenLayout: 'formless' }, `#${SPA_FORMLESS_MEMBER_BOX}[data-state="ready"]`);
@@ -435,7 +434,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
       .toEqual({ ok: false, reason: 'SUBMITTER_NOT_FOUND' });
     expect(await inspectApiWriteInput(page, { ...spec, fields: [] })).toEqual({ ok: false, reason: 'SPEC_INVALID' });
     expect(await reachedNonReads(site)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T41d（Task 41 の設計書 3.4 の 1）: 欄の識別（`NAME`・`SELECTOR`）で、更新の画面の欄の今の値を読む（form の外の欄も。値は記録しない）。値が落ち着くまで、
   // 間隔を置いて 2 回読み、同じになるまで待つ。
@@ -452,7 +451,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     const member = site.memberOf(1);
     expect(await readApiWriteFieldValues(page, UPDATE_FIELDS)).toEqual({ ok: true, values: [EXISTING_NAME, member?.email, member?.note] });
     expect(await reachedNonReads(site)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('waits until the page fills the values later, and reads the filled values (not the empty ones)', async () => {
     const { site, page } = await openCreateScreen({ memberScreenLayout: 'formless' }, `#${SPA_FORMLESS_MEMBER_BOX}[data-state="ready"]`, (target) => {
@@ -463,7 +462,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     expect(await page.inputValue('#name')).toBe('');
     const member = site.memberOf(1);
     expect(await readApiWriteFieldValues(page, UPDATE_FIELDS)).toEqual({ ok: true, values: [EXISTING_NAME, member?.email, member?.note] });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('gives up when a value keeps changing, and stops a field that is missing or ambiguous', async () => {
     const { page } = await openCreateScreen({ memberScreenLayout: 'formless' }, `#${SPA_FORMLESS_MEMBER_BOX}[data-state="ready"]`,
@@ -478,5 +477,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T39d: the input and the press of the 
     });
     // L12b（T25）: 読む回数の上限（前は 10 回）を撤廃した。落ち着かない間は、L0 の見張りが終えるまで読む（テストでは反応なしの長さを短くする）。
     expect(await readApiWriteFieldValues(page, UPDATE_FIELDS, undefined, undefined, TEST_WATCH)).toEqual({ ok: false, reason: 'PAGE_UNREADABLE' });
-  }, TEST_TIMEOUT_MS);
+  });
 });

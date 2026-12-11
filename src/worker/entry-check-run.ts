@@ -19,7 +19,7 @@
  */
 import { resolve } from 'node:path';
 import type { BrowserContextFactory } from '../browser/context-factory.js';
-import { EXIT_CODES } from '../cli/exit-codes.js';
+import { EXIT_CODES } from '../core/exit-codes.js';
 import type { AuditConfig } from '../config/types.js';
 import {
   ENTRY_CHECK_ARTIFACT_SCHEMA_VERSION,
@@ -37,8 +37,8 @@ import type { RunId, RunStatus } from '../core/contracts.js';
 import { wait } from '../core/deadline.js';
 import { formatCompactUtcTimestamp } from '../core/utc-timestamp.js';
 import { createNavigationPacer, type NavigationPacer } from '../crawl/navigation-pacer.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
-import type { DiscoverySettlePolicy } from '../discovery/settle.js';
+import { normalizeUrl } from '../core/normalize-url.js';
+import type { DiscoverySettlePolicy } from '../browser/discovery/settle.js';
 import { endPreflightBrowser, runPreflight, type BrowserLauncher, type BrowserLease } from '../orchestration/preflight.js';
 import { ArtifactWriter } from '../report/artifact-writer.js';
 import { isPageLoadLimitReached } from '../safety/passive-request-guard.js';

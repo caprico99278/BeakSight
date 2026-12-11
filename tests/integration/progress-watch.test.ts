@@ -14,7 +14,7 @@ import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { attachPageProgressSignals } from '../../src/browser/page-progress-signals.js';
 import { waitForPageSettled, type DataActivity } from '../../src/browser/page-settling.js';
 import { progressWatchEndReason, watchProgress, type WatchedOutcome } from '../../src/core/progress-watch.js';
-import { InFlightRequestCounter } from '../../src/discovery/settle.js';
+import { InFlightRequestCounter } from '../../src/browser/discovery/settle.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
@@ -155,7 +155,7 @@ describe('L0: the progress watch with Chromium', () => {
     expect(elapsedMs).toBeGreaterThan(TEST_QUIET_LIMIT_MS * 5);
     // 最後まで集める。
     await expect(slow.locator('#list > *').count()).resolves.toBe(SLOW_BATCH_SIZE * SLOW_BATCH_COUNT);
-  }, 3 * 60_000);
+  });
 
   it('settles a page that keeps fetching new paths before the watch ends the stage (DEF-283)', async () => {
     const { origin } = await startServer();

@@ -52,10 +52,10 @@ import {
   type HttpErrorFindingView,
   type HttpErrorsNotCountedView,
 } from './http-error-view.js';
-import { createLinkChecksCollector, type LinkChecksView } from './link-checks.js';
+import { createLinkChecksCollector, findingLinkRowsOf, type LinkChecksView } from './link-checks.js';
 import { performanceObservationsOfPage, type PerformanceObservationView } from './performance-observations.js';
-import { ruleVerificationBasisOf, type RuleVerificationBasis } from '../audit/rule-verification-basis.js';
-import { pageArtifactRelativePath } from '../core/artifact-layout.js';
+import { ruleUnavailableInformationOf, ruleVerificationBasisOf, type RuleVerificationBasis } from '../audit/rule-verification-basis.js';
+import { openedStateIndexOfScreenshotPath, pageArtifactRelativePath } from '../core/artifact-layout.js';
 import { DEFAULT_AUDIT_SEND_POLICY, hasAuditSendWebSocketCaution } from '../core/audit-send-policy.js';
 import { BEAKSIGHT_BLOCK_RELATIONS, type BeakSightBlockRelation } from '../core/beaksight-block-relation.js';
 import {
@@ -104,6 +104,7 @@ import {
   type SafetyEventKind,
   type SafetyEventsEvidence,
   type SafetyEvidenceScope,
+  type FullPagePieceEvidence,
   type ScreenshotCaptureType,
   type WebVitalsEvidence,
 } from '../core/evidence-types.js';
@@ -134,6 +135,9 @@ import {
   nextStepOfIncompleteReasonOf,
   samenessPageText,
   samenessSummaryText,
+  samplingSummaryText,
+  templateSummaryText,
+  type UnavailableInformationCode,
 } from '../presentation/messages.js';
 import {
   artifactReferenceDraftsOfPage,
@@ -143,7 +147,7 @@ import {
   type ArtifactReferenceDraft,
   type ArtifactReferenceView,
 } from './artifact-references.js';
-import { earlierAttemptEvidenceIds, retryRecordsOf, visibleTextOf } from './artifact-writer.js';
+import { earlierAttemptEvidenceIds, retryRecordsOf, visibleTextSourceOf } from './artifact-writer.js';
 import {
   buildFindingGroups,
   structureInAccessibilityRecord,
@@ -169,10 +173,7 @@ import {
 import { createMeasurementTagCollector, type MeasurementTagsView } from './measurement-tags.js';
 import { createKeyActionCollector, fixedOverlapKeyActionsOf, type FixedOverlapKeyActionView, type KeyActionsView } from './key-actions.js';
 
-export type { BeakSightBlockRefView, BeakSightBlockRelationView } from './beaksight-block-relation.js';
-export type { ArtifactReferenceView } from './artifact-references.js';
-export type { FindingGroupView } from './finding-groups.js';
-export type { MeasurementTagView, MeasurementTagsView } from './measurement-tags.js';
+export type { MeasurementTagsView } from './measurement-tags.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // 型
@@ -297,8 +298,8 @@ export interface RunExecutionsView {
    * バンドルの行と、バンドルを書くときの名前の両方が、この値を使う（どの実行かは、`lastEndReason` と同じく、ここで 1 回だけ決める）。
    */
   readonly lastFinishedAt: string;
-  /** 実行の記録の値の写し（`RunSummary.executions` の順のまま）。終わり方のラベルと説明は、描画する側がカタログで引く。 */
-  readonly items: readonly [RunExecution, ...RunExecution[]];
+  /** 実行の記録の値の写し（`RunSummary.executions` の順のまま。SWAP-3: 版の ID は除く）。終わり方のラベルと説明は、描画する側がカタログで引く。 */
+  readonly items: readonly [Omit<RunExecution, 'buildId'>, ...Omit<RunExecution, 'buildId'>[]];
 }
 
 /**
@@ -455,6 +456,15 @@ export interface RunSummaryView {
   readonly environment: RunEnvironment;
   /** DUP: 軽い点検にした画面と、点検を省いた画面のまとめの 1 文（`samenessSummaryText`。どちらもなければ `null`）。 */
   readonly samenessNote: string | null;
+  /**
+   * 似た画面を見本だけ読む: 見本で代表した（読んでいない）画面の数と場所ごとの数の 1 文（`samplingSummaryText`。`RunSummary.pagesRepresentedBySample` から。
+   * なければ `null`）。
+   */
+  readonly samplingNote: string | null;
+  /** 同じ型の画面は 1 件だけ詳しく点検する: 見本で代表した画面の数の 1 文（`templateSummaryText`。代表した画面がなければ `null`）。 */
+  readonly templateNote: string | null;
+  /** 同じ型の画面は 1 件だけ詳しく点検する: 型ごとの見本の画面と、代表した画面の数（`RunSummary.templateSamples` の写し。`TEMPLATE` の Run でなければ空）。 */
+  readonly templateSamples: readonly { readonly sampleUrl: string; readonly representedPages: number }[];
 }
 
 /**
@@ -582,6 +592,10 @@ export interface ScreenshotView {
   readonly missing: boolean;
   /** AUD-3d: 幅の走査の幅の viewport の画像なら、その幅（px）。主の画像は `null`。 */
   readonly stressWidth: number | null;
+  /** DEF-376: 分けて撮った全体の画像の 1 枚なら、その位置（記録のまま）。分けなかった画像にはない。 */
+  readonly piece?: FullPagePieceEvidence;
+  /** DEF-375 の M-9: 押して変わった部分を撮った画像（`reveal` に `OPENED_STATE` がある）なら、何番目の開いた状態か。ほかの画像にはない。 */
+  readonly openedStatePart?: number;
 }
 
 /** Finding（写し）と、その Evidence の参照（`evidenceRefs` の順）と、関係づくスクリーンショット。 */
@@ -619,10 +633,15 @@ export interface FindingView {
    * HTML の本文は、易しい文で示す。
    */
   readonly imageRegion: FindingImageRegionView | null;
+  /**
+   * R12-U4: この指摘が指す、リンクごとの確かめの状態の行の番号（`linkChecks.links` の番号の順。`findingLinkRowsOf`）。リンクの行き先の結びの鍵のない指摘は空。
+   * ChatGPT 用バンドルの `findings.json` は、`links.json` の場所にして写す。HTML の本文には出さない。
+   */
+  readonly linkRows: readonly number[];
 }
 
 /** AUD-6a: 検証の根拠を確かめられなかった理由の閉じた一覧（参照する Evidence がどのページにもない、参照先のファイルが発表の前の確かめでなかった）。 */
-export const FINDING_UNVERIFIED_REASONS = Object.freeze(['EVIDENCE_NOT_FOUND', 'EVIDENCE_FILE_MISSING'] as const);
+const FINDING_UNVERIFIED_REASONS = Object.freeze(['EVIDENCE_NOT_FOUND', 'EVIDENCE_FILE_MISSING'] as const);
 export type FindingUnverifiedReason = (typeof FINDING_UNVERIFIED_REASONS)[number];
 
 /**
@@ -665,6 +684,11 @@ export interface FindingVerificationView {
   readonly keyActions?: FixedOverlapKeyActionView;
   /** AUD-6b: 検証できなかった指摘（`UNVERIFIED`）の、次に要る手順（やさしい文）。ほかの指摘は持たない。 */
   readonly nextStep?: string;
+  /**
+   * R12-U2: この指摘を確かめきるのに要るが、BeakSight では取れない情報の符号（Rule ごとの表 `ruleUnavailableInformationOf`）。表にない Rule の指摘は持たない。
+   * ChatGPT 用バンドルにだけ写す（HTML の本文には出さない）。
+   */
+  readonly unavailableInformation?: readonly UnavailableInformationCode[];
 }
 
 /**
@@ -731,6 +755,8 @@ export interface RetryAttemptView {
 export interface PageView {
   readonly pageId: PageId;
   readonly pageUrl: string;
+  /** Q49: 文書の題（`visible-text.txt` と同じ DOM の Evidence の `title`。最終の試行の Desktop、なければ Mobile）。記録がないか、題がなければ `null`。 */
+  readonly title: string | null;
   readonly status: PageAuditStatus;
   readonly incompleteReasons: readonly ReasonView[];
   readonly viewports: readonly ViewportView[];
@@ -1092,7 +1118,7 @@ const isInitialOnlyFinding = (view: FindingView): boolean => !isBlockExcludedFin
 const isMainFinding = (view: FindingView): boolean => !isBlockExcludedFinding(view) && !isInitialOnlyFinding(view);
 
 /** AUD-2d: 確かめ直しの印の閉じた一覧（数える順）。 */
-export const FINDING_RECHECK_MARKS = Object.freeze(['PERSISTENT', 'INITIAL_ONLY', 'LATE', 'NOT_RECHECKED'] as const satisfies readonly FindingRecheckMark[]);
+const FINDING_RECHECK_MARKS = Object.freeze(['PERSISTENT', 'INITIAL_ONLY', 'LATE', 'NOT_RECHECKED'] as const satisfies readonly FindingRecheckMark[]);
 
 /** AUD-2d: 確かめ直しの印の別の件数。 */
 const countByRecheckMark = (findings: readonly FindingView[]): Readonly<Record<FindingRecheckMark, number>> => {
@@ -1249,17 +1275,18 @@ const overviewView = (
  * 実行の記録の表示（R6）。実行の回数と再開の回数を数えるのは、ここだけである。最初の実行の後の実行が、再開である。
  * この起動の終わり方（最後の実行の終わり方。中断した Run の再開の設計書 4.8 の 2026-10-08 の追補。R9）と、最後の実行の終わりの時刻
  * （CCX-19。CC-048）を決めるのも、ここだけである（どれが最後の実行かは、core の `lastRunExecutionOf` で選ぶ。PRE42-CC 組 UI-K）。
- * 記録の値は、写して持つ（入力を凍結しない）。
+ * 記録の値は、写して持つ（入力を凍結しない）。SWAP-3: 版の ID（`buildId`）は、報告に出さないので除く。
  */
 const executionsView = (executions: RunSummary['executions']): RunExecutionsView => {
   const [first, ...resumedExecutions] = executions;
   const lastExecution = lastRunExecutionOf(executions) ?? first;
+  const shown = ({ buildId: _buildId, ...execution }: RunExecution): RunExecutionsView['items'][number] => structuredClone(execution);
   return {
     count: executions.length,
     resumeCount: resumedExecutions.length,
     lastEndReason: lastExecution.endReason,
     lastFinishedAt: lastExecution.finishedAt,
-    items: structuredClone(executions),
+    items: [shown(first), ...resumedExecutions.map(shown)],
   };
 };
 
@@ -1383,6 +1410,9 @@ function indexPageEvidence(
       relatedFindingIds: [...relatedFindingIds(record.evidenceId)],
     });
     if (record.type === 'screenshot') {
+      const openedStatePart = record.payload.reveal?.targets.some(({ purpose }) => purpose === 'OPENED_STATE') === true
+        ? openedStateIndexOfScreenshotPath(record.payload.relativePath)
+        : null;
       screenshots.push({
         evidenceId: record.evidenceId,
         pageId: record.payload.pageId,
@@ -1391,6 +1421,8 @@ function indexPageEvidence(
         relativePath: record.payload.relativePath,
         // AUD-3d: 幅の走査の幅の画像の幅（主の画像は `null`）。
         stressWidth: record.payload.stressWidth ?? null,
+        ...(record.payload.piece === undefined ? {} : { piece: record.payload.piece }),
+        ...(openedStatePart === null ? {} : { openedStatePart }),
       });
     } else if (record.type === 'interaction' && retryAttempt === null) {
       const { payload } = record;
@@ -1444,13 +1476,15 @@ function findingVerificationOf(
   keyActions: FixedOverlapKeyActionView | null = null,
 ): FindingVerificationView {
   const basis = ruleVerificationBasisOf(ruleId);
-  // AUD-3c・AUD-4b・AUD-7・AUD-3・BS-2: 区分は、ある指摘にだけ付ける（ほかの指摘の形を変えない）。
+  const unavailableInformation = ruleUnavailableInformationOf(ruleId);
+  // AUD-3c・AUD-4b・AUD-7・AUD-3・BS-2・R12-U2: 区分は、ある指摘にだけ付ける（ほかの指摘の形を変えない）。
   const overlapField = {
     ...(overlap === null ? {} : { overlap }),
     ...(labelInName === null ? {} : { labelInName }),
     ...(httpError === null ? {} : { httpError }),
     ...(focusCheck === null ? {} : { focusCheck }),
     ...(keyActions === null ? {} : { keyActions }),
+    ...(unavailableInformation.length === 0 ? {} : { unavailableInformation }),
   };
   // AUD-6b: 検証できなかった指摘には、次に要る手順（やさしい文）を付ける。
   const unverified = (reason: FindingUnverifiedReason): FindingVerificationView =>
@@ -2019,10 +2053,12 @@ function createReportViewModelAssembly(run: RunSummary, runFindings: readonly Fi
         screenshotById.set(screenshot.evidenceId, screenshot);
       }
     }
+    const visibleTextSource = visibleTextSourceOf(run, page);
     pageDrafts.push({
       view: {
         pageId: page.pageId,
         pageUrl: page.pageUrl,
+        title: visibleTextSource?.payload.title ?? null,
         status: page.status,
         incompleteReasons: page.incompleteReasons.map(reasonView),
         viewports: viewportOrder.map((viewport) => {
@@ -2038,7 +2074,7 @@ function createReportViewModelAssembly(run: RunSummary, runFindings: readonly Fi
           };
         }),
         pageJsonPath: pageArtifactRelativePath(page.pageId, 'page'),
-        visibleTextPath: visibleTextOf(run, page) === null ? null : pageArtifactRelativePath(page.pageId, 'visibleText'),
+        visibleTextPath: visibleTextSource === null ? null : pageArtifactRelativePath(page.pageId, 'visibleText'),
       },
       sameness: page.sameness ?? null,
       index,
@@ -2198,6 +2234,8 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
       relatedFindingIds: [...screenshotFindingIds(draft.evidenceId)],
       missing: missingPaths.has(draft.relativePath),
       stressWidth: draft.stressWidth,
+      ...(draft.piece === undefined ? {} : { piece: draft.piece }),
+      ...(draft.openedStatePart === undefined ? {} : { openedStatePart: draft.openedStatePart }),
     };
     screenshotViews.set(draft, view);
     return view;
@@ -2205,6 +2243,10 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
 
   // BN-c: BeakSight の遮断との関係は、Run の索引を 1 回だけ作り、サイト品質の Finding ごとに 1 回だけ判定する（SAFETY の Finding は区分の外）。
   const blockIndex = collected.blocks.finish();
+  // R12-U4: リンクごとの確かめの状態（1 回だけ作る）と、指摘が指すその行の番号。
+  const linkChecks = collected.linkChecks.result(facts.isOutsideReadScope);
+  const pageUrlById = new Map<PageId, string>(pageDrafts.map(({ view }) => [view.pageId, view.pageUrl]));
+  const linkRowsOf = findingLinkRowsOf(linkChecks, (pageId) => pageUrlById.get(pageId));
   const findings: readonly FindingView[] = sourceFindings.map((finding, index) => {
     const evidence = finding.evidenceRefs.map((evidenceId) => ({ evidenceId, location: locationById.get(evidenceId) ?? null }));
     const screenshots = (relations.screenshotIdsOfFinding[index] ?? []).flatMap((evidenceId) => {
@@ -2239,6 +2281,7 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
       beaksightBlockRelation,
       safetyBlockPhaseCounts: isSiteQualitySeverity(finding.severity) ? null : safetyBlockPhaseCountsOf(blockIndex, finding),
       imageRegion: imageRegionOf(index),
+      linkRows: linkRowsOf(finding),
     };
   });
   // BN-d: 本体の Finding と外した Finding（`AuditRunResult.findings` の順）。AUD-2d: 初めの表示だけの Finding は、本体から分けて別に置く（消さない）。
@@ -2258,8 +2301,7 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
   const viewportOrder = sortByDisplayOrder(VIEWPORT_PROFILES, VIEWPORT_PROFILE_CATALOG);
   // T44i: Rule の別の件数と、Rule ごとの要約（同じ分け方から、1 回だけ数える）。
   const ruleGroups = groupFindingsByRule(findings);
-  // DUP: 同じ作り・同じ内容のページの URL（ページの ID から引く）。
-  const pageUrlById = new Map<PageId, string>(pageDrafts.map(({ view }) => [view.pageId, view.pageUrl]));
+  // DUP: 同じ作り・同じ内容のページの URL（ページの ID から引く。上で作ったもの）。
   const pages: readonly PageView[] = pageDrafts.map(({ view, sameness, finalScreenshots, retryAttempts }) => {
     const pageFindings = findings.filter(({ finding }) => finding.pageId === view.pageId);
     const pageMainFindings = pageFindings.filter(isMainFinding);
@@ -2387,6 +2429,9 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
         pageDrafts.filter(({ sameness }) => sameness?.depth === 'SAME').length,
         formatInteger,
       ),
+      samplingNote: samplingSummaryText((run.pagesRepresentedBySample ?? []).map(({ path, urls }) => ({ path, count: urls.length })), formatInteger),
+      templateNote: templateSummaryText(pageDrafts.filter(({ sameness }) => sameness?.depth === 'TEMPLATE_REPRESENTED').length, formatInteger),
+      templateSamples: (run.templateSamples ?? []).map(({ sampleUrl, representedPages }) => ({ sampleUrl, representedPages })),
     },
     // PL-R: まとめの段（Rule ごとの要約と件数は、上で 1 回だけ作ったものを使う）。
     overview: overviewView(run, ruleDigests, findingCounts, facts, findings, findingGroups),
@@ -2406,7 +2451,7 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
     pages,
     artifactReferences,
     missingArtifactCount: facts.missingArtifactPaths === undefined ? null : missingPaths.size,
-    linkChecks: collected.linkChecks.result(facts.isOutsideReadScope),
+    linkChecks,
   };
   return deepFreeze(model);
 }
@@ -2440,6 +2485,38 @@ export async function buildPublishedReportViewModel(
   await forEachRunPage(result.pages, (page) => {
     assembly.addPage(page);
   });
+  return finishPublished(assembly, artifactFileExists, facts);
+}
+
+/** AUD-1c: 参照先があるかを確かめてから、組み立てを仕上げる（`buildPublishedReportViewModel` と、ページを先に足した組み立ての共通の終わり）。 */
+async function finishPublished(
+  assembly: ReturnType<typeof createReportViewModelAssembly>,
+  artifactFileExists: ArtifactFileExists,
+  facts: ReportRunFacts,
+): Promise<ReportViewModel> {
   const missingArtifactPaths = await missingArtifactReferencePaths(assembly.artifactReferencePaths(), artifactFileExists);
   return assembly.finish({ ...facts, missingArtifactPaths });
+}
+
+/** Q51b: `createPublishedReportViewModelAssembly` の組み立て。 */
+export interface PublishedReportViewModelAssembly {
+  readonly addPage: (page: PageAuditResult) => void;
+  readonly finish: (final: AuditRunResult<RunPages>, artifactFileExists: ArtifactFileExists, facts?: ReportRunFacts) => Promise<ReportViewModel>;
+}
+
+/**
+ * Q51b（DEF-427）: 伏せたページを書く回（`ArtifactWriter.writeRun` の `pageVisitor`）で、ページを 1 つずつ足しておく、発表の表示用モデルの組み立て。
+ * `run` は、`pageVisitor` が受けた伏せた Run（ページの一覧は空）。`finish` は、`writeRun` の戻り値の Run（`final`）から、
+ * `buildPublishedReportViewModel(final, ...)` と同じモデルを返す。足したページは、`final.pages` をなめたときと同じ値でなければならない（`pageVisitor` の決まり）。
+ * `final` の Run か Finding が、足したときのものと違えば（書く中身がスキーマに合わず、Run Status を導き直したとき）、足したページを使わず、`final` から
+ * 組み立て直す。
+ */
+export function createPublishedReportViewModelAssembly(run: Pick<AuditRunResult, 'run' | 'findings'>): PublishedReportViewModelAssembly {
+  const assembly = createReportViewModelAssembly(run.run, run.findings);
+  return {
+    addPage: assembly.addPage,
+    finish: async (final, artifactFileExists, facts = {}) => (final.run === run.run && final.findings === run.findings
+      ? finishPublished(assembly, artifactFileExists, facts)
+      : buildPublishedReportViewModel(final, artifactFileExists, facts)),
+  };
 }

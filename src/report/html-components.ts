@@ -16,34 +16,26 @@ import type { BeakSightBlockRelation, BeakSightBlockRelationReason } from '../co
 import type {
   Finding,
   FindingCategory,
-  InteractionStatus,
-  PageAuditStatus,
-  RunStatus,
   Severity,
   ViewportProfile,
 } from '../core/contracts.js';
 import {
   BLOCKED_EVENT_PHASES,
   type BlockedEventPhase,
-  type InteractionNotVerifiableKind,
   type ScreenshotCaptureType,
 } from '../core/evidence-types.js';
-import { classifyUrl } from '../crawl/admission-policy.js';
+import { classifyUrl } from '../core/admission-policy.js';
 import {
   BEAKSIGHT_BLOCK_RELATION_CATALOG,
   BLOCKED_EVENT_PHASE_CATALOG,
   FINDING_CATEGORY_CATALOG,
-  INTERACTION_NOT_VERIFIABLE_KIND_CATALOG,
-  INTERACTION_STATUS_CATALOG,
-  PAGE_AUDIT_STATUS_CATALOG,
-  RUN_STATUS_CATALOG,
   SCREENSHOT_CAPTURE_TYPE_CATALOG,
   SEVERITY_CATALOG,
   VIEWPORT_PROFILE_CATALOG,
   sortByDisplayOrder,
   type DisplaySpec,
 } from '../presentation/catalog.js';
-import { formatCount, formatPixels } from '../presentation/format.js';
+import { formatCount, formatInteger, formatPixels } from '../presentation/format.js';
 import {
   REPORT_COMPONENT_TEXT,
   blockedEventPhaseCountText,
@@ -53,6 +45,8 @@ import {
   ruleVersionText,
   screenshotLinkText,
   screenshotMissingText,
+  screenshotOpenedStatePartText,
+  screenshotPieceText,
   screenshotStressWidthText,
 } from '../presentation/messages.js';
 import { REPORT_CLASS_NAMES, REPORT_STYLESHEET, toneClassName } from './html-tokens.js';
@@ -218,17 +212,6 @@ export const renderBadge = (spec: DisplaySpec, value: string): SafeHtml<'fragmen
 
 export const renderSeverityBadge = (severity: Severity): SafeHtml<'fragment'> => renderBadge(SEVERITY_CATALOG[severity], severity);
 
-export const renderRunStatusBadge = (status: RunStatus): SafeHtml<'fragment'> => renderBadge(RUN_STATUS_CATALOG[status], status);
-
-export const renderPageAuditStatusBadge = (status: PageAuditStatus): SafeHtml<'fragment'> =>
-  renderBadge(PAGE_AUDIT_STATUS_CATALOG[status], status);
-
-export const renderInteractionStatusBadge = (status: InteractionStatus): SafeHtml<'fragment'> =>
-  renderBadge(INTERACTION_STATUS_CATALOG[status], status);
-
-export const renderNotVerifiableKindBadge = (kind: InteractionNotVerifiableKind): SafeHtml<'fragment'> =>
-  renderBadge(INTERACTION_NOT_VERIFIABLE_KIND_CATALOG[kind], kind);
-
 // ---------------------------------------------------------------------------------------------------------------
 // 表
 // ---------------------------------------------------------------------------------------------------------------
@@ -368,6 +351,10 @@ export interface ScreenshotRefInput {
   readonly missing?: boolean;
   /** AUD-3d: 幅の走査の幅の画像なら、その幅（px。リンクの文言に添える）。省略と `null` は主の画像。 */
   readonly stressWidth?: number | null;
+  /** DEF-376: 分けて撮った全体の画像の 1 枚なら、何枚目か（0 から）と枚数（リンクの文言に添える）。 */
+  readonly piece?: { readonly index: number; readonly count: number };
+  /** DEF-375 の M-9: 押して変わった部分の画像なら、何番目の開いた状態か（リンクの文言に添える）。 */
+  readonly openedStatePart?: number;
 }
 
 /** スクリーンショットの参照の出し方（OP-3。省略したときは、前と同じく Evidence の ID を添える）。 */
@@ -385,7 +372,9 @@ export const renderScreenshotRef = (input: ScreenshotRefInput, options: Screensh
   const stressWidth = input.stressWidth ?? null;
   const label = escapeHtml(
     screenshotLinkText(VIEWPORT_PROFILE_CATALOG[input.viewport].label, SCREENSHOT_CAPTURE_TYPE_CATALOG[input.captureType].label)
-    + (stressWidth === null ? '' : screenshotStressWidthText(formatPixels(stressWidth))),
+    + (stressWidth === null ? '' : screenshotStressWidthText(formatPixels(stressWidth)))
+    + (input.piece === undefined ? '' : screenshotPieceText(formatInteger(input.piece.count), formatInteger(input.piece.index + 1)))
+    + (input.openedStatePart === undefined ? '' : screenshotOpenedStatePartText(formatInteger(input.openedStatePart))),
   );
   const evidence = renderEvidenceRef(input.evidenceId, null).html;
   const href = relativePathHref(input.relativePath);
@@ -477,9 +466,9 @@ const imageRegionHtml = (input: FindingImageRegionInput): string => {
 };
 
 /** Finding の表の列の見出し（`renderFindingRow` のセルの順）。 */
-export const FINDING_TABLE_COLUMNS: readonly string[] = REPORT_COMPONENT_TEXT.findingColumns;
+const FINDING_TABLE_COLUMNS: readonly string[] = REPORT_COMPONENT_TEXT.findingColumns;
 /** OP-3: やさしい語の Finding の表の列の見出し（`technical: false` の `renderFindingRow` のセルの順）。 */
-export const PLAIN_FINDING_TABLE_COLUMNS: readonly string[] = REPORT_COMPONENT_TEXT.plainFindingColumns;
+const PLAIN_FINDING_TABLE_COLUMNS: readonly string[] = REPORT_COMPONENT_TEXT.plainFindingColumns;
 
 const referenceList = (items: readonly string[]): string =>
   items.length === 0

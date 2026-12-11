@@ -29,14 +29,12 @@
  *     `blockedRequests`）つきの `AUTH_STATE`（`LOGIN_TIMEOUT`）と、`FAILED`（`LOGIN_TIMEOUT`）を送って終了コード 1。
  *   - `auth-manual-confirm`（ML-a）: `START` の後に `AUTH_STATE`（`AWAITING_LOGIN`）を送って待つ。`LOGIN_CONFIRMED` を受けたら、`loginStage` の項目
  *     （`passedRequests`・`loginObservation`）つきの `AUTH_STATE`（`AUTHENTICATED`）と `RUN_STARTED` を送り、待つ（止める要求で PARTIAL で終える）。
- *   - `auto-login-success`（T26d-2）: `START` の後に `AUTH_STATE`（`AUTHENTICATED`、成功の結果）を送る。`LOGIN_CHECK` なら終了コード 0 で終える
- *     （`FINISHED` を送らない）。`AUDIT` なら `finish` と同じに続ける。
+ *   - `auto-login-success`（T26d-2）: `START` の後に `AUTH_STATE`（`AUTHENTICATED`、成功の結果）を送り、`finish` と同じに続ける。
  *   - `auto-login-failure`（T26d-2）: `START` の後に `AUTH_STATE`（`AUTOMATED_LOGIN_FAILED`、結果は `autoLoginReport`）と、結果を理由にした
  *     `FAILED` を送って終了コード 1。
  *   - `auto-login-crash`（T26d-2）: `START` の後に、何も送らずに終了コード 1 で終える（ログインの途中でワーカーが落ちた）。
  *   - `auto-login-wait`（T26d-2）: `START` の後に何も送らずに待つ（`STOP` で終了コード 5）。
  *   - `auto-login-no-report`（T26d-2）: `START` の後に、結果のない `AUTH_STATE`（`AUTHENTICATED`）を送り、待つ（自動ログインのジョブの違反）。
- *   - `auto-login-run-started`（T26d-2）: `START` の後に、`RUN_STARTED` を送り、待つ（ログインの検証は Run を作らない。違反）。
  *   - `discovery`（T27d）: `START` の後に `AUTH_STATE`（`AUTHENTICATED`）と `RUN_STARTED` を送り、`discovery.json`（`discovery.documentText` の
  *     `__JOB_ID__` を `START` のジョブの ID に置き換えたもの。`null` なら書かない）を `<discovery.outputDirectory>/<Run の ID>/` に書いて、`FINISHED`（件数の要約は `discovery.summary`。`null` なら付けない。
  *     Run の状態は `discovery.runStatus`）を送り、終了コード 0 で終える。
@@ -105,7 +103,7 @@ export const FAKE_WORKER_MODES = Object.freeze([
   'hold', 'finish', 'fail', 'silent', 'no-heartbeat', 'ignore-stop', 'malformed', 'out-of-order', 'mismatched-directory', 'finished-other-run',
   'auth-session-lost', 'auth-timeout', 'auth-early-session-lost', 'auth-awaiting-summary', 'auth-stop-before-start-summary', 'auth-timeout-login-stage',
   'auth-manual-confirm',
-  'auto-login-success', 'auto-login-failure', 'auto-login-crash', 'auto-login-wait', 'auto-login-no-report', 'auto-login-run-started',
+  'auto-login-success', 'auto-login-failure', 'auto-login-crash', 'auto-login-wait', 'auto-login-no-report',
   'discovery', 'discovery-crash',
   'read-check',
   'entry-check',
@@ -245,6 +243,12 @@ export interface FakeWorkerValues {
      * （監査は終えたページの数を増やさず、READ の確かめは確かめた定義を 0 にする）。
      */
     readonly sessionLosses?: readonly number[];
+    /**
+     * PERF-06 L3: `laneLogin` の印のある `NEXT_STAGE` を受けたときの 2 本目のログインのふり。`report` があれば、その結果つきの `AUTH_STATE`（成功なら
+     * `AUTHENTICATED`、ほかは `AUTOMATED_LOGIN_FAILED`）を `RUN_STARTED` の前に送る（省略は送らない）。`firstLaneAlive` があれば、`RUN_STARTED` の後に
+     * `LANE_CHECKED` を送る（1 本目の系列の最初の作業の確かめ）。
+     */
+    readonly laneLogin?: { readonly report?: Record<string, unknown>; readonly firstLaneAlive?: boolean };
     readonly reloginRunIds?: readonly string[];
     readonly stallAfterRelogin?: boolean;
     /**
@@ -314,7 +318,8 @@ const searchEvidenceOf = (combo) => ({
   state: 'EXECUTED', result: 'NO_ERROR', detail: 'OPENED', httpStatus: combo.kind === 'FORM' ? 200 : null, reads: [],
 });
 // RCA-6: ログインが切れた回（executedSearch に数）は、先頭のその数の組だけを確かめ、残りは確かめなかった（AUTH_SESSION_LOST）として書く。
-const writeReadEvidence = (jobId, readChecks, runId, searchChecks = [], executedSearch = undefined) => {
+// RS3: 止める要求で終えた段（stopped）は、Run の状態 PARTIAL・終わり方 STOPPED で書く（FINISHED の写しと合わせる）。
+const writeReadEvidence = (jobId, readChecks, runId, searchChecks = [], executedSearch = undefined, stopped = false) => {
   const readCheck = VALUES.readCheck;
   const evaluated = new Set(['MATCHED', 'NOT_MATCHED', 'UNDETERMINED']);
   const details = { READ_BLOCKED_BY_POLICY: 'REQUEST_POLICY', READ_CANDIDATE_DRIFTED: 'CANDIDATE_NOT_FOUND', READ_CANDIDATE_NOT_READ: 'CANDIDATE_NOT_READ' };
@@ -344,8 +349,8 @@ const writeReadEvidence = (jobId, readChecks, runId, searchChecks = [], executed
     runId,
     startedAt: '20261011000000',
     finishedAt: '20261011000100',
-    runStatus: 'COMPLETE',
-    endReason: 'COMPLETED',
+    runStatus: stopped ? 'PARTIAL' : 'COMPLETE',
+    endReason: stopped ? 'STOPPED' : 'COMPLETED',
     checks,
     searchChecks: (searchChecks ?? []).map((combo, index) => (executedSearch === undefined || index < executedSearch
       ? searchEvidenceOf(combo)
@@ -384,7 +389,7 @@ const chainFinish = (kind, jobId, readChecks, runId, runStatus, codes, searchChe
       written.documentText.split('__JOB_ID__').join(jobId).split('__RUN_ID__').join(runId), 'utf8');
     extra = { discovery: written.summary };
   } else if (kind === 'READ_CHECK') {
-    extra = { readCheck: writeReadEvidence(jobId, readChecks, runId, searchChecks) };
+    extra = { readCheck: writeReadEvidence(jobId, readChecks, runId, searchChecks, undefined, runStatus === 'PARTIAL' && codes.includes('RUN_INTERRUPTED')) };
   }
   const message = { protocol: P, type: 'FINISHED', outcome: { kind: 'RAN', exitCode, runId, runDirectory: runId, runStatus }, ...extra, incompleteReasonCodes: codes };
   // OP-2: 書き込みの段の印のある連鎖は、最後の読み取りの段の後も親の指定を待つ。
@@ -402,6 +407,11 @@ const chainRun = (kind, jobId, readChecks, searchChecks = []) => {
   // 操作さがしも同じ Run の続き。READ の確かめは新しい Run。
   const runId = attempt === 0 || kind === 'AUDIT' || kind === 'DISCOVERY' ? chain.runIds[index] : chain.reloginRunIds[chainState.reloginRunIndex++];
   send({ ...runStarted, runId, runDirectory: runId, ...(attempt > 0 && kind === 'AUDIT' ? { resumeDecision: { kind: 'RESUME', completedPages: chainState.pages } } : {}) });
+  // PERF-06 L3: 1 本目の系列の最初の作業の確かめ（chain.laneLogin.firstLaneAlive があるときだけ。段ごとに 1 回）。
+  if (chainState.laneCheck !== undefined) {
+    send({ protocol: P, type: 'LANE_CHECKED', firstLaneAlive: chainState.laneCheck });
+    chainState.laneCheck = undefined;
+  }
   if (attempt < (chain.sessionLosses?.[index] ?? 0)) {
     const stalled = attempt > 0 && chain.stallAfterRelogin === true;
     if (!stalled) {
@@ -490,10 +500,6 @@ process.on('message', (message) => {
     }
     const succeeded = { result: 'SUCCEEDED', submitted: 'YES', retryAfterUntil: null, formInvalidReason: null };
     if (MODE === 'auto-login-success') {
-      if (message.jobKind === 'LOGIN_CHECK') {
-        exitAfter({ ...authState('AUTHENTICATED'), automatedLogin: succeeded }, VALUES.exitCodes.complete);
-        return;
-      }
       send({ ...authState('AUTHENTICATED'), automatedLogin: succeeded });
       send(runStarted);
       exitAfter(finished('COMPLETE', VALUES.exitCodes.complete), VALUES.exitCodes.complete);
@@ -513,10 +519,6 @@ process.on('message', (message) => {
     }
     if (MODE === 'auto-login-no-report') {
       send(authState('AUTHENTICATED'));
-      return;
-    }
-    if (MODE === 'auto-login-run-started') {
-      send(runStarted);
       return;
     }
     if (MODE === 'discovery' || MODE === 'discovery-crash') {
@@ -551,6 +553,8 @@ process.on('message', (message) => {
       // FM2d: まとめて実行の最初の段（ログインの段の知らせは 1 回だけ）。
       chainState.stages = message.chain.stages;
       chainState.writeStages = message.chain.writeStages === true;
+      // RS1: 点検を飛ばして続ける START は、ジョブの種類の段から始める。
+      chainState.index = message.chain.finishedAuditRunDirectory === undefined ? 0 : message.chain.stages.indexOf(message.jobKind);
       // OP-1: ログインの直後の登録を待つときは、値のない受け取りのメタデータも載せ、親の返事を待ってから最初の段を始める。
       const registration = message.authentication?.loginRegistration;
       const carriedBy = registration?.credentialRoot ? (VALUES.chain.capture?.carriedBy ?? null) : null;
@@ -561,9 +565,10 @@ process.on('message', (message) => {
         ...(message.authentication?.automatedLogin === undefined ? {} : { automatedLogin: succeeded }),
       });
       if (registration === undefined) {
-        chainRun(message.chain.stages[0], message.jobId, undefined);
+        chainRun(message.jobKind, message.jobId, message.readChecks, message.searchChecks);
       } else {
-        chainState.firstStage = { kind: message.chain.stages[0], jobId: message.jobId };
+        // RS3: READ の確かめの段から続ける START は、定義と組を持ち越す。
+        chainState.firstStage = { kind: message.jobKind, jobId: message.jobId, readChecks: message.readChecks, searchChecks: message.searchChecks };
       }
       return;
     }
@@ -752,11 +757,18 @@ process.on('message', (message) => {
   if (message && MODE === 'chain' && (message.type === 'LOGIN_REGISTERED' || message.type === 'LOGIN_REGISTRATION_SKIPPED') && chainState.firstStage) {
     const first = chainState.firstStage;
     chainState.firstStage = null;
-    chainRun(first.kind, first.jobId, undefined);
+    chainRun(first.kind, first.jobId, first.readChecks, first.searchChecks);
     return;
   }
   if (message && MODE === 'chain' && message.type === 'NEXT_STAGE') {
     chainState.index += 1;
+    // PERF-06 L3: 2 本目のログインの結果を、段の Run を始める前に送る。
+    const lane = message.laneLogin === true ? VALUES.chain.laneLogin : undefined;
+    if (lane?.report !== undefined) {
+      send({ protocol: P, type: 'AUTH_STATE', state: lane.report.result === 'SUCCEEDED' ? 'AUTHENTICATED' : 'AUTOMATED_LOGIN_FAILED', sessionLostUrl: null,
+        automatedLogin: lane.report });
+    }
+    chainState.laneCheck = lane?.firstLaneAlive;
     chainRun(message.jobKind, message.jobId, message.readChecks, message.searchChecks);
     return;
   }

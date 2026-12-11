@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { URL_REJECTION_REASONS } from '../../src/core/evidence-types.js';
-import { classifyUrl } from '../../src/crawl/admission-policy.js';
+import { classifyUrl } from '../../src/core/admission-policy.js';
 import {
   LOOPBACK_HOSTNAMES,
   canonicalHttpOriginOf,
@@ -11,7 +11,7 @@ import {
   isOriginInAllowedOrigins,
   normalizeUrl,
   redactUrlCredentials,
-} from '../../src/crawl/normalize-url.js';
+} from '../../src/core/normalize-url.js';
 
 describe('normalizeUrl', () => {
   it('drops tracking parameters and fragments', () => {
@@ -28,6 +28,22 @@ describe('normalizeUrl', () => {
       'https://example.test/',
       new Set(['z', 'a', 'page']),
     )).toEqual({ ok: true, url: 'https://example.test/search?a=first&a=second&page=2&z=last' });
+  });
+
+  // DEF-435: 読み込みごとに変わる `<語>_token` の値だけが違う URL は、同じページになり、その引数は残らない。画面を分ける名前は残る。
+  it('drops a query name ending in a secret word, so URLs differing only in its value normalize to the same URL', () => {
+    const first = normalizeUrl('/reserve?id=7&foo_token=aa11', 'https://example.test/', new Set());
+    const second = normalizeUrl('/reserve?id=7&foo_token=bb22', 'https://example.test/', new Set());
+    expect(first).toEqual({ ok: true, url: 'https://example.test/reserve?id=7' });
+    expect(second).toEqual(first);
+  });
+
+  it('keeps query names whose last word is not a secret word', () => {
+    expect(normalizeUrl(
+      '/list?product_code=1&sort_key=2&page_state=3&class_session=4&keyword=5&author=6&page=7',
+      'https://example.test/',
+      new Set(),
+    )).toEqual({ ok: true, url: 'https://example.test/list?author=6&class_session=4&keyword=5&page=7&page_state=3&product_code=1&sort_key=2' });
   });
 
   it('normalizes a default port without collapsing duplicate path slashes', () => {

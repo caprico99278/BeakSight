@@ -37,12 +37,12 @@
       "items": { "$ref": "urn:beaksight:schema:run:1.0#/$defs/incompleteReason" }
     },
     "sameness": {
-      "description": "Optional (DUP; doc/design/2026-11-18-beaksight-same-structure-pages-design.md): a later page of the same template audited lightly (LIGHT; sameAs is the fully audited first page of the template) or not audited because its shown content was the same as an audited page (SAME; sameAs is that page). Absent on a fully audited page and in the documents of the earlier writers (the version stays).",
+      "description": "Optional (DUP; doc/design/2026-11-18-beaksight-same-structure-pages-design.md): a later page of the same template audited lightly (LIGHT; sameAs is the fully audited first page of the template) or not audited because its shown content was the same as an audited page (SAME; sameAs is that page). DEF-403 (doc/design/2026-12-02-beaksight-def-403-same-family-pages-design.md): a page of the same family (the same parent path) whose stress sweep and focus check were left to the fully audited first page of the family (FAMILY; sameAs is that page). doc/design/2026-12-08-beaksight-sample-pages-design.md 2.3: a page represented by the sample of its template, audited only up to the Desktop DOM and links (TEMPLATE_REPRESENTED; sameAs is the sample page). Absent on a fully audited page and in the documents of the earlier writers (the version stays).",
       "type": "object",
       "additionalProperties": false,
       "required": ["depth", "sameAs"],
       "properties": {
-        "depth": { "enum": ["LIGHT", "SAME"] },
+        "depth": { "enum": ["LIGHT", "SAME", "FAMILY", "TEMPLATE_REPRESENTED"] },
         "sameAs": { "type": "string", "pattern": "^PAGE-[0-9]{6,}$" }
       }
     },
@@ -50,6 +50,20 @@
       "description": "Optional (AUD-5; doc/design/2026-11-19-beaksight-audit-result-review-fixes-design.md 8.2): the template key of the page made on Desktop (the DUP key without the data), read by the cross-page rule of the same titles. Absent when it could not be made and in the documents of the earlier writers (the version stays).",
       "type": "string",
       "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "templateMark": {
+      "description": "Optional (doc/design/2026-12-08-beaksight-sample-pages-design.md 2.3): the template mark made from the Desktop DOM (the frame without the body box, the shape of the fields, and the CSS and script sources) in a run whose crawl.sampling.mode is TEMPLATE. The sample of each template is chosen by this mark. Absent in other runs, when it could not be made, and in the documents of the earlier writers (the version stays).",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "templateFrame": {
+      "description": "Optional (D437; doc/design/2026-12-08-beaksight-sample-pages-design.md 2.3): the frame text the template mark was made from (the elements of the Desktop DOM with their classes, without the body box; frames of the same name and class under one parent are merged). Present only with templateMark. Absent in other runs and in the documents of the earlier writers (the version stays).",
+      "type": "string"
+    },
+    "executionIndex": {
+      "description": "Optional (SWAP-3; doc/design/2026-11-30-beaksight-live-version-swap-design.md 3): the index in the executions of the run summary of the execution that made this result. Absent on a page that was not read (SKIPPED) and in the documents of the earlier writers (the version stays).",
+      "type": "integer",
+      "minimum": 0
     }
   },
   "$defs": {
@@ -112,6 +126,11 @@
               }
             }
           }
+        },
+        "interactionCandidatesSameAsDesktop": {
+          "description": "Optional (R12-U3): only on the mobile viewport that discovered interaction candidates. The number of mobile candidates that were not checked again because the desktop viewport of the same page had the same candidate (candidateId, ordinal and visible).",
+          "type": "integer",
+          "minimum": 0
         },
         "recheck": {
           "description": "Optional (AUD-2d): the recheck after the page settled (no reload). The marks of the findings (by fingerprint) and of the headings: PERSISTENT, INITIAL_ONLY or LATE.",
@@ -378,6 +397,15 @@
             "CHECKED", "NO_CANDIDATES", "WATCH_ENDED", "KEY_GUARD_UNAVAILABLE", "NO_START", "FRAME", "VALUE_ENTRY", "NEW_ELEMENT", "UNSETTLED", "DEADLINE",
             "READ_FAILED"
           ]
+        },
+        "tabCheck": {
+          "description": "Optional (DEF-403): DELEGATED means that the focus check of this record (items, the sequential Tab check and the scrollable regions) was not done here but left to the fully audited first page of the same family (delegatedTo); the record carries only the check of the buttons that open a window (dialogFocus). Absent on a record whose focus check was done, and in the earlier records.",
+          "enum": ["DELEGATED"]
+        },
+        "delegatedTo": {
+          "description": "Optional (DEF-403): with tabCheck DELEGATED, the page ID of the first page of the family that the focus check was left to.",
+          "type": "string",
+          "pattern": "^PAGE-[0-9]{6,}$"
         },
         "scrollableRegions": {
           "type": "array",
@@ -973,9 +1001,11 @@
             }
           ]
         },
-        "truncated": { "type": "boolean" }
+        "truncated": { "type": "boolean" },
+        "place": { "$ref": "#/$defs/pagePlace" }
       }
     },
+    "pagePlace": { "enum": ["HEADER", "NAV", "MAIN", "ASIDE", "FOOTER", "DIALOG", "NONE"] },
     "urlRejectionReason": { "enum": ["INVALID_URL", "UNSUPPORTED_SCHEME", "CREDENTIALS_NOT_ALLOWED", "URL_TOO_LONG"] },
     "linkDiscoveryEvidence": {
       "type": "object",
@@ -1120,7 +1150,10 @@
             ],
             "properties": {
               "method": { "type": "string" },
-              "action": { "type": "string" },
+              "action": {
+                "description": "The value of the action attribute (whitespace collapsed). null when the form has no action attribute (R12-U3). Earlier writers wrote '' for both a missing and an empty attribute.",
+                "type": ["string", "null"]
+              },
               "fields": { "type": "array", "items": { "$ref": "#/$defs/formFieldEvidence" } },
               "submitControls": {
                 "type": "array",
@@ -1154,7 +1187,8 @@
               "id": { "type": "string" },
               "count": { "type": "integer", "minimum": 2 },
               "truncated": { "type": "boolean" },
-              "referenceCount": { "type": "integer", "minimum": 0 }
+              "referenceCount": { "type": "integer", "minimum": 0 },
+              "places": { "type": "array", "items": { "$ref": "#/$defs/pagePlace" } }
             }
           }
         },
@@ -2209,7 +2243,57 @@
         "largestShiftTarget": { "type": "string" },
         "largestShiftTime": { "type": "number" },
         "largestShiftValue": { "type": "number" },
-        "loadState": { "type": "string" }
+        "loadState": { "type": "string" },
+        "shifts": { "type": "array", "items": { "$ref": "#/$defs/layoutShift" } }
+      }
+    },
+    "performanceScrollPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+    },
+    "performanceMeasurementConditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cacheState", "measurementCount"],
+      "properties": {
+        "cacheState": { "const": "EMPTY_CACHE_FIRST_LOAD" },
+        "measurementCount": { "const": 1 }
+      }
+    },
+    "layoutShiftRect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 }
+      }
+    },
+    "layoutShift": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startTime", "value", "hadRecentInput", "sourceCount", "sources"],
+      "properties": {
+        "startTime": { "type": "number", "minimum": 0 },
+        "value": { "type": "number", "minimum": 0 },
+        "hadRecentInput": { "type": "boolean" },
+        "sourceCount": { "type": "integer", "minimum": 0 },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["previousRect", "currentRect"],
+            "properties": {
+              "previousRect": { "$ref": "#/$defs/layoutShiftRect" },
+              "currentRect": { "$ref": "#/$defs/layoutShiftRect" }
+            }
+          }
+        }
       }
     },
     "lcpAttribution": {
@@ -2222,7 +2306,34 @@
         "timeToFirstByte": { "type": "number" },
         "resourceLoadDelay": { "type": "number" },
         "resourceLoadDuration": { "type": "number" },
-        "elementRenderDelay": { "type": "number" }
+        "elementRenderDelay": { "type": "number" },
+        "elementTag": { "type": "string" },
+        "elementSize": { "type": "number", "minimum": 0 },
+        "renderTime": { "type": "number", "minimum": 0 },
+        "resourceTransferSize": { "type": "number", "minimum": 0 },
+        "resourceDeliveryType": { "type": "string" }
+      }
+    },
+    "fcpAttribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "timeToFirstByte": { "type": "number", "minimum": 0 },
+        "firstByteToFCP": { "type": "number", "minimum": 0 },
+        "loadState": { "type": "string" }
+      }
+    },
+    "ttfbAttribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "waitingDuration": { "type": "number", "minimum": 0 },
+        "cacheDuration": { "type": "number", "minimum": 0 },
+        "dnsDuration": { "type": "number", "minimum": 0 },
+        "connectionDuration": { "type": "number", "minimum": 0 },
+        "requestDuration": { "type": "number", "minimum": 0 }
       }
     },
     "inpAttribution": {
@@ -2314,7 +2425,7 @@
                     }
                   ]
                 },
-                "attribution": { "type": "null" }
+                "attribution": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/fcpAttribution" }] }
               }
             },
             {
@@ -2443,7 +2554,7 @@
                     }
                   ]
                 },
-                "attribution": { "type": "null" }
+                "attribution": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/ttfbAttribution" }] }
               }
             },
             {
@@ -2507,7 +2618,16 @@
         "transferSize": { "type": "number", "minimum": 0 },
         "encodedBodySize": { "type": "number", "minimum": 0 },
         "decodedBodySize": { "type": "number", "minimum": 0 },
-        "serverTiming": { "type": "array", "items": { "$ref": "#/$defs/serverTiming" } }
+        "serverTiming": { "type": "array", "items": { "$ref": "#/$defs/serverTiming" } },
+        "fetchStart": { "type": "number", "minimum": 0 },
+        "redirectStart": { "type": "number", "minimum": 0 },
+        "redirectEnd": { "type": "number", "minimum": 0 },
+        "domainLookupStart": { "type": "number", "minimum": 0 },
+        "domainLookupEnd": { "type": "number", "minimum": 0 },
+        "connectStart": { "type": "number", "minimum": 0 },
+        "connectEnd": { "type": "number", "minimum": 0 },
+        "secureConnectionStart": { "type": "number", "minimum": 0 },
+        "requestStart": { "type": "number", "minimum": 0 }
       }
     },
     "resourceTiming": {
@@ -2745,7 +2865,10 @@
             },
             "observedForMs": { "type": ["number", "null"], "minimum": 0 },
             "operationsBeforeMeasurement": { "$ref": "#/$defs/performanceOperations" },
-            "lcpBeforeScroll": { "$ref": "#/$defs/webVitals/properties/LCP" }
+            "lcpBeforeScroll": { "$ref": "#/$defs/webVitals/properties/LCP" },
+            "clsBeforeScroll": { "$ref": "#/$defs/webVitals/properties/CLS" },
+            "scrollPositionBeforeScroll": { "$ref": "#/$defs/performanceScrollPosition" },
+            "measurementConditions": { "$ref": "#/$defs/performanceMeasurementConditions" }
           }
         },
         {
@@ -2898,7 +3021,10 @@
             },
             "observedForMs": { "type": ["number", "null"], "minimum": 0 },
             "operationsBeforeMeasurement": { "$ref": "#/$defs/performanceOperations" },
-            "lcpBeforeScroll": { "$ref": "#/$defs/webVitals/properties/LCP" }
+            "lcpBeforeScroll": { "$ref": "#/$defs/webVitals/properties/LCP" },
+            "clsBeforeScroll": { "$ref": "#/$defs/webVitals/properties/CLS" },
+            "scrollPositionBeforeScroll": { "$ref": "#/$defs/performanceScrollPosition" },
+            "measurementConditions": { "$ref": "#/$defs/performanceMeasurementConditions" }
           }
         }
       ]
@@ -2936,6 +3062,16 @@
               },
               "countExclusion": { "enum": ["DISABLED_FOR_ASSISTIVE_TECH", null] },
               "computedContrastRatio": { "type": "number", "minimum": 1 },
+              "headingPlace": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["place", "previousPlace", "crossesLandmark"],
+                "properties": {
+                  "place": { "$ref": "#/$defs/pagePlace" },
+                  "previousPlace": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/pagePlace" }] },
+                  "crossesLandmark": { "type": "boolean" }
+                }
+              },
               "labelledBy": {
                 "type": "object",
                 "additionalProperties": false,
@@ -3122,6 +3258,30 @@
         }
       ]
     },
+    "interactionIdentityOccurrence": {
+      "description": "Optional where it is used (DEF-335; doc/design/2026-11-30-beaksight-def-335-stable-button-identity-design.md 2): the position (from 1, in the document order) and the count of the candidates of the same ID. Absent for a unique candidate and in the documents of the earlier writers (the version stays).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position", "count"],
+      "properties": { "position": { "type": "integer", "minimum": 1 }, "count": { "type": "integer", "minimum": 2 } }
+    },
+    "interactionControlledContentDigest": {
+      "description": "Optional where it is used (DEF-335 I-1): the digest of the text that the candidate controls (aria-controls). null when a generated id has no content in the document. Absent for the other candidates and in the documents of the earlier writers (the version stays).",
+      "type": ["string", "null"],
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "interactionFormSubmission": {
+      "description": "Optional (R12-U7): how pressing a button inside a form would send it (the effective method and action, whether the form has a password or file field or a multipart encoding, and whether a button of the form hits the dangerous words). Only the buttons inside a form have it. Absent in the documents of the earlier writers (the version stays).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "action", "sensitiveField", "dangerousWords"],
+      "properties": {
+        "method": { "type": "string" },
+        "action": { "type": "string" },
+        "sensitiveField": { "type": "boolean" },
+        "dangerousWords": { "type": "boolean" }
+      }
+    },
     "interactionCandidate": {
       "type": "object",
       "additionalProperties": false,
@@ -3171,6 +3331,11 @@
         "visible": { "type": "boolean" },
         "destructiveAction": { "type": "boolean" },
         "aiAction": { "type": "boolean" },
+        "commitAction": { "type": "boolean" },
+        "toggleAction": { "type": "boolean" },
+        "identityOccurrence": { "$ref": "#/$defs/interactionIdentityOccurrence" },
+        "controlledContentDigest": { "$ref": "#/$defs/interactionControlledContentDigest" },
+        "formSubmission": { "$ref": "#/$defs/interactionFormSubmission" },
         "boundingBox": {
           "type": "object",
           "additionalProperties": false,
@@ -3226,6 +3391,8 @@
         "MALFORMED_CANDIDATE",
         "DESTRUCTIVE_ACTION_SKIPPED",
         "AI_ACTION_SKIPPED",
+        "COMMIT_ACTION_SKIPPED",
+        "TOGGLE_ACTION_SKIPPED",
         "SAFETY_FREEZE_BLOCKED",
         "OWNER_CLOSE_SAFETY_FAILURE",
         "SESSION_OPEN_DEADLINE",
@@ -3234,55 +3401,19 @@
         "INITIAL_LOAD_AFTER_LOAD",
         "INITIAL_LOAD_BEFORE_RENDER",
         "SCROLL_PREPARATION_DEADLINE",
-        "SCROLL_PREPARATION_DOM_WORK_EXHAUSTED",
         "SCROLL_PREPARATION_FAILED",
-        "SCROLL_PREPARATION_SETTLE_DEADLINE",
-        "HOVER_PREPARATION_DEADLINE",
-        "HOVER_PREPARATION_FAILED",
-        "FOCUS_PREPARATION_DEADLINE",
-        "FOCUS_PREPARATION_FAILED",
-        "FOCUS_PREPARATION_DOM_WORK_EXHAUSTED",
-        "FOCUS_PREPARATION_TARGET_DISCONNECTED",
-        "FOCUS_PREPARATION_CANDIDATE_LIMIT_REACHED",
-        "FOCUS_PREPARATION_TEXT_NODE_LIMIT_REACHED",
-        "FOCUS_PREPARATION_STATE_CHANGED",
-        "FOCUS_PREPARATION_STATE_UNCOMPARABLE",
-        "STABILITY_CHECK_DEADLINE",
-        "STABILITY_CHECK_DOM_WORK_EXHAUSTED",
-        "STABILITY_CHECK_TARGET_DISCONNECTED",
-        "STABILITY_CHECK_CANDIDATE_LIMIT_REACHED",
-        "STABILITY_CHECK_TEXT_NODE_LIMIT_REACHED",
-        "DEADLINE_AFTER_SAFETY_FREEZE",
-        "DEADLINE_DURING_CANDIDATE_REDISCOVERY",
-        "DOM_WORK_EXHAUSTED",
-        "CANDIDATE_REDISCOVERY_INCOMPLETE",
         "CANDIDATE_IDENTITY_NOT_REDISCOVERED",
         "CANDIDATE_IDENTITY_AMBIGUOUS",
-        "DEADLINE_BEFORE_TARGET_HANDLE_ACQUISITION",
-        "DEADLINE_DURING_TARGET_HANDLE_ACQUISITION",
         "TARGET_HANDLE_NOT_RESOLVED",
-        "TARGET_HANDLE_RESOLUTION_DOM_WORK_EXHAUSTED",
-        "DEADLINE_DURING_TARGET_FACT_COLLECTION",
-        "TARGET_INSPECTION_DOM_WORK_EXHAUSTED",
-        "TARGET_INSPECTION_CANDIDATE_LIMIT_REACHED",
-        "TARGET_INSPECTION_TEXT_NODE_LIMIT_REACHED",
         "TARGET_DISCONNECTED_BEFORE_ADMISSION",
         "TARGET_CHANGED_DURING_EXACT_NODE_RESOLUTION",
-        "DEADLINE_DURING_EXACT_NODE_ADMISSION",
         "TARGET_NOT_SCROLL_PREPARED",
         "DEADLINE_BEFORE_EXACT_NODE_CLICK",
         "TARGET_COVERED_BY_OTHER",
+        "TARGET_OUTSIDE_VIEWPORT",
         "CLICK_TIMED_OUT",
-        "DEADLINE_BEFORE_POST_CONDITION_OBSERVATION",
         "DEADLINE_DURING_POST_CONDITION_OBSERVATION",
-        "PERSISTENCE_CHECK_DEADLINE",
         "NO_OBSERVABLE_CHANGE",
-        "GEOMETRY_ONLY_CHANGED_WHILE_SCROLLED",
-        "GEOMETRY_ONLY_CHANGED_SCROLL_UNCOMPARABLE",
-        "GEOMETRY_ONLY_CHANGED",
-        "RETAINED_INSPECTION_DOM_WORK_EXHAUSTED",
-        "RETAINED_INSPECTION_CANDIDATE_LIMIT_REACHED",
-        "RETAINED_INSPECTION_TEXT_NODE_LIMIT_REACHED",
         "RETAINED_IDENTITY_LOST",
         "STAGE_UNRESPONSIVE",
         "STAGE_NEVER_QUIET",
@@ -3311,7 +3442,9 @@
                   "NOT_VISIBLE",
                   "MALFORMED_CANDIDATE",
                   "DESTRUCTIVE_ACTION_SKIPPED",
-                  "AI_ACTION_SKIPPED"
+                  "AI_ACTION_SKIPPED",
+                  "COMMIT_ACTION_SKIPPED",
+                  "TOGGLE_ACTION_SKIPPED"
                 ] } } }
         },
         {
@@ -3327,55 +3460,19 @@
                   "INITIAL_LOAD_AFTER_LOAD",
                   "INITIAL_LOAD_BEFORE_RENDER",
                   "SCROLL_PREPARATION_DEADLINE",
-                  "SCROLL_PREPARATION_DOM_WORK_EXHAUSTED",
                   "SCROLL_PREPARATION_FAILED",
-                  "SCROLL_PREPARATION_SETTLE_DEADLINE",
-                  "HOVER_PREPARATION_DEADLINE",
-                  "HOVER_PREPARATION_FAILED",
-                  "FOCUS_PREPARATION_DEADLINE",
-                  "FOCUS_PREPARATION_FAILED",
-                  "FOCUS_PREPARATION_DOM_WORK_EXHAUSTED",
-                  "FOCUS_PREPARATION_TARGET_DISCONNECTED",
-                  "FOCUS_PREPARATION_CANDIDATE_LIMIT_REACHED",
-                  "FOCUS_PREPARATION_TEXT_NODE_LIMIT_REACHED",
-                  "FOCUS_PREPARATION_STATE_CHANGED",
-                  "FOCUS_PREPARATION_STATE_UNCOMPARABLE",
-                  "STABILITY_CHECK_DEADLINE",
-                  "STABILITY_CHECK_DOM_WORK_EXHAUSTED",
-                  "STABILITY_CHECK_TARGET_DISCONNECTED",
-                  "STABILITY_CHECK_CANDIDATE_LIMIT_REACHED",
-                  "STABILITY_CHECK_TEXT_NODE_LIMIT_REACHED",
-                  "DEADLINE_AFTER_SAFETY_FREEZE",
-                  "DEADLINE_DURING_CANDIDATE_REDISCOVERY",
-                  "DOM_WORK_EXHAUSTED",
-                  "CANDIDATE_REDISCOVERY_INCOMPLETE",
                   "CANDIDATE_IDENTITY_NOT_REDISCOVERED",
                   "CANDIDATE_IDENTITY_AMBIGUOUS",
-                  "DEADLINE_BEFORE_TARGET_HANDLE_ACQUISITION",
-                  "DEADLINE_DURING_TARGET_HANDLE_ACQUISITION",
                   "TARGET_HANDLE_NOT_RESOLVED",
-                  "TARGET_HANDLE_RESOLUTION_DOM_WORK_EXHAUSTED",
-                  "DEADLINE_DURING_TARGET_FACT_COLLECTION",
-                  "TARGET_INSPECTION_DOM_WORK_EXHAUSTED",
-                  "TARGET_INSPECTION_CANDIDATE_LIMIT_REACHED",
-                  "TARGET_INSPECTION_TEXT_NODE_LIMIT_REACHED",
                   "TARGET_DISCONNECTED_BEFORE_ADMISSION",
                   "TARGET_CHANGED_DURING_EXACT_NODE_RESOLUTION",
-                  "DEADLINE_DURING_EXACT_NODE_ADMISSION",
                   "TARGET_NOT_SCROLL_PREPARED",
                   "DEADLINE_BEFORE_EXACT_NODE_CLICK",
                   "TARGET_COVERED_BY_OTHER",
+                  "TARGET_OUTSIDE_VIEWPORT",
                   "CLICK_TIMED_OUT",
-                  "DEADLINE_BEFORE_POST_CONDITION_OBSERVATION",
                   "DEADLINE_DURING_POST_CONDITION_OBSERVATION",
-                  "PERSISTENCE_CHECK_DEADLINE",
                   "NO_OBSERVABLE_CHANGE",
-                  "GEOMETRY_ONLY_CHANGED_WHILE_SCROLLED",
-                  "GEOMETRY_ONLY_CHANGED_SCROLL_UNCOMPARABLE",
-                  "GEOMETRY_ONLY_CHANGED",
-                  "RETAINED_INSPECTION_DOM_WORK_EXHAUSTED",
-                  "RETAINED_INSPECTION_CANDIDATE_LIMIT_REACHED",
-                  "RETAINED_INSPECTION_TEXT_NODE_LIMIT_REACHED",
                   "RETAINED_IDENTITY_LOST",
                   "STAGE_UNRESPONSIVE",
                   "STAGE_NEVER_QUIET",
@@ -3432,6 +3529,24 @@
         },
         "notVerifiableKind": { "enum": ["OBSERVED_NO_CHANGE", "CHECK_NOT_COMPLETED", null] },
         "postInteractionUrl": { "type": "string" },
+        "frozenReadRequests": { "type": "integer", "minimum": 0 },
+        "observedIn": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["evidenceId"],
+          "properties": {
+            "evidenceId": { "type": "string", "pattern": "^EV-INTERACTION-[0-9]{6,}$" }
+          }
+        },
+        "reusedFrom": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pageId", "evidenceId"],
+          "properties": {
+            "pageId": { "type": "string", "pattern": "^PAGE-[0-9]{6,}$" },
+            "evidenceId": { "type": "string", "pattern": "^EV-INTERACTION-[0-9]{6,}$" }
+          }
+        },
         "pressTrail": {
           "type": "array",
           "minItems": 1,
@@ -3439,9 +3554,16 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["candidateId", "ordinal"],
-            "properties": { "candidateId": { "type": "string" }, "ordinal": { "type": "integer", "minimum": 0 } }
+            "properties": {
+              "candidateId": { "type": "string" },
+              "ordinal": { "type": "integer", "minimum": 0 },
+              "identityOccurrence": { "$ref": "#/$defs/interactionIdentityOccurrence" },
+              "controlledContentDigest": { "$ref": "#/$defs/interactionControlledContentDigest" }
+            }
           }
         },
+        "identityOccurrence": { "$ref": "#/$defs/interactionIdentityOccurrence" },
+        "controlledContentDigest": { "$ref": "#/$defs/interactionControlledContentDigest" },
         "openedState": {
           "type": "object",
           "additionalProperties": false,
@@ -3451,7 +3573,8 @@
             "structureKey": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
             "status": { "enum": ["AUDITED", "SAME_STRUCTURE_SEEN", "PARTIAL"] },
             "duplicateFindingCount": { "type": "integer", "minimum": 0 },
-            "recheck": { "$ref": "#/$defs/viewportAuditResult/properties/recheck" }
+            "changedParts": { "enum": ["PRESSED_ONLY", "UNREAD", "PARTIAL"] },
+            "recheck":{ "$ref": "#/$defs/viewportAuditResult/properties/recheck" }
           }
         }
       }
@@ -3472,7 +3595,21 @@
           "const": true,
           "description": "AUD-2: the image taken just before hiding a notification frame (kept only when a frame was hidden; not used as the image of the state). Optional so that the schema version stays the same."
         },
-        "stateMark": { "$ref": "#/$defs/evidenceStateMark" }
+        "stateMark": { "$ref": "#/$defs/evidenceStateMark" },
+        "piece": {
+          "description": "DEF-376: the place of this image when a tall full page was taken in pieces (CSS px). Optional so that the schema version stays.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["index", "count", "y", "height", "documentHeight"],
+          "properties": {
+            "index": { "type": "integer", "minimum": 0 },
+            "count": { "type": "integer", "minimum": 2 },
+            "y": { "type": "integer", "minimum": 0 },
+            "height": { "type": "number", "exclusiveMinimum": 0 },
+            "documentHeight": { "type": "number", "exclusiveMinimum": 0 },
+            "documentHeightAfter": { "type": "number", "minimum": 0 }
+          }
+        }
       }
     },
     "revealCapture": {
@@ -3492,7 +3629,7 @@
               "hitTestPointCount", "hitPointCount", "inclusion"
             ],
             "properties": {
-              "purpose": { "enum": ["ELEMENT_OVERLAP", "FIXED_ELEMENT_OCCLUSION", "FOCUS", "TEXT_CLIPPING", "SCROLLABLE_REGION"] },
+              "purpose": { "enum": ["ELEMENT_OVERLAP", "FIXED_ELEMENT_OCCLUSION", "FOCUS", "TEXT_CLIPPING", "SCROLLABLE_REGION", "OPENED_STATE"] },
               "selectors": { "type": "array", "items": { "type": "string" } },
               "overlaySelector": { "type": "string" },
               "position": { "enum": ["TARGET", "END", "AS_IS", "ONE_SCREEN"] },
@@ -3850,6 +3987,54 @@
         "count": { "type": "integer", "minimum": 1 }
       }
     },
+    "ownerCleanupAnomalies": {
+      "description": "DEF-418: the internal troubles that the audit Run records and continues (the codes whose disposition is RECORD_AND_CONTINUE in SAFETY_RECORD_DISPOSITIONS of src/core/safety-violation-dispositions.ts): no send may have reached the site. Not violations and not counted in invariantViolationCount (they do not stop the run). The name is kept from DEF-417 (revision 1), when only the troubles of the cleanup (owner close) of an isolated interaction Context were recorded here (code only); since DEF-418 each event also has the message of the trouble. INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED records that non-read sends allowed by the policy passed after a cleanup trouble (B-03). Only when at least one was recorded. Not a SAFETY finding.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["count", "events"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 1 },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code"],
+            "properties": {
+              "message": { "type": "string" },
+              "code": {
+                "enum": [
+                  "CDP_CONTINUE_REQUEST_FAILED",
+                  "HTTP_FALLBACK_FAILED",
+                  "HTTP_FALLBACK_ABORT_FAILED",
+                  "GUARD_EGRESS_ADMISSION_FAILED",
+                  "GUARD_TOKEN_REFRESH_NOTICE_FAILED",
+                  "GUARD_DOCUMENT_SENT_RECORD_FAILED",
+                  "GUARD_LISTENER_CLEANUP_FAILED",
+                  "GUARD_REPEAT_INSTALLATION",
+                  "GUARDED_PAGE_CLOSE_FAILED",
+                  "EXTERNAL_SCHEME_DETECTION_FAILED",
+                  "WORKER_CONNECT_POLICY_INJECTION_FAILED",
+                  "PASSIVE_DOWNLOAD_CANCEL_FAILED",
+                  "INTERACTION_DOWNLOAD_CANCEL_FAILED",
+                  "GUARD_DOWNLOAD_CANCEL_TASK_FAILED",
+                  "WEBSOCKET_CLOSE_FAILED",
+                  "WEBSOCKET_CONNECT_FAILED",
+                  "INTERACTION_FREEZE_ACTIVATION_FAILED",
+                  "INTERACTION_HANDLE_DISPOSE_FAILED",
+                  "INTERACTION_OWNER_CLOSE_TIMED_OUT",
+                  "INTERACTION_OWNER_CLOSE_NON_TERMINAL",
+                  "INTERACTION_OWNER_CLEANUP_DEADLINE_EXCEEDED",
+                  "INTERACTION_OWNER_CLEANUP_RETRY_EXHAUSTED",
+                  "INTERACTION_OWNER_CLOSED_LATE",
+                  "INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "readNavigationFailures": {
       "description": "SAFE-2 item 4 (DEF-145): the failures of the delivery of the main frame navigations that are reads (GET and HEAD) the Guard allowed (formerly the violation HTTP_MAIN_FRAME_DELIVERY_FAILED; a non-read failure is still a violation). Whether the read reached the server is unknown, and a read is safe either way. url has the origin and the path only (no query, fragment or value). Only when at least one was recorded. count also counts the events beyond the event limit. Not a SAFETY finding.",
       "type": "object",
@@ -3928,7 +4113,9 @@
             "NOT_VISIBLE",
             "MALFORMED_CANDIDATE",
             "DESTRUCTIVE_ACTION_SKIPPED",
-            "AI_ACTION_SKIPPED"
+            "AI_ACTION_SKIPPED",
+            "COMMIT_ACTION_SKIPPED",
+            "TOGGLE_ACTION_SKIPPED"
           ]
         }
       }
@@ -4164,7 +4351,8 @@
         "blockedClosingRequests": { "$ref": "#/$defs/blockedClosingRequests" },
         "frameClassificationFailures": { "$ref": "#/$defs/frameClassificationFailures" },
         "readNavigationFailures": { "$ref": "#/$defs/readNavigationFailures" },
-        "detachedTargetContinues": { "$ref": "#/$defs/detachedTargetContinues" }
+        "detachedTargetContinues": { "$ref": "#/$defs/detachedTargetContinues" },
+        "ownerCleanupAnomalies": { "$ref": "#/$defs/ownerCleanupAnomalies" }
       }
     }
   }

@@ -456,14 +456,52 @@ describe('LU-7 fix round 3: the list page READ of a list row API UPDATE START', 
   it('rejects the list page READ of an API UPDATE without a list row block, as before', () => {
     const { listRow: _row, ...update } = updateOf(LIST_SPEC);
     expect(errorsOf(startOf(specWith({ update }, LIST_SPEC))))
-      .toContain('/write/readVerification/definition must target a READ candidate or a page path template (or the list page one above the create page, or the list page of a list row update) on the origin of the page of the write');
+      .toContain('/write/readVerification/definition must target a READ candidate or a page path template (or the list page one above the create page, or the list page of an update) on the origin of the page of the write');
   });
 
   it('rejects a list page READ of another page than the page of the write, even for a list row UPDATE', () => {
     const read = readOf(LIST_SPEC);
     const other = { ...read, targetPage: { origin: SAMPLE_ORIGIN, path: '/admin/groups' }, definition: { ...(read['definition'] as Record<string, unknown>), targetPagePath: '/admin/groups' } };
     expect(errorsOf(startOf(specWith({ readVerification: other }, LIST_SPEC))))
-      .toContain('/write/readVerification/definition must target a READ candidate or a page path template (or the list page one above the create page, or the list page of a list row update) on the origin of the page of the write');
+      .toContain('/write/readVerification/definition must target a READ candidate or a page path template (or the list page one above the create page, or the list page of an update) on the origin of the page of the write');
+  });
+});
+
+// DEF-351（設計書 `doc/design/2026-11-30-beaksight-selected-write-guarantee-design.md` の束 1）: 別の編集の画面の更新も、その画面の型の一覧の画面の照合の READ を使う。
+describe('DEF-351: the list page READ of an API UPDATE of a separate edit page', () => {
+  const { listRow: _row, ...ledger } = FILTER_SCENARIO.api!.ledger!;
+  const editScenarioOf = (formPathTemplate: string, verificationOnly = true): ScenarioRevision => ({
+    ...FILTER_SCENARIO,
+    api: { ...FILTER_SCENARIO.api!, ledger: { ...ledger, formPathTemplate }, templatedIdentityDigest: `sha256:${'3'.repeat(64)}` },
+    verification: {
+      ...FILTER_SCENARIO.verification,
+      readVerification: { ...FILTER_SCENARIO.verification.readVerification!, ...(verificationOnly ? { verificationOnly: true } : {}) },
+    },
+  });
+  const LIST_READ: ReadCheckView = { ...TEMPLATE_READ, definition: { targetPagePath: LIST_PATH, parameters: {}, expectations: [] } as ReadCheckDefinition };
+  const specOf = (formPathTemplate: string, uniqueEachRunFieldNames: readonly string[], verificationOnly = true) => writeStartSpecOf(inputsOf(
+    editScenarioOf(formPathTemplate, verificationOnly), FILTER_CANDIDATE,
+    { readCheck: LIST_READ, targetPage: { origin: SAMPLE_ORIGIN, path: LIST_PATH }, uniqueEachRunFieldNames },
+  ));
+
+  it('accepts the list page of the edit page template, compared with a value that differs each run', () => {
+    const spec = specOf(`${LIST_PATH}/{id}/edit`, ['name']);
+    expect(spec).toMatchObject({ readVerification: { definition: { targetPagePath: LIST_PATH } } });
+    expect(errorsOf(startOf(spec))).toEqual([]);
+  });
+
+  it.each<readonly [string, () => unknown]>([
+    ['a value that may be the same in another run', () => specOf(`${LIST_PATH}/{id}/edit`, [])],
+    ['a list page of another edit page', () => specOf('/admin/people/{id}/edit', ['name'])],
+    ['a definition without the verification only mark', () => specOf(`${LIST_PATH}/{id}/edit`, ['name'], false)],
+  ])('makes no specification with %s', (_label, make) => {
+    expect(make()).toBeNull();
+  });
+
+  it('is rejected by the IPC check when the edit page of the ledger has another list page', () => {
+    const spec = specOf(`${LIST_PATH}/{id}/edit`, ['name']) as unknown as Record<string, unknown>;
+    const api = { ...(spec['api'] as Record<string, unknown>), ledger: { ...ledger, formPathTemplate: '/admin/people/{id}/edit' } };
+    expect(errorsOf(startOf({ ...spec, api })).some((text) => text.startsWith('/write/readVerification/definition must target'))).toBe(true);
   });
 });
 

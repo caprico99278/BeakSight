@@ -1,8 +1,8 @@
 // Evidence の payload の型（collector が実際に返す形）。collector は、ここから型を import する。
 // JSON Schema（`schemas/page.schema.json` の `$defs`）は、この型と一致させる。
 // src/core は、ほかのディレクトリを import しない。そのため、ほかの owner の型（URL の正規化・受け入れ判定の結果、
-// Interaction の候補、監査の設定）の定義は、ここに1か所だけ置く。元の owner（`src/crawl/normalize-url.ts`、
-// `src/crawl/admission-policy.ts`、`src/safety/interaction-policy.ts`、`src/config/types.ts`）は、ここの型を
+// Interaction の候補、監査の設定）の定義は、ここに1か所だけ置く。元の owner（`src/core/normalize-url.ts`、
+// `src/core/admission-policy.ts`、`src/safety/interaction-policy.ts`、`src/config/types.ts`）は、ここの型を
 // 型の別名として公開し、同じ形をもう一度定義しない（`tests/unit/core-contracts.test.ts` で確かめる）。
 // 値の一覧（閉じた集合）は、`as const` の凍結した配列に1回だけ書き、型はその配列から導く。collector などが値の一覧を
 // 使う場合も、ここの配列を import し、同じ値の配列をもう一度書かない。JSON Schema の enum は、この配列と一致させる
@@ -16,11 +16,12 @@ import {
   type InteractionStatus,
   type ObservationStatus,
   type PageId,
-  type PartialFailureReason,
   type ViewportProfile,
   type ViewportRecheckRecord,
 } from './contracts.js';
 import type { AuditSendPolicyName } from './audit-send-policy.js';
+import type { CrawlSamplingSetting } from './crawl-sampling.js';
+import type { InternalTroubleCode } from './safety-violation-dispositions.js';
 
 // ---------------------------------------------------------------------------------------------------------------
 // スクロール位置（controlled scroll、DOM、layout、color、accessibility、screenshot）
@@ -484,7 +485,7 @@ export interface ConsoleEvidence {
 // ---------------------------------------------------------------------------------------------------------------
 
 /**
- * 正規化済みの http(s) URL。`src/crawl/normalize-url.ts` の `NormalizedHttpUrl` は、この型の別名。
+ * 正規化済みの http(s) URL。`src/core/normalize-url.ts` の `NormalizedHttpUrl` は、この型の別名。
  * 同じ型なので、クロールのキューにそのまま渡せる（Link は1回だけ抽出し、その結果を再利用する。ARCH03）。
  */
 export type NormalizedHttpUrlEvidence = string & { readonly __brand: 'NormalizedHttpUrl' };
@@ -505,7 +506,7 @@ export const URL_REJECTION_REASONS = Object.freeze([
 export type UrlRejectionReason = (typeof URL_REJECTION_REASONS)[number];
 
 /**
- * URL の正規化の結果。`src/crawl/normalize-url.ts` の `NormalizedUrlResult` は、この型の別名。
+ * URL の正規化の結果。`src/core/normalize-url.ts` の `NormalizedUrlResult` は、この型の別名。
  * 受け入れない場合の `rawUrl` は、認証情報を伏せ字にした生の値。
  */
 export type LinkNormalizationEvidence =
@@ -513,7 +514,7 @@ export type LinkNormalizationEvidence =
   | { readonly ok: false; readonly rawUrl: string; readonly reason: UrlRejectionReason };
 
 /**
- * URL の受け入れ判定の結果。`src/crawl/admission-policy.ts` の `UrlAdmission` は、この型の別名。
+ * URL の受け入れ判定の結果。`src/core/admission-policy.ts` の `UrlAdmission` は、この型の別名。
  * `rawUrl` は、認証情報を伏せ字にした値。
  */
 export type LinkAdmissionEvidence =
@@ -521,6 +522,13 @@ export type LinkAdmissionEvidence =
   | { readonly kind: 'EXTERNAL_RECORD_ONLY'; readonly url: string }
   | { readonly kind: 'SPECIAL_SCHEME_RECORD_ONLY'; readonly rawUrl: string; readonly scheme: string }
   | { readonly kind: 'REJECTED_INVALID'; readonly rawUrl: string; readonly reason: UrlRejectionReason };
+
+/**
+ * R12-U6: 要素のページの中の置き場所の閉じた一覧（ヘッダー・メニュー・本文・補足・フッター・小窓・どれでもない）。要素と祖先の landmark（要素の名前と ARIA の
+ * role）の、要素に最も近いものから決める（決め方はページの中の部品 `pagePlaceOf` の 1 か所。`src/browser/in-page-readers.ts`）。
+ */
+export const PAGE_PLACES = Object.freeze(['HEADER', 'NAV', 'MAIN', 'ASIDE', 'FOOTER', 'DIALOG', 'NONE'] as const);
+export type PagePlace = (typeof PAGE_PLACES)[number];
 
 /**
  * 1つのアンカーの Evidence。文字（`anchorText`・`ariaLabel`・`title`）は切り詰めない（LZ-3b。前は 1,024 まで）。
@@ -541,6 +549,8 @@ export interface LinkEvidence {
   readonly admission: LinkAdmissionEvidence;
   /** 古い版の記録を読むためだけに残す: 文字を上限で切り詰めたか（LZ-3b の後の記録では常に false）。 */
   readonly truncated: boolean;
+  /** R12-U6: リンクのページの中の置き場所。前の版の記録にはない。 */
+  readonly place?: PagePlace;
 }
 
 /** 1ページの `discoverLinks()` の結果（link の Evidence の payload）。 */
@@ -659,7 +669,11 @@ export interface SubmitControlEvidence {
 
 export interface FormDomEvidence {
   readonly method: string;
-  readonly action: string;
+  /**
+   * R12-U3: action の属性の値（空白をまとめた値）。属性がなければ `null`（HTML の決まりで、送り先は今の文書の URL）。
+   * 前の版の記録は、属性がないときも `''` を書いている（属性なしと空の値を分けていない）。
+   */
+  readonly action: string | null;
   readonly fields: readonly FormFieldEvidence[];
   readonly submitControls: readonly SubmitControlEvidence[];
   /** 古い版の記録を読むためだけに残す（この 2 つの件数は、COV-6 の後の記録では常に 0）。 */
@@ -680,6 +694,8 @@ export interface DuplicateIdEvidence {
    * `aria-controls` などの id の並びの属性・`list`・`form`・`headers`・ページの中のリンク `#id`）。この項目より前の記録にはない。
    */
   readonly referenceCount?: number;
+  /** R12-U6: その id を持つ要素ごとのページの中の置き場所（文書の順。数は `count`）。前の版の記録にはない。 */
+  readonly places?: readonly PagePlace[];
 }
 
 /**
@@ -1584,11 +1600,37 @@ export type WebVitalNavigationType = (typeof WEB_VITAL_NAVIGATION_TYPES)[number]
 export const INP_INTERACTION_TYPES = Object.freeze(['pointer', 'keyboard'] as const);
 export type InpInteractionType = (typeof INP_INTERACTION_TYPES)[number];
 
+/** R12-U5: layout shift の 1 つの source の矩形（ページの中の `DOMRectReadOnly`。CSS px）。 */
+export interface LayoutShiftRectEvidence {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** R12-U5: layout shift の 1 つの source の、動く前と後の矩形。 */
+export interface LayoutShiftSourceEvidence {
+  readonly previousRect: Readonly<LayoutShiftRectEvidence>;
+  readonly currentRect: Readonly<LayoutShiftRectEvidence>;
+}
+
+/** R12-U5: CLS の値を作った 1 つの layout shift（web-vitals の `entries` の写し。ページの中でもう持っている値だけ）。 */
+export interface LayoutShiftEvidence {
+  readonly startTime: number;
+  readonly value: number;
+  readonly hadRecentInput: boolean;
+  /** ブラウザが報告した source の数（`sources` と同じ数）。 */
+  readonly sourceCount: number;
+  readonly sources: readonly Readonly<LayoutShiftSourceEvidence>[];
+}
+
 export interface CLSAttributionEvidence {
   readonly largestShiftTarget?: string;
   readonly largestShiftTime?: number;
   readonly largestShiftValue?: number;
   readonly loadState?: string;
+  /** R12-U5: CLS の値を作った layout shift の一覧（前の版の記録にはない）。 */
+  readonly shifts?: readonly Readonly<LayoutShiftEvidence>[];
 }
 
 export interface LCPAttributionEvidence {
@@ -1598,6 +1640,32 @@ export interface LCPAttributionEvidence {
   readonly resourceLoadDelay?: number;
   readonly resourceLoadDuration?: number;
   readonly elementRenderDelay?: number;
+  /** R12-U5: LCP の要素のタグの名前（小文字。要素がもう文書にないときはない）。前の版の記録にはない。 */
+  readonly elementTag?: string;
+  /** R12-U5: LCP の要素の描画の大きさ（CSS px の面積）。 */
+  readonly elementSize?: number;
+  /** R12-U5: LCP の要素の描画の時刻（ms。別 Origin の画像で時刻が伏せられたときはない）。 */
+  readonly renderTime?: number;
+  /** R12-U5: LCP の資源の転送量（bytes。Resource Timing の `transferSize`）。 */
+  readonly resourceTransferSize?: number;
+  /** R12-U5: LCP の資源の届き方（Resource Timing の `deliveryType`。空の文字は通信で取ったもの）。 */
+  readonly resourceDeliveryType?: string;
+}
+
+/** R12-U5: FCP の内訳（web-vitals の attribution）。前の版の記録にはない。 */
+export interface FCPAttributionEvidence {
+  readonly timeToFirstByte?: number;
+  readonly firstByteToFCP?: number;
+  readonly loadState?: string;
+}
+
+/** R12-U5: TTFB の内訳（web-vitals の attribution）。前の版の記録にはない。 */
+export interface TTFBAttributionEvidence {
+  readonly waitingDuration?: number;
+  readonly cacheDuration?: number;
+  readonly dnsDuration?: number;
+  readonly connectionDuration?: number;
+  readonly requestDuration?: number;
 }
 
 export interface INPAttributionEvidence {
@@ -1628,10 +1696,10 @@ export type WebVitalEvidence<TAttribution> = Readonly<{
 
 export interface WebVitalsEvidence {
   readonly CLS: WebVitalEvidence<CLSAttributionEvidence>;
-  readonly FCP: WebVitalEvidence<never>;
+  readonly FCP: WebVitalEvidence<FCPAttributionEvidence>;
   readonly INP: WebVitalEvidence<INPAttributionEvidence>;
   readonly LCP: WebVitalEvidence<LCPAttributionEvidence>;
-  readonly TTFB: WebVitalEvidence<never>;
+  readonly TTFB: WebVitalEvidence<TTFBAttributionEvidence>;
 }
 
 /** Server-Timing を読んだ Timing の種類の閉じた一覧。 */
@@ -1661,6 +1729,19 @@ export interface NavigationTimingEvidence {
   readonly encodedBodySize: number;
   readonly decodedBodySize: number;
   readonly serverTiming: readonly Readonly<ServerTimingEvidence>[];
+  /**
+   * R12-U5: Navigation Timing の区間の時刻（ms。文書の読み込みの始まりから。0 はブラウザがその区間を報告しなかったこと）。前の版の記録にはない。
+   * 区間の長さと、取れたかどうかは `src/audit/performance-observation.ts` の `performancePhasesOf` が決める。
+   */
+  readonly fetchStart?: number;
+  readonly redirectStart?: number;
+  readonly redirectEnd?: number;
+  readonly domainLookupStart?: number;
+  readonly domainLookupEnd?: number;
+  readonly connectStart?: number;
+  readonly connectEnd?: number;
+  readonly secureConnectionStart?: number;
+  readonly requestStart?: number;
 }
 
 export const RESOURCE_CATEGORIES = Object.freeze(['script', 'stylesheet', 'image', 'fetch-xhr'] as const);
@@ -1802,6 +1883,20 @@ export interface PerformanceEvidenceFacts {
    * 前の版の記録と、scroll の段の前に読まなかった読み取りにはない。
    */
   readonly lcpBeforeScroll?: Readonly<WebVitalEvidence<LCPAttributionEvidence>>;
+  /** R12-U5: scroll の段の前に読んだ CLS（`lcpBeforeScroll` と同じ時に読む。判定には使わない）。前の版の記録にはない。 */
+  readonly clsBeforeScroll?: Readonly<WebVitalEvidence<CLSAttributionEvidence>>;
+  /** R12-U5: `lcpBeforeScroll`・`clsBeforeScroll` を読んだときのスクロールの位置（CSS px）。前の版の記録にはない。 */
+  readonly scrollPositionBeforeScroll?: Readonly<{ readonly x: number; readonly y: number }>;
+  /** R12-U5: 測った条件（Page Auditor が渡す）。前の版の記録にはない。 */
+  readonly measurementConditions?: Readonly<PerformanceMeasurementConditions>;
+}
+
+/**
+ * R12-U5: 性能の値を測った条件。BeakSight は、ページとビューポートごとに新しい Context（空のキャッシュ）で 1 回だけ読み込んで測る（測り直さない）。
+ */
+export interface PerformanceMeasurementConditions {
+  readonly cacheState: 'EMPTY_CACHE_FIRST_LOAD';
+  readonly measurementCount: 1;
 }
 
 /** AUD-6c: 性能の値を測る前に、BeakSight がページにした操作。 */
@@ -1970,6 +2065,21 @@ export interface AccessibilityNodeEvidence {
    * 持つときの、参照先の事実。持たない要素・読めなかった要素・ほかの Rule の要素と、この項目より前の記録にはない。
    */
   readonly labelledBy?: AccessibilityLabelledByEvidence;
+  /**
+   * R12-U6: 見出しの順（axe の `heading-order`）の違反の要素の、ページの中の置き場所と、文書の順で 1 つ前の見出しの置き場所。要素が見つからなかったとき・
+   * ほかの Rule の要素・前の版の記録にはない。
+   */
+  readonly headingPlace?: AccessibilityHeadingPlaceEvidence;
+}
+
+/**
+ * R12-U6: 見出しの置き場所。`previousPlace` は、文書の順で 1 つ前の、支援技術に出る見出し（`h1`〜`h6` と role が `heading` の要素）の置き場所（前の見出しが
+ * なければ `null`）。`crossesLandmark` は、2 つの置き場所が違うとき真（前の見出しがなければ偽）。axe のページ全体の順の判定は変えない。
+ */
+export interface AccessibilityHeadingPlaceEvidence {
+  readonly place: PagePlace;
+  readonly previousPlace: PagePlace | null;
+  readonly crossesLandmark: boolean;
 }
 
 /** RVP-5: `aria-labelledby` の参照先の見え方の閉じた一覧（見える・見えない・参照先がない）。 */
@@ -2128,7 +2238,47 @@ export interface InteractionCandidateEvidence {
    * スキーマでも任意。ないときは AI の操作でない）。
    */
   readonly aiAction?: boolean;
+  /**
+   * B4（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 6）: 確定の操作（保存・公開・送信など。判定は `isCommitAction`）か。認証つきの発見だけが、
+   * いつも付ける（公開の Run と前の版の記録にはない）。真の候補は押さない（`COMMIT_ACTION_SKIPPED`）。
+   */
+  readonly commitAction?: boolean;
+  /** B4: 切り替え（`role` の `switch`・`menuitemcheckbox`、`aria-pressed`）か。付ける所は `commitAction` と同じ。真の候補は押さない（`TOGGLE_ACTION_SKIPPED`）。 */
+  readonly toggleAction?: boolean;
+  /** DEF-335: 同じ候補の ID が文書に 2 つ以上あるときの、その中の順番と数（1 つなら持たない。発見のときだけ付ける。前の版の記録にはない）。 */
+  readonly identityOccurrence?: InteractionIdentityOccurrence;
+  /**
+   * DEF-335 の I-1: 開く中身（`aria-controls` の先の文）の digest。`null` は、採番の id で中身が文書にない（押すまで分からない）。制御先のない、ほかの候補と前の版の
+   * 記録にはない。
+   */
+  readonly controlledContentDigest?: string | null;
+  /**
+   * R12-U7（ユーザーの判断 2026-12-11）: form の中のボタン（`button` と、`input` の submit・image・reset・button）を押したときの送り方の事実。公開の Run の、
+   * 見るだけの GET の form を押してよいかの判定（`classifyInteractionCandidate`）が使う。form の中のボタンだけが持つ（前の版の記録にはない）。
+   */
+  readonly formSubmission?: InteractionFormSubmissionEvidence;
   readonly boundingBox: InteractionBoundingBoxEvidence;
+}
+
+/** R12-U7: form の中のボタンを押したときの送り方の事実（ページの中で読んだ値）。 */
+export interface InteractionFormSubmissionEvidence {
+  /** 実効の method（送信のボタンの `formmethod`、なければ form の `method` の属性。書かれたままを小文字にし、属性がなければ `get`）。 */
+  readonly method: string;
+  /** 実効の送り先（送信のボタンの `formaction`、なければ form の `action`。属性なし・空は今の文書。ブラウザが解いた絶対の URL）。 */
+  readonly action: string;
+  /** form に password・file の欄があるか、form か送信のボタンの enctype が multipart か。 */
+  readonly sensitiveField: boolean;
+  /**
+   * form の中のボタンのどれかが確定・AI の語（`isCommitAction`・`isAiAction`）に当たるか、送信のボタンが削除の語（`isDestructiveAction`）に当たるか。送信でない
+   * ボタン（クリアなど）の削除の語は、そのボタンの `destructiveAction` で、そのボタンだけを押さない。
+   */
+  readonly dangerousWords: boolean;
+}
+
+/** DEF-335（設計書 `2026-11-30-beaksight-def-335-stable-button-identity-design.md` 2 章）: 同じ候補の ID の中の順番（1 から。文書の順）と、その数（2 以上）。 */
+export interface InteractionIdentityOccurrence {
+  readonly position: number;
+  readonly count: number;
 }
 
 /**
@@ -2150,6 +2300,9 @@ export const INTERACTION_REJECTION_REASONS = Object.freeze([
   'DESTRUCTIVE_ACTION_SKIPPED',
   // AIW（ユーザーの判断 2026-11-20）: 名前に AI の語があるボタンなので押さない（サイトの AI の生成を起こさない）。
   'AI_ACTION_SKIPPED',
+  // B4（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 6。認証つきの Run だけ）: 確定の操作（保存・公開・送信など）と、切り替えは押さない。
+  'COMMIT_ACTION_SKIPPED',
+  'TOGGLE_ACTION_SKIPPED',
 ] as const);
 
 /** Interaction の候補を実行しない理由。`src/safety/interaction-policy.ts` の `InteractionRejectionReason` は、この型の別名。 */
@@ -2210,66 +2363,27 @@ export const INTERACTION_NOT_VERIFIABLE_REASON_CODES = Object.freeze([
   'INITIAL_LOAD_DURING_LOAD',
   'INITIAL_LOAD_AFTER_LOAD',
   'INITIAL_LOAD_BEFORE_RENDER',
-  // 凍結の前の下準備（SPEC-5: 書くのは `SCROLL_PREPARATION_DEADLINE`・`SCROLL_PREPARATION_FAILED` だけ。focus・安定の確認・作業量・期限の
-  // 細かい区別のコードは、前の版の記録を読むため。`INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES`）。
+  // 凍結の前の下準備（SPEC-5: scroll の期限切れと失敗だけ）。
   'SCROLL_PREPARATION_DEADLINE',
-  'SCROLL_PREPARATION_DOM_WORK_EXHAUSTED',
-  /** 詳細は、整えたエラーの文言（残らなければ null）。HOVER・FOCUS の `_FAILED` も同じ。 */
+  /** 詳細は、整えたエラーの文言（残らなければ null）。 */
   'SCROLL_PREPARATION_FAILED',
-  'SCROLL_PREPARATION_SETTLE_DEADLINE',
-  'HOVER_PREPARATION_DEADLINE',
-  'HOVER_PREPARATION_FAILED',
-  'FOCUS_PREPARATION_DEADLINE',
-  'FOCUS_PREPARATION_FAILED',
-  'FOCUS_PREPARATION_DOM_WORK_EXHAUSTED',
-  'FOCUS_PREPARATION_TARGET_DISCONNECTED',
-  'FOCUS_PREPARATION_CANDIDATE_LIMIT_REACHED',
-  'FOCUS_PREPARATION_TEXT_NODE_LIMIT_REACHED',
-  'FOCUS_PREPARATION_STATE_CHANGED',
-  'FOCUS_PREPARATION_STATE_UNCOMPARABLE',
-  // 凍結の前の安定性の確認（同じ要素かの確認を含む）。
-  'STABILITY_CHECK_DEADLINE',
-  'STABILITY_CHECK_DOM_WORK_EXHAUSTED',
-  'STABILITY_CHECK_TARGET_DISCONNECTED',
-  'STABILITY_CHECK_CANDIDATE_LIMIT_REACHED',
-  'STABILITY_CHECK_TEXT_NODE_LIMIT_REACHED',
   // 凍結の後の、探し直し・handle の解決・受け入れの判定・click。
-  'DEADLINE_AFTER_SAFETY_FREEZE',
-  'DEADLINE_DURING_CANDIDATE_REDISCOVERY',
-  'DOM_WORK_EXHAUSTED',
-  /** 詳細は、探し直しの completeness の値。 */
-  'CANDIDATE_REDISCOVERY_INCOMPLETE',
   'CANDIDATE_IDENTITY_NOT_REDISCOVERED',
   'CANDIDATE_IDENTITY_AMBIGUOUS',
-  'DEADLINE_BEFORE_TARGET_HANDLE_ACQUISITION',
-  'DEADLINE_DURING_TARGET_HANDLE_ACQUISITION',
   'TARGET_HANDLE_NOT_RESOLVED',
-  'TARGET_HANDLE_RESOLUTION_DOM_WORK_EXHAUSTED',
-  'DEADLINE_DURING_TARGET_FACT_COLLECTION',
-  'TARGET_INSPECTION_DOM_WORK_EXHAUSTED',
-  'TARGET_INSPECTION_CANDIDATE_LIMIT_REACHED',
-  'TARGET_INSPECTION_TEXT_NODE_LIMIT_REACHED',
   'TARGET_DISCONNECTED_BEFORE_ADMISSION',
   'TARGET_CHANGED_DURING_EXACT_NODE_RESOLUTION',
-  'DEADLINE_DURING_EXACT_NODE_ADMISSION',
   'TARGET_NOT_SCROLL_PREPARED',
   'DEADLINE_BEFORE_EXACT_NODE_CLICK',
   // DEF-294（REV-AUD2）: 押す前の hit-test で、対象がほかの表示に覆われていた（押さない）。値の追加だけで、記録の版は今のまま。
   'TARGET_COVERED_BY_OTHER',
+  // DEF-387: どこに置き直しても、対象の見える面積がなかった（押さない）。値の追加だけで、記録の版は今のまま。
+  'TARGET_OUTSIDE_VIEWPORT',
   /** click の期限切れ。詳細は、整えた click のエラーの文言（残らなければ null）。ほかの click の失敗は `CLICK_FAILED`。 */
   'CLICK_TIMED_OUT',
-  // click の後の観測（SPEC-5: 書くのは `DEADLINE_DURING_POST_CONDITION_OBSERVATION`（押した後の期限切れ）・`NO_OBSERVABLE_CHANGE`・
-  // `RETAINED_IDENTITY_LOST` だけ。ほかは前の版の記録を読むため）。
-  'DEADLINE_BEFORE_POST_CONDITION_OBSERVATION',
+  // click の後の観測（SPEC-5: 1 回の観察で決める。押した後の期限切れ・変化なし・保った要素を見失った）。
   'DEADLINE_DURING_POST_CONDITION_OBSERVATION',
-  'PERSISTENCE_CHECK_DEADLINE',
   'NO_OBSERVABLE_CHANGE',
-  'GEOMETRY_ONLY_CHANGED_WHILE_SCROLLED',
-  'GEOMETRY_ONLY_CHANGED_SCROLL_UNCOMPARABLE',
-  'GEOMETRY_ONLY_CHANGED',
-  'RETAINED_INSPECTION_DOM_WORK_EXHAUSTED',
-  'RETAINED_INSPECTION_CANDIDATE_LIMIT_REACHED',
-  'RETAINED_INSPECTION_TEXT_NODE_LIMIT_REACHED',
   /** 詳細は、切断の後の identityStatus の値。 */
   'RETAINED_IDENTITY_LOST',
   // L5（INV-LIMITS の表 A の T11・T21。設計者の判断 2026-11-10）: 利用者が期限を指定していない操作を、L0 の進みの見張りが終えた（全く反応がない・静まらない）。
@@ -2278,56 +2392,11 @@ export const INTERACTION_NOT_VERIFIABLE_REASON_CODES = Object.freeze([
   // COV-4 の区切り 3（入れ子の開いた状態。設計者の判断 2026-11-10）: 開いた状態まで押し直す並びを、同じ構造の鍵の状態まで再現できなかった。
   'TRAIL_NOT_REPRODUCED',
 ] as const);
-/** NOT_VERIFIABLE の理由のコード（読めるコードの全部。前の版の記録のコードを含む）。 */
+/** NOT_VERIFIABLE の理由のコード。 */
 export type InteractionNotVerifiableReasonCode = (typeof INTERACTION_NOT_VERIFIABLE_REASON_CODES)[number];
-
-/**
- * SPEC-5（設計書 2026-11-14 5.1）: 前の版だけが書いた NOT_VERIFIABLE の理由のコード（読むだけ）。押した後の確かめを 1 回の観察で決めるようにしたので、
- * 今の版は書かない。中断した Run の再開（`checkpoint-page` は page の schema で読む）と、前の Run の記録を読むために、閉じた一覧とスキーマに残す。
- * 説明は 1 つにまとめる（`src/presentation/messages.ts`）。区分は、記録の `notVerifiableKind` をそのまま使う。
- */
-export const INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES = Object.freeze([
-  'SCROLL_PREPARATION_DOM_WORK_EXHAUSTED',
-  'SCROLL_PREPARATION_SETTLE_DEADLINE',
-  'HOVER_PREPARATION_DEADLINE',
-  'HOVER_PREPARATION_FAILED',
-  'FOCUS_PREPARATION_DEADLINE',
-  'FOCUS_PREPARATION_FAILED',
-  'FOCUS_PREPARATION_DOM_WORK_EXHAUSTED',
-  'FOCUS_PREPARATION_TARGET_DISCONNECTED',
-  'FOCUS_PREPARATION_CANDIDATE_LIMIT_REACHED',
-  'FOCUS_PREPARATION_TEXT_NODE_LIMIT_REACHED',
-  'FOCUS_PREPARATION_STATE_CHANGED',
-  'FOCUS_PREPARATION_STATE_UNCOMPARABLE',
-  'STABILITY_CHECK_DEADLINE',
-  'STABILITY_CHECK_DOM_WORK_EXHAUSTED',
-  'STABILITY_CHECK_TARGET_DISCONNECTED',
-  'STABILITY_CHECK_CANDIDATE_LIMIT_REACHED',
-  'STABILITY_CHECK_TEXT_NODE_LIMIT_REACHED',
-  'DEADLINE_AFTER_SAFETY_FREEZE',
-  'DEADLINE_DURING_CANDIDATE_REDISCOVERY',
-  'DOM_WORK_EXHAUSTED',
-  'CANDIDATE_REDISCOVERY_INCOMPLETE',
-  'DEADLINE_BEFORE_TARGET_HANDLE_ACQUISITION',
-  'DEADLINE_DURING_TARGET_HANDLE_ACQUISITION',
-  'TARGET_HANDLE_RESOLUTION_DOM_WORK_EXHAUSTED',
-  'DEADLINE_DURING_TARGET_FACT_COLLECTION',
-  'TARGET_INSPECTION_DOM_WORK_EXHAUSTED',
-  'TARGET_INSPECTION_CANDIDATE_LIMIT_REACHED',
-  'TARGET_INSPECTION_TEXT_NODE_LIMIT_REACHED',
-  'DEADLINE_DURING_EXACT_NODE_ADMISSION',
-  'DEADLINE_BEFORE_POST_CONDITION_OBSERVATION',
-  'PERSISTENCE_CHECK_DEADLINE',
-  'GEOMETRY_ONLY_CHANGED_WHILE_SCROLLED',
-  'GEOMETRY_ONLY_CHANGED_SCROLL_UNCOMPARABLE',
-  'GEOMETRY_ONLY_CHANGED',
-  'RETAINED_INSPECTION_DOM_WORK_EXHAUSTED',
-  'RETAINED_INSPECTION_CANDIDATE_LIMIT_REACHED',
-  'RETAINED_INSPECTION_TEXT_NODE_LIMIT_REACHED',
-] as const satisfies readonly InteractionNotVerifiableReasonCode[]);
-export type InteractionLegacyNotVerifiableReasonCode = (typeof INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES)[number];
-/** 今の版が書く NOT_VERIFIABLE の理由のコード。区分は `src/interaction/isolated-auditor.ts` の `INTERACTION_NOT_VERIFIABLE_REASONS` が決める。 */
-export type InteractionWrittenNotVerifiableReasonCode = Exclude<InteractionNotVerifiableReasonCode, InteractionLegacyNotVerifiableReasonCode>;
+/** DEF-374・DEF-387: 押す前に押せないと読めた理由（その時の画面の状態で変わるので、開いた状態では読み直す）。 */
+export const UNPRESSABLE_REASONS = Object.freeze(['TARGET_COVERED_BY_OTHER', 'TARGET_OUTSIDE_VIEWPORT'] as const satisfies readonly InteractionNotVerifiableReasonCode[]);
+export type UnpressableReason = (typeof UNPRESSABLE_REASONS)[number];
 
 /** VERIFIED の理由のコード。 */
 export const INTERACTION_VERIFIED_REASON_CODES = Object.freeze(['OBSERVABLE_STATE_CHANGED'] as const);
@@ -2424,12 +2493,41 @@ export interface InteractionEvidence {
    * COV-4 の区切り 3: 操作の後の文書の URL（正規化していない。文書が替わらずに URL が変わったら、巡回の辺にする）。前の版の記録と、読めなかったときはない。
    */
   readonly postInteractionUrl?: string;
+  /**
+   * DEF-318（設計書 `2026-11-26-beaksight-def-318-interaction-freeze-reads-design.md` 2 章の 4。REV-INTERACTION-FREEZE の I-1）: 押した後の凍結の窓で Guard が通した
+   * （サーバへ送った）読み取りの数（操作さがしの `frozenReadRequests` と同じ数え方。値と URL は持たない）。隔離した session を開いた操作だけが書く（session を
+   * 開かなかった・押さずに決めた・使い回した記録と、前の版の記録にはない）。
+   */
+  readonly frozenReadRequests?: number;
   /** COV-4 の区切り 3: 操作で開いた状態の監査（`VERIFIED` の操作だけ。前の版の記録にはない）。 */
   readonly openedState?: OpenedStateEvidence;
   /**
-   * COV-4 の区切り 3（入れ子の開いた状態）: この候補を押す前に、開いた状態まで押し直した押下の並び（候補の ID と、同じ ID の中の順番）。主の画面の候補にはない。
+   * COV-4 の区切り 3（入れ子の開いた状態）: この候補を押す前に、開いた状態まで押し直した押下の並び（候補の ID と、文書の中の候補の順番。DEF-335: 同じ ID の候補が
+   * 2 つ以上あれば、その中の順番と数も。I-1: 開く中身の digest も）。主の画面の候補にはない。
    */
-  readonly pressTrail?: readonly { readonly candidateId: string; readonly ordinal: number }[];
+  readonly pressTrail?: readonly {
+    readonly candidateId: string;
+    readonly ordinal: number;
+    readonly identityOccurrence?: InteractionIdentityOccurrence;
+    readonly controlledContentDigest?: string | null;
+  }[];
+  /** DEF-335 の I-1: 発見のときの、開く中身の digest（候補の同じ欄。使い回しの鍵に入る。`null` の記録は別の画面で使い回さない）。 */
+  readonly controlledContentDigest?: string | null;
+  /**
+   * DEF-335: 発見のときに同じ ID の候補が 2 つ以上あったときの、この候補の順番と数（使い回しの鍵に入る。1 つだけの候補と前の版の記録にはない）。結果の
+   * `evidence.before` の値は、hover の後に探し直した候補のもの。
+   */
+  readonly identityOccurrence?: InteractionIdentityOccurrence;
+  /**
+   * DEF-317: 同じ Run・同じビューポートで前の画面が確かめて結果の決まった候補を、読み込み直さずに使い回した印（最初に確かめた画面と、その `interaction` の
+   * Evidence）。結果の欄は最初の記録の写し（開いた状態と操作の後の URL は写さない）。使い回さなかった記録と前の版の記録にはない。
+   */
+  readonly reusedFrom?: { readonly pageId: PageId; readonly evidenceId: EvidenceId };
+  /**
+   * DEF-373（設計書 `2026-12-01-beaksight-def-373-interaction-roll-call-design.md`）: 専用の読み込みを使わず、同じ画面の別の候補を確かめた読み込みの点呼で決まった
+   * 印（その読み込みで確かめた候補の `interaction` の Evidence）。自分の読み込みで決まった記録と前の版の記録にはない。
+   */
+  readonly observedIn?: { readonly evidenceId: EvidenceId };
 }
 
 /**
@@ -2452,7 +2550,15 @@ export interface OpenedStateEvidence {
    * 当てなかった（同じ構造で監査しなかった・前の版の記録）ときはない。
    */
   readonly recheck?: ViewportRecheckRecord;
+  /** DEF-375: 画像を撮る設定で、押下で変わった部分を全部は読めなかった・全部は画像に残せなかったこと。全部を残した・画像を撮らない・前の版の記録にはない。 */
+  readonly changedParts?: OpenedStateChangedParts;
 }
+
+/**
+ * DEF-375: 押下で変わった部分を、全部は残せなかったときの閉じた一覧（読めずに押した物だけを対象にした、読めずに対象がない、読めたが画像に残せなかった部分がある）。
+ */
+export const OPENED_STATE_CHANGED_PARTS = Object.freeze(['PRESSED_ONLY', 'UNREAD', 'PARTIAL'] as const);
+export type OpenedStateChangedParts = (typeof OPENED_STATE_CHANGED_PARTS)[number];
 
 // ---------------------------------------------------------------------------------------------------------------
 // Screenshot
@@ -2605,6 +2711,10 @@ export const FOCUS_SEQUENTIAL_TAB_OUTCOMES = Object.freeze([
 ] as const);
 export type FocusSequentialTabOutcome = (typeof FOCUS_SEQUENTIAL_TAB_OUTCOMES)[number];
 
+/** DEF-403: フォーカスの確かめをしなかった記録の印の閉じた一覧（`DELEGATED` は同じ家族の 1 件目に任せた）。 */
+export const FOCUS_TAB_CHECKS = Object.freeze(['DELEGATED'] as const);
+export type FocusTabCheck = (typeof FOCUS_TAB_CHECKS)[number];
+
 /** AUD-4d: フォーカスの確かめの状態の閉じた一覧（`PARTIAL` は、途中で読めなくなった。それまでの要素だけ）。 */
 export const FOCUS_CHECK_STATUSES = Object.freeze(['COMPLETE', 'PARTIAL'] as const);
 export type FocusCheckStatus = (typeof FOCUS_CHECK_STATUSES)[number];
@@ -2624,6 +2734,14 @@ export interface FocusCheckEvidence {
    * 記録にはない。
    */
   readonly sequentialTabOutcome?: FocusSequentialTabOutcome;
+  /**
+   * DEF-403（設計書 `2026-12-02-beaksight-def-403-same-family-pages-design.md` の変更履歴）: `DELEGATED` なら、この記録のフォーカスの確かめ（`items`・Tab の
+   * 確かめ・スクロールの領域）はここで行わず、同じ家族のしっかり点検した 1 件目（`delegatedTo`）に任せた（`items` の空は「問題なし」ではない）。窓を開く
+   * ボタンの確かめ（`dialogFocus`）だけを持つ。確かめた記録と、この項目より前の記録にはない。
+   */
+  readonly tabCheck?: FocusTabCheck;
+  /** DEF-403: `tabCheck` が `DELEGATED` のとき、任せた 1 件目のページの ID。 */
+  readonly delegatedTo?: PageId;
   /**
    * EV-4（設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.4）: 主の読み込みの、axe の `scrollable-region-focusable` の要素ごとの、キーボードの
    * 実操作の結果（axe の静的な判定とは別の記録）。axe の要素の順。主の読み込みのほか（幅の走査・開いた状態）と、この項目より前の記録にはない。
@@ -2779,14 +2897,39 @@ export interface ScreenshotEvidence {
   readonly beforeNotificationHide?: true;
   /** AUD-4: 状態の画像（先頭へ戻して撮る viewport の画像）を撮ったときの状態の印。対象まで動かして撮った画像と、この項目より前の記録にはない。 */
   readonly stateMark?: EvidenceStateMark;
+  /**
+   * DEF-376（設計書 `2026-12-01-beaksight-def-376-tall-full-page-image-design.md` 1 章）: 縦に長いページの全体の画像を分けて撮った 1 枚なら、その位置。分けなかった
+   * 画像と、この項目より前の記録にはない。
+   */
+  readonly piece?: FullPagePieceEvidence;
+}
+
+/** DEF-376: 分けて撮った全体の画像の、1 枚の位置（CSS の px）。 */
+export interface FullPagePieceEvidence {
+  /** 何枚目か（0 から）と、分けた枚数（撮り始めの高さから決めた数。途中で終わったときは、撮れた枚数より多い）。 */
+  readonly index: number;
+  readonly count: number;
+  /** 文書の中の上端と、この 1 枚の高さ。 */
+  readonly y: number;
+  readonly height: number;
+  /** 撮り始めに読んだ文書の高さ。 */
+  readonly documentHeight: number;
+  /**
+   * 撮り始めと違う文書の高さ（撮り終えた後に読んだ高さ。元へ戻っていれば、枚の間に読んだ高さ。違う高さを読まなければない）。伸びた分は撮っていない。縮んだときは、
+   * なくなった所の画像はない。境目がずれているかもしれない。
+   */
+  readonly documentHeightAfter?: number;
 }
 
 /** EV-2: 撮った画像の範囲に、対象が入ったかの閉じた一覧（全部・一部・入らない。機械で決める）。 */
 export const TARGET_IMAGE_INCLUSIONS = Object.freeze(['INSIDE', 'PARTIAL', 'OUTSIDE'] as const);
 export type TargetImageInclusion = (typeof TARGET_IMAGE_INCLUSIONS)[number];
 
-/** EV-2: 対象まで動かして撮る所（重なり・固定の枠の覆い・フォーカス）の閉じた一覧。EV-4: 文字の見切れと、横にスクロールする領域を足した。 */
-export const REVEAL_PURPOSES = Object.freeze(['ELEMENT_OVERLAP', 'FIXED_ELEMENT_OCCLUSION', 'FOCUS', 'TEXT_CLIPPING', 'SCROLLABLE_REGION'] as const);
+/**
+ * EV-2: 対象まで動かして撮る所（重なり・固定の枠の覆い・フォーカス）の閉じた一覧。EV-4: 文字の見切れと、横にスクロールする領域を足した。DEF-375: 押下で変わった
+ * 部分（`OPENED_STATE`。指摘の対象ではない）を足した。
+ */
+export const REVEAL_PURPOSES = Object.freeze(['ELEMENT_OVERLAP', 'FIXED_ELEMENT_OCCLUSION', 'FOCUS', 'TEXT_CLIPPING', 'SCROLLABLE_REGION', 'OPENED_STATE'] as const);
 export type RevealPurpose = (typeof REVEAL_PURPOSES)[number];
 
 /**
@@ -2847,7 +2990,7 @@ export interface RevealCaptureEvidence {
 // ---------------------------------------------------------------------------------------------------------------
 // Metadata（robots.txt と sitemap.xml。Task 14〜17 の設計書 5.6.2）
 // ---------------------------------------------------------------------------------------------------------------
-// 取得は `src/crawl/site-metadata.ts`（R15b）が、Guard の付いた Passive Context の GET のナビゲーションで行う。
+// 取得は `src/orchestration/site-metadata.ts`（R15b）が、Guard の付いた Passive Context の GET のナビゲーションで行う。
 // Evidence は、開始の URL のページの `PageAuditResult.evidence` に、ビューポートを null として置く。
 
 /** サイトの metadata の種類の閉じた一覧。 */
@@ -3063,7 +3206,7 @@ export const CHROMIUM_EXTENSION_PROTOCOL = 'chrome-extension:';
 /**
  * 外部スキームへの移動の試みを記録した理由の閉じた一覧（C18a、C18g）。
  * - `EXTERNAL_SCHEME_NAVIGATION`: ページのスクリプトなどによる移動の試み。外部スキームはネットワークを通らないので、Guard は
- *   止められない。headed と headless を問わず、記録し、不変条件の違反（`EXTERNAL_SCHEME_NAVIGATION_ATTEMPTED`）も記録する。
+ *   止められない。headed と headless を問わず、記録する（SAFE-2 の 4: 不変条件の違反にはしない。Run は止めない）。
  * - `EXTERNAL_SCHEME_REDIRECT_BLOCKED`: サーバのリダイレクト（3xx の `Location` が外部スキーム）。Guard が Document の応答の
  *   段階で、リダイレクトをたどる前にリクエストを失敗させた（止めた）もの。止めて防げるので、headed と headless を問わず
  *   違反にしない（Task 19 の前の整理の設計書 4.2、4.2.1。中断した Run の再開の設計書 4.10）。
@@ -3313,8 +3456,7 @@ export interface BlockedInteractionWebSocketEvent {
  * 外部スキーム（`NON_EXTERNAL_NAVIGATION_SCHEMES` にないスキーム）への移動の試み（C18a、DEF-012。中断した Run の再開の設計書
  * 4.10）。どの経路かは `reason` で区別する（`EXTERNAL_SCHEME_NAVIGATION_REASONS`）。
  * - ページのスクリプトなどによる移動（`EXTERNAL_SCHEME_NAVIGATION`）: 外部スキームはネットワークを通らないので、Guard は
- *   止められない。headed と headless を問わず、起きたことを記録し、不変条件の違反（`EXTERNAL_SCHEME_NAVIGATION_ATTEMPTED`）も
- *   記録する。
+ *   止められない。headed と headless を問わず、起きたことを記録する（SAFE-2 の 4: 不変条件の違反にはしない。Run は止めない）。
  * - サーバのリダイレクト（`EXTERNAL_SCHEME_REDIRECT_BLOCKED`。C18g）: Guard が、リダイレクトをたどる前に止めた。止めて防げるので、
  *   headed と headless を問わず違反にしない。
  * - `url`: 移動の先の URL（リダイレクトでは、`Location` を元のリクエストの URL を基準に解決した URL）。認証情報は伏せ字にし
@@ -3410,6 +3552,21 @@ export interface SafetyEventsEvidence {
    * 同じに解き放つ）。1 件でもあった Ledger の記録にだけ現れる。SAFETY の Finding にしない。
    */
   readonly detachedTargetContinues?: DetachedTargetContinuesRecord;
+  /**
+   * DEF-418: 送信が届くおそれのない内部の不調（分け方の表 `SAFETY_RECORD_DISPOSITIONS` の `RECORD_AND_CONTINUE`。点検の Run の Ledger だけ）。Run を止める
+   * 違反にしない（違反の数に入れない）。項目の名前は、DEF-417 の確かめの後片付けの不調の記録のまま（成果物の名前を変えない）。1 件でもあった Ledger の記録に
+   * だけ現れる。SAFETY の Finding にしない。
+   */
+  readonly ownerCleanupAnomalies?: OwnerCleanupAnomaliesRecord;
+}
+
+/**
+ * DEF-418: 内部の不調の記録（`SafetyEventsEvidence.ownerCleanupAnomalies`。起きた順）。`message` は不調の中身（DEF-418 より前の記録にはない。DEF-417 の記録は
+ * コードだけ）。
+ */
+export interface OwnerCleanupAnomaliesRecord {
+  readonly count: number;
+  readonly events: readonly { readonly code: InternalTroubleCode; readonly message?: string }[];
 }
 
 /** CDPX: Guard が許した要求を続ける命令が、OOPIF の target が先に外れたために送れなかった数の記録（`SafetyEventsEvidence.detachedTargetContinues`。数だけ）。 */
@@ -3541,9 +3698,9 @@ type AssertTrue<TCondition extends true> = TCondition;
 /**
  * `SAFETY_EVENT_KINDS` の要素の型と、`SafetyEventsEvidence` の事象の一覧の項目の鍵の型が、互いに等しいことの検査。
  * core の Evidence に事象の一覧を加えたり消したりして、`SAFETY_EVENT_KINDS` を直し忘れると、ここが型のエラーになる
- * （検査のためだけの型なので、export しない）。
+ * （`src/config/config-error.ts` の `ConfigErrorDescriptionsCoverEveryKind` と同じ形で、公開して使われない型にしない）。
  */
-type SafetyEventKindsMatchEvidence = AssertTrue<IsSameType<SafetyEventKind, SafetyEventListKey>>;
+export type SafetyEventKindsMatchEvidence = AssertTrue<IsSameType<SafetyEventKind, SafetyEventListKey>>;
 
 // ---------------------------------------------------------------------------------------------------------------
 // ナビゲーションの結果と sitemap（Cross-page rule の入力。Task 12・13 の設計書 第7章、Task 14〜17 の設計書 4.3.0）
@@ -3626,6 +3783,10 @@ export interface EffectiveAuditConfig {
      */
     readonly maxInteractionsPerPage?: number;
     readonly allowedQueryParameters: readonly string[];
+    /**
+     * 似た画面の読み方（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.1。形と確かめは `src/core/crawl-sampling.ts`）。書いていなければ `ALL`（全部読む）。
+     */
+    readonly sampling?: CrawlSamplingSetting;
   };
   readonly browser: {
     readonly headed: boolean;

@@ -11,7 +11,7 @@
  *   で動かす（main world の仕掛けは、isolated world の読み取りに効かない）。
  */
 import type { ElementHandle, Page } from 'playwright';
-import { ISOLATED_READ_WORLD_NAME } from '../../src/discovery/isolated-read.js';
+import { ISOLATED_READ_WORLD_NAME } from '../../src/browser/discovery/isolated-read.js';
 import {
   interactionCandidateReadsOf,
   ISOLATED_INTERACTION_CANDIDATE_READS,

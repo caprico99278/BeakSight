@@ -23,7 +23,7 @@ export type CliCommand = (typeof CLI_COMMANDS)[number];
  * CLI のオプション（使い方の表示の順）。説明は `messages.ts` の `CLI_OPTION_DESCRIPTIONS`。
  * 使い方を示す `--help` も、使い方の表示に載せるため、ここに置く（設計書 第7章。C17a の持ち越し）。
  */
-export const CLI_OPTIONS = Object.freeze({
+const CLI_OPTIONS = Object.freeze({
   config: Object.freeze({ type: 'string' }),
   output: Object.freeze({ type: 'string' }),
   headed: Object.freeze({ type: 'boolean' }),

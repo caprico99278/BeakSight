@@ -1,6 +1,6 @@
 // T26c（Task 26 の設計書 4.5、10 章の 4）: 自動ログインの上限の判定（`src/control/job/auto-login-limits.ts`。純粋な関数）の単体テスト。
-// - 名前つきの定数（1 回のジョブで POST 1 回、最小の間隔 5 分、24 時間で 10 回、`Retry-After` の上限 24 時間、結果を待つ 30 秒）。
-// - 境界: ちょうど 5 分、24 時間の窓の端、10 回目と 11 回目、`Retry-After` の秒・HTTP の日付・読めない値・負の値・上限。
+// - 名前つきの定数（1 回のジョブで POST 1 回、最小の間隔 5 分、24 時間で 20 回、`Retry-After` の上限 24 時間、結果を待つ 30 秒）。
+// - 境界: ちょうど 5 分、24 時間の窓の端、上限の回数とその次、`Retry-After` の秒・HTTP の日付・読めない値・負の値・上限。
 // - 止めている間は `AUTO_LOGIN_HELD`（次の時刻なし）。解いた後も、最小の間隔と `Retry-After` は守る。
 // - 結果の閉じた一覧（`src/control/auth/automated-login-results.ts`）とログインの Origin の部品。
 import { describe, expect, it } from 'vitest';
@@ -15,14 +15,12 @@ import {
   AUTO_LOGIN_DAILY_MAX_ATTEMPTS,
   AUTO_LOGIN_DAILY_WINDOW_MS,
   AUTO_LOGIN_MAX_LOGIN_POSTS_PER_JOB,
-  AUTO_LOGIN_MAX_RETRY_AFTER_MS,
   AUTO_LOGIN_MIN_INTERVAL_MS,
-  AUTO_LOGIN_RESULT_TIMEOUT_MS,
   dateOfCompactUtcTimestamp,
   decideAutoLoginStart,
-  retryAfterUntilOf,
   type AutoLoginAttemptForLimits,
 } from '../../src/control/job/auto-login-limits.js';
+import { AUTO_LOGIN_MAX_RETRY_AFTER_MS, AUTO_LOGIN_RESULT_TIMEOUT_MS, retryAfterUntilOf } from '../../src/control/auth/automated-login-timing.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 
 const SECOND_MS = 1_000;
@@ -41,7 +39,8 @@ describe('auto login limits: the named constants (design 4.5, 10.4, approved by 
     expect(AUTO_LOGIN_MAX_LOGIN_POSTS_PER_JOB).toBe(1);
     expect(AUTO_LOGIN_MIN_INTERVAL_MS).toBe(5 * MINUTE_MS);
     expect(AUTO_LOGIN_DAILY_WINDOW_MS).toBe(24 * HOUR_MS);
-    expect(AUTO_LOGIN_DAILY_MAX_ATTEMPTS).toBe(10);
+    // PERF-06 8 章の 2（2026-11-26 ユーザー「20 回でよい」）: 操作のさがしの 2 本目のログインの分を足して 10 回から 20 回に。
+    expect(AUTO_LOGIN_DAILY_MAX_ATTEMPTS).toBe(20);
     expect(AUTO_LOGIN_MAX_RETRY_AFTER_MS).toBe(24 * HOUR_MS);
     expect(AUTO_LOGIN_RESULT_TIMEOUT_MS).toBe(30 * SECOND_MS);
   });
@@ -89,7 +88,7 @@ describe('auto login limits: the decision (design 4.5)', () => {
     expect(lastWins).toEqual({ ok: false, reason: 'AUTO_LOGIN_RATE_LIMITED', nextAllowedAt: stamp(at(AUTO_LOGIN_MIN_INTERVAL_MS - MINUTE_MS)) });
   });
 
-  it('counts the starts in the 24 hour window: 9 earlier starts allow the 10th, 10 refuse the 11th until the oldest leaves the window', () => {
+  it('counts the starts in the 24 hour window: one under the limit allows the next, the limit refuses until the oldest leaves the window', () => {
     const spaced = (count: number, firstOffsetMs: number): AutoLoginAttemptForLimits[] =>
       Array.from({ length: count }, (_, index) => attemptAt(firstOffsetMs + index * HOUR_MS));
     const firstOffsetMs = -AUTO_LOGIN_DAILY_WINDOW_MS + HOUR_MS;

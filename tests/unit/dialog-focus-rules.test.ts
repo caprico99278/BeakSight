@@ -2,7 +2,9 @@
 // ブラウザを使わない。
 import { describe, expect, it } from 'vitest';
 import { FOCUS_RULES } from '../../src/audit/focus-rules.js';
-import type { DialogFocusEvidence, DialogFocusItemEvidence } from '../../src/core/evidence-types.js';
+import type { PageId } from '../../src/core/contracts.js';
+import type { DialogFocusEvidence, DialogFocusItemEvidence, FocusCheckEvidence } from '../../src/core/evidence-types.js';
+import { delegatedFocusEvidenceOf } from '../../src/orchestration/page-audit-plan.js';
 import { DIALOG_FOCUS_TEXT } from '../../src/presentation/messages.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { PAGE_1, auditRun, metadata, page, record } from '../helpers/audit-run-fixture.js';
@@ -46,5 +48,29 @@ describe('FRET: the findings of the focus after a window closes', () => {
     const none = focusRecord({ status: 'COMPLETE', pressableCount: 0, alreadyCheckedCount: 0, items: [] });
     const model = buildReportViewModel(auditRun({ pages: [page(PAGE_1, '/', 'AUDITED', [metadata(1, PAGE_1), none])] }));
     expect(model.summary.focusChecks.dialogFocus).toEqual({ screens: 1, screensWithoutPressables: 1, pressed: 0, alreadyChecked: 0 });
+  });
+});
+
+// DEF-403: フォーカスの確かめを家族の 1 件目に任せた画面は、窓を開くボタンの確かめだけを、任せた印つきで記録する（空の項目を「問題なし」と読ませない）。
+describe('DEF-403: the record of a page whose focus check was left to the first page of its family', () => {
+  const FIRST = 'PAGE-000009' as PageId;
+  const dialogFocus = (items: readonly DialogFocusItemEvidence[]): DialogFocusEvidence =>
+    ({ status: 'COMPLETE', pressableCount: items.length, alreadyCheckedCount: 0, items });
+  const delegatedOf = (items: readonly DialogFocusItemEvidence[]) => delegatedFocusEvidenceOf({
+    viewportSize: { width: 400, height: 300 }, scrollPosition: null, delegatedTo: FIRST, dialogFocus: dialogFocus(items),
+  });
+
+  it('marks the record as delegated with the first page, and records nothing without a button to press', () => {
+    expect(delegatedOf([checked()])).toMatchObject({ tabCheck: 'DELEGATED', delegatedTo: FIRST, items: [] });
+    expect(delegatedOf([])).toBeNull();
+  });
+
+  it('keeps the findings of the buttons that open a window, and counts no checked focus item', () => {
+    const delegated = record('focus', 40, PAGE_1, 'desktop', delegatedOf([checked({ focusAfterClose: 'BODY' })]) as FocusCheckEvidence);
+    expect(FOCUS_RULES.flatMap((rule) => rule.evaluate({ pageId: PAGE_1, pageUrl: page(PAGE_1, '/').pageUrl, viewport: 'desktop', evidence: [delegated] }))
+      .map(({ ruleId }) => ruleId)).toEqual(['DIALOG_FOCUS_NOT_RETURNED']);
+    const model = buildReportViewModel(auditRun({ pages: [page(PAGE_1, '/', 'AUDITED', [metadata(1, PAGE_1), delegated])] }));
+    expect(model.summary.focusChecks.checked).toBe(0);
+    expect(model.summary.focusChecks.dialogFocus).toEqual({ screens: 1, screensWithoutPressables: 0, pressed: 1, alreadyChecked: 0 });
   });
 });

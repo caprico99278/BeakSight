@@ -35,9 +35,14 @@ Run のディレクトリの名前は、Run の ID（`RUN-YYYYMMDDHHmmss`。開�
     checkpoint/                     再開のための保存（「中断と再開」）
       state.json                    Run の状態の保存（最後に監査を終えたページまで）
       state.prev.json               1つ前の state.json
+      frontier.jsonl                巡回の記録の変わった分（途中の Run だけ）
       pages/
         PAGE-000001.json            監査を終えたページの保存
 ```
+
+- 縦に長いページ（端末の画素で縦 16,384 を超えるページ）の全体の画像は、上から下へ、重ならず欠けないように分けて残します（2026-12-01 から。前は、超えた所に画面の上の方がくり返し写りました）。1 枚目は `full-page.png`、2 枚目からは `part-<何枚目か>/full-page.png` です。`page.json` のスクリーンショットの `piece` に、何枚目か（`index`。0 から）、枚数（`count`）、ページの中の上端と高さ（`y`・`height`）、撮り始めのページの高さ（`documentHeight`）があります。撮る間に高さが変わったときは、違った高さ（`documentHeightAfter`。撮り終えた後の高さ。元へ戻っていれば、枚の間に読んだ高さ）もあります（伸びた分は撮りません）。高さを読めなかったときは、分けずに撮ります。超えないページは、今までどおり 1 枚です。
+
+- ボタンを押して開いた状態の画像（`state-<番号>/viewport.png` と、その確かめ直しの `recheck/viewport.png`）は、押した位置のまま撮ります（2026-12-01 から。前は画面の一番上へ戻して撮ったので、下の方で開いた物が写りませんでした）。押した物と、押して変わった部分（新しく見えた所、文や画像が変わった所）のうち、この画像に全部は見えていない物は、そこまで動かして `state-<番号>/reveal-<番号>/viewport.png` に撮ります（`reveal` の `purpose` が `OPENED_STATE`。報告のリンクには、何番目に開いた状態かを書きます）。変わった部分が、中身を動かせる箱（小窓の中のスクロールなど）のときは、箱の中を終わりまで動かして、状態の画像に見えていない部分を分けて撮ります（`segment` は、その中身の何番目の部分か）。枚数の上限は置かず、変わった物の大きさで決まります。動かしても何も見えない画像と、ほかの表示の下に隠れただけで状態の画像と変わらない画像は作りません。開いた状態のフォーカスの確かめも、押した位置のままします（記録の `scrollPosition` は押した位置。主の画面と幅の走査は、今までどおり画面の一番上）。動かすと閉じる物があるので、変わった部分の画像は、確かめ直しとフォーカスの確かめの後に撮り、画面に入っている箱の中身はページを動かさずに先に、ページを動かす物は後に撮ります。読めた部分のうち、画像に残せなかった物（動かしても画面に入らない、撮る前に消えたなど）があれば、`changedParts` は `PARTIAL` です。変わった部分を読めなかったときは、`page.json` の `openedState` の `changedParts` に残します（`PRESSED_ONLY` は押した物だけ、`UNREAD` は対象なし）。開いた状態の点検をまったくできなかったときは、ページの未完了の理由に `opened-state` の段の理由を 1 つ残します。開いた状態の、画面の一番上の画像は残しません（主の画面の画像にあります）。次の変化は、変わった部分として拾いません: 埋め込みの枠（iframe）の中、閉じた影の木の中、色だけの変化、入力欄の値・チェック・選択、擬似要素の文、背景の画像、`clip-path` だけで隠した部分の開閉。変わった部分まで動かすスクロールで、サイトが送信を起こすことがあります（Guard が止め、届きません。その記録は指摘 `SAFETY_NON_READ_REQUEST_BLOCKED` になります）。
 
 - 前の版が Run のディレクトリに作った `diagnostics/`（サイトの不調で止めたときの診断の記録）は、もう使いません。手で消してかまいません。
 
@@ -67,6 +72,7 @@ Run のディレクトリの名前は、Run の ID（`RUN-YYYYMMDDHHmmss`。開�
 | --- | --- | --- |
 | `checkpoint/state.json` | Run の状態（巡回の記録、ID の採番、実効の設定、起動の記録、サイトへの負荷の記録など） | robots.txt と sitemap.xml の取得の後と、ページの監査が1つ終わるたびに、置き換えます。 |
 | `checkpoint/state.prev.json` | 1つ前の `state.json` | `state.json` を置き換える前に、今の `state.json` をこの名前に移します。 |
+| `checkpoint/frontier.jsonl` | 巡回の記録（見つけた URL ごとの記録と、待ち行列）の、前の保存から変わった分 | 途中の保存のたびに、変わった分だけを後ろに足します。`state.json` は、このファイルのどこまでを使うかを持ちます。最後まで終えた Run では、巡回の記録を `state.json` に丸ごと書き、このファイルは消します。 |
 | `checkpoint/pages/<pageId>.json` | 監査を終えたページの結果 | そのページの監査が終わったときに、1回だけ書きます。 |
 
 - 最後まで終えた Run では、`checkpoint/` に `state.json` だけが残ります。ページの保存（`checkpoint/pages/`。出力の `page.json` とほぼ同じ中身）と `state.prev.json` は、使わないので消します。
@@ -158,6 +164,10 @@ Run のディレクトリの名前は、Run の ID（`RUN-YYYYMMDDHHmmss`。開�
 - どれも任意の項目です。前の書き手の成果物にはありません。
 - 上限を超えて止めた読み込みは、安全の記録の止めた要求（理由 `PAGE_NAVIGATION_LIMIT_REACHED`）に残ります。監査では、そのビューポートの未完了の理由にも `PAGE_NAVIGATION_LIMIT_REACHED` が入ります。
 
+## Mobile で確かめ直さなかった操作の候補
+
+操作の候補のうち、Desktop の同じページに同じ候補（識別 `candidateId`・同じ識別の中の順番 `ordinal`・見えるか `visible` が同じ）があったものは、Mobile で確かめ直しません。その数を、page.json の `viewports.mobile.interactionCandidatesSameAsDesktop` に残します（2026-12-11 から。R12-U3）。Mobile で候補を見つけたビューポートだけが持つ任意の項目で、Desktop と前の書き手の page.json にはありません。Desktop の候補が分からなかったときは、Mobile の候補を全部確かめるので 0 です。バンドルの `README.md` にも、この読み方を書きます。
+
 ## HTML レポート
 
 `report.html` は、ブラウザで開く静的な HTML です。
@@ -182,7 +192,7 @@ Run のディレクトリの名前は、Run の ID（`RUN-YYYYMMDDHHmmss`。開�
 
 指摘の画像の欄（2026-11-19 から。AUD-4）: 形の記録を読んだときと画像を撮ったときに、画面の状態の印（文書と内側のスクロールの位置、画面の作りの要約、隠した通知の枠の数）を記録し、画像を撮る直前には形の記録の対象の要素の位置も読み直して、画像に矩形を重ねる前に比べます。内側のスクロールの位置の差だけなら、矩形をその差で動かして重ねます（その領域の見える範囲に入るときだけ）。対象と関係のない所の変化（後から差し込まれる窓・広告の枠・回るカルーセルなど）では保留にしません（画面の作りの要約は記録だけで、比べに使いません）。対象そのものが動いた・消えた・複数に当たる、隠した通知の枠の数が違う、などの指摘は、指摘を消さずに「確かめを待つ問題」（`holdReason` の `EVIDENCE_MISMATCH`。報告の文は「記録と画像の状態がずれたため、確かめ直しを待っています。」）にし、時間切れの後の再開では、そのページを先に読み直します。対象まで動かして撮る指摘（重なり・覆い・フォーカス・見切れ・横にスクロールする領域）は、今までどおりです。限界: 色の差の指摘の後ろの色と、画像の画素の色は照らし合わせていません。
 
-指摘の分け方（2026-11-19 から。AUD-6）: 画面が落ち着くのを待ちきれなかった状態（落ち着きの待ちが終わらない・一部だけ・記録がない）の、見出しや本文の欠けなど内容の指摘は、指摘を消さずに「確かめを待つ問題」（`holdReason` の `PAGE_READINESS_UNKNOWN`。報告の文は「画面の準備ができたかが分からなかったため、確かめを待っています。」）にし、時間切れの後の再開では、そのページを先に読み直します。落ち着いた後の確かめ直しで同じ指摘が出たなら、今までどおりです。送り先の指定のない入力の欄のまとまり（`FORM_WITHOUT_ACTION`）と、押せない形の見た目の指定（`cursor: not-allowed`）だけの要素の文は、事実の記録の文です（送れるか・押せるかは確かめていません）。性能の指摘（`POOR_LCP` など）は 1 回だけの測りなので、文で「1 回の測りです」と書き、確信度を 1 段下げます（測り直しはしません。重さは変えません）。page.json の axe の要素の記録には、axe 自身が HTML の抜粋を切り詰めたときの印（`truncated` と `truncationKind` の `SOURCE_TRUNCATED`）、確かめに関わる別の要素の目印（`checks` の `relatedNodes`。selector だけ）、名前の規則（ボタン・リンク・入力欄・画像の名前など）の違反の要素の名前の根拠（`nameContext` の `nameSource`）があります。
+指摘の分け方（2026-11-19 から。AUD-6）: 画面が落ち着くのを待ちきれなかった状態（落ち着きの待ちが終わらない・一部だけ・記録がない）の、見出しや本文の欠けなど内容の指摘は、指摘を消さずに「確かめを待つ問題」（`holdReason` の `PAGE_READINESS_UNKNOWN`。報告の文は「画面の準備ができたかが分からなかったため、確かめを待っています。」）にし、時間切れの後の再開では、そのページを先に読み直します。落ち着いた後の確かめ直しで同じ指摘が出たなら、今までどおりです。送り先の指定が空の入力の欄のまとまり（`FORM_WITHOUT_ACTION`）と、押せない形の見た目の指定（`cursor: not-allowed`）だけの要素の文は、事実の記録の文です（送れるか・押せるかは確かめていません）。`FORM_WITHOUT_ACTION` は、form の `action` の属性があって値が空（空白だけを含む）のときだけの指摘です（2026-12-11 から。R12-U3）。属性のない form は、HTML の決まりで送り先が今の画面になる正しい書き方なので、指摘にしません。page.json の DOM の記録の `forms` の `action` は、属性がなければ `null`、あれば空白をまとめた値です。前の版の page.json は属性のないときも `""` を書いているので、前の版の記録では今までどおり指摘になります。性能の指摘（`POOR_LCP` など）は 1 回だけの測りなので、文で「1 回の測りです」と書き、確信度を 1 段下げます（測り直しはしません。重さは変えません）。page.json の axe の要素の記録には、axe 自身が HTML の抜粋を切り詰めたときの印（`truncated` と `truncationKind` の `SOURCE_TRUNCATED`）、確かめに関わる別の要素の目印（`checks` の `relatedNodes`。selector だけ）、名前の規則（ボタン・リンク・入力欄・画像の名前など）の違反の要素の名前の根拠（`nameContext` の `nameSource`）があります。
 
 前面の窓（2026-11-24 から。RVP）: 開いた大きな小窓（`role="dialog"`・`aria-modal` など、画面の 3 割以上を覆うもの）が背後の部品を覆うのは作りどおりとし、フォーカスの確かめ（Tab で窓の背後へ移るときだけ指摘）・固定要素の覆い・通知の枠（自分の閉じるボタンの見つからない窓は枠にしない）で指摘にしません。Tab で確かめていないフォーカスの指摘は「押せません」と言い切らず確信度を 1 段下げ、覆いの対象が画像の外なら計った数だけを書きます。通知の枠を隠した指摘には隠した画面の幅とその隠す前の画像を、名前の規則の対象が無効なら「無効の状態で見つけました」を足し、参照する要素のない同じ id の指摘は確信度を 1 段下げます。
 
@@ -253,20 +263,20 @@ Run Status は、監査を最後まで行えたかを表します。サイトの
 - 消すのは、Run のディレクトリの直下にある、バンドルの名前の形のファイルだけです。リンクと、ほかのファイルには触れません。新しいバンドルを書けなかった場合は、前のバンドルを消しません。
 - 画面のジョブの詳細から落とすときは、この名前のまま保存されます。名前に日本語などの ASCII の外の文字がある場合は、`Content-Disposition` の `filename*`（UTF-8）で名前を渡し、`filename` には、ASCII の外の文字を `_` にした代わりの名前を置きます。
 
-バンドルは、次のファイルを、この順に含みます（`manifest.json` の `bundleSchemaVersion` は `chatgpt-bundle/2.4`。2026-11-15 の 2.0 で、指摘の一覧をページごとのファイルに分け、Evidence の索引を外しました。2026-11-19 の 2.1 で、計測のタグの一覧 `measurement-tags.json` を足しました。2026-11-20 の 2.2 で、主要な行動の候補の位置 `key-actions.json` と、固定の表示の覆いの指摘の `verification.keyActions` を足しました。2026-11-24 の 2.3 で、`summary.json` の `focusChecks` に前面の窓の背後で指摘にしなかった数（`FRONT_WINDOW_COVERED`）と Tab の確かめのない指摘の数（`findingsWithoutSequentialTab`）を足しました。2026-11-24 の 2.4 で、`summary.json` の `focusChecks` に窓を開くボタンの確かめの数（`dialogFocus`。押す物のなかった画面の数を含む）を足しました。前の版の形のバンドルは作り直しません）。
+バンドルは、次のファイルを、この順に含みます（`manifest.json` の `bundleSchemaVersion` は `chatgpt-bundle/2.8`。2026-11-15 の 2.0 で、指摘の一覧をページごとのファイルに分け、Evidence の索引を外しました。2026-11-19 の 2.1 で、計測のタグの一覧 `measurement-tags.json` を足しました。2026-11-20 の 2.2 で、主要な行動の候補の位置 `key-actions.json` と、固定の表示の覆いの指摘の `verification.keyActions` を足しました。2026-11-24 の 2.3 で、`summary.json` の `focusChecks` に前面の窓の背後で指摘にしなかった数（`FRONT_WINDOW_COVERED`）と Tab の確かめのない指摘の数（`findingsWithoutSequentialTab`）を足しました。2026-11-24 の 2.4 で、`summary.json` の `focusChecks` に窓を開くボタンの確かめの数（`dialogFocus`。押す物のなかった画面の数を含む）を足しました。2026-12-04 の 2.5 で、同じ中身の画像を 1 回だけ入れて `manifest.json` に `sameContentFiles` を足し、`pages.json` の画面ごとに題（`title`）・指摘のファイルの場所（`findingFilePath`）・リンクで移れる画面（`linksTo`）を、`links.json` のリンクごとに行き先の画面（`targetPageId`）を足し、`README.md` の冒頭を知りたいことごとに開くファイルの案内にし、各部の `README.md` に部の中身を足しました。2026-12-11 の 2.6 で、`links.json` のリンクごとにアンカーの文字（`anchorText`）と置き場所の全部（`occurrences`）を、指摘ごとに指す `links.json` の行（`links`）を足しました。2026-12-11 の 2.7 で、指摘の `verification.unavailableInformation`（BeakSight では取れない情報の符号）と、`README.md` の符号ごとの説明の表を足しました。2026-12-11 の 2.8 で、性能の内訳とレイアウトの移動の欄（R12-U5）と、要素のページの中の置き場所（`links.json` の `occurrences` の `place`、指摘の `groupingKeys` の `pagePlace`、`finding-groups.json` の `pagePlaces`。R12-U6）と、`README.md` のその読み方を足しました。前の版の形のバンドルは作り直しません）。
 
-- `manifest.json`: 中のファイルの一覧（大きさと SHA-256 と、入っている部の番号 `part`）と、部の数（`partCount`）と、撮影・保存できなかったファイルの一覧（`omittedFiles`）と、その数（`missingArtifactCount`）
-- `README.md`: 読み方の案内（日本語の Markdown。2026-10-22 から）。読む順、各ファイルの意味、本体の指摘と外した指摘（本体の意味、外した件数と区分、`page.json` の中の BeakSight の遮断の記録、閉じる途中の遮断）、category の別の件数の表（本体と外した指摘を合わせた全部の件数。「指摘の件数」の行も同じ）、本体の指摘の Rule の別の件数の表、Run の状態とページの網羅、安全の区分の指摘の読み方を書きます。URL・対象の ID・開始の URL・指摘の文は書きません
+- `manifest.json`: 中のファイルの一覧（大きさと SHA-256 と、入っている部の番号 `part`）と、同じ中身のため 1 回だけ入れた画像の 2 つ目からの一覧（`sameContentFiles`。2026-12-04 から。下の「入れる画像」）と、部の数（`partCount`）と、撮影・保存できなかったファイルの一覧（`omittedFiles`）と、その数（`missingArtifactCount`）
+- `README.md`: 読み方の案内（日本語の Markdown。2026-10-22 から）。冒頭は、知りたいこと（どんな画面があり、どうつながっているか・ある画面の画像と見えている文字と操作と指摘・ある指摘の証拠の画像のある所・画面の間の移り・BeakSight が判定できなかったこと）ごとに開くファイルの表です（2026-12-04 から。判断の基準は書きません）。続いて、読む順、この部の中身（下の「入れる画像」）、各ファイルの意味、本体の指摘と外した指摘（本体の意味、外した件数と区分、`page.json` の中の BeakSight の遮断の記録、閉じる途中の遮断）、category の別の件数の表（本体と外した指摘を合わせた全部の件数。「指摘の件数」の行も同じ）、本体の指摘の Rule の別の件数の表、Run の状態とページの網羅、安全の区分の指摘の読み方を書きます。URL・対象の ID・開始の URL・指摘の文は書きません
 - `run.json`: 書き出した `run.json` そのもの
 - `summary.json`: 要約。重大度・区分の別の件数に加えて、category の別の件数（`findingCountsByCategory`。0 件の category も含む）と、Rule の別の件数（`findingCountsByRule`。件数の多い順）を含みます。これらは、外した指摘も含む全部の件数です。本体の指摘と外した指摘の件数は `beaksightBlockRelation` にあります（`byRelation`: サイト品質の指摘の区分の別の件数、`linkedFindingCount`: 遮断と結び付く指摘の件数、`mainFindingCounts`: 本体の件数、`excludedFindingCounts`: 外した件数。2026-10-23 から）。性能の指標の観測の範囲（`webVitalsCoverage`。2026-11-09 から。下の「性能の観測の範囲」）と、色の差を測れなかった所の数（`contrastUnmeasured`。2026-11-09 から。下の「色の差を測れなかった所」）もあります
 - `findings-by-rule.json`: Rule ごとの要約（2026-10-22 から）。本体の指摘の要約（`main`）と、外した指摘の要約（`excluded`）に分けてあります（2026-10-23 から）。Rule ごとに、件数、重大度の別の件数、出たページの数、ビューポートの別の件数、区分の別の件数（`byBlockRelation`）と、例を 3 件まで（ページの違うものが先）含みます。その Rule の指摘が入る候補群の数（`groupCount`）と ID（`groupIds`）もあります（2026-11-09 から）。重大度の重い順、件数の多い順に並びます
 - `finding-files.json`: 指摘のファイルの場所の一覧（2026-11-15 から）。ファイルごとに、ページの ID（`pageId`。ページに属さない指摘のファイルは `null`）、場所（`path`）、下の 3 つの一覧の件数（`main`・`excluded`・`initialOnly`）があります。指摘のないページのファイルはありません
 - `finding-groups.json`: 同じ作りの所の候補群（2026-11-09 から。下の「同じ作りの所の候補群」）
-- `pages.json`: ページの一覧。ページごとの状態と、本体と外した指摘の件数（`mainFindingCounts`・`excludedFindingCounts`）があります。指摘の ID の一覧は持ちません（2026-11-15 から）
-- `links.json`: リンクごとの確かめの状態。行き先を読んでいないサイトの中のリンク（`UNVERIFIED`）には理由があり、行き先が点検の範囲の外（読む範囲の外・読まないパス・危険な語で、巡回で読まないと決めた行き先）のものは `OUTSIDE_READ_SCOPE` です（2026-11-19 から）。これは確かめていないリンクの数（`counts.unverified` と `summary.json`・HTML の報告の数）に入れず、`counts.outsideReadScope` に数えます。点検の範囲の中で、まだ読んでいない行き先は、これまでどおり `TARGET_NOT_AUDITED` です
+- `pages.json`: ページの一覧。ページごとの状態と、本体と外した指摘の件数（`mainFindingCounts`・`excludedFindingCounts`）があります。指摘の ID の一覧は持ちません（2026-11-15 から）。2026-12-04 から、画面ごとに、文書の題（`title`。見える文字と同じ記録から。なければ `null`）、指摘のファイルの場所（`findingFilePath`。指摘のない画面は `null`）、リンクで移れる画面（`linksTo`。`links.json` のこの画面から出るリンクの `targetPageId` を、リンクの順に重ねずに並べたもの）もあります。画面の一覧と、画面の間のつながりは、このファイルだけで読めます
+- `links.json`: リンクごとの確かめの状態。リンクごとに、行き先の URL がこの Run のページ（点検していないページを含む）の URL に当たるときは、そのページの ID（`targetPageId`。当たらなければ `null`。2026-12-04 から）があります。行き先を読んでいないサイトの中のリンク（`UNVERIFIED`）には理由があり、行き先が点検の範囲の外（読む範囲の外・読まないパス・危険な語で、巡回で読まないと決めた行き先）のものは `OUTSIDE_READ_SCOPE` です（2026-11-19 から）。これは確かめていないリンクの数（`counts.unverified` と `summary.json`・HTML の報告の数）に入れず、`counts.outsideReadScope` に数えます。点検の範囲の中で、まだ読んでいない行き先は、これまでどおり `TARGET_NOT_AUDITED` です。2026-12-11 から、リンクごとに、アンカーの文字（`anchorText`。最初の置き場所の文字）と、同じリンク元のページの同じ href の置き場所の全部（`occurrences`。リンク元のページの ID・link の Evidence の ID・アンカーの文字。ビューポートごとの記録と同じページの別の位置を捨てません）があります。行き先を開いたときのリダイレクトの列・最後の URL・最後の応答は、これまでどおり `navigation` の `redirectChain`・`finalUrl`・`httpStatus` です
 - `measurement-tags.json`: 計測のタグの一覧（2026-11-19 から。BS-1）。記録した要求の中に、決まった計測のサービス（タグの管理の入れ物・まとめて読み込むタグ・アクセスの分析の送信・画面の操作の分析・広告の成果の計測・SNS の広告の計測）の読み込みを観測した事実です。指摘ではありません。行は種類（`service`）と識別子（`tagId`）の組ごとで、サイト全体で同じ構成が繰り返されても 1 行です。行ごとに、観測したページ（`pageIds`・`pageCount`）、ビューポートごとの観測の有無（`viewports`）、要求の数（`requestCount`。同じ宛先のくり返しをまとめた記録の分を含む）と種類（`requestKinds`）、結果の数（`results`: 応答の状態の番号の範囲・`REQUEST_FAILED`・`BLOCKED`（BeakSight が止めた。安全の記録と照らします）・`NO_RESPONSE`）、根拠の参照（`evidence` の `path` と `pointer`）、検出元（`source`。`NETWORK_REQUEST` だけ）があります。`countsByGroup` は分け方（タグの管理・分析・広告）ごとの行の数、`limits` は限界の事実（Run の状態、読み込めなかったページ・まだ見ていないページ・理由の数、監査の送信の扱い、計測のサービスのホストへの BeakSight が止めた要求の数）です。タグを観測しなかった Run では、空の一覧（`tags` が `[]`）です。`summary.json` には重ねて書きません。限界: 一覧にないサービスと、ページの中の記述（埋め込みの設定）からの検出は数えません。タグの管理の入れ物から読み込まれたか、直接の埋め込みかは区別しません。設置した人・設定の中身・送り先で受け付けられたか・成果の計上（重なり・漏れ）は分かりません。同じ宛先のくり返しをまとめた記録は、最初の 1 件の URL の識別子に数えます
 - `key-actions.json`: 主要な行動の候補の位置（2026-11-20 から。BS-2）。押せる要素（リンク・ボタン・`role=button|link`）のうち、決まった行き先の型（`tel`・`mailto`）、メッセージのサービスのホスト、汎用の語（予約・問い合わせ・購入・申し込みなど）に当たったものの位置の事実です。指摘ではなく、どれが大事かは決めません。`pages` はページとビューポートごとの行で、候補ごとに種類（`kind`: `PHONE`・`EMAIL`・`MESSAGE`・`BOOKING`・`CONTACT`・`PURCHASE`・`OTHER`）、名前（`name`。電話番号とメールアドレスに見える文字は伏せます）、文書の中の位置と高さ（`top`・`height`）、最初の画面に入るか（`inFirstView`）、固定の表示の中か（`fixed`）、見えるか（`visible`）、ページの高さ（`pageHeight`。scroll の記録の最大の高さ）に対する位置の割合（`positionRatio`。固定の表示は `null`）と、根拠の layout の Evidence の場所（`evidence`）があります。2026-11-20 から（AUDR2）: 文書がスクロールせず、内側の入れ物がスクロールする画面は、ページの高さを scroll の記録のいちばん大きな内側の入れ物の高さにし（`pageHeightBasis` が `INNER_SCROLL_CONTAINER`）、入れ物の中の候補（`inScrollContainer`）だけ、入れ物の中の位置と割合を出します。内側の入れ物の記録がなければ、高さは分からないとし（`pageHeight` は `null`、`pageHeightBasis` は `UNKNOWN`）、割合を出しません。文書の高さのときは `DOCUMENT` です。候補ごとの `sharedFrame` は、データを除いた path の違う 2 つ以上のページに、同じ要素（番号と表示の順で替わる id をまとめた目印・名前・種類が同じ）として同じビューポートで出る、ページに共通の部分（メニューなど）の候補かです。`summary` は、候補を読んだページの数、種類ごとの候補を持つページの数（`pagesWithKind`。本文の候補 `pagesWithKindInBody` と、共通の部分の候補 `pagesWithKindInSharedFrame` に分けた数も）、固定の表示の候補のあるページの数、最初の画面に候補がないページの数（ビューポートごと）、ページの高さの分布（最小・中央・最大）です。`scope` は探した範囲（要素の selector・行き先の型・ホスト・語の一覧）です。`actions` が空の行は、この範囲で見つからなかったという意味で、「ない」とは限りません。行き先の番号・宛先は記録しません（layout の Evidence の `keyActionElements` も、行き先は scheme とホストだけです）。固定の表示の覆いの指摘（`FIXED_ELEMENT_OCCLUSION`・`OVERSIZED_FIXED_ELEMENT`）の `verification.keyActions` は、覆う側（`overlayKinds`）と覆われる側（`coveredKinds`）の候補の種類と、押せないかを確かめた証拠の有無（`pressCheck`: `PRESS_BLOCKED_OBSERVED` は動かして測り直して押下を覆いが受けると分かったもの、`NOT_CHECKED` は操作の支障を確かめていないもの）です。`summary.json` には重ねて書きません。README には、いつも限界の文（「見つけた候補の位置の事実です。どれが大事か、利用者が見つけやすいか、実際に押せるかは確かめていません。見つからなかった候補が『ない』とは限りません。」）と読み方を書きます。限界: 画像の中の文字・名前のないアイコン（行き先の型で拾えるものを除く）と、業種に固有の言い回しは拾えないことがあります
-- `pages/<pageId>/findings.json`・`run-findings.json`: 指摘のファイル（2026-11-15 から）。ページごとの指摘と、ページに属さない指摘（ページ間の規則の指摘など）です。どれも、次の 3 つの一覧を持ちます。指摘ごとに、参照する Evidence の場所（`evidence` の `path` と `pointer`）、関係する画像のパス、確かめ方（`verification`。下の「指摘の確かめ方」）、入る候補群の ID（`groupId`）があります
+- `pages/<pageId>/findings.json`・`run-findings.json`: 指摘のファイル（2026-11-15 から）。ページごとの指摘と、ページに属さない指摘（ページ間の規則の指摘など）です。どれも、次の 3 つの一覧を持ちます。指摘ごとに、参照する Evidence の場所（`evidence` の `path` と `pointer`）、関係する画像のパス、確かめ方（`verification`。下の「指摘の確かめ方」）、入る候補群の ID（`groupId`）があります。2026-12-11 から、指摘が指す `links.json` の行（`links` の `path` と `pointer`。例: `/links/3`）もあります。行き先のページの応答の指摘（`HTTP_4XX`・`HTTP_5XX`）はそのページへのリンクの行を全部、内部リンクの指摘（`BROKEN_INTERNAL_LINK`）はそのリンク元からの行を指し、同じ行き先の指摘は `groupingKeys` の `linkTarget`（行き先の URL の digest）が同じ値です。ほかの指摘と、前の版の指摘は空です
   - `main`: 本体の指摘。BeakSight が止めた要求と結び付かない、サイト品質の指摘（区分 `NONE`）だけです（サイトの欠陥の候補）
   - `excluded`: 本体から外した指摘。遮断が原因の指摘（`CAUSED`）、遮断の影響の可能性がある指摘（`POSSIBLE`）、安全の区分の指摘です。指摘ごとに、BeakSight の遮断との関係（`beaksightBlockRelation`。区分 `relation`・理由 `reason`・結び付いた遮断の参照 `blocks`（5 件まで）・遮断の数 `blockCount`。安全の区分の指摘は `null`）と、安全の区分の指摘の止めた事象の時点の別の件数（`safetyBlockPhaseCounts`。`CLOSING` は閉じる途中とページを離れた後）を持ちます
   - `initialOnly`: 初めの表示だけの指摘（落ち着いた後に確かめ直したら消えた指摘）
@@ -276,18 +286,19 @@ Run Status は、監査を最後まで行えたかを表します。サイトの
 
 入れる画像（2026-11-09 から）:
 
-- 点検で集めた画像を、大きさにかかわらず全部入れます。見える範囲の画像（`viewport.png`）、ページ全体の画像（`full-page.png`）、やり直す前の試行の画像（`retry-<番号>/` の下）です。指摘のない画面の画像も入れます。
+- 点検で集めた画像を、大きさにかかわらず全部入れます。見える範囲の画像（`viewport.png`）、ページ全体の画像（`full-page.png`）、やり直す前の試行の画像（`retry-<番号>/` の下）です。指摘のない画面の画像も入れます（画面の間のつながりを見るための証拠です）。
+- 同じ中身（同じバイト列。SHA-256 が同じ）の画像は、ZIP に 1 回だけ入れます（2026-12-04 から）。入れるのは、部に詰める順で最初のもの（指摘に関係するものが先）です。2 つ目からの画像は、`manifest.json` の `sameContentFiles` に、元のパス（`path`）と、同じ中身で入れたファイルのパス（`sameAs`。`files` にあります）を書きます。`page.json`・`pages.json`・指摘のファイルの画像のパスは元のままなので、ZIP にないパスは `sameContentFiles` で引きます。どの画像のパスも残り、欠けの一覧（`omittedFiles`）には入れません。たとえば、ページ全体が見える範囲に収まるページの `full-page.png` と `viewport.png`、落ち着いた後の確かめ直しの画像と最初の画像が、同じ中身になります。
 - 各ページの見える文字（`visible-text.txt`）も入れます。
 - 1 つの ZIP の大きさは 64 MiB を目安にし、入りきらないときは第 1 部・第 2 部…に分けます。第 1 部は入口だけで、`manifest.json`・`README.md`・`run.json` と、要約・ページの一覧・指摘のファイルの場所の一覧などのバンドルが作る JSON を入れます。指摘のファイル、各ページの `page.json`、見える文字、画像は、この順に（画像は指摘に関係するものを先にして）、第 2 部以降に入れます（全部が 1 つの ZIP に入るときは、1 部だけです）。1 つのファイルだけで 64 MiB を超えるものは、そのファイルだけで 1 つの部にします（分けたり、外したりしません）。どのページの `page.json` が何部にあるかは、`manifest.json` の `files` で分かります。
 - 1 部だけのときのファイルの名前は、これまでどおり `beaksight-audit-bundle_…YYYYMMDDHHmmss.zip` です。2 部以上のときは、`beaksight-audit-bundle_…YYYYMMDDHHmmss_part1.zip`・`…_part2.zip` のように、日時の後に部の番号が付きます。画面の「できたファイル」とサイトの画面には、全部の部のダウンロードのリンクが出ます（「全 N 個のうち k 個目」）。CLI の結果の行には、全部の部のパスが出ます。
 - `manifest.json`（第 1 部にあります）の `partCount` は部の数、`partSizeBytes` は 1 つの部の大きさの目安です。`files` の `part` は、そのファイルが入っている部の番号です。
-- `README.md` の冒頭に「全 N 部のうち第 k 部です。」と書いてあります。
+- `README.md` の冒頭に「全 N 部のうち第 k 部です。」と書いてあります。どの部の `README.md` にも、「この部の中身」の表（ファイルの種類（指摘のファイル・`page.json`・見える文字・見える範囲の画像・ページ全体の画像・やり直す前の試行の画像）ごとの、ファイルの数・ページの数・ページの一覧の順で最初と最後のページ）があります（2026-12-04 から）。
 - `page.json` は記録そのものなので、書き換えません。
 
 撮影・保存できなかったファイルの一覧の読み方（2026-11-09 から）:
 
 - 撮影・保存できず、成果物のフォルダになかったファイルは、`manifest.json` の `omittedFiles` にあります。1 件ごとに、場所（`path`）、そのファイルの元の記録の ID（`evidenceIds`）、起きたこと（`reason`）があります。そのときも、バンドルは作ります。
-- バンドルの中の JSON に書かれた `pages/` の場所は、必ず「バンドルの中にある」か「`omittedFiles` にある」かのどちらかです。どちらでもない場所があるときは、BeakSight はバンドルを作りません（作り方の誤りを見つけるための決まりです）。
+- バンドルの中の JSON に書かれた `pages/` の場所は、必ず「バンドルの中にある」か「`sameContentFiles` にある（同じ中身の画像）」か「`omittedFiles` にある」かのどれかです。どれでもない場所があるときは、BeakSight はバンドルを作りません（作り方の誤りを見つけるための決まりです）。
 - `missingArtifactCount` は、報告を作る前に確かめて、成果物のフォルダになかったファイルの数です。HTML の報告にも同じ数が出ます（1 件以上のとき）。HTML の報告では、なかった画像に「画像がありません」と出ます。
 
 `reason` の値は、次の 1 つです。
@@ -304,11 +315,32 @@ Run Status は、監査を最後まで行えたかを表します。サイトの
   - `NAVIGATION_OBSERVED`: ページを開いた結果や、移動の結果で確かめました（返事の番号、読み込み、リンクの行き先など）。
   - `INTERACTION_REPRODUCED`: 操作して確かめました（今は、ほとんどありません）。
 - `status` は、ふつうは `basis` と同じです。指摘が指す記録やファイルが成果物になかったときは `UNVERIFIED` になり、`reason` に起きたことがあります。`EVIDENCE_NOT_FOUND` は、指摘が指す記録が、どのページの記録にもなかったことです。`EVIDENCE_FILE_MISSING` は、指摘の画像などのファイルを、撮影・保存できなかったことです。指摘そのものは、`basis` の方法で見つけたものです。
+- `unavailableInformation`（2026-12-11 から）は、その指摘を確かめきるのに要るが、BeakSight では取れない情報の符号の一覧です。Rule ごとに決まっていて、次の Rule の指摘にだけあります（ほかの指摘にはこの項目がありません）。バンドルの `README.md` に、符号ごとの説明の表があります。HTML の報告と管理画面には出しません。
+  - `SUBMISSION_RESULT`（見るだけでない送信の結果と、文字を入れたときの検索の結果）: `FORM_WITHOUT_ACTION`。公開サイトの監査では、見るだけでない送信はしません。見るだけと確かめたフォームも、欄を空のまま押します。送信の確かめは、テスト環境の書き込みの点検で行います。
+  - `PUBLISHING_HISTORY`（ページの公開・公開の停止・移動・移行の履歴）: `HTTP_4XX`・`BROKEN_INTERNAL_LINK`・`DUPLICATE_PAGE_TITLE`。サイトの管理の画面は見ません。
+  - `EDITOR_SOURCE`（編集の画面での入力の書式と、部品の生成元）: 見出しの規則（`A11Y_HEADING_ORDER`・`A11Y_EMPTY_HEADING`・`A11Y_PAGE_HAS_HEADING_ONE`）と `DUPLICATE_ELEMENT_ID`。公開された HTML だけを見ます。
+  - `MEASUREMENT_VARIANCE`（計測を繰り返したときの値のばらつき）: 性能の規則（`POOR_LCP`・`POOR_FCP`・`POOR_CLS`・`POOR_TTFB`・`POOR_INP`）。サイトへの負荷を抑えるため、1 回だけ測ります。
 
 性能の観測の範囲（`summary.json` の `webVitalsCoverage`。2026-11-09 から）:
 
 - 性能の指標（LCP・FCP・CLS・TTFB・INP）ごとに、測れた数（`observed`）、測れなかった数（`notObserved`）、ブラウザが対応していない数（`unsupported`）、集められなかった数（`notCollected`）があります。数える単位は、ページと画面の幅ごとの性能の記録です。
 - 測れなかったことは、良いという意味ではありません。とくに INP は、ボタンなどを押したときの指標なので、見て回るだけの点検では、ほとんど測れません。性能の指摘がないことは、測れた指標が境目を超えなかったことだけを意味します。
+
+性能の内訳とレイアウトの移動（2026-12-11 から。R12-U5）:
+
+- 性能は、ページと画面の幅ごとに、新しい Context（空のキャッシュ）の初回の読み込みで 1 回だけ測ります。性能の記録の `measurementConditions` にその条件があります。測り直しも、読み込み直しもしません。
+- ページの中でもう取れている内訳を、記録に写します。TTFB・FCP の内訳（`webVitals.TTFB`・`webVitals.FCP` の `attribution`）、Navigation Timing の区間の時刻（`navigationTiming` の `redirectStart` など。0 は報告しなかった区間）、LCP の要素のタグ・描画の大きさ・描画の時刻・資源の転送量と届き方（`webVitals.LCP` の `attribution`）です。サイトへの要求は増やしません。
+- 遅い記録の内訳（`summary.json` の `performanceObservations` の `breakdown`）には、区間ごとの時間（`phases`）と、取れたかどうか（`OBSERVED`・`NOT_OBSERVED`）があります。取れなかった区間は 0 にしません。最初のデータの要求の有無は `firstDataRequestStatus` で分けます（`NONE` はなかった、`NOT_OBSERVED` は資源を観測できなかった）。
+- CLS の記録（`webVitals.CLS` の `attribution.shifts`）に、値を作った移動ごとの時刻・値・直前の入力の印・source の数と、動く前と後の矩形を写します。移動の直前の画像は撮れないので、代わりに座標を残します。BeakSight が縦に動かす前の CLS（`clsBeforeScroll`）と、そのときのスクロールの位置（`scrollPositionBeforeScroll`）も残します。判定は今までどおりです。
+- 同じ記録の CLS から作った指摘（`POOR_CLS` と `DYNAMIC_LAYOUT_SHIFT`）は、`groupingKeys` の `layoutShift` が同じ値です。`DYNAMIC_LAYOUT_SHIFT` も、1 回だけの測りの印（`findingClass` の `SINGLE_MEASUREMENT`）を持ちます。
+- 前の版の記録には、これらの欄はありません（そのまま読めます。内訳の区間は `NOT_OBSERVED` になります）。
+
+要素のページの中の置き場所（2026-12-11 から。R12-U6）:
+
+- リンク・重複する id・見出しの順（axe の `heading-order`）の要素に、ページの中の置き場所を記録します。値は `HEADER`・`NAV`・`MAIN`・`ASIDE`・`FOOTER`・`DIALOG`・`NONE` です。要素と祖先の landmark（要素の名前と ARIA の role）のうち、要素に最も近いものから決めます。明示の role がある要素は role だけで決め、`article`・`section` などの中の `header`・`footer` はヘッダー・フッターにしません。
+- 記録の場所: link の記録のリンクごとの `place`（`links.json` の `occurrences` の `place` はその写し）、DOM の記録の `duplicateIds` の `places`（同じ id の要素ごと。文書の順）、accessibility の記録の見出しの順の要素の `headingPlace`（今の見出しの `place`、文書の順で 1 つ前の見出しの `previousPlace`、置き場所が違えば `crossesLandmark: true`）。
+- リンク切れ（`BROKEN_INTERNAL_LINK`）と重複する id（`DUPLICATE_ELEMENT_ID`）の指摘は、`groupingKeys` の `pagePlace` に置き場所を持ちます（結びだけの鍵なので、fingerprint と候補群の鍵は変わりません）。候補群は、群の指摘の置き場所を `pagePlaces` にまとめます。新しい指摘は作らず、判定と件数は変えません。サイトへの要求も増やしません。
+- 前の版の記録には、これらの欄はありません（そのまま読めます）。
 
 色の差を測れなかった所（`summary.json` の `contrastUnmeasured`。2026-11-09 から）:
 

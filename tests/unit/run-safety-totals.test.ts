@@ -1,8 +1,9 @@
 // MEM-3c（DEF-266。D7）: 再開のときは、保存のページの Safety Ledger の snapshot を全部持たずに、読んだ順に足し込む（`RunSafetyTotals`）。Run の Safety の要約は、
 // snapshot を全部並べて `summarizeRunSafety` に渡したときと同じになる。
 import { describe, expect, it } from 'vitest';
-import { RunSafetyTotals, summarizeRunSafety } from '../../src/orchestration/run-aggregation.js';
-import { SafetyLedger, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
+import { RunSafetyTotals } from '../../src/orchestration/run-aggregation.js';
+import { summarizeRunSafety } from '../helpers/run-safety-summary.js';
+import { createAuditRunSafetyLedger, SafetyLedger, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
 
@@ -44,5 +45,20 @@ describe('MEM-3c: the Safety totals of the resumed Run (D7)', () => {
     expect(new RunSafetyTotals().add(snapshotOf(1)).hasInvariantViolation).toBe(false);
     // 足し込みは、すでに足したものを変えずに、追加の snapshot を受け取る（2 回呼んでも同じ）。
     expect(saved.summary(input, currentSnapshots)).toEqual(expected);
+  });
+});
+
+describe('Q12 (B-08): the owner cleanup troubles in the Run Safety summary', () => {
+  it('counts the troubles of the cleanup by code over the pages', () => {
+    const first = createAuditRunSafetyLedger();
+    first.recordInvariantViolation({ code: 'INTERACTION_OWNER_CLOSE_TIMED_OUT', message: 'late' });
+    first.recordInvariantViolation({ code: 'INTERACTION_OWNER_CLOSED_LATE', message: 'closed' });
+    const second = createAuditRunSafetyLedger();
+    second.recordInvariantViolation({ code: 'INTERACTION_OWNER_CLOSE_TIMED_OUT', message: 'late' });
+    const input = { guardEnabled: true, auditSendPolicy: 'PASS_EXCEPT_DELETE' as const };
+    const summary = summarizeRunSafety({ ...input, snapshots: [first.snapshot(), snapshotOf(1), second.snapshot()] });
+    expect(summary.ownerCleanupAnomaliesByCode).toEqual({ INTERACTION_OWNER_CLOSED_LATE: 1, INTERACTION_OWNER_CLOSE_TIMED_OUT: 2 });
+    expect(summary.invariantViolationCount).toBe(0);
+    expect(summarizeRunSafety({ ...input, snapshots: [snapshotOf(1)] }).ownerCleanupAnomaliesByCode).toEqual({});
   });
 });

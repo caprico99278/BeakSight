@@ -5,7 +5,7 @@
 // - 許可した欄でも、属性の値を書いた selector（`[name="…"]` の形）と、秘密に見える文字（`isSecretLikeText`）を含む値は残さない。
 // Rule が使う欄の名前は、すべて `GROUPING_KEY_FIELD_NAMES` か `NON_GROUPING_IDENTITY_FIELD_NAMES` のどちらかに分ける（`tests/unit/finding-grouping-keys.test.ts`
 // が src/audit の名前を調べ、どちらにもない名前が出たら失敗する）。
-import type { AccessibilityTargetSelector } from '../core/evidence-types.js';
+import { PAGE_PLACES, type AccessibilityTargetSelector, type PagePlace } from '../core/evidence-types.js';
 import { createSha256Fingerprint, type FindingFingerprintIdentityField } from '../core/ids.js';
 import { isSecretLikeText } from '../core/secret-like-text.js';
 import { isRenderOrderId } from '../discovery/entry-check-selectors.js';
@@ -30,10 +30,41 @@ export const GROUPING_KEY_FIELD_NAMES = Object.freeze([
  * REV-AUD3 の I-2: 指摘と Evidence の項目を結ぶだけの鍵の名前（Rule の下書きの `linkKeys`。Finding の `groupingKeys` の後ろに残すが、fingerprint と候補群の鍵には
  * 入れない）。`focusItem` はフォーカスの確かめの項目の番号（`src/core/focus-check-items.ts` の `FOCUS_ITEM_LINK_KEY_NAME`）。
  */
-export const LINK_KEY_FIELD_NAMES = Object.freeze(['focusItem'] as const);
+export const LINK_KEY_FIELD_NAMES = Object.freeze(['focusItem', 'linkTarget', 'layoutShift', 'pagePlace'] as const);
+
+/**
+ * R12-U4: リンクの行き先の結びの鍵の名前。行き先のページの応答の指摘（`HTTP_4XX`）と、そのページへの内部リンクの指摘（`BROKEN_INTERNAL_LINK`）が同じ値を持ち、
+ * 表示用モデルが `links.json` の行へ結ぶ（`src/report/link-checks.ts` の `findingLinkRowsOf`）。
+ */
+export const LINK_TARGET_KEY_NAME = 'linkTarget';
+
+/** R12-U4: リンクの行き先の結びの鍵（値は行き先のページの URL の digest。URL は残さない）。 */
+export const linkTargetKeyOf = (targetUrl: string): { readonly name: typeof LINK_TARGET_KEY_NAME; readonly value: string } =>
+  ({ name: LINK_TARGET_KEY_NAME, value: createSha256Fingerprint(JSON.stringify([targetUrl])) });
+
+/**
+ * R12-U5: レイアウトの移動の結びの鍵の名前。同じ性能の記録の CLS から作った指摘（`POOR_CLS` と `DYNAMIC_LAYOUT_SHIFT`）が同じ値を持つ。
+ */
+const LAYOUT_SHIFT_KEY_NAME = 'layoutShift';
+
+/** R12-U5: レイアウトの移動の結びの鍵（値は性能の記録の Evidence の ID）。 */
+export const layoutShiftKeyOf = (performanceEvidenceId: string): { readonly name: typeof LAYOUT_SHIFT_KEY_NAME; readonly value: string } =>
+  ({ name: LAYOUT_SHIFT_KEY_NAME, value: performanceEvidenceId });
+
+/**
+ * R12-U6: ページの中の置き場所の鍵の名前。リンク切れ（`BROKEN_INTERNAL_LINK`）と重複する id（`DUPLICATE_ELEMENT_ID`）の指摘が、要素の置き場所ごとに 1 つ持つ
+ * （同じ置き場所のヘッダー・メニュー・フッターの指摘が多くのページに出れば、共通の部品の候補）。結びだけの鍵なので、fingerprint と候補群の鍵には入れない。
+ */
+export const PAGE_PLACE_KEY_NAME = 'pagePlace';
+
+/** R12-U6: 置き場所の鍵（重なりを除き、`PAGE_PLACES` の順）。 */
+export const pagePlaceKeysOf = (places: Iterable<PagePlace>): { readonly name: typeof PAGE_PLACE_KEY_NAME; readonly value: PagePlace }[] => {
+  const present = new Set(places);
+  return PAGE_PLACES.filter((place) => present.has(place)).map((value) => ({ name: PAGE_PLACE_KEY_NAME, value }));
+};
 
 /** 結びだけの鍵の名前か。 */
-export const isLinkKeyFieldName = (name: string): boolean => (LINK_KEY_FIELD_NAMES as readonly string[]).includes(name);
+const isLinkKeyFieldName = (name: string): boolean => (LINK_KEY_FIELD_NAMES as readonly string[]).includes(name);
 
 /**
  * AUD-5（設計書 `2026-11-19-beaksight-audit-result-review-fixes-design.md` 8 章）: fingerprint に入れず、候補群の鍵には入れる「区分」の鍵の名前（Rule の下書きの
@@ -52,7 +83,7 @@ export type GroupClassKeyFieldName = (typeof GROUP_CLASS_KEY_FIELD_NAMES)[number
  * AUD-5: 確信度を 1 段下げる指摘の区分の閉じた一覧（`INTENDED_PLACEMENT` は画像の上に意図して置いた部品の候補、`SAME_TEMPLATE` は同じ画面の別のデータ）。
  * AUD-6（S-11）: `SINGLE_MEASUREMENT` は性能の 1 回だけの測り（測り直さない）。RVP-5: `UNREFERENCED_ID` は、参照する要素のない重なった id。
  */
-export const LOWERED_FINDING_CLASSES = Object.freeze(['INTENDED_PLACEMENT', 'SAME_TEMPLATE', 'SINGLE_MEASUREMENT', 'UNREFERENCED_ID'] as const);
+const LOWERED_FINDING_CLASSES = Object.freeze(['INTENDED_PLACEMENT', 'SAME_TEMPLATE', 'SINGLE_MEASUREMENT', 'UNREFERENCED_ID'] as const);
 export type LoweredFindingClass = (typeof LOWERED_FINDING_CLASSES)[number];
 
 /** AUD-5: 下書きの `linkKeys` に置ける名前か（結びだけの鍵か、区分の鍵）。 */

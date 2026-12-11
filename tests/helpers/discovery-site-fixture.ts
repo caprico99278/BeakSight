@@ -230,6 +230,8 @@ export interface DiscoverySite {
   readonly requests: readonly DiscoverySiteRequest[];
   /** 新しいセッションを作り、その値を返す（ログインの段を通さない結合テストの状態の組み立てに使う。値を出力しない）。 */
   issueSession(): string;
+  /** PERF-07 R4: セッション `value` で読んだ管理画面の数（どの系列で読んだかを見る）。 */
+  adminPagesOf(value: string): number;
   /** 画面 `variant` の形を替える。 */
   setVariant(variant: DiscoverySiteVariant): void;
   /** T27e: 形を変えられる検索（`DISCOVERY_SITE_READ_CHECK_PATHS.shape`）の形を替える。 */
@@ -627,6 +629,7 @@ export async function startDiscoverySite(options: DiscoverySiteOptions = {}): Pr
     origin: origin(),
     requests,
     issueSession,
+    adminPagesOf: (value) => sessions.get(value)?.adminPages ?? 0,
     setVariant: (next) => {
       variant = next;
     },

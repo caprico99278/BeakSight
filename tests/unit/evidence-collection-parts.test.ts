@@ -11,7 +11,7 @@ import type {
 } from '../../src/core/evidence-types.js';
 import { createPageId } from '../../src/core/ids.js';
 import { readInParts } from '../../src/core/read-in-parts.js';
-import { LINK_COLLECTION_PART_SIZE, discoverLinks, type LinkDiscoveryPolicy } from '../../src/crawl/discover-links.js';
+import { LINK_COLLECTION_PART_SIZE, discoverLinks, type LinkDiscoveryPolicy } from '../../src/browser/discover-links.js';
 import {
   DOM_COLLECTION_PART_SIZE,
   DOM_TEXT_PART_LENGTH,

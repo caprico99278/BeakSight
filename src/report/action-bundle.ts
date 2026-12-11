@@ -14,9 +14,6 @@ import { renderActionReport } from './action-report.js';
 import { buildActionViewModel, type ActionReportInput } from './action-view-model.js';
 import type { PreparedJobDocument } from './artifact-writer.js';
 
-/** 目録の版の印・名前・中身の型（定義は `src/core/action-bundle-bytes.ts`。報告の側から読む口として、ここからも出す）。 */
-export { ACTION_BUNDLE_MANIFEST_FILE_NAME, ACTION_BUNDLE_SCHEMA_VERSION, type ActionBundleManifest } from '../core/action-bundle-bytes.js';
-
 /** バンドルの入力（JSON と HTML は、ファイルに書くのと同じ文字列）。 */
 export interface ActionBundleInput {
   readonly jobId: string;

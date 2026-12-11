@@ -19,14 +19,14 @@ import { createServerFn } from '@tanstack/react-start';
 import type { EntryCheckAuthSetupState } from '../../../../src/control/auth/auth-setup-proposal.js';
 // PRE42-CC 組 3（N4-8b）: 終わったジョブの状態は、owner の `job-records.ts` の名前つきの定数から読む。
 import { ACTIVE_AUDIT_JOB_STATES, FINISHED_AUDIT_JOB_STATE, type AuditJobState } from '../../../../src/control/job/job-records.js';
-import type { AuditJobView } from '../../../../src/control/job/job-store.js';
+import { readProfileJobs, type AuditJobView } from '../../../../src/control/job/job-store.js';
 import { listProfiles } from '../../../../src/control/store/profile-store.js';
 // T44g（Task 44 の設計書 P4-8 の CC-105）: ジョブの種類の値は、IPC の契約の名前つきの定数から読む（画面のサーバに同じ定数を置かない）。
 import { WORKER_AUDIT_JOB_KIND, WORKER_ENTRY_CHECK_JOB_KIND } from '../../../../src/control/worker-protocol.js';
 import { profileStageOf, siteAuditRunningOf, type ProfileStage } from '../display/next-steps';
 import { auditJobRowOf, type AuditJobRowView } from './audit-job-functions';
 import { auditStartCheckOf, type AuditStartBlocker } from './audit-start-check';
-import { listJobArtifacts, type JobArtifactKind, type JobArtifactView } from './artifact-files';
+import { jobArtifactsPending, listJobArtifacts, type JobArtifactKind, type JobArtifactView } from './artifact-files';
 import { localUiAuditJobs } from './audit-jobs';
 import { localUiStore } from './control-store';
 import { entryCheckAuthSetupStateOf, lastFinishedEntryCheckOf } from './entry-check-functions';
@@ -55,6 +55,8 @@ export interface ProfileOnboardingView {
    * まだなければ空）。読み方は `latestReportHref` と同じ（同じ成果物の一覧から）。AUD-1d: まとめファイルを分けたときは、全部の部（部の番号の順。番号と数を添える）。
    */
   readonly latestBundles: readonly Pick<JobArtifactView, 'href' | 'part'>[];
+  /** D436: 最新の点検の作業がその Run を書いている間（できたファイルを出さず、終わると出ることを言う）。 */
+  readonly artifactsPending: boolean;
 }
 
 /** サイトの一覧の 1 行の段（サイトの画面と同じ判定）。 */
@@ -107,10 +109,13 @@ const profileStageReadingOf = async (profileId: string): Promise<ProfileStageRea
   const { profile } = stored;
   const audit = auditStartCheckOf(checkInput);
   const entryCheck = auditStartCheckOf({ ...checkInput, jobKind: WORKER_ENTRY_CHECK_JOB_KIND });
-  // ジョブの一覧は新しい順。DEF-197: いちばん新しいジョブ（種類を問わない）と、いちばん新しい点検のジョブを、同じ 1 回の読み取りから選ぶ。
-  const profileJobs = localUiAuditJobs().listAuditJobs().filter((job) => job.profileId === profile.profileId);
-  const lastJob = profileJobs[0] ?? null;
-  const lastAuditJob = profileJobs.find((job) => job.jobKind === WORKER_AUDIT_JOB_KIND) ?? null;
+  // DEF-197: いちばん新しいジョブ（種類を問わない）と、いちばん新しい点検のジョブ。Q23（D-05）: どちらも、このサイトのジョブの新しい順の先頭の 1 件だけを
+  // 読む（いちばん新しいジョブが点検なら、それが点検のジョブ）。
+  const database = localUiStore();
+  const lastJob = readProfileJobs(database, { profileId: profile.profileId, limit: 1 })[0] ?? null;
+  const lastAuditJob = lastJob === null || lastJob.jobKind === WORKER_AUDIT_JOB_KIND
+    ? lastJob
+    : readProfileJobs(database, { profileId: profile.profileId, jobKind: WORKER_AUDIT_JOB_KIND, limit: 1 })[0] ?? null;
   // PL-U（14.1 の U2）: 最新の点検の報告（作業の画面の「結果を見る」と同じ成果物の一覧 `listJobArtifacts`）。DEF-202: まとめファイル（ZIP）も同じ一覧から。
   const latestArtifacts = lastAuditJob === null ? [] : await listJobArtifacts(lastAuditJob);
   const latestReportHref = latestArtifacts.find(({ kind }) => kind === REPORT_ARTIFACT_KIND)?.href ?? null;
@@ -136,7 +141,7 @@ const profileStageReadingOf = async (profileId: string): Promise<ProfileStageRea
       },
     writeModeSwitchOffered: writeModeSwitch !== null && writeModeSwitch.authSetupCurrent,
     // OP-1（4.1.3 の 2）: 点検に「毎回手でログインする」が効くか（判定はジョブの管理と同じ 1 か所）。
-    manualLoginEveryTime: manualLoginEveryTimeApplies(stored.profile, WORKER_AUDIT_JOB_KIND),
+    manualLoginEveryTime: manualLoginEveryTimeApplies(stored.profile),
     // DEF-197: 動いている間は、点検をしている段（一覧の「前回の点検」と同じ事実から）。
     running: isAuditRunning(lastJob, lastAuditJob),
   });
@@ -150,6 +155,7 @@ const profileStageReadingOf = async (profileId: string): Promise<ProfileStageRea
       writeModeSwitch,
       latestReportHref,
       latestBundles,
+      artifactsPending: lastAuditJob !== null && jobArtifactsPending(lastAuditJob),
     },
     lastJob,
   };

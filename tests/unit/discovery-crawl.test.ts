@@ -9,14 +9,19 @@
 import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
+import { chainDiscoveryCheckpointSafetyViolationOf } from '../../src/control/job/manager/chain-resume.js';
 import { DISCOVERY_ARTIFACT_FILE_NAME, DISCOVERY_CHECKPOINT_RELATIVE_PATH, artifactFilePath } from '../../src/core/artifact-layout.js';
 import type { RunProgressReport } from '../../src/core/contracts.js';
 import { DEBUG_TIMING_FILE_NAME } from '../../src/core/debug-timing.js';
+import { wait } from '../../src/core/deadline.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { createSha256Fingerprint } from '../../src/core/ids.js';
+import { createNavigationPacer, NavigationPacerHaltedError, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
+import { recordingLoadsWithoutWaiting } from '../helpers/navigation-pacer.js';
+import { discoveryCheckpointTextOf, readDiscoveryCheckpointDocument } from '../helpers/discovery-checkpoint-files.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import type { DiscoveryDocument, DiscoveryReadPageRecord } from '../../src/discovery/discovery-result.js';
@@ -31,6 +36,12 @@ import {
   type DiscoveryRunOutcome,
   type DiscoveryVisitOptions,
 } from '../../src/worker/discovery-run.js';
+import type { JobRunNotice } from '../../src/worker/job-site-availability.js';
+import type { LaneLoginSeed } from '../../src/worker/chain-stage.js';
+import type { AuthenticatedStorageState } from '../../src/core/authenticated-storage-state.js';
+import type { RunStageCarried } from '../../src/orchestration/audit-stage-run.js';
+import type { RunLaneGovernorFactory } from '../../src/core/run-lane-governor.js';
+import { concurrencyMeter, fakeRunLaneGovernor } from '../helpers/fake-run-lane-governor.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
 const ORIGIN = 'http://127.0.0.1:4173';
@@ -47,6 +58,8 @@ const authentication: RunAuthentication = Object.freeze({
   sessionLostPathPrefix: '/login',
   filterState: filterAuthenticatedState,
 });
+/** PERF-06 の D7: ログインのないサイトの Run（NL-2。セッションの切れの path なし）。並べてよいのはこの Run と、2 本目のログインの状態を入れた認証付きの Run（L5）だけ。 */
+const publicAuthentication: RunAuthentication = Object.freeze({ ...authentication, sessionLostPathPrefix: null });
 
 const url = (path: string): string => `${ORIGIN}${path}`;
 const pathOf = (value: string): string => { const parsed = new URL(value); return `${parsed.pathname}${parsed.search}`; };
@@ -69,13 +82,19 @@ interface VisitCall {
   readonly options: DiscoveryVisitOptions;
 }
 
+/** PERF-07 の R5: 偽の口の系列ごとの最新の状態（値で系列を見分ける）。 */
+const seriesStateOf = (series: number): AuthenticatedStorageState =>
+  ({ cookies: [{ name: 'sid', value: `series-${String(series)}`, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: true, secure: false, sameSite: 'Lax' }], origins: [] });
+
 /** 偽の口（`answer` が 1 回の読み込みの答えを決める。省略は、リンクの表 `links` のとおりに読めた画面）。 */
 const fakePorts = (
   answer: (call: VisitCall, calls: readonly VisitCall[]) => DiscoveryPageVisit | Promise<DiscoveryPageVisit>,
   opened = true,
-): { readonly ports: DiscoveryCrawlPorts; readonly calls: VisitCall[]; readonly opens: number[] } => {
+): { readonly ports: DiscoveryCrawlPorts; readonly calls: VisitCall[]; readonly opens: number[]; readonly seeds: number[]; readonly lostSeries: number[] } => {
   const calls: VisitCall[] = [];
   const opens: number[] = [];
+  const seeds: number[] = [];
+  const lostSeries: number[] = [];
   const ports: DiscoveryCrawlPorts = {
     open: async () => {
       opens.push(opens.length);
@@ -85,12 +104,16 @@ const fakePorts = (
           calls.push(call);
           return answer(call, calls);
         },
-        carry: { latestAuthenticatedState: () => null },
+        seedAuthSeries: (series) => { seeds.push(series); },
+        markAuthSeriesLost: (series) => { lostSeries.push(series); },
+        useStageLaneLimit: () => undefined,
+        // PERF-07 の R5: 系列ごとの最新の状態（切れた系列は `null`）。
+        carry: { latestAuthenticatedState: () => null, latestAuthenticatedStateOf: (series) => (lostSeries.includes(series) ? null : seriesStateOf(series)) },
         close: async () => undefined,
       } : null;
     },
   };
-  return { ports, calls, opens };
+  return { ports, calls, opens, seeds, lostSeries };
 };
 
 /** リンクの表のとおりに読めた画面を返す答え。 */
@@ -134,6 +157,22 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
       readonly debugTiming?: boolean;
       /** 出力先（Run の ID は秒の単位なので、同じ場面の Run ごとに分ける。続きは前の Run と同じ出力先）。 */
       readonly output?: string;
+      /** PERF-06 の D4: 並列度（省略は 1）。D7: 並べるのはログインのないサイトの Run だけ（省略は認証付き）。 */
+      readonly parallelism?: number;
+      readonly publicSite?: boolean;
+      /** PERF-09 G4: 並列度の governor を作る口（省略は固定）。 */
+      readonly runLaneGovernor?: RunLaneGovernorFactory;
+      /** PERF-06 の D5: Run の pacer（省略は巡回が作る）。 */
+      readonly navigationPacer?: NavigationPacer;
+      /** PERF-06 の D6: 知らせの受け手（省略は受けない）。 */
+      readonly onNotice?: (notice: JobRunNotice) => void;
+      /** PERF-06 L5: 段の始めの 2 本目のログインの結果と、1 本目の系列の確かめの受け手（省略は渡さない）。 */
+      readonly laneLoginSeed?: LaneLoginSeed;
+      readonly onFirstLaneChecked?: (alive: boolean) => void;
+      /** PERF-07 の R5: 段の終わりの持ち越しの受け手（省略は持ち越さない）。 */
+      readonly onCarried?: (carried: RunStageCarried) => void;
+      /** PERF-09 G5: 前の段の最後の最小の間隔（省略は持ち越さない）。 */
+      readonly carriedMinIntervalMs?: number;
     } = {},
   ): Promise<CrawlRun> => {
     runs += 1;
@@ -148,7 +187,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     });
     const sessionLost: string[] = [];
     const outcome = await executeDiscoveryRun({
-      config, jobId: options.jobId ?? 'job-crawl', authentication,
+      config, jobId: options.jobId ?? 'job-crawl', authentication: options.publicSite === true ? publicAuthentication : authentication,
       launchBrowser: () => Promise.reject(new Error('the fake crawl port starts no browser')),
       clock: () => new Date(), now: options.now ?? (() => Date.now()), sleep: async () => undefined,
       stopSignal: (options.stop ?? new AbortController()).signal,
@@ -156,9 +195,22 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
       ...(options.checkpoint === undefined ? {} : { checkpoint: options.checkpoint }),
       ...(options.chainedAuditRunDirectory === undefined ? {} : { chainedAuditRunDirectory: options.chainedAuditRunDirectory }),
       ...(options.debugTiming === undefined ? {} : { debugTimingSwitch: async () => options.debugTiming === true }),
+      ...(options.parallelism === undefined ? {} : { discoveryParallelism: options.parallelism }),
+      ...(options.runLaneGovernor === undefined ? {} : { runLaneGovernor: options.runLaneGovernor }),
+      ...(options.navigationPacer === undefined ? {} : { navigationPacer: options.navigationPacer }),
+      ...(options.laneLoginSeed === undefined ? {} : { laneLoginSeed: options.laneLoginSeed }),
+      ...(options.onCarried === undefined && options.carriedMinIntervalMs === undefined ? {} : {
+        stageCarry: {
+          serviceRequestWindowMs: [], record: options.onCarried ?? (() => undefined),
+          ...(options.carriedMinIntervalMs === undefined ? {} : { carriedMinIntervalMs: options.carriedMinIntervalMs }),
+        },
+      }),
+      siteUnavailableRecheckDelayMs: 1,
     }, {
       onRunStarted: ({ runDirectory }) => options.onRunStarted?.(runDirectory), onSessionLost: (lost) => sessionLost.push(lost),
       ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
+      ...(options.onNotice === undefined ? {} : { onNotice: options.onNotice }),
+      ...(options.onFirstLaneChecked === undefined ? {} : { onFirstLaneChecked: options.onFirstLaneChecked }),
     });
     if (outcome.kind !== 'RAN') {
       return { outcome, document: null, checkpointText: null, sessionLost };
@@ -166,13 +218,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     const document = JSON.parse(readFileSync(artifactFilePath(outcome.runDirectory, DISCOVERY_ARTIFACT_FILE_NAME), 'utf8')) as DiscoveryDocument;
     const validation = await validateArtifact('discovery', document);
     expect(validation.ok ? [] : validation.errors).toEqual([]);
-    let checkpointText: string | null = null;
-    try {
-      checkpointText = readFileSync(artifactFilePath(outcome.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH), 'utf8');
-    } catch {
-      checkpointText = null;
-    }
-    return { outcome, document, checkpointText, sessionLost };
+    return { outcome, document, checkpointText: discoveryCheckpointTextOf(outcome.runDirectory), sessionLost };
   };
 
   const readPaths = (document: DiscoveryDocument | null): readonly string[] =>
@@ -195,6 +241,380 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     expect([...notRead(result.document)].sort()).toEqual(['/admin/delete-all EXCLUDED', '/logout EXCLUDED']);
     // 待ち行列に次の画面が残る間は、見せたまま間隔を待つ。最後の画面の後は待たない。
     expect(fake.calls.map(({ options }) => options.pacingWaitBeforeClose).slice(1)).toEqual([true, true, false]);
+  });
+
+  it('PERF-06 D4: with two works, reads the first page alone, then two pages at once, and commits them in the logical order', async () => {
+    const events: string[] = [];
+    let releaseList: (() => void) | null = null;
+    const fake = fakePorts(async (call) => {
+      events.push(`start ${call.path}`);
+      // 一覧の画面は、次の画面が始まるまで（始まらなければ少し待って）終えない。
+      if (call.path === '/admin/list') await new Promise<void>((resolve) => { releaseList = resolve; setTimeout(resolve, 20); });
+      if (call.path === '/admin/new') releaseList?.();
+      events.push(`end ${call.path}`);
+      return byLinks(SITE)(call);
+    });
+    const result = await run(fake.ports, { parallelism: 2, publicSite: true });
+    expect(events.slice(0, 6)).toEqual(['start /admin', 'end /admin', 'start /admin/list', 'start /admin/new', 'end /admin/new', 'end /admin/list']);
+    expect(readPaths(result.document)).toEqual(['/admin', '/admin/list', '/admin/new', '/admin/list/1']);
+    // PERF-06 L5: 公開の Run の作業も、レーンの帰属（系列 0）で読む。
+    expect(fake.calls.map(({ options }) => options.laneAttribution?.authSeries)).toEqual([0, 0, 0, 0]);
+  });
+
+  it('PERF-09 G4: reads one page at a time with a capacity of one, and reads the same pages when the capacity moves 2, 1, 2', async () => {
+    const metered = (meter: ReturnType<typeof concurrencyMeter>) => fakePorts(async (call) => {
+      meter.enter();
+      await meter.leave();
+      return byLinks(SITE)(call);
+    });
+    const fixed = concurrencyMeter();
+    await run(metered(fixed).ports, { parallelism: 2, publicSite: true });
+    expect(fixed.max()).toBe(2);
+    const one = concurrencyMeter();
+    await run(metered(one).ports, { parallelism: 2, publicSite: true, runLaneGovernor: fakeRunLaneGovernor([1]).factory });
+    expect(one.max()).toBe(1);
+
+    const serial = await run(metered(concurrencyMeter()).ports, { publicSite: true });
+    const moving = concurrencyMeter();
+    const result = await run(metered(moving).ports, { parallelism: 2, publicSite: true, runLaneGovernor: fakeRunLaneGovernor([2, 2, 1, 1, 2]).factory });
+    expect(moving.max()).toBe(2);
+    expect(readPaths(result.document)).toEqual(readPaths(serial.document));
+    expect(notRead(result.document)).toEqual(notRead(serial.document));
+  });
+
+  it('PERF-09 G5: sees an interval raised by the previous stage as a slowdown from the start, and carries it on', async () => {
+    const slowedWith = async (carriedMinIntervalMs: number) => {
+      const governor = fakeRunLaneGovernor([1]);
+      const carried: RunStageCarried[] = [];
+      // 段の pacer は、前の段の持ち越しから作ったもの（ワーカーと同じ）。
+      const navigationPacer = createNavigationPacer({ minIntervalMs: carriedMinIntervalMs, now: () => Date.now(), sleep: async () => undefined });
+      await run(fakePorts(byLinks(SITE)).ports, {
+        parallelism: 2, publicSite: true, runLaneGovernor: governor.factory, carriedMinIntervalMs, navigationPacer, onCarried: (value) => carried.push(value),
+      });
+      return { slowed: governor.slowedAtStart, carriedMs: carried.map(({ navigation }) => navigation.minIntervalMs) };
+    };
+    expect(await slowedWith(2_000)).toEqual({ slowed: [true], carriedMs: [2_000] });
+    expect(await slowedWith(1_000)).toEqual({ slowed: [false], carriedMs: [1_000] });
+  });
+
+  it('PERF-06 D7: keeps one work at a time for an authenticated Run and for a Run with a page or time limit', async () => {
+    // P=1 の印: 次の画面が待ち行列に残る間は、閉じる前に見せたまま間隔を待つ（P≥2 はどの画面も待たない）。
+    const waitsShown = async (options: Parameters<typeof run>[1]): Promise<readonly (boolean | undefined)[]> => {
+      const fake = fakePorts(byLinks(SITE));
+      await run(fake.ports, { parallelism: 2, ...options });
+      return fake.calls.map(({ options: visited }) => visited.pacingWaitBeforeClose).slice(1);
+    };
+    expect(await waitsShown({})).toEqual([true, true, false]);
+    expect(await waitsShown({ publicSite: true, maxPages: 10 })).toEqual([true, true, false]);
+    expect(await waitsShown({ publicSite: true, maxRuntimeMs: 3_600_000 })).toEqual([true, true, false]);
+  });
+
+  /** PERF-06 の D6: 2 つの画面へ分かれる入口と、作業が押す組。 */
+  const FORK = Object.freeze({ '/admin': ['/a', '/b'] });
+  const PRESS = Object.freeze({ structureKey: createSha256Fingerprint('/b'), candidateIdentityDigest: createSha256Fingerprint('save'), ordinal: 0 });
+  /** 呼ぶと解ける約束。 */
+  const latch = (): { readonly done: Promise<void>; readonly open: () => void } => {
+    let open: () => void = () => undefined;
+    const done = new Promise<void>((resolve) => { open = resolve; });
+    return { done, open };
+  };
+
+  it('DEF-340: waits for no other lane at P=2, only before the next screen of the lane, and does not wait with the page shown', async () => {
+    const { pacer, loads } = recordingLoadsWithoutWaiting();
+    const fake = fakePorts(async (call) => {
+      if (call.options.lanePacer === undefined) throw new Error('the work has no lane-bound pacer');
+      // 凍結の中のたどりなど、1 つの作業の 2 回の読み込み。
+      await call.options.lanePacer.beforeNavigation();
+      await call.options.lanePacer.beforeNavigation();
+      await wait(1);
+      return byLinks(SITE)(call);
+    });
+    const result = await run(fake.ports, { parallelism: 2, publicSite: true, navigationPacer: pacer });
+    expect(readPaths(result.document)).toHaveLength(4);
+    const kindsOf = (lane: number) => loads.filter((load) => load.lane === lane).map(({ load }) => load);
+    expect([...kindsOf(0), ...kindsOf(1)]).toEqual([1, 2, 3, 4].flatMap(() => ['NEXT_SCREEN', 'WITHIN_SCREEN']));
+    expect(kindsOf(1).length).toBeGreaterThan(0);
+    expect(fake.calls.map(({ options }) => options.pacingWaitBeforeClose)).toEqual([false, false, false, false]);
+  });
+
+  it('DEF-340: reloads the same screen for the remaining candidates without the interval (P=1)', async () => {
+    const { pacer, loads } = recordingLoadsWithoutWaiting();
+    const remaining = { submissionProbe: { result: 'NOT_OBSERVED', reason: 'PAGE_CHANGED' } } as unknown as DiscoveryCandidate;
+    const fake = fakePorts(async (call) => {
+      await call.options.lanePacer?.beforeNavigation();
+      const visit = byLinks({ '/admin': ['/admin/list'] })(call);
+      if (call.path !== '/admin' || call.options.reprobe !== undefined || visit.kind !== 'READ') return visit;
+      return {
+        ...visit, record: { ...visit.record, candidates: [remaining] },
+        probe: { ...visit.probe, leftBehind: new Map([[0, TRAIL]]) },
+      };
+    });
+    const result = await run(fake.ports, { navigationPacer: pacer });
+    expect(readPaths(result.document)).toEqual(['/admin', '/admin/list']);
+    expect(fake.calls.map(({ path, options }) => `${path} ${options.reprobe === undefined ? 'first' : 'again'}`))
+      .toEqual(['/admin first', '/admin again', '/admin/list first']);
+    expect(loads.map(({ load }) => load)).toEqual(['NEXT_SCREEN', 'WITHIN_SCREEN', 'NEXT_SCREEN']);
+    // 読み込み直しの後に残りがなければ、その画面を見せたまま次の画面の間隔を待つ（読み込み直す前は待たない）。
+    const again = fake.calls[1]?.options;
+    expect(again?.reprobeEndsScreen?.({ record: readVisit(url('/admin')).record, leftBehind: new Map(), optionStages: [] })).toBe(true);
+    expect(again?.reprobeEndsScreen?.({ record: readVisit(url('/admin')).record, leftBehind: new Map(), optionStages: [TRAIL] })).toBe(false);
+  });
+
+  it('PERF-06 D6: two lanes finding the site unavailable at once recheck only the first one alone, then read the other page again', async () => {
+    const notices: JobRunNotice[] = [];
+    const both = latch();
+    const started = new Set<string>();
+    const fake = fakePorts(async (call, calls) => {
+      if (call.path === '/admin' || calls.filter(({ path }) => path === call.path).length > 1) return byLinks(FORK)(call);
+      started.add(call.path);
+      if (started.size === 2) both.open();
+      await Promise.race([both.done, wait(50)]);
+      return { kind: 'SITE_UNAVAILABLE', violation: false, safetyViolation: null };
+    });
+    const result = await run(fake.ports, { parallelism: 2, publicSite: true, onNotice: (notice) => notices.push(notice) });
+    expect(result.document?.endReason).toBe('COMPLETED');
+    expect(readPaths(result.document)).toEqual(['/admin', '/a', '/b']);
+    expect(notices.filter(({ kind }) => kind === 'SITE_UNAVAILABLE_RECHECK')).toHaveLength(1);
+    expect(fake.calls.map(({ path }) => path)).toEqual(['/admin', '/a', '/b', '/a', '/b']);
+  });
+
+  it('PERF-06 D6: after a lane loses the session, sends nothing more and leaves the other page being read without its press', async () => {
+    const lost = latch();
+    const sends: string[] = [];
+    const fake = fakePorts(async (call) => {
+      if (call.path === '/a') {
+        setTimeout(lost.open, 5);
+        return { kind: 'SESSION_LOST', url: url('/login'), detail: null, sessionLoss: null, violation: false, safetyViolation: null };
+      }
+      if (call.path !== '/b') return byLinks(FORK)(call);
+      call.options.pressRegistry?.acceptPress(PRESS);
+      await lost.done;
+      try {
+        await call.options.lanePacer?.beforeNavigation();
+        sends.push('sent');
+      } catch (error) {
+        sends.push(error instanceof NavigationPacerHaltedError ? 'halted' : 'error');
+      }
+      // 断られた読み込みは、本物の口では読み込みの失敗になる。
+      return { kind: 'NAVIGATION_FAILED', violation: false, safetyViolation: null };
+    });
+    const result = await run(fake.ports, { parallelism: 2, publicSite: true, checkpoint: { identity: IDENTITY } });
+    expect(sends).toEqual(['halted']);
+    expect(result.document?.endReason).toBe('AUTH_SESSION_LOST');
+    expect(notRead(result.document)).toEqual(['/a AUTH_SESSION_LOST', '/b AUTH_SESSION_LOST']);
+    if (result.outcome.kind !== 'RAN') throw new Error('the crawl did not run');
+    const saved = await readDiscoveryCheckpointDocument(result.outcome.runDirectory);
+    expect(saved.coverage.states.filter(({ status }) => status === 'READING').map((state) => pathOf(state.url))).toEqual(['/a', '/b']);
+    expect(saved.coverage.pressed).toEqual([]);
+  });
+
+  it('PERF-06 D6: at the stop signal, commits the page still being read in the other lane', async () => {
+    const stop = new AbortController();
+    const aReturned = latch();
+    const fake = fakePorts(async (call) => {
+      if (call.path === '/a') {
+        // 2 つの作業が始まった後に止める印が来る。
+        await wait(1);
+        stop.abort();
+        setTimeout(aReturned.open, 1);
+      }
+      if (call.path === '/b') {
+        await aReturned.done;
+        await wait(20);
+      }
+      return byLinks({ '/admin': ['/a', '/b', '/c'] })(call);
+    });
+    const result = await run(fake.ports, { parallelism: 2, publicSite: true, stop });
+    expect(result.document?.endReason).toBe('STOPPED');
+    expect(readPaths(result.document)).toEqual(['/admin', '/a', '/b']);
+    expect(notRead(result.document)).toEqual(['/c STOPPED']);
+  });
+
+  it('PERF-06 D6: a page waiting for its commit when the Run falls is read again on the continuation, pressing again', async () => {
+    const bReturned = latch();
+    const accepted: boolean[] = [];
+    const answer = (call: VisitCall): DiscoveryPageVisit => {
+      if (call.path === '/b') accepted.push(call.options.pressRegistry?.acceptPress(PRESS) ?? false);
+      return byLinks(FORK)(call);
+    };
+    const first = fakePorts(async (call) => {
+      if (call.path === '/a') await bReturned.done;
+      if (call.path === '/b') setTimeout(bReturned.open, 1);
+      return answer(call);
+    });
+    const output = join(directory, 'fallen');
+    const captured: { runDirectory: string; text: string | null; reports: number } = { runDirectory: '', text: null, reports: 0 };
+    await run(first.ports, {
+      parallelism: 2, publicSite: true, checkpoint: { identity: IDENTITY }, output, jobId: 'job-fall',
+      onRunStarted: (runDirectory) => { captured.runDirectory = runDirectory; },
+      // 2 つ目の進み（/a の確定。/b は確定待ち）の時点の保存を、落ちた時点の保存とする。
+      onProgress: () => {
+        captured.reports += 1;
+        if (captured.reports === 2) captured.text = readFileSync(artifactFilePath(captured.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH), 'utf8');
+      },
+    });
+    if (captured.text === null) throw new Error('no checkpoint at the commit of /a');
+    await writeFile(artifactFilePath(captured.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH), captured.text, 'utf8');
+    const second = fakePorts(answer);
+    const resumed = await run(second.ports, {
+      parallelism: 2, publicSite: true, checkpoint: { identity: IDENTITY, resume: { runDirectory: captured.runDirectory, previousJobIds: ['job-fall'] } }, output, jobId: 'job-continue',
+    });
+    expect(second.calls.map(({ path }) => path)).toEqual(['/b']);
+    expect(accepted).toEqual([true, true]);
+    expect(readPaths(resumed.document)).toEqual(['/admin', '/a', '/b']);
+  });
+
+  it('DEF-316: a page whose press loop the stop signal cut is left unread and pressed again on the continuation (P=1)', async () => {
+    const stop = new AbortController();
+    const accepted: boolean[] = [];
+    const cutAt = (call: VisitCall): DiscoveryPageVisit => {
+      if (call.path === '/b') {
+        accepted.push(call.options.pressRegistry?.acceptPress(PRESS) ?? false);
+        // 1 つ押した後に止める印が来て、押す輪が途中で止まる。
+        stop.abort();
+        call.options.shouldStop?.();
+      }
+      return byLinks(FORK)(call);
+    };
+    const output = join(directory, 'cut');
+    let runDirectory = '';
+    const first = await run(fakePorts(cutAt).ports, {
+      stop, checkpoint: { identity: IDENTITY }, output, jobId: 'job-cut', onRunStarted: (started) => { runDirectory = started; },
+    });
+    expect(first.document?.endReason).toBe('STOPPED');
+    expect(readPaths(first.document)).toEqual(['/admin', '/a']);
+    expect(notRead(first.document)).toEqual(['/b STOPPED']);
+    const second = fakePorts(cutAt);
+    const resumed = await run(second.ports, {
+      checkpoint: { identity: IDENTITY, resume: { runDirectory, previousJobIds: ['job-cut'] } }, output, jobId: 'job-cut-continue',
+    });
+    expect(second.calls.map(({ path }) => path)).toEqual(['/b']);
+    expect(accepted).toEqual([true, true]);
+    expect(readPaths(resumed.document)).toEqual(['/admin', '/a', '/b']);
+  });
+
+  // PERF-06 L5（設計書 `2026-11-26-beaksight-perf-06-auth-lane-login-design.md` 2 章）: 2 本目のログインの後、最初の画面を 1 本目の系列（1）で読んで確かめる。
+  // 生きていれば P=2（レーン 0 は系列 1、レーン 1 は系列 2）。切れていれば、その画面を捨てて 2 本目の系列（2）で P=1。途中の切れは生き残りの系列で P=1。
+  const SEEDED: LaneLoginSeed = Object.freeze({ kind: 'SEEDED', state: { cookies: [], origins: [] } });
+  const LOST: DiscoveryPageVisit = { kind: 'SESSION_LOST', url: url('/login'), detail: null, sessionLoss: null, violation: false, safetyViolation: null };
+  const seriesOf = (call: VisitCall): number | undefined => call.options.laneAttribution?.authSeries;
+  /** 偽の口の答えを包み、同時に読んでいた数の最大を数える。 */
+  const overlapCounted = (answer: (call: VisitCall) => DiscoveryPageVisit | Promise<DiscoveryPageVisit>) => {
+    const state = { running: 0, max: 0 };
+    const counted = async (call: VisitCall): Promise<DiscoveryPageVisit> => {
+      state.running += 1;
+      state.max = Math.max(state.max, state.running);
+      try {
+        await wait(1);
+        return await answer(call);
+      } finally {
+        state.running -= 1;
+      }
+    };
+    return { counted, state };
+  };
+
+  it('PERF-06 L5: checks the first page on the first series, then reads two pages at once on series 1 and 2 when it is alive', async () => {
+    const both = latch();
+    const started = new Set<string>();
+    const checked: boolean[] = [];
+    const fake = fakePorts(async (call) => {
+      if (call.path !== '/admin') {
+        started.add(call.path);
+        if (started.size === 2) both.open();
+        await Promise.race([both.done, wait(50)]);
+      }
+      return byLinks(FORK)(call);
+    });
+    const result = await run(fake.ports, { parallelism: 2, laneLoginSeed: SEEDED, onFirstLaneChecked: (alive) => checked.push(alive) });
+    expect(fake.seeds).toEqual([2]);
+    expect(checked).toEqual([true]);
+    expect(started.size).toBe(2);
+    expect(seriesOf(fake.calls[0] as VisitCall)).toBe(1);
+    // 系列ごとの帰属: レーン 0 は系列 1、レーン 1 は系列 2（作業の数が混ざらない）。
+    expect(fake.calls.map(({ options }) => `${String(options.laneAttribution?.lane)}:${String(seriesOf({ path: '', options }))}`).sort())
+      .toEqual(['0:1', '0:1', '1:2']);
+    expect(result.outcome).toMatchObject({ kind: 'RAN', endReason: 'COMPLETED', discoveryLanesDecision: 'P2' });
+    expect(result.document?.discoveryLanes).toEqual({ decision: 'P2' });
+  });
+
+  // PERF-06 L6: レーンの判断は discovery.json の任意の項目 `discoveryLanes.decision`（判断のない Run は項目なし。schema は閉じた一覧の外を拒む）。
+  it('PERF-06 L6: writes the lane decision of a seeded P=1 Run, writes nothing without a decision, and the schema refuses a value outside the list', async () => {
+    const seeded = await run(fakePorts(byLinks(FORK)).ports, { laneLoginSeed: SEEDED });
+    expect(seeded.document?.discoveryLanes).toEqual({ decision: 'P1_NOT_ELIGIBLE' });
+    const plain = await run(fakePorts(byLinks(FORK)).ports);
+    expect(plain.document !== null && 'discoveryLanes' in plain.document).toBe(false);
+    const outside = await validateArtifact('discovery', { ...seeded.document, discoveryLanes: { decision: 'P3' } });
+    expect(outside.ok).toBe(false);
+  });
+
+  it('PERF-06 L5: when the first page lost the session on the first series, reads it again on series 2 and keeps one work at a time', async () => {
+    const checked: boolean[] = [];
+    const { counted, state } = overlapCounted((call) => (seriesOf(call) === 1 ? LOST : byLinks(FORK)(call)));
+    const fake = fakePorts(counted);
+    const result = await run(fake.ports, { parallelism: 2, laneLoginSeed: SEEDED, onFirstLaneChecked: (alive) => checked.push(alive) });
+    expect(checked).toEqual([false]);
+    expect(fake.calls.map((call) => `${call.path}@${String(seriesOf(call))}`)).toEqual(['/admin@1', '/admin@2', '/a@2', '/b@2']);
+    // PERF-06 L6: path による切れの系列を factory の切れた系列に入れる（次の段へ渡す状態の選びから外す）。
+    expect(fake.lostSeries).toEqual([1]);
+    expect(state.max).toBe(1);
+    expect(result.sessionLost).toEqual([]);
+    expect(readPaths(result.document)).toEqual(['/admin', '/a', '/b']);
+    expect(result.outcome).toMatchObject({ kind: 'RAN', endReason: 'COMPLETED', discoveryLanesDecision: 'P1_SINGLE_SESSION' });
+    expect(result.document?.discoveryLanes).toEqual({ decision: 'P1_SINGLE_SESSION' });
+  });
+
+  it('PERF-06 L5: a series lost during P=2 drops its page and reads it again on the surviving series; the Run falls only when that is lost too', async () => {
+    const answerWith = (survivorLost: boolean) => (call: VisitCall, calls: readonly VisitCall[]): DiscoveryPageVisit => {
+      if (call.path === '/a' && calls.filter(({ path }) => path === '/a').length === 1) return LOST;
+      if (call.path === '/a' && survivorLost) return LOST;
+      return byLinks({ '/admin': ['/a', '/b', '/c'] })(call);
+    };
+    const survived = fakePorts(answerWith(false));
+    const result = await run(survived.ports, { parallelism: 2, laneLoginSeed: SEEDED });
+    const firstA = survived.calls.find(({ path }) => path === '/a');
+    const lostSeries = firstA === undefined ? undefined : seriesOf(firstA);
+    expect(result.sessionLost).toEqual([]);
+    expect([...readPaths(result.document)].sort()).toEqual(['/a', '/admin', '/b', '/c']);
+    // 切れた系列はもう使わない（その画面の読み直しと残りは生き残りの系列）。
+    expect(survived.calls.slice(survived.calls.indexOf(firstA as VisitCall) + 1).filter((call) => seriesOf(call) === lostSeries)).toEqual([]);
+    expect(survived.lostSeries).toEqual([lostSeries]);
+    expect(result.outcome).toMatchObject({ kind: 'RAN', endReason: 'COMPLETED', discoveryLanesDecision: 'P2' });
+    const fallen = await run(fakePorts(answerWith(true)).ports, { parallelism: 2, laneLoginSeed: SEEDED });
+    expect(fallen.sessionLost).toHaveLength(1);
+    expect(fallen.document?.endReason).toBe('AUTH_SESSION_LOST');
+    expect(notRead(fallen.document)).toContain('/a AUTH_SESSION_LOST');
+  });
+
+  // PERF-07 の R5（設計書 `2026-11-26-beaksight-perf-07-read-check-parallel-design.md` 6 章）: 判断が P2 で 2 系列とも切れていないときだけ、2 系列の状態を次の段へ
+  // 持ち越す（メモリの中だけ）。P1_SINGLE_SESSION・P1_LANE_LOGIN_FAILED・途中で片方が切れた P2 は、今どおり 1 系列。
+  it('PERF-07 R5: carries the states of both series to the next stage only for P2 with both series alive', async () => {
+    const carriedOf = async (answer: Parameters<typeof fakePorts>[0], seed: LaneLoginSeed): Promise<RunStageCarried['laneSeries'] | 'NONE'> => {
+      let carried: RunStageCarried | null = null;
+      await run(fakePorts(answer).ports, { parallelism: 2, laneLoginSeed: seed, onCarried: (value) => { carried = value; } });
+      return carried === null ? 'NONE' : (carried as RunStageCarried).laneSeries;
+    };
+    expect(await carriedOf(byLinks(FORK), SEEDED)).toEqual({ first: seriesStateOf(1), second: seriesStateOf(2) });
+    expect(await carriedOf((call) => (seriesOf(call) === 1 ? LOST : byLinks(FORK)(call)), SEEDED)).toBeUndefined();
+    expect(await carriedOf(byLinks(FORK), { kind: 'P1_LANE_LOGIN_FAILED' })).toBeUndefined();
+    expect(await carriedOf((call, calls) => (call.path === '/a' && calls.filter(({ path }) => path === '/a').length === 1 ? LOST : byLinks(FORK)(call)), SEEDED))
+      .toBeUndefined();
+  });
+
+  it('PERF-06 L5: after a failed second login, reads one work at a time without a series and reports whether the first page was alive', async () => {
+    const checked: boolean[] = [];
+    const failed: LaneLoginSeed = { kind: 'P1_LANE_LOGIN_FAILED' };
+    const fake = fakePorts(byLinks(FORK));
+    const result = await run(fake.ports, { parallelism: 2, laneLoginSeed: failed, onFirstLaneChecked: (alive) => checked.push(alive) });
+    expect(fake.seeds).toEqual([]);
+    expect(checked).toEqual([true]);
+    expect(fake.calls.map(seriesOf)).toEqual([0, 0, 0]);
+    expect(result.outcome).toMatchObject({ kind: 'RAN', endReason: 'COMPLETED', discoveryLanesDecision: 'P1_LANE_LOGIN_FAILED' });
+    expect(result.document?.discoveryLanes).toEqual({ decision: 'P1_LANE_LOGIN_FAILED' });
+    const lostChecks: boolean[] = [];
+    const lost = await run(fakePorts(() => LOST).ports, { parallelism: 2, laneLoginSeed: failed, onFirstLaneChecked: (alive) => lostChecks.push(alive) });
+    expect(lostChecks).toEqual([false]);
+    expect(lost.document?.endReason).toBe('AUTH_SESSION_LOST');
   });
 
   it('stops at the page limit, a lost session, the stop signal, the run time limit and a stop inside the press loop, leaving the rest unread', async () => {
@@ -325,7 +745,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     });
     if (first.outcome.kind !== 'RAN') throw new Error('the first crawl did not run');
     const reports: RunProgressReport[] = [];
-    const resume = { runDirectory: first.outcome.runDirectory, previousJobId: 'job-first' };
+    const resume = { runDirectory: first.outcome.runDirectory, previousJobIds: ['job-first'] };
     const second = await run(fakePorts(site).ports, {
       chainedAuditRunDirectory: audit, checkpoint: { identity: IDENTITY, resume }, jobId: 'job-second', output, onProgress: (report) => reports.push(report),
     });
@@ -399,7 +819,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     expect(firstRun.checkpointText ?? '').not.toContain(MARKER);
 
     const second = fakePorts(pressedSite(MARKER));
-    const resume = { runDirectory: firstRun.outcome.runDirectory, previousJobId: 'job-first' };
+    const resume = { runDirectory: firstRun.outcome.runDirectory, previousJobIds: ['job-first'] };
     const secondRun = await run(second.ports, { startPath: '/find', checkpoint: { identity: IDENTITY, resume }, jobId: 'job-second', output });
     expect(secondRun.outcome).toMatchObject({ kind: 'RAN', runId: firstRun.outcome.runId });
     expect(secondRun.document?.endReason).toBe('COMPLETED');
@@ -412,7 +832,7 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
 
     // 別のジョブ・別の設定の保存、壊れた保存は、口を開かずに止める（新しい Run を始めない）。
     for (const checkpoint of [
-      { identity: IDENTITY, resume: { ...resume, previousJobId: 'job-other' } },
+      { identity: IDENTITY, resume: { ...resume, previousJobIds: ['job-other'] } },
       { identity: { ...IDENTITY, targetConfigSha256: 'c'.repeat(64) }, resume },
       { identity: { ...IDENTITY, authenticationSha256: 'd'.repeat(64) }, resume },
     ]) {
@@ -421,8 +841,10 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
       expect(refused.opens).toEqual([]);
     }
     // 待ち行列の状態の URL が場所の鍵と合わない保存（スキーマには通る）も、口を開かずに止める（SFIX-1104-2）。
+    // Q54a: 全体を書いた前の版（2.0）の形にして書く（journal の行を直すと要約が合わなくなるので）。
     const checkpointFile = artifactFilePath(firstRun.outcome.runDirectory, DISCOVERY_CHECKPOINT_RELATIVE_PATH);
-    const saved = JSON.parse(readFileSync(checkpointFile, 'utf8')) as { coverage: { states: { url: string }[] } };
+    const { journal: _journal, ...whole } = structuredClone(await readDiscoveryCheckpointDocument(firstRun.outcome.runDirectory));
+    const saved = { ...whole, schemaVersion: 'discovery-checkpoint-schema/2.0' } as unknown as { coverage: { states: { url: string }[] } };
     const [state] = saved.coverage.states;
     if (state === undefined) throw new Error('the checkpoint has no state');
     state.url = `${state.url}?changed=1`;
@@ -436,6 +858,49 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     const broken = fakePorts(pressedSite(MARKER));
     expect((await run(broken.ports, { startPath: '/find', checkpoint: { identity: IDENTITY, resume }, jobId: 'job-fourth', output })).outcome.kind).toBe('RESUME_UNAVAILABLE');
     expect(broken.opens).toEqual([]);
+  });
+
+  // RS2（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D4）: もう一度の開始の続きは、同じ連なりの前の操作さがしのジョブのどれかの保存を使い、
+  // 使えない保存（別の設定など）なら止めずに新しい Run を始める（ログインし直した続きは、今のとおり止める。上の場面）。
+  it('continues the Run of any earlier discovery job of the same chain, and starts a new Run when the next start cannot use the checkpoint (RS2)', async () => {
+    const stop = new AbortController();
+    const output = join(directory, 'resume-chain');
+    const first = await run(fakePorts((call) => { stop.abort(); return byLinks(SITE)(call); }).ports, { checkpoint: { identity: IDENTITY }, stop, jobId: 'job-a', output });
+    if (first.outcome.kind !== 'RAN') throw new Error('the first crawl did not run');
+    const firstPaths = readPaths(first.document);
+
+    const continued = fakePorts(byLinks(SITE));
+    const resume = { runDirectory: first.outcome.runDirectory, previousJobIds: ['job-0', 'job-a'] };
+    const second = await run(continued.ports, { checkpoint: { identity: IDENTITY, resume }, jobId: 'job-b', output });
+    expect(second.outcome).toMatchObject({ kind: 'RAN', runId: first.outcome.runId });
+    expect(continued.calls.map(({ path }) => path).filter((path) => firstPaths.includes(path))).toEqual([]);
+    expect(second.document?.jobId).toBe('job-b');
+    expect(readPaths(second.document)).toEqual(expect.arrayContaining([...firstPaths]));
+
+    const fresh = fakePorts(byLinks(SITE));
+    const other = await run(fresh.ports, {
+      checkpoint: { identity: { ...IDENTITY, targetConfigSha256: 'c'.repeat(64) }, resume: { ...resume, newRunWhenUnusable: true } },
+      jobId: 'job-c', output: join(directory, 'resume-chain-new'),
+    });
+    expect(other.outcome.kind === 'RAN' && other.outcome.runDirectory !== first.outcome.runDirectory).toBe(true);
+    expect(fresh.calls.map(({ path }) => path)).toEqual(expect.arrayContaining([...firstPaths]));
+  });
+
+  // RS2b: 違反を見つけたら、続きのための保存に印を書く（点検の `safetyViolationDetected` と同じ名前）。成果物を書く前に落ちても、親の判定とワーカーの照合の
+  // どちらも、印のある保存を続きにしない。
+  it('marks the checkpoint at a safety violation, and neither the parent nor the worker continues a Run from a marked checkpoint (RS2b)', async () => {
+    const output = join(directory, 'violation-mark');
+    const violated = await run(fakePorts((call) => readVisit(url(call.path), { links: (SITE[call.path as keyof typeof SITE] ?? []).map(url), violation: call.path === '/admin/list' })).ports,
+      { checkpoint: { identity: IDENTITY }, jobId: 'job-v', output });
+    if (violated.outcome.kind !== 'RAN') throw new Error('the crawl did not run');
+    const { runDirectory } = violated.outcome;
+    expect((await readDiscoveryCheckpointDocument(runDirectory)).safetyViolationDetected).toBe(true);
+    expect(await chainDiscoveryCheckpointSafetyViolationOf(output, { jobKind: 'DISCOVERY', runDirectory: relative(output, runDirectory) })).toBe(true);
+
+    const resume = { runDirectory, previousJobIds: ['job-v'] };
+    expect((await run(fakePorts(byLinks(SITE)).ports, { checkpoint: { identity: IDENTITY, resume }, jobId: 'job-w', output })).outcome.kind).toBe('RESUME_UNAVAILABLE');
+    const fresh = await run(fakePorts(byLinks(SITE)).ports, { checkpoint: { identity: IDENTITY, resume: { ...resume, newRunWhenUnusable: true } }, jobId: 'job-x', output: join(directory, 'violation-mark-new') });
+    expect(fresh.outcome.kind === 'RAN' && fresh.outcome.runDirectory !== runDirectory).toBe(true);
   });
 
   it('reloads the page for the candidates left behind and records that it reloaded (COV-2)', async () => {
@@ -496,6 +961,8 @@ describe('RB-8: the discovery crawl loop on a fake crawl port', () => {
     expect(page?.state === 'READ' ? page.timeBreakdown : null).toMatchObject({ totalMs: 220, loadMs: 200, loads: 2, reloads: 1, otherMs: 20, stageEndMs: 0 });
     const text = debugFileOf(on.outcome) ?? '';
     expect(text).toContain('"point":"DISCOVERY_PAGE"');
+    // PERF-06 の D5: 行に作業のレーン（P=1 は 0）。
+    expect(text.split('\n').filter((line) => line.includes('"point":"DISCOVERY_')).every((line) => line.includes('"lane":0'))).toBe(true);
     expect(writtenAtProgress.some((written) => written.includes('"point":"DISCOVERY_PAGE"'))).toBe(true);
     expect(text).not.toContain('secret-value');
 

@@ -3,7 +3,6 @@
 // - 後片付けの期限は、利用者が `interactionTimeoutMs` を指定していないとき、操作の期限から切り離した自前の定数にする（BeakSight 自身の処理の守り）。
 import { describe, expect, it } from 'vitest';
 import {
-  INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES,
   INTERACTION_NOT_VERIFIABLE_REASON_CODES,
   INTERACTION_REASON_CODES,
 } from '../../src/core/evidence-types.js';
@@ -43,7 +42,9 @@ const CANDIDATE: InteractionCandidate = Object.freeze({
   boundingBox: Object.freeze({ x: 10, y: 20, width: 100, height: 30, top: 20, right: 110, bottom: 50, left: 10 }),
 });
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
-import { INTERACTION_CLEANUP_TIMEOUT_MS, interactionTimeoutsOf } from '../../src/orchestration/page-auditor.js';
+import { AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS } from '../../src/browser/context-factory.js';
+import { PRODUCTION_OBSERVATION_WINDOWS } from '../../src/core/observation-windows.js';
+import { interactionCleanupTimeoutMs, interactionTimeoutsOf } from '../../src/orchestration/page-audit/interaction-candidate.js';
 import { INTERACTION_REASON_DESCRIPTIONS } from '../../src/presentation/messages.js';
 import { createTestConfig } from '../helpers/test-config.js';
 
@@ -103,22 +104,21 @@ describe('L5: the interaction ends by the progress watch', () => {
   });
 
   it('cuts the cleanup timeout off the interaction timeout unless the user gave one', () => {
-    const unspecified = interactionTimeoutsOf(createTestConfig('http://127.0.0.1:1', '/'));
-    expect(unspecified).toMatchObject({ openEnded: true, cleanupTimeoutMs: INTERACTION_CLEANUP_TIMEOUT_MS });
-    const specified = interactionTimeoutsOf(createTestConfig('http://127.0.0.1:1', '/', { crawl: { interactionTimeoutMs: 4_000, navigationTimeoutMs: 9_000 } }));
+    const windows = PRODUCTION_OBSERVATION_WINDOWS;
+    const unspecified = interactionTimeoutsOf(createTestConfig('http://127.0.0.1:1', '/'), windows);
+    expect(unspecified).toMatchObject({ openEnded: true, cleanupTimeoutMs: interactionCleanupTimeoutMs(windows) });
+    // Q12（B-02）: 本番の後片付けの最初の close の期限（期限の半分。`auditInteraction`）は、閉じる前にページを離れて待つ手順（SD-2）より長い。
+    expect(Math.floor(unspecified.cleanupTimeoutMs / 2)).toBeGreaterThan(AUDIT_SEND_PAGE_LEAVE_TIMEOUT_MS + windows.beforeClose.auditSendCloseSettleMs);
+    const specified = interactionTimeoutsOf(createTestConfig('http://127.0.0.1:1', '/', { crawl: { interactionTimeoutMs: 4_000, navigationTimeoutMs: 9_000 } }), windows);
     expect(specified).toEqual({ openEnded: false, navigationTimeoutMs: 9_000, timeoutMs: 4_000, cleanupTimeoutMs: 4_000 });
   });
 });
 
-// SPEC-5（設計書 2026-11-14 5.1）: 押した後の確かめを 1 回の観察で決める。NOT_VERIFIABLE の理由は、今の版が書くコードと、前の版だけが書いた
-// 読むだけのコード（中断した Run の再開と前の記録を読むため）の和。今の版は、読むだけのコードを書かない。
-describe('SPEC-5: the written and the read-only reasons of NOT_VERIFIABLE', () => {
-  it('writes no read-only code, and reads every code', () => {
-    const readOnly: readonly string[] = INTERACTION_LEGACY_NOT_VERIFIABLE_REASON_CODES;
+// SPEC-5（設計書 2026-11-14 5.1）: 押した後の確かめを 1 回の観察で決める。NOT_VERIFIABLE の理由は、今の版が書くコードだけ。
+describe('SPEC-5: the written reasons of NOT_VERIFIABLE', () => {
+  it('writes every code', () => {
     const written = Object.keys(INTERACTION_NOT_VERIFIABLE_KIND_BY_REASON);
-    expect(written.filter((code) => readOnly.includes(code))).toEqual([]);
-    expect([...written, ...readOnly].sort()).toEqual([...INTERACTION_NOT_VERIFIABLE_REASON_CODES].sort());
-    expect(readOnly).toEqual(expect.arrayContaining(['PERSISTENCE_CHECK_DEADLINE', 'GEOMETRY_ONLY_CHANGED', 'RETAINED_INSPECTION_DOM_WORK_EXHAUSTED']));
+    expect(written.sort()).toEqual([...INTERACTION_NOT_VERIFIABLE_REASON_CODES].sort());
   });
 });
 

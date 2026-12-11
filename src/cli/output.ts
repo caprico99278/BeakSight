@@ -25,6 +25,7 @@ import {
 } from '../presentation/catalog.js';
 import { formatCount, formatDuration, formatElapsedTime, formatInteger, formatRequestsWithPeak, formatTimes } from '../presentation/format.js';
 import type { RunVersionDifference, RunVersionField } from '../orchestration/run-checkpoint.js';
+import type { AuditRunCheckpointWarning, AuditRunResumeDecision, AuditRunStartNotice } from '../orchestration/audit-run.js';
 import type { RunNotice, RunResumeUnavailableReason } from '../orchestration/run-coordinator.js';
 import {
   AUDIT_SEND_TEXT,
@@ -70,7 +71,7 @@ import {
   RUN_UNAVAILABLE_EXIT_CODE,
   RUN_UNAVAILABLE_OUTCOME,
   exitCodeForRunStatus,
-} from './exit-codes.js';
+} from '../core/exit-codes.js';
 
 /** 使い方の表示で使う、プログラムの名前（`package.json` の `bin`）。 */
 const PROGRAM_NAME = 'beaksight';
@@ -97,9 +98,6 @@ const CONTROL_CHARACTER_REPLACEMENT = ' ';
 /** 不明な値（例外、文字列）を、1行の技術的な詳細にする（上限付き。制御文字と改行は空白にする）。 */
 export const technicalDetailText = (value: unknown): string =>
   normalizeWhitespace(replaceControlCharacters(safeErrorMessage(value), CONTROL_CHARACTER_REPLACEMENT));
-
-/** 行の一覧を、LF で終わる1つの文字列にする。 */
-export const joinLines = (lines: readonly string[]): string => `${lines.join('\n')}\n`;
 
 const heading = (text: string): string => `${text}${HEADING_SUFFIX}`;
 
@@ -366,18 +364,35 @@ const RUN_RESUME_UNAVAILABLE_TEXTS = Object.freeze({
   CHECKPOINT_STORE_FAILED: checkpointStoreFailedText,
 } as const satisfies Record<RunResumeUnavailableReason, (runId: string) => string>);
 
-/** 途中の Run の再開のための保存を読めないので、再開の対象にしない行（壊れた保存）。 */
-export function unreadableCheckpointLines(runId: string): readonly string[] {
-  return [unreadableCheckpointText(runId)];
-}
+/** 再開の流れの知らせ（開始の知らせ・再開の判断・保存の終わり方の警告）。種類（`kind`）は 3 つの一覧で重ならない。 */
+export type RunResumeNotice = AuditRunStartNotice | AuditRunResumeDecision | AuditRunCheckpointWarning;
 
 /**
- * 設定が違うので、途中の Run を再開せずに、新しい Run を始める行。違う項目のパスは、`MAX_LISTED_CONFIG_DIFFERENCES` 件まで並べ、残りは
- * 件数だけを示す（`truncatedListText`）。
+ * 再開の流れの知らせの種類から行を引く表（設計書 4.7.1）。書き漏れは、型のエラーになる。
+ * - `CHECKPOINT_UNREADABLE`: 途中の Run の再開のための保存を読めないので、再開の対象にしない（壊れた保存）。
+ * - `CONFIG_DIFFERS`: 設定が違うので、途中の Run を再開せずに、新しい Run を始める。違う項目のパスは、`MAX_LISTED_CONFIG_DIFFERENCES` 件まで
+ *   並べ、残りは件数だけを示す（`truncatedListText`）。
+ * - `NEW_RUN`: 新しい Run では、知らせない。
+ * - `RESUME`: 途中の Run を、続きから再開する。監査を終えたページの数は、実行中の進み具合の行と同じ書き方（`監査を終えたページ <件数>`）にする。
+ * - `FINALIZE_ONLY`: 違反を検出した後の途中の Run なので、新しいページを監査せずに、最後の処理だけを行う。
+ * - `CHECKPOINT_FINISH_FAILED`: 最後の出力を書いた後に、保存の終わりを書けなかった警告。
+ * - `CHECKPOINT_CLEANUP_FAILED`: 終わった Run の、使わない再開のための保存を消せなかった警告（`path` は、消せなかったもの）。
  */
-export function differentConfigRunLines(runId: string, differences: readonly string[]): readonly string[] {
-  return [differentConfigRunText(runId, truncatedListText(differences, MAX_LISTED_CONFIG_DIFFERENCES))];
-}
+const RUN_RESUME_NOTICE_LINES: {
+  readonly [K in RunResumeNotice['kind']]: (notice: Extract<RunResumeNotice, { readonly kind: K }>) => readonly string[];
+} = Object.freeze({
+  CHECKPOINT_UNREADABLE: ({ runId }) => [unreadableCheckpointText(runId)],
+  CONFIG_DIFFERS: ({ runId, differences }) => [differentConfigRunText(runId, truncatedListText(differences, MAX_LISTED_CONFIG_DIFFERENCES))],
+  NEW_RUN: () => [],
+  RESUME: ({ runId, completedPages }) => [resumingRunText(runId, cliCountText(CLI_TEXT.progress.pagesFinished, formatCount(completedPages)))],
+  FINALIZE_ONLY: ({ runId }) => [finalizingRunText(runId)],
+  CHECKPOINT_FINISH_FAILED: () => [CLI_TEXT.resume.finishFailed],
+  CHECKPOINT_CLEANUP_FAILED: ({ path }) => [finishedCheckpointCleanupFailedText(technicalDetailText(path))],
+});
+
+/** 再開の流れの知らせの行（種類ごとの行は `RUN_RESUME_NOTICE_LINES`）。 */
+export const runResumeNoticeLines = (notice: RunResumeNotice): readonly string[] =>
+  (RUN_RESUME_NOTICE_LINES[notice.kind] as (notice: RunResumeNotice) => readonly string[])(notice);
 
 /** 版が違うので、途中の Run を再開できずに終える行。違う版の項目を、表示の名前、保存の値、今の値で、項目の順に並べる。 */
 export function differentVersionRunLines(runId: string, differences: readonly RunVersionDifference[]): readonly string[] {
@@ -385,18 +400,6 @@ export function differentVersionRunLines(runId: string, differences: readonly Ru
     runId,
     listText(differences.map(({ field, saved, current }) => versionDifferenceText(RUN_VERSION_FIELD_LABELS[field], saved, current))),
   )];
-}
-
-/**
- * 途中の Run を、続きから再開する行。監査を終えたページの数は、実行中の進み具合の行と同じ書き方（`監査を終えたページ <件数>`）にする。
- */
-export function resumingRunLines(runId: string, completedPages: number): readonly string[] {
-  return [resumingRunText(runId, cliCountText(CLI_TEXT.progress.pagesFinished, formatCount(completedPages)))];
-}
-
-/** 違反を検出した後の途中の Run なので、新しいページを監査せずに、最後の処理だけを行う行。 */
-export function finalizingRunLines(runId: string): readonly string[] {
-  return [finalizingRunText(runId)];
 }
 
 /**
@@ -412,14 +415,4 @@ export function runResumeUnavailableLines(input: {
     RUN_RESUME_UNAVAILABLE_TEXTS[input.reason](input.runId),
     ...(input.reason === 'CHECKPOINT_STORE_FAILED' ? detailLines([input.cause]) : []),
   ];
-}
-
-/** 最後の出力を書いた後に、保存の終わりを書けなかった警告の行。 */
-export function checkpointFinishFailedLines(): readonly string[] {
-  return [CLI_TEXT.resume.finishFailed];
-}
-
-/** 終わった Run の、使わない再開のための保存を消せなかった警告の行（`path` は、消せなかったもの）。 */
-export function finishedCheckpointCleanupFailedLines(path: string): readonly string[] {
-  return [finishedCheckpointCleanupFailedText(technicalDetailText(path))];
 }

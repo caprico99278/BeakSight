@@ -64,7 +64,7 @@ import { WriteResultDetails, WriteResultFacts, WriteResultWarning } from '../../
 import { bundlePartLabelOf } from '../../display/bundle-part-label';
 import { AUDIT_JOB_POLL_INTERVAL_MS } from '../../display/job-polling';
 import { finishedJobResultTextOf } from '../../display/next-steps';
-import { closedListReason, settleServerFunction, type ServerFunctionOutcome } from '../../display/server-function-outcome';
+import { closedListRejection, settleServerFunction, type ServerFunctionOutcome } from '../../display/server-function-outcome';
 import { useSiteNameOf } from '../../display/site-name';
 import {
   auditJobAuthStateDisplay,
@@ -152,20 +152,21 @@ type StopDialogKind = 'stop' | 'force';
  * DEF-146: 止められなかった理由（ジョブの管理が拒んだ理由か、止める要求が届かなかったこと）。読み方は共通の部品（`settleServerFunction`）。
  */
 type StopFailure = Exclude<
-  ServerFunctionOutcome<Extract<AuditJobStopView, { ok: true }>, Extract<AuditJobStopView, { ok: false }>['reason']>,
+  ServerFunctionOutcome<Extract<AuditJobStopView, { ok: true }>, StopRejection>,
   { readonly kind: 'ACCEPTED' }
 >;
 
 /** 止める要求を拒む理由の閉じた一覧の値か（一覧はカタログの鍵と同じ）。 */
-const isStopRejectionReason = closedListReason(AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS);
+type StopRejection = Extract<AuditJobStopView, { ok: false }>;
+const isStopRejection = closedListRejection<StopRejection['reason'], StopRejection>(AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS);
 
 /** DEF-146（の 3）: 「ログインを終えた」の結果の読み方（受け付けた・拒まれた・要求が届かなかった）。 */
 type LoginConfirmAccepted = Extract<ManualLoginConfirmView, { ok: true }>;
-type LoginConfirmRejectionReason = Extract<ManualLoginConfirmView, { ok: false }>['reason'];
-type LoginConfirmOutcome = ServerFunctionOutcome<LoginConfirmAccepted, LoginConfirmRejectionReason>;
+type LoginConfirmRejection = Extract<ManualLoginConfirmView, { ok: false }>;
+type LoginConfirmOutcome = ServerFunctionOutcome<LoginConfirmAccepted, LoginConfirmRejection>;
 
 /** DEF-146（の 3）: 「ログインを終えた」を拒む理由の閉じた一覧の値か（一覧はカタログの鍵と同じ）。 */
-const isLoginConfirmRejectionReason = closedListReason(LOCAL_UI_MANUAL_LOGIN_TEXT.rejectionReasons);
+const isLoginConfirmRejection = closedListRejection<LoginConfirmRejection['reason'], LoginConfirmRejection>(LOCAL_UI_MANUAL_LOGIN_TEXT.rejectionReasons);
 
 /** たたんだ詳しい内容の見出し（共通の部品 `AdvancedSettings` の見出し）。要点の文が、この語で案内する。 */
 const DETAILS_HEADING = LOCAL_UI_TEXT.advancedSettings.summary;
@@ -210,9 +211,12 @@ const resultTextOf = (job: AuditJobDetailView, result: JobSummaryResult): string
  * （`job-stop-requested`）の印を、同じ 1 行に付ける（状態の札は出さない。結果の文が状態を言う）。
  */
 function ResultLine({ job }: Readonly<{ job: AuditJobDetailView }>) {
-  const { result, chainStage } = job.summary;
+  const { result, chainStage, finishing } = job.summary;
   // OP-G2（OP-G の指示書の 6）: まとめて実行の連鎖が動いている間は、点検の画面にとどまり、今の段を言う（決めるのはサーバの要点 `summary.chainStage`）。
-  const textOfResult = chainStage === null ? resultTextOf(job, result) : LOCAL_UI_JOB_SUMMARY_TEXT.chainStage[chainStage];
+  // D436: 点検が全ページの作業を終えた後のまとめの段の間は、そのことを言う（決めるのはサーバの要点 `summary.finishing`）。
+  const textOfResult = finishing !== null
+    ? LOCAL_UI_JOB_SUMMARY_TEXT.finishing.summary
+    : chainStage === null ? resultTextOf(job, result) : LOCAL_UI_JOB_SUMMARY_TEXT.chainStage[chainStage];
   const inner = result === 'STOPPING'
     ? <span data-testid="job-stop-requested">{textOfResult}</span>
     : job.runStatus === null ? textOfResult : <span data-testid="job-run-status" data-run-status={job.runStatus}>{textOfResult}</span>;
@@ -241,6 +245,15 @@ function ProgressEstimate({ estimate }: Readonly<{ estimate: NonNullable<AuditJo
       {line(formatInteger(estimate.pagesFinished), totalText, formatInteger(minutes))}
     </p>
   );
+}
+
+/** D436: まとめの段の 1 行（見積もりの行の代わり。サーバの `summary.finishing` を書式にかけるだけ）。 */
+function FinishingStep({ finishing }: Readonly<{ finishing: NonNullable<AuditJobDetailView['summary']['finishing']> }>) {
+  const text = LOCAL_UI_JOB_SUMMARY_TEXT.finishing;
+  const parts = finishing.step === 'REPORT' && finishing.bundleParts !== undefined
+    ? text.bundleParts(formatInteger(finishing.bundleParts.written), formatInteger(finishing.bundleParts.total))
+    : '';
+  return <p data-testid="job-finishing-step" data-step={finishing.step}>{text.step[finishing.step]}{parts}</p>;
 }
 
 /** 主のボタン（要点の最後・左。サーバの `summary.primary` を描くだけ）。 */
@@ -868,6 +881,15 @@ function AutoLoginResult({ job, succeeded }: Readonly<{ job: AuditJobDetailView;
 function JobArtifacts({ job }: Readonly<{ job: AuditJobDetailView }>) {
   const text = LOCAL_UI_AUDIT_TEXT.job;
   const artifacts = job.artifacts.filter(({ kind }) => !ARTIFACTS_SHOWN_ELSEWHERE.has(kind));
+  // D436: 点検の作業がこの Run を書いている間は、一覧の代わりに、終わると出ることを言う（決めるのはサーバの `artifactsPending`）。
+  if (job.artifactsPending) {
+    return (
+      <section className="panel">
+        <h2 className="panel-heading">{text.artifactsHeading}</h2>
+        <p data-testid="job-artifacts-pending">{text.artifactsPending}</p>
+      </section>
+    );
+  }
   if (job.jobKind === WORKER_LOGIN_CHECK_JOB_KIND || artifacts.length === 0) {
     return null;
   }
@@ -991,7 +1013,7 @@ function JobDetailPage() {
   const confirmLogin = (): void => {
     setConfirmingLogin(true);
     setLoginConfirmResult(null);
-    void settleServerFunction<LoginConfirmAccepted, LoginConfirmRejectionReason>(confirm({ data: { jobId: job.jobId } }), isLoginConfirmRejectionReason)
+    void settleServerFunction<LoginConfirmAccepted, LoginConfirmRejection>(confirm({ data: { jobId: job.jobId } }), isLoginConfirmRejection)
       .then(setLoginConfirmResult)
       .finally(() => setConfirmingLogin(false));
   };
@@ -1012,6 +1034,7 @@ function JobDetailPage() {
         {job.write === null ? null : <p data-testid="job-write-no-cleanup">{LOCAL_UI_WRITE_TEXT.noCleanup}</p>}
         {/* 13 章の 11: 待つ間の進み具合（上限の見積もり）と、閉じても続くこと。 */}
         {summary.estimate === null ? null : <ProgressEstimate estimate={summary.estimate} />}
+        {summary.finishing === null ? null : <FinishingStep finishing={summary.finishing} />}
         {working ? <p data-testid="job-auto-refresh">{LOCAL_UI_JOB_SUMMARY_TEXT.autoRefresh(stopTarget)}</p> : null}
         {job.sessionLostUrl === null ? null : (
           <>
@@ -1066,9 +1089,9 @@ function JobDetailPage() {
         {stopFailure === null ? null : (
           <Notice kind="critical" heading={text.stopRejectedHeading}>
             {stopFailure.kind === 'REJECTED' ? (
-              <div data-testid="job-stop-rejection" data-reason={stopFailure.reason}>
-                <p>{AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS[stopFailure.reason].description}</p>
-                <p>{AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS[stopFailure.reason].action}</p>
+              <div data-testid="job-stop-rejection" data-reason={stopFailure.rejection.reason}>
+                <p>{AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS[stopFailure.rejection.reason].description}</p>
+                <p>{AUDIT_JOB_STOP_REJECTION_DESCRIPTIONS[stopFailure.rejection.reason].action}</p>
               </div>
             ) : (
               // DEF-146: 止める要求が届かなかった（何も出さずに消さない）。
@@ -1084,9 +1107,9 @@ function JobDetailPage() {
             ) : (
               <Notice kind="caution">
                 {loginConfirmResult.kind === 'REJECTED' ? (
-                  <div data-testid="job-manual-login-rejection" data-reason={loginConfirmResult.reason}>
+                  <div data-testid="job-manual-login-rejection" data-reason={loginConfirmResult.rejection.reason}>
                     <p>{LOCAL_UI_MANUAL_LOGIN_TEXT.rejected}</p>
-                    <p className="muted">{LOCAL_UI_MANUAL_LOGIN_TEXT.rejectionReasons[loginConfirmResult.reason]}</p>
+                    <p className="muted">{LOCAL_UI_MANUAL_LOGIN_TEXT.rejectionReasons[loginConfirmResult.rejection.reason]}</p>
                   </div>
                 ) : (
                   // DEF-146（の 3）: 要求が届かなかった（何も出さずに消さない。ボタンはもう一度押せる）。
@@ -1129,7 +1152,7 @@ function JobDetailPage() {
               setStopping(true);
               setStopFailure(null);
               // DEF-146: 例外（通信の誤り、入力の検証の誤り）と結果の形でない値も、理由として出し、ダイアログを閉じる（もう一度押せる）。
-              void settleServerFunction(stop({ data: { jobId: job.jobId, force: dialog === 'force' } }), isStopRejectionReason)
+              void settleServerFunction(stop({ data: { jobId: job.jobId, force: dialog === 'force' } }), isStopRejection)
                 .then((outcome) => {
                   setStopFailure(outcome.kind === 'ACCEPTED' ? null : outcome);
                   setDialog(null);
@@ -1152,9 +1175,10 @@ function JobDetailPage() {
       {/* 操作さがし・見るだけの確かめが途中で終わったときの、わけと次にすること（次にすることがないときは、詳しい内容）。 */}
       {job.profileJobEnd === null || !profileJobEndHasNextStep(job.profileJobEnd) ? null : <ProfileJobEndReason end={job.profileJobEnd} />}
 
-      {/* T43a（Task 43 の設計書 4.1）: ログインの確かめの成功の後に、次の手順（監査の開始）。 */}
+      {/* T43a（Task 43 の設計書 4.1）: 前に作ったログインの確かめの成功の後に、次の手順（監査の開始）。Q55: ログインの確かめの手順は、ID とパスワードの
+          手順の次にあったので、ID とパスワードの後の次の手順を出す（出るものは今までと同じ）。 */}
       {loginCheck && autoLoginSucceeded && job.currentProfile !== null ? (
-        <NextStepLinks profileId={job.profileId} after="LOGIN_CHECK" mode={job.currentProfile.mode} auth={job.currentProfile.auth} />
+        <NextStepLinks profileId={job.profileId} after="CREDENTIAL" mode={job.currentProfile.mode} auth={job.currentProfile.auth} />
       ) : null}
 
       {/* T30g: 書き込みのジョブの結果（送った値・レコードの番号・変えた所は、テスト用のサイトで確かめるのに使う。7 章）。 */}

@@ -21,9 +21,11 @@ import type { Page } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { approvalExternalFactsOf } from '../../../src/control/approval-external-facts.js';
 import { listScenarios, readScenario, revokeScenarioApproval } from '../../../src/control/approval/scenario-store.js';
+import { writeScreenRowKeyOf } from '../../../src/control/approval/autodraft-shared.js';
 import { approveForCheck } from '../../../src/control/approval/update-autodraft.js';
 import { readLatestRuleSet } from '../../../src/control/data-rules/rule-store.js';
-import { EXTERNAL_NOTIFICATION_AT_APPROVAL, planRuleSet, varyingFieldNamesOf } from '../../../src/control/data-rules-view.js';
+import { EXTERNAL_NOTIFICATION_AT_APPROVAL } from '../../../src/control/data-rules/field-evaluation.js';
+import { planRuleSet, varyingFieldNamesOf } from '../../../src/control/data-rules-view.js';
 import { createStartingJob, recordFinished, recordRunStarted } from '../../../src/control/job/job-store.js';
 import { listReadChecks } from '../../../src/control/job/read-check-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../../src/control/store/control-database.js';
@@ -62,10 +64,11 @@ import { writeFakeWorker, type FakeWorkerMode, type FakeWorkerValues } from '../
 import { fakeWorkerValuesOf } from '../../../tests/helpers/job-test-support.js';
 import { descendantsOf, listProcesses, waitUntilExited, type ProcessIdentity } from '../../../tests/helpers/process-tree.js';
 import { NO_JS_BINDING, sampleAction, sampleButton, sampleField, sampleForm } from '../../../tests/unit/discovery-candidate-samples.js';
-import { writeScreenNotCheckableKindOf } from '../src/display/write-screen-values';
+import { writeScreenNotCheckableKindOf } from '../src/shared/write-screen-values';
 import { isolationUnverifiedEvidenceRefOf } from '../src/server/isolation-evidence-ref';
-import { READ_CHECK_ADVANCED_SETTINGS } from './helpers/advanced-settings.ts';
+import { READ_CHECK_ADVANCED_SETTINGS, openAdvancedSettings } from './helpers/advanced-settings.ts';
 import { TEST_WORKER_ENTRY, rawRequest } from './helpers/local-server.ts';
+import { LOAD_FAILURE_PATTERN, abortRequest, expectRequestFailedLine } from './helpers/request-failure.ts';
 import { encodeServerFunctionPayload, isServerFunctionUrlOf } from './helpers/server-functions.ts';
 import { createProfileInStore, saveAuthSetupRequestInStore } from './helpers/profile-store-setup.ts';
 import { axeViolationsOf, expectAtMostOnePrimaryButton, primaryButtonLabelsInMain } from './helpers/screen-shape.ts';
@@ -128,7 +131,7 @@ describe('discovery-functions: the candidates, the READ checks and their screens
   const WORKER_ENTRY = TEST_WORKER_ENTRY;
 
   /** サーバの準備と Server Function の呼び出し（束の 1 つのサーバ。`helpers/ui-server.ts`）。 */
-  const { started, rootOf, contextOf, cookieOf, valueOf, setUp, tearDown } = sharedUiServerKitOf(serverKit);
+  const { started, rootOf, contextOf, cookieOf, valueOf, setUp, tearDown, idsOf } = sharedUiServerKitOf(serverKit);
 
   // -------------------------------------------------------------------------------------------------------------
   // 候補と成果物（分類と指紋は本物の部品で求める）
@@ -258,7 +261,7 @@ describe('discovery-functions: the candidates, the READ checks and their screens
   });
 
   /** 記録つきのページ（CSP の違反、console の誤り、外部への要求。CCX-16 の共通の補助）。 */
-  const { openPage, screenshot, expectCleanAndClosePages } = createUiPageKit({
+  const { openPage, screenshot, expectCleanAndClosePages, takeConsoleErrors } = createUiPageKit({
     contextOf,
     originOf: () => started().origin,
     screenshotDirectory: SCREENSHOT_DIRECTORY,
@@ -500,6 +503,94 @@ describe('discovery-functions: the candidates, the READ checks and their screens
       expect(await edit.getByTestId('read-check-rejection').getAttribute('data-reason')).toBe('READ_CHECK_REVISION_CONFLICT');
       await screenshot(edit, 'f05-read-check-conflict');
     });
+
+    // 定義の画面の保存の要求が届かない（通信の誤り）ときも、何も出さずに消えず、要求の誤りの 1 行を出す（共通の読み方の REQUEST_FAILED）。
+    // 保存のボタンはもう一度押せ、入れた値はフォームに残り、拒否の表示は出さない。定義は保存されない。
+    it('shows the request error on the READ check form when the save request fails, and keeps the entered values', async () => {
+      const UNSAVED_VALUE = 'unsaved-value';
+      const before = await valueOf<{ definitions: readonly { readCheckId: string; revision: number; definition: unknown }[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      const [current] = before.definitions;
+      if (current === undefined) {
+        throw new Error('the READ check definition was not found');
+      }
+      const editPath = `/read-checks/${PROFILE_ID}/${current.readCheckId}`;
+      const edit = await openPage(editPath);
+      await edit.getByTestId('read-check-form').waitFor({ timeout: UI_TIMEOUT_MS });
+      const query = edit.getByTestId('read-check-parameters').getByLabel('q', { exact: true });
+      await query.fill(UNSAVED_VALUE);
+      // テストだけの操作: 画面が送る保存の要求を、通信の誤りで終える（Server Function の呼び出しが例外を投げる）。
+      await edit.route((url) => isServerFunctionUrlOf(idsOf(), 'updateReadCheckFn', url), abortRequest);
+      const save = edit.getByTestId('read-check-save');
+      await save.click();
+      await expectRequestFailedLine(edit, 'read-check-form-request-failed', UI_TIMEOUT_MS, 'save');
+      await expect.poll(async () => save.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await query.inputValue()).toBe(UNSAVED_VALUE);
+      expect(await edit.getByTestId('read-check-rejection').count()).toBe(0);
+      expect(new URL(edit.url()).pathname).toBe(editPath);
+      // 保存されていない（版も中身も、開いたときのまま）。
+      const after = await valueOf<{ definitions: readonly { readCheckId: string; revision: number; definition: unknown }[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      expect(after.definitions.find(({ readCheckId }) => readCheckId === current.readCheckId))
+        .toEqual(expect.objectContaining({ revision: current.revision, definition: current.definition }));
+      await screenshot(edit, 'f06-read-check-save-request-failed');
+      await edit.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。
+      expect(takeConsoleErrors(edit, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    });
+
+    // 定義の画面の削除（確かめのダイアログの後）の要求が届かない（通信の誤り）ときも、ダイアログを閉じて、要求の誤りの 1 行を出す。
+    // 定義の画面に残り、削除の拒否の表示は出さない。定義は削除されない。
+    it('shows the request error and closes the dialog when the remove request of a READ check fails, and keeps the definition', async () => {
+      const before = await valueOf<{ definitions: readonly { readCheckId: string; revision: number }[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      const [current] = before.definitions;
+      if (current === undefined) {
+        throw new Error('the READ check definition was not found');
+      }
+      const editPath = `/read-checks/${PROFILE_ID}/${current.readCheckId}`;
+      const edit = await openPage(editPath);
+      await edit.getByTestId('read-check-form').waitFor({ timeout: UI_TIMEOUT_MS });
+      await openAdvancedSettings(edit, READ_CHECK_ADVANCED_SETTINGS, UI_TIMEOUT_MS);
+      // テストだけの操作: 画面が送る削除の要求を、通信の誤りで終える（Server Function の呼び出しが例外を投げる）。
+      await edit.route((url) => isServerFunctionUrlOf(idsOf(), 'cancelReadCheckFn', url), abortRequest);
+      await edit.getByTestId('read-check-remove').click();
+      const dialog = edit.getByRole('dialog', { name: LOCAL_UI_READ_CHECK_TEXT.removeDialog.title });
+      await dialog.waitFor({ timeout: UI_TIMEOUT_MS });
+      await dialog.getByRole('button', { name: LOCAL_UI_READ_CHECK_TEXT.removeDialog.confirm, exact: true }).click();
+      await expectRequestFailedLine(edit, 'read-check-remove-request-failed', UI_TIMEOUT_MS, 'remove');
+      await expect.poll(async () => dialog.isVisible(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await edit.getByTestId('read-check-remove-rejection').count()).toBe(0);
+      expect(new URL(edit.url()).pathname).toBe(editPath);
+      // 削除されていない（定義は同じ版のまま一覧にある）。
+      const after = await valueOf<{ definitions: readonly { readCheckId: string; revision: number }[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      expect(after.definitions.find(({ readCheckId }) => readCheckId === current.readCheckId)).toEqual(expect.objectContaining({ revision: current.revision }));
+      await screenshot(edit, 'f07-read-check-remove-request-failed');
+      await edit.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。
+      expect(takeConsoleErrors(edit, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    });
+
+    // READ の確かめの画面の「確かめる」の要求が届かない（通信の誤り）ときも、何も出さずに消えず、要求の誤りの 1 行を出す。作業の画面へ移らず、ボタンは
+    // もう一度押せ、開始の拒否の表示は出さない。作業は始まらない（定義は上の場面で作ってあり、開始の Server Function は受け付ける状態）。
+    it('shows the request error on the READ check screen when the start request fails, and starts nothing', async () => {
+      const before = await valueOf<{ results: readonly unknown[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      const path = `/read-checks/${PROFILE_ID}`;
+      const page = await openPage(path);
+      const start = page.getByTestId('read-check-start');
+      await start.waitFor({ timeout: UI_TIMEOUT_MS });
+      // テストだけの操作: 画面が送る開始の要求を、通信の誤りで終える（Server Function の呼び出しが例外を投げる）。
+      await page.route((url) => isServerFunctionUrlOf(idsOf(), 'startReadCheckFn', url), abortRequest);
+      await start.click();
+      await expectRequestFailedLine(page, 'read-check-start-request-failed', UI_TIMEOUT_MS, 'start');
+      await expect.poll(async () => start.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await start.textContent()).toBe(LOCAL_UI_READ_CHECK_TEXT.submit);
+      expect(await page.getByText(LOCAL_UI_READ_CHECK_TEXT.rejectedHeading, { exact: true }).count()).toBe(0);
+      expect(new URL(page.url()).pathname).toBe(path);
+      const after = await valueOf<{ results: readonly unknown[] }>('readCheckPageFn', 'GET', { profileId: PROFILE_ID });
+      expect(after.results.length).toBe(before.results.length);
+      await screenshot(page, 'f08-read-check-start-request-failed');
+      await page.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。
+      expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    });
   });
 
   // T28b（Task 28 の設計書 2 章のユーザーの判断 1、4.5、10 章の 5）: 書き込みのモード（`TEST_APPROVED_WRITE`）のプロファイルでも、認証の設定・発見・READ の
@@ -608,7 +699,7 @@ describe('scenario-autodraft-ui: the scenario drafts made by one press (FM2b)', 
   const text = LOCAL_UI_AUTO_DRAFT_TEXT;
 
   /** サーバの準備と Server Function の呼び出し（束の 1 つのサーバ。`helpers/ui-server.ts`）。 */
-  const { started, rootOf, contextOf, valueOf, setUp, tearDown } = sharedUiServerKitOf(serverKit);
+  const { started, rootOf, contextOf, valueOf, setUp, tearDown, idsOf } = sharedUiServerKitOf(serverKit);
   const state = { createId: '', targetPath: '' };
   /** PL-D2: 作る前に開いておいた、もう 1 つのタブ（記録しないで開き、使う場面で記録に入れる。各テストの後に閉じないため）。 */
   let otherTab: Page | undefined;
@@ -719,7 +810,7 @@ describe('scenario-autodraft-ui: the scenario drafts made by one press (FM2b)', 
     environmentEvidenceRef: 'fm2b-evidence',
   });
 
-  const { openPage, recordPage, tabTo, screenshot, expectCleanAndClosePages } = createUiPageKit({
+  const { openPage, recordPage, tabTo, screenshot, expectCleanAndClosePages, takeConsoleErrors } = createUiPageKit({
     contextOf,
     originOf: () => started().origin,
     maxTabPresses: MAX_TAB_PRESSES,
@@ -774,6 +865,28 @@ describe('scenario-autodraft-ui: the scenario drafts made by one press (FM2b)', 
 
   describe('FM2b: the scenario drafts made by one press on the discovery screen', () => {
     // 束: 前の「registers the Server Functions and rejects the inputs that do not match the schemas」は消した（頭の注の「削った場面と別の所」）。
+
+    // 作る要求が届かない（通信の誤り）ときも、何も出さずに消えず、要求の誤りの 1 行を出す（共通の読み方の REQUEST_FAILED）。ボタンはもう一度押せ、
+    // 作れない理由（blocker）も作った結果も出さない。要求は届かないので何も作らない（次の場面の最初の確かめも、下書きが 0 件のまま）。
+    // 束: 作った後はボタンが消えるので、下書きを作る場面より前に置く。
+    it('shows the request error when the request to make the drafts fails, and the button can be pressed again', async () => {
+      const page = await openPage(`/discovery/${PROFILE_ID}`);
+      const panel = page.getByTestId('auto-draft-panel');
+      await panel.waitFor({ timeout: UI_TIMEOUT_MS });
+      // テストだけの操作: 画面が送る作る要求を、通信の誤りで終える（Server Function の呼び出しが例外を投げる）。
+      await page.route((url) => isServerFunctionUrlOf(idsOf(), 'createScenarioAutoDraftsFn', url), abortRequest);
+      const makeButton = panel.getByTestId('auto-draft-open');
+      await makeButton.click();
+      await expectRequestFailedLine(page, 'scenario-autodraft-request-failed', UI_TIMEOUT_MS, 'make drafts');
+      await expect.poll(async () => makeButton.isDisabled(), { timeout: UI_TIMEOUT_MS }).toBe(false);
+      expect(await page.getByTestId('auto-draft-result-blocker').count()).toBe(0);
+      expect(await page.getByTestId('auto-draft-result').count()).toBe(0);
+      expect(withControlData((database) => listScenarios(database, PROFILE_ID))).toEqual([]);
+      await screenshot(page, 'fm2b-01-request-failed');
+      await page.close();
+      // わざと起こした読み込みの誤りだけを、console の誤りの記録から外す（ほかの誤りは、各テストの後の確かめで誤りになる）。
+      expect(takeConsoleErrors(page, LOAD_FAILURE_PATTERN).length).toBeGreaterThan(0);
+    });
 
     // PL-U の修正の 1 回目（設計書 14.1 の判断、U3）: 確認のダイアログはなくした（1 回の押下で作る。下書きは何も送らず、書き込みの OK の前に中身を見られる）。
     // 前の「確認のダイアログに作るものを出し、やめると何も作らない」の場面は、ダイアログがないので消した。作ったものは、結果の 1 行と一覧で確かめる。
@@ -1036,7 +1149,10 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
   };
   const apiButtonOf = (pagePath: string, method: 'POST' | 'PATCH', query: string): DiscoveryCandidate =>
     apiButtonWithFieldsOf(pagePath, method, query, BASE_SENT_FIELDS, MARKERS);
+  /** DEF-358: 一覧の行の鍵（候補の識別と型の組）。 */
+  const rowKeyOf = (candidate: DiscoveryCandidate): string => writeScreenRowKeyOf(candidate.identityDigest, candidate.submissionProbe?.shapeDigest ?? null);
   const CREATE = apiButtonOf(NEW_PATH, 'POST', 'select=*');
+  const CREATE_ROW_KEY = rowKeyOf(CREATE);
   const UPDATE = apiButtonOf(EDIT_PATH, 'PATCH', 'id=eq.1&select=*');
 
   const documentOf = (): DiscoveryDocument => ({
@@ -1541,7 +1657,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('keeps the NOT_DECIDABLE line and says that the update of the screen cannot be handled automatically', async () => {
       const rows = (await valueOf<{ rows: readonly (WriteScreenRowValue & { readonly updateState: string | null; readonly updateOpenerUnnamedOnly: boolean })[] } | null>(
         'writeScreensFn', 'GET', { profileId: UNNAMED_PROFILE_ID }))?.rows ?? [];
-      const row = rows.find(({ rowKey }) => rowKey === CREATE.identityDigest);
+      const row = rows.find(({ rowKey }) => rowKey === CREATE_ROW_KEY);
       expect(row).toMatchObject({ state: 'CHECKABLE', updateState: 'NOT_DECIDABLE', updateOpenerUnnamedOnly: true });
       const page = await openPage(`/profiles/${UNNAMED_PROFILE_ID}`);
       const list = page.getByTestId('write-screens');
@@ -1592,10 +1708,10 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       withControlData((database) => listReadChecks(database, REDRAFT_PROFILE_ID)).find((definition) => definition.readCheckId === readCheckId)?.definition.targetPagePath;
     const check = async (checked: boolean): Promise<void> => {
       const row = (await valueOf<{ rows: readonly WriteScreenRowValue[] } | null>('writeScreensFn', 'GET', { profileId: REDRAFT_PROFILE_ID }))?.rows
-        .find(({ rowKey }) => rowKey === CREATE.identityDigest);
+        .find(({ rowKey }) => rowKey === CREATE_ROW_KEY);
       expect(row).toBeDefined();
       expect(await valueOf('saveWriteScreenCheckFn', 'POST', {
-        profileId: REDRAFT_PROFILE_ID, rowKey: CREATE.identityDigest, checked, mayNotifyShown: row?.mayNotify ?? false,
+        profileId: REDRAFT_PROFILE_ID, rowKey: CREATE_ROW_KEY, checked, mayNotifyShown: row?.mayNotify ?? false,
       })).toEqual({ ok: true });
     };
     /** 点検の段で、一覧の画面へのリンクを見つけた形（終わった点検のジョブと、その成果物の `page.json`）。 */
@@ -1780,13 +1896,13 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       await setUpProfile(READ_PROFILE_ID);
       await discover(READ_PROFILE_ID, createOnlyDocumentOf(CREATE));
       // 前の決まりの代わり（OP-S と同じ）: 点検の段のリンクがないうちのチェックは、推した詳細の画面で答え合わせをする手順になる。
-      await check(READ_PROFILE_ID, CREATE.identityDigest, true);
+      await check(READ_PROFILE_ID, CREATE_ROW_KEY, true);
       const old = scenarioOf(READ_PROFILE_ID, 'CREATE');
       expect(old.state).toBe('APPROVED');
       expect(readCheckOf(READ_PROFILE_ID, old.current.verification.readVerification?.readCheckId)?.targetPagePath).toBe(COMMON_DETAIL_TEMPLATE);
       // チェックは入ったまま（外して入れ直さない）で、点検の段が一覧の画面のリンクを見つけた。
       addAuditStageLinkToList(READ_PROFILE_ID);
-      expect(await rowOf(READ_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKED' });
+      expect(await rowOf(READ_PROFILE_ID, CREATE_ROW_KEY)).toMatchObject({ state: 'CHECKED' });
       await startChain(READ_PROFILE_ID);
       const rebuilt = scenarioOf(READ_PROFILE_ID, 'CREATE');
       expect(rebuilt.scenarioId).toBe(old.scenarioId);
@@ -1799,7 +1915,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       // 送る中身は同じ。
       expect(rebuilt.current.fieldNames).toEqual(old.current.fieldNames);
       expect(rebuilt.current.api).toEqual(old.current.api);
-      expect(await rowOf(READ_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKED' });
+      expect(await rowOf(READ_PROFILE_ID, CREATE_ROW_KEY)).toMatchObject({ state: 'CHECKED' });
       // 1: 中身が同じなら、もう一度始めても版は変わらない。
       await startChain(READ_PROFILE_ID);
       const again = scenarioOf(READ_PROFILE_ID, 'CREATE');
@@ -1838,7 +1954,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('revokes the approved steps that no checked row shows (the API shape changed), so they are not handed to the write stage', async () => {
       await setUpProfile(UNLISTED_PROFILE_ID);
       await discover(UNLISTED_PROFILE_ID, createOnlyDocumentOf(CREATE));
-      await check(UNLISTED_PROFILE_ID, CREATE.identityDigest, true);
+      await check(UNLISTED_PROFILE_ID, CREATE_ROW_KEY, true);
       const old = scenarioOf(UNLISTED_PROFILE_ID, 'CREATE');
       expect(old.state).toBe('APPROVED');
       // 次の操作さがしで、同じ画面の送る欄が変わった（電話の欄が増えた。送る中身の形が変わる）。
@@ -1847,7 +1963,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       expect(changed.identityDigest).toBe(CREATE.identityDigest);
       await discover(UNLISTED_PROFILE_ID, createOnlyDocumentOf(changed));
       // 一覧には、チェックとして出ない（古い手順は、この行に結び付かない）。
-      expect(await rowOf(UNLISTED_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKABLE' });
+      expect(await rowOf(UNLISTED_PROFILE_ID, rowKeyOf(changed))).toMatchObject({ state: 'CHECKABLE' });
       // DEF-199: 意図した取り消しは、誤りの出力（標準エラー・誤りの文）でなく、誤りでない知らせの文で、理由のコードだけを添えて出す。
       const errorOutput: string[] = [];
       const collectError = (chunk: string): void => {
@@ -1867,7 +1983,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       expect(scenarios.find(({ scenarioId }) => scenarioId === old.scenarioId)?.state).toBe('REVOKED');
       expect(scenarios.filter(({ state: scenarioState }) => scenarioState === 'APPROVED')).toEqual([]);
       expect(await valueOf('auditStartSummaryFn', 'GET', { profileId: UNLISTED_PROFILE_ID })).toMatchObject({ writesOnCheckedScreens: false });
-      expect(await rowOf(UNLISTED_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKABLE' });
+      expect(await rowOf(UNLISTED_PROFILE_ID, rowKeyOf(changed))).toMatchObject({ state: 'CHECKABLE' });
     });
 
     // WSO: チェックした画面があるときだけ、開始の画面に「点検する画面」の 2 択が出る。既定は「サイトの全部の画面」。選んだ範囲を、点検の開始の要求に入れて送る。
@@ -1883,12 +1999,12 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
 
       await setUpProfile(scopeProfileId);
       await discover(scopeProfileId, createOnlyDocumentOf(CREATE));
-      await check(scopeProfileId, CREATE.identityDigest, true);
-      // REV-WSO の M-2: 前の点検が最後まで終わらなかった形（終わり方の記録のない監査のジョブ）。
+      await check(scopeProfileId, CREATE_ROW_KEY, true);
+      // REV-WSO の M-2: 前の点検が最後まで終わらなかった形（終わり方の記録のない監査のジョブ。RS5: まとめて実行の連なりの最初の段）。
       withControlData((database) => {
         const jobId = 'wso-unfinished-audit';
         expect(createStartingJob(database, {
-          jobId, jobKind: WORKER_AUDIT_JOB_KIND, profileId: scopeProfileId, profileRevision: FIRST_REVISION, startNew: true, createdAt: AUDIT_CREATED_AT,
+          jobId, jobKind: WORKER_AUDIT_JOB_KIND, profileId: scopeProfileId, profileRevision: FIRST_REVISION, startNew: true, createdAt: AUDIT_CREATED_AT, chainId: jobId,
         }, () => null)).toEqual({ ok: true });
         expect(recordRunStarted(database, jobId, { runId: AUDIT_RUN_ID as RunId, runDirectory: AUDIT_RUN_ID, startedAt: AUDIT_CREATED_AT })).toBe(true);
         expect(recordFinished(database, jobId, { kind: 'RAN', exitCode: 0, runId: AUDIT_RUN_ID as RunId, runDirectory: AUDIT_RUN_ID, runStatus: 'PARTIAL' },
@@ -1961,7 +2077,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('refuses the start when the approvals that no checked row shows cannot be revoked', async () => {
       await setUpProfile(GUARD_PROFILE_ID);
       await discover(GUARD_PROFILE_ID, createOnlyDocumentOf(CREATE));
-      await check(GUARD_PROFILE_ID, CREATE.identityDigest, true);
+      await check(GUARD_PROFILE_ID, CREATE_ROW_KEY, true);
       const old = scenarioOf(GUARD_PROFILE_ID, 'CREATE');
       // 取り消しの口が誤りになる形: 後の時刻で承認し直した（今の時刻の取り消しは、最後の変更より前の時刻なので拒まれる）。
       await reapproveLater(GUARD_PROFILE_ID, old.scenarioId);
@@ -1976,7 +2092,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('keeps the checks and refuses the start when the facts for the approval cannot be read', async () => {
       await setUpProfile(FACTS_PROFILE_ID);
       await discover(FACTS_PROFILE_ID, createOnlyDocumentOf(CREATE));
-      await check(FACTS_PROFILE_ID, CREATE.identityDigest, true);
+      await check(FACTS_PROFILE_ID, CREATE_ROW_KEY, true);
       const old = scenarioOf(FACTS_PROFILE_ID, 'CREATE');
       expect(old.state).toBe('APPROVED');
       const targetFile = `${rootOf().root}/local/targets/${FACTS_PROFILE_ID}.json`;
@@ -1990,7 +2106,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       const after = scenarioOf(FACTS_PROFILE_ID, 'CREATE');
       expect(after.state).toBe('APPROVED');
       expect(after.revision).toBe(old.revision);
-      expect(await rowOf(FACTS_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKED' });
+      expect(await rowOf(FACTS_PROFILE_ID, CREATE_ROW_KEY)).toMatchObject({ state: 'CHECKED' });
     });
 
     // OP-T fix round 2（I-2）: 1 つの登録に、承認済みの更新が 2 つ結び付く（更新の送る中身の形が変わり、チェックし直して新しい更新ができた）。行に出ていない更新は、
@@ -1998,7 +2114,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
     it('revokes the approved updates of a checked screen other than the one the row shows', async () => {
       await setUpProfile(UPDATES_PROFILE_ID);
       await discover(UPDATES_PROFILE_ID, documentOf());
-      await check(UPDATES_PROFILE_ID, CREATE.identityDigest, true);
+      await check(UPDATES_PROFILE_ID, CREATE_ROW_KEY, true);
       const create = scenarioOf(UPDATES_PROFILE_ID, 'CREATE');
       const oldUpdate = scenarioOf(UPDATES_PROFILE_ID, 'UPDATE');
       expect([create.state, oldUpdate.state]).toEqual(['APPROVED', 'APPROVED']);
@@ -2012,7 +2128,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
           ? { ...page, record: { ...page.record, candidates: [changedUpdate] } }
           : page)),
       });
-      await check(UPDATES_PROFILE_ID, CREATE.identityDigest, true);
+      await check(UPDATES_PROFILE_ID, CREATE_ROW_KEY, true);
       const approvedUpdatesOf = () => withControlData((database) => listScenarios(database, UPDATES_PROFILE_ID))
         .filter(({ current, state: scenarioState }) => current.kind === 'UPDATE' && scenarioState === 'APPROVED')
         .map(({ scenarioId }) => scenarioId);
@@ -2024,7 +2140,7 @@ describe('write-stage-screens-ui: the screens of the write stage', () => {
       // 行に出ていない（古い形の）更新は取り消され、行が出している更新だけが承認済みで残る（書き込みの段の対象は、この 1 つだけ）。
       expect(approvedUpdatesOf()).toEqual([newUpdateId]);
       expect(scenarioOf(UPDATES_PROFILE_ID, 'CREATE').state).toBe('APPROVED');
-      expect(await rowOf(UPDATES_PROFILE_ID, CREATE.identityDigest)).toMatchObject({ state: 'CHECKED' });
+      expect(await rowOf(UPDATES_PROFILE_ID, CREATE_ROW_KEY)).toMatchObject({ state: 'CHECKED' });
     });
 
     it('rebuilds the steps of a form screen when the check is put again (OP-S, the form shape)', async () => {

@@ -1,9 +1,9 @@
 import { measurementTagOf } from '../core/measurement-services.js';
 import { REDACTED } from '../core/redaction.js';
 import { asHttpSchemeUrl, redactServiceOriginUrl, redactUrlQueryValues } from '../core/url-redaction.js';
-import { canonicalizeAllowedOrigins, redactUrlCredentials } from '../crawl/normalize-url.js';
-import { isSecretLikeHeaderName, isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
-import { hasAllowedOrigin } from './request-policy.js';
+import { canonicalizeAllowedOrigins, redactUrlCredentials } from '../core/normalize-url.js';
+import { isSecretLikeHeaderName, isSecretUrlQueryName } from '../core/secret-query-names.js';
+import { hasCanonicalAllowedOrigin } from './request-policy.js';
 
 /**
  * header の値のうち、名前が秘密に見えるものを `REDACTED` にした写し（名前は書かれたまま残す。入力は変えない）。CCX-4: 名前の語の一覧と
@@ -23,7 +23,7 @@ export function redactHeaders(headers: Record<string, string>): Record<string, s
 
 // T27c: 値を伏せる query の名前の一覧と判定の owner は `src/core/secret-query-names.ts`（`src/control/` からも使うため）。ここは今の名前のまま
 // 公開し直す（振る舞いは変えない）。
-export { SECRET_URL_QUERY_PARAMETER_NAMES, isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
+export { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
 
 /** query の始まり（伏せる対象になりうる URL の候補の印）。 */
 const QUERY_START = '?';
@@ -31,13 +31,13 @@ const QUERY_START = '?';
 /**
  * URL（絶対でも相対でもよい。成果物に書く形のまま）の秘密を伏せる。
  * 1. userinfo は、`redactUrlCredentials` で伏せる（今の規則と同じ）。
- * 2. query の組のうち、名前が値を伏せる名前（`isSecretUrlQueryParameterName`）の組の値を伏せる（組の扱いの owner は `src/core/url-redaction.ts` の
+ * 2. query の組のうち、名前が値を伏せる名前（`isSecretUrlQueryName`。DEF-435）の組の値を伏せる（組の扱いの owner は `src/core/url-redaction.ts` の
  *    `redactUrlQueryValues`。T35c で移した）。ほかの部分（path、値を伏せない組、区切り）は、書かれたまま残す。
  * 3. fragment（`#` から後）は触らない。`#` が `?` より前にあれば、query はない。
  * 同じ値を 2 回通しても変わらない。
  */
 export function redactUrlSecrets(url: string): string {
-  return redactUrlQueryValues(redactUrlCredentials(url), isSecretUrlQueryParameterName);
+  return redactUrlQueryValues(redactUrlCredentials(url), isSecretUrlQueryName);
 }
 
 /**
@@ -79,9 +79,16 @@ const splitAtAbsoluteUrlStarts = (candidate: string): readonly string[] => {
   return bounds.slice(0, -1).map((start, position) => candidate.slice(start, bounds[position + 1]));
 };
 
-/** 区切りが、承認したサービスの Origin の URL か（WebSocket の URL は http(s) に読み替えて、Origin の照合の owner `hasAllowedOrigin` で比べる）。 */
+/** URL の scheme の終わりの印（基準の URL なしの解析は、これがなければ必ず失敗する）。 */
+const SCHEME_END = ':';
+
+/**
+ * 区切りが、承認したサービスの Origin の URL か（WebSocket の URL は http(s) に読み替えて、Origin の照合の owner `hasCanonicalAllowedOrigin` で比べる。
+ * `serviceOrigins` は正規化済み）。Q01（総合監査 C-01）: `:` を含まない区切りは、URL の解析が必ず失敗するので解析しない（`http:host` のような `//` の
+ * ない形は `:` を含むので、今どおり解析する）。
+ */
 const isServiceOriginUrl = (part: string, serviceOrigins: ReadonlySet<string>): boolean =>
-  hasAllowedOrigin(asHttpSchemeUrl(part), serviceOrigins);
+  part.includes(SCHEME_END) && hasCanonicalAllowedOrigin(asHttpSchemeUrl(part), serviceOrigins);
 
 /**
  * 候補の中の、承認したサービスの Origin の URL を伏せる（T35R2-fix。T35R2 の I-1）。始まりごとに区切ったうち、最初のサービスの Origin の URL から
@@ -102,12 +109,18 @@ const redactServiceOriginUrlsInCandidate = (candidate: string, serviceOrigins: R
  * サービスの Origin の URL は、区切る前の全体（query の値に入った別の URL を含む）を伏せる（`redactServiceOriginUrlsInCandidate`）。
  */
 export function redactUrlSecretsInText(text: string, options: UrlSecretRedactionOptions = {}): string {
-  const serviceOrigins = canonicalizeAllowedOrigins(options.serviceOrigins ?? []);
-  return text.replace(URL_CANDIDATE, (candidate) => {
+  return redactUrlSecretsInTextBy(text, canonicalServiceOriginsOf(options));
+}
+
+/** Q01（総合監査 C-01）: 承認したサービスの Origin の一覧の正規化（伏せ字の呼び出しごとに 1 回。値の木の文字列ごとには行わない）。 */
+const canonicalServiceOriginsOf = (options: UrlSecretRedactionOptions): ReadonlySet<string> => canonicalizeAllowedOrigins(options.serviceOrigins ?? []);
+
+/** `redactUrlSecretsInText` の本体（`serviceOrigins` は正規化済み）。 */
+const redactUrlSecretsInTextBy = (text: string, serviceOrigins: ReadonlySet<string>): string =>
+  text.replace(URL_CANDIDATE, (candidate) => {
     const serviceRedacted = serviceOrigins.size === 0 ? candidate : redactServiceOriginUrlsInCandidate(candidate, serviceOrigins);
     return serviceRedacted.includes(QUERY_START) || serviceRedacted.includes(USERINFO_MARK) ? redactUrlSecrets(serviceRedacted) : serviceRedacted;
   });
-}
 
 // ---------------------------------------------------------------------------------------------------------------
 // 記録した要求の URL の伏せ字（T44g。Task 44 の設計書 P4-1 と、設計の変更の履歴の「T44g の Blocker」の行。案 2）
@@ -399,13 +412,21 @@ const addIdentityForms = (excluded: Set<string>, urls: Iterable<string>): void =
 /**
  * (b) で引く表。`tokens` は字句 → 伏せた字句。T44R4 の I-1: `identities` は、ページの identity の形の集まり（`pageIdentities` と `loadedDocuments` の
  * 値と、その path と query の形と、それぞれの HTML の文字の参照の形）。`identityCores` は、その形のうち末尾に外す字（`trailingStartOf`）を持つものの、
- * 外した芯の集まり（外して引く形が、identity の形を書き換えないため。T44R5 の m-1: 芯ごとの一覧は持たない）。
+ * 外した芯の集まり（外して引く形が、identity の形を書き換えないため。T44R5 の m-1: 芯ごとの一覧は持たない）。Q01（総合監査 C-03）:
+ * `everyTokenHasSlash` は、`tokens` の値（替える前の形）がすべて `/` を含むか（真なら、`/` を含まない文字列と字句は照らさずに返す）。
  */
 interface MatchTable {
   readonly tokens: ReadonlyMap<string, string>;
   readonly identities: ReadonlySet<string>;
   readonly identityCores: ReadonlySet<string>;
+  readonly everyTokenHasSlash: boolean;
 }
+
+/**
+ * Q01（総合監査 C-03）: 表の値の印。替えるのは、字句・字句の中の ASCII の連なり・その前後の字を外した芯・CSS の `url(…)` の中身（どれも字句の部分の
+ * 文字列）が表の値にまるごと等しいときだけなので、表の値がすべてこの字を含むなら、この字を含まない文字列は替わらない。
+ */
+const PATH_SEPARATOR = '/';
 
 /** identity の形のうち、末尾に外す字を持つものの、外した芯の集まり（時間は identity の形の全体の長さに比例する）。 */
 const identityCoresOf = (identities: ReadonlySet<string>): ReadonlySet<string> => {
@@ -445,8 +466,16 @@ const matchTableOf = (redactions: RecordedUrlRedactions): MatchTable => {
       add(suffix, redactRecordedRequestUrl(suffix), excluded);
     }
   }
-  return { tokens, identities: identityExcluded, identityCores: identityCoresOf(identityExcluded) };
+  return {
+    tokens,
+    identities: identityExcluded,
+    identityCores: identityCoresOf(identityExcluded),
+    everyTokenHasSlash: [...tokens.keys()].every((form) => form.includes(PATH_SEPARATOR)),
+  };
 };
+
+/** Q01（総合監査 C-03）: 文字列（か字句）が、表のどの値も部分に持ちえないか（表の値がすべて `/` を含み、文字列が `/` を含まない）。 */
+const cannotMatch = (text: string, table: MatchTable): boolean => table.everyTokenHasSlash && !text.includes(PATH_SEPARATOR);
 
 /**
  * 字句の中の、ASCII の印字できる文字の連なり（空白を除く）。記録した要求の URL は、ブラウザが直列化した ASCII の形（非 ASCII は百分率の符号化）なので、
@@ -557,7 +586,7 @@ const replacedRunOf = (run: string, table: MatchTable): string => {
 
 /** 字句がまるごと表の値に等しければ伏せた字句。ほかは、字句の中の ASCII の連なりごとに引く（`replacedRunOf`。等しくなければ字句のまま）。 */
 const replacedTokenOf = (token: string, table: MatchTable): string =>
-  table.tokens.get(token) ?? token.replace(ASCII_RUN, (run) => replacedRunOf(run, table));
+  (cannotMatch(token, table) ? token : table.tokens.get(token) ?? token.replace(ASCII_RUN, (run) => replacedRunOf(run, table)));
 
 /**
  * (b) の段: 文字列を URL の候補の区切り（`URL_CANDIDATE`）で字句に分け、字句（か、字句の中の ASCII の連なり、その前後の字を外した形）がまるごと表
@@ -566,7 +595,7 @@ const replacedTokenOf = (token: string, table: MatchTable): string =>
  */
 const replaceMatchedValues = (value: unknown, table: MatchTable): unknown => {
   if (typeof value === 'string') {
-    return value.replace(URL_CANDIDATE, (token) => replacedTokenOf(token, table));
+    return cannotMatch(value, table) ? value : value.replace(URL_CANDIDATE, (token) => replacedTokenOf(token, table));
   }
   if (Array.isArray(value)) {
     return value.map((item: unknown) => replaceMatchedValues(item, table));
@@ -646,22 +675,78 @@ export function recordedRequestUrlRedactionTableOf(
   return builder.table();
 }
 
+/** 材料の印（型だけ）。 */
+declare const RECORDED_REQUEST_URL_REDACTION_MATERIAL: unique symbol;
+
+/**
+ * Q51b（DEF-427）: 1 つの部分（たとえば 1 ページ）から集めた、表の材料（名前で伏せる段が覚えた値。中身は呼び出し側に見せない）。部分の外の値を見ずに決まるので、
+ * 部分を確定したとき（ページの確定）に作っておき、表を作るときに部分の順に足せる（`addMaterial`）。
+ */
+export interface RecordedRequestUrlRedactionMaterial {
+  readonly [RECORDED_REQUEST_URL_REDACTION_MATERIAL]: true;
+}
+
+/** 材料ごとの、覚えた値（この表に入っている値だけが材料）。 */
+const MATERIAL_REDACTIONS = new WeakMap<object, RecordedUrlRedactions>();
+
+/** Q51b: 部分の表の材料（`redactStructurally` が部分から覚える値。名前で伏せた写しは捨てる）。入力は変えない。 */
+export function recordedRequestUrlRedactionMaterialOf(part: unknown): RecordedRequestUrlRedactionMaterial {
+  const redactions = recordedUrlRedactionsOf({});
+  redactStructurally(part, redactions);
+  const material = Object.freeze({}) as RecordedRequestUrlRedactionMaterial;
+  MATERIAL_REDACTIONS.set(material, redactions);
+  return material;
+}
+
+/** Q51b: 値が、`recordedRequestUrlRedactionMaterialOf` の作った材料か。 */
+export const isRecordedRequestUrlRedactionMaterial = (value: unknown): value is RecordedRequestUrlRedactionMaterial =>
+  typeof value === 'object' && value !== null && MATERIAL_REDACTIONS.has(value);
+
+/**
+ * 材料を、覚えた値の入れ物に足す（覚えた順を保つ。部分を順に足すと、木の全体を 1 つの入れ物で歩いたときと同じ中身になる。伏せた後の値は、伏せる前の値だけで
+ * 決まる）。
+ */
+const addRedactions = (into: RecordedUrlRedactions, material: RecordedRequestUrlRedactionMaterial): void => {
+  const redactions = MATERIAL_REDACTIONS.get(material);
+  if (redactions === undefined) {
+    throw new TypeError('the redaction material must come from recordedRequestUrlRedactionMaterialOf');
+  }
+  for (const [before, redacted] of redactions.pairs) {
+    into.pairs.set(before, redacted);
+  }
+  for (const [target, source] of [
+    [into.blocked, redactions.blocked],
+    [into.pageIdentities, redactions.pageIdentities],
+    [into.loadedDocuments, redactions.loadedDocuments],
+  ] as const) {
+    for (const value of source) {
+      target.add(value);
+    }
+  }
+};
+
 /**
  * MEM-3d（DEF-266）: `recordedRequestUrlRedactionTableOf` と同じ表を、部分を 1 つずつ足して作るもの（部分を非同期に 1 つずつ取り出す呼び出し側のため）。
- * 足した部分の写しは持たない。`table` は、足し終えた後に 1 回だけ呼ぶ。
+ * 足した部分の写しは持たない。`table` は、足し終えた後に 1 回だけ呼ぶ。Q51b: 部分の代わりに、先に作った部分の材料（`addMaterial`）を足してもよい
+ * （`add(part)` は `addMaterial(recordedRequestUrlRedactionMaterialOf(part))` と同じ）。
  */
 export function createRecordedRequestUrlRedactionTableBuilder(options: RecordedRequestUrlRedactionOptions = {}): {
   readonly add: (part: unknown) => void;
+  readonly addMaterial: (material: RecordedRequestUrlRedactionMaterial) => void;
   readonly table: () => RecordedRequestUrlRedactionTable;
 } {
   if (options.matchValues === false) {
-    return { add: () => undefined, table: () => Object.freeze({ match: null }) };
+    return { add: () => undefined, addMaterial: () => undefined, table: () => Object.freeze({ match: null }) };
   }
   const redactions = recordedUrlRedactionsOf(options);
+  const addMaterial = (material: RecordedRequestUrlRedactionMaterial): void => {
+    addRedactions(redactions, material);
+  };
   return {
     add: (part) => {
-      redactStructurally(part, redactions);
+      addMaterial(recordedRequestUrlRedactionMaterialOf(part));
     },
+    addMaterial,
     table: () => Object.freeze({ match: matchTableOf(redactions) }),
   };
 }
@@ -689,14 +774,40 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
  * （キー）と、文字列でない値（数、真偽、`null`、`undefined`）、プレーンでないオブジェクト（`Uint8Array` など）は、そのまま残す。入力は変えない。
  */
 export function redactUrlSecretsInValue<T>(value: T, options: UrlSecretRedactionOptions = {}): T {
+  const serviceOrigins = canonicalServiceOriginsOf(options);
+  return redactStringsInValue(value, (text) => redactUrlSecretsInTextBy(text, serviceOrigins)) as T;
+}
+
+/**
+ * Q15（総合監査 C-02）: 同じ文字列の多い値の木をくり返し伏せる呼び出し側（再開の保存の状態。巡回の URL は保存のたびに同じ）のための
+ * `redactUrlSecretsInValue`。結果は同じ。文字列ごとの結果を覚えて、次の呼び出しで使い回す。覚えは、直前の呼び出しで見た文字列だけにする（呼ぶたびに
+ * 入れ替える）ので、大きさは 1 回の値の木の文字列の数を超えない。
+ */
+export function createRepeatedUrlSecretRedaction(options: UrlSecretRedactionOptions = {}): <T>(value: T) => T {
+  const serviceOrigins = canonicalServiceOriginsOf(options);
+  let previous: ReadonlyMap<string, string> = new Map();
+  return <T>(value: T): T => {
+    const current = new Map<string, string>();
+    const redacted = redactStringsInValue(value, (text) => {
+      const known = current.get(text) ?? previous.get(text) ?? redactUrlSecretsInTextBy(text, serviceOrigins);
+      current.set(text, known);
+      return known;
+    });
+    previous = current;
+    return redacted as T;
+  };
+}
+
+/** 値の木の写しを作り、すべての文字列を `redactText` で替える（Q01（総合監査 C-01）: Origin の正規化は、木をなめる前に呼び出し側で 1 回だけ行う）。 */
+const redactStringsInValue = (value: unknown, redactText: (text: string) => string): unknown => {
   if (typeof value === 'string') {
-    return redactUrlSecretsInText(value, options) as T;
+    return redactText(value);
   }
   if (Array.isArray(value)) {
-    return value.map((item: unknown) => redactUrlSecretsInValue(item, options)) as T;
+    return value.map((item: unknown) => redactStringsInValue(item, redactText));
   }
   if (isPlainObject(value)) {
-    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, redactUrlSecretsInValue(item, options)])) as T;
+    return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, redactStringsInValue(item, redactText)]));
   }
   return value;
-}
+};

@@ -1,4 +1,4 @@
-// T32j-4（Task 32 の設計書 4.4 の「CC-068 の設計」の 2。調査 T32j-3 の Ri・Ii・Bx）: 要素の橋渡しの部品（`src/discovery/isolated-read.ts`）。
+// T32j-4（Task 32 の設計書 4.4 の「CC-068 の設計」の 2。調査 T32j-3 の Ri・Ii・Bx）: 要素の橋渡しの部品（`src/browser/discovery/isolated-read.ts`）。
 // - (a) `readElementsInIsolatedWorld`: isolated world で読み、値と、要素の参照（backendNodeId と、文書の根からの位置）を返す。shadow root の中の
 //   要素は位置を持たない（null）。
 // - (b) `readElementInIsolatedWorld`: backendNodeId の要素を isolated world で解決して読む。外された要素も読める（`isConnected` が false）。
@@ -24,7 +24,7 @@ import {
   readElementInIsolatedWorld,
   readElementsInIsolatedWorld,
   withSignaledElements,
-} from '../../src/discovery/isolated-read.js';
+} from '../../src/browser/discovery/isolated-read.js';
 import { chromiumRunsOf, launchCliChromium, launchHeadlessChromium } from '../helpers/chromium.js';
 import { PAGE_FORGERY_KINDS, PAGE_FORGERY_SCRIPT_PATH, pageForgeryHtml, pageForgeryInstalled, pageForgeryScript, readPageHits, type PageForgeryKind } from '../helpers/page-forgery.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';

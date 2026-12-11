@@ -8,7 +8,6 @@ import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 import { runDiscoveryOnPlainSite } from '../helpers/plain-discovery-site-run.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 /**
  * L6/L3-1: 1 画面の見張りの反応なしの長さ（テストで短く注入する）。外部スキームへ移ろうとした画面で、返らない 1 手があっても、見張りがテストの時間切れより
  * 前に画面を終える（見張りで終わったのか、返らない 1 手がほかにあるのかを見分ける）。
@@ -55,7 +54,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('SREV-1105-3 Important-2: the violatio
     // SAFE-2 の 4: 外部スキームへの移動は違反でなく記録になった（候補の結果は記録で決める）。違反の中身の期待は外した。
     expect(probes[1]).toBe('保存 NOT_EXECUTABLE EXTERNAL_SCHEME');
     expect(run.seen.filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('Minor-C (COV-1: no limit of the disabled fills): fills and reads "save" after the reload after an external scheme press', async () => {
     const run = await runDiscoveryOnPlainSite(launch, (path) => (path === '/reload' ? RELOAD_LIMIT_PAGE : null), '/reload', 1, 'job-srev-1105-3-reload', {}, undefined, INJECTED_QUIET_LIMIT_MS);
@@ -74,7 +73,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('SREV-1105-3 Important-2: the violatio
     ]);
     // SAFE-2 の 4: 外部スキームへの移動は違反でなく記録になり、Context が閉じなくなったので、読み込み直しの有無は期待に書かない（TEST-POLICY の 4）。
     expect(run.seen.filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('ties a violation of the first candidate that ends up disabled to it, and keeps discovering with a reload', async () => {
     const run = await runDiscoveryOnPlainSite(launch, (path) => (path === '/first' ? FIRST_DISABLED_PAGE : null), '/first', 1, 'job-srev-1105-3-first', {}, undefined, INJECTED_QUIET_LIMIT_MS);
@@ -84,5 +83,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('SREV-1105-3 Important-2: the violatio
     const probes = page.record.candidates.map((candidate) => `${candidate.submitterWords.join('/')} ${String(candidate.submissionProbe?.result)} ${String(candidate.submissionProbe?.reason)}`);
     expect(probes[0]).toBe('保存 NOT_EXECUTABLE EXTERNAL_SCHEME');
     expect(run.seen.filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

@@ -51,7 +51,7 @@
 | `@tanstack/react-start` | 1.168.60 | 2026-09-30 | dependencies | Start の本体（Server Functions、middleware、CSRF、Vite の plugin） |
 | `@tanstack/react-router` | 1.170.41 | 2026-09-30 | dependencies | 画面の遷移（Start がこの版に固定している） |
 | `@tanstack/react-query` | 5.103.2 | 2026-09-21 | dependencies | 状態の再取得（Task 24 の進捗の表示で本格的に使う） |
-| `@tanstack/react-form` | 1.33.5 | 2026-08-11 | dependencies | プロファイルの編集のフォーム |
+| `@tanstack/react-form` | 1.33.5 | 2026-08-11 | dependencies | プロファイルの編集のフォーム（2026-12-04 品質改善 Q32a で外した。ProfileForm はほかのフォームと同じ React の状態の形） |
 | `react`、`react-dom` | 19.3.0 | 2026-09-09 | dependencies | 画面 |
 | `vite` | 8.2.4 | 2026-10-06 | devDependencies | 画面の開発とビルド。今 vitest が間接に使っている 8.2.2 も、この版にそろう |
 | `@vitejs/plugin-react` | 6.1.1 | 2026-08-28 | devDependencies | React の変換 |

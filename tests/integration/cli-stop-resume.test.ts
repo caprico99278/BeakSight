@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
-import { EXIT_CODES, exitCodeForRunStatus } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, exitCodeForRunStatus } from '../../src/core/exit-codes.js';
 import { runAuditCommand, type RunCommandDependencies } from '../../src/cli/run-command.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import {
@@ -29,6 +29,8 @@ import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { formatCount } from '../../src/presentation/format.js';
 import { CLI_TEXT, cliCountText, resumingRunText } from '../../src/presentation/messages.js';
 import { captureCliOutput, createRunLauncher, fastRunConfig, readJson } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -68,7 +70,7 @@ async function runCommand(config: AuditConfig, dependencies: RunCommandDependenc
 
 /** 本物の headless Chromium で Run を行う、`run` の依存。`stopAfterPages` を渡すと、そのページ数を終えたときに止める印を付ける。 */
 function realDependencies(stopAfterPages?: number): RunCommandDependencies {
-  const base: RunCommandDependencies = { launchBrowser: runLauncher.launcher, clock: () => new Date(), now: () => Date.now() };
+  const base: RunCommandDependencies = { launchBrowser: runLauncher.launcher, clock: SYSTEM_CLOCK };
   if (stopAfterPages === undefined) {
     return base;
   }
@@ -77,6 +79,7 @@ function realDependencies(stopAfterPages?: number): RunCommandDependencies {
     ...base,
     stopSignal: controller.signal,
     createRunCoordinator: (dependencies) => new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       ...dependencies,
       onProgress: (report) => {
         dependencies.onProgress?.(report);

@@ -56,7 +56,7 @@ import {
   renderSeverityBadge,
   toAnchorId,
 } from '../../src/report/html-components.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { REPORT_CLASS_NAMES } from '../../src/report/html-tokens.js';
 import { buildReportViewModel, type ReportViewModel } from '../../src/report/view-model.js';
 import {
@@ -351,9 +351,9 @@ describe('renderHtmlReport: contents (plan Task 16 Step 4)', () => {
     expect(interactions).toContain(escapeHtml(INTERACTION_NOT_VERIFIABLE_KIND_CATALOG.CHECK_NOT_COMPLETED.label));
     // C18o: 理由は、コード、日本語の説明、詳細で示す。見本の危険な文字列は、理由の詳細（`reasonDetail`）にある（C18n）。OP-3: 本文は説明だけで、コードと
     // 詳細は記録の段。
-    expect(interactions).not.toContain('CANDIDATE_REDISCOVERY_INCOMPLETE');
-    expect(record).toContain(renderCode('CANDIDATE_REDISCOVERY_INCOMPLETE').html);
-    expect(interactions).toContain(escapeHtml(describeInteractionReason('CANDIDATE_REDISCOVERY_INCOMPLETE')));
+    expect(interactions).not.toContain('CANDIDATE_IDENTITY_NOT_REDISCOVERED');
+    expect(record).toContain(renderCode('CANDIDATE_IDENTITY_NOT_REDISCOVERED').html);
+    expect(interactions).toContain(escapeHtml(describeInteractionReason('CANDIDATE_IDENTITY_NOT_REDISCOVERED')));
     expect(interactions).not.toContain(escapeHtml(HOSTILE_TEXT));
     expect(record).toContain(escapeHtml(HOSTILE_TEXT));
     expect(interactions).not.toContain(HOSTILE_STRINGS.scriptTag);
@@ -458,6 +458,8 @@ describe('renderHtmlReport: contents (plan Task 16 Step 4)', () => {
             frameClassificationFailureCount: 6,
             readNavigationFailureCount: 7,
             externalSchemeNavigationCount: 8,
+            // Q12（B-08）: 後片付けの不調の記号ごとの数（記録の段）。
+            ownerCleanupAnomaliesByCode: { INTERACTION_OWNER_CLOSE_TIMED_OUT: 9 },
           },
         },
       }),
@@ -475,7 +477,7 @@ describe('renderHtmlReport: contents (plan Task 16 Step 4)', () => {
     expect(safety).toContain(escapeHtml(text.lowerBoundNote));
     // OP-3: 送り方ごとの数と、安全の決まりに反したことの記号は、記録の段の安全の技術の記録。
     const record = sliceBetween(recordPartOf(html), toAnchorId('record', 'safety'), toAnchorId('record', 'pages'));
-    for (const value of ['POST', 'TEST_VIOLATION', escapeHtml(HOSTILE_TEXT)]) {
+    for (const value of ['POST', 'TEST_VIOLATION', escapeHtml(HOSTILE_TEXT), 'INTERACTION_OWNER_CLOSE_TIMED_OUT', escapeHtml(text.cleanupAnomaliesCaption)]) {
       expect(safety, value).not.toContain(value);
       expect(record, value).toContain(value);
     }

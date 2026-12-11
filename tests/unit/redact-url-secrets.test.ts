@@ -3,9 +3,9 @@
 // （`redactUrlCredentials`）と合わせること、文の中の URL、値の木の写しを固定する。
 import { describe, expect, it } from 'vitest';
 import { REDACTED } from '../../src/core/redaction.js';
-import { redactUrlCredentials } from '../../src/crawl/normalize-url.js';
+import { redactUrlCredentials } from '../../src/core/normalize-url.js';
+import { SECRET_URL_QUERY_PARAMETER_NAMES } from '../../src/core/secret-query-names.js';
 import {
-  SECRET_URL_QUERY_PARAMETER_NAMES,
   isSecretUrlQueryParameterName,
   redactUrlSecrets,
   redactUrlSecretsInText,
@@ -113,6 +113,13 @@ describe('redactUrlSecrets', () => {
     [`report?password=${SECRET}`, `report?password=${REDACTED}`],
   ])('replaces the value of a secret query parameter in %s', (url, expected) => {
     expect(redactUrlSecrets(url)).toBe(expected);
+  });
+
+  // DEF-435: 最後の語が秘密の語の名前の値を伏せ、画面を分ける名前の値は伏せない。
+  it('replaces the values of names whose last word is a secret word, and keeps the other names', () => {
+    const kept = 'product_code=1&sort_key=2&page_state=3&class_session=4&keyword=5&author=6&page=7';
+    expect(redactUrlSecrets(`/a?foo_token=${SECRET}&fooToken=${SECRET}&foo-session-id=${SECRET}&foo_password=${SECRET}&${kept}`))
+      .toBe(`/a?foo_token=${REDACTED}&fooToken=${REDACTED}&foo-session-id=${REDACTED}&foo_password=${REDACTED}&${kept}`);
   });
 
   it('replaces every value of a repeated name', () => {

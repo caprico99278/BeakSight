@@ -47,6 +47,7 @@ import { CREATE_SCENARIO_KIND } from '../../core/scenario-kind.js';
 import type { CandidateLocation, DiscoveryCandidate } from '../../discovery/candidate-contracts.js';
 import {
   readListPagePathOf,
+  readListPagePathOfEditTemplate,
   isReadCheckPageTemplatePath,
   readCheckTargetKindOf,
   type ReadCheckDefinition,
@@ -168,7 +169,7 @@ export const apiOtherFilterValuesOf = (
  * DEF-203（設計書 5.10 の 1）: API の更新の、台帳の登録の値と照らす鍵（`ledgerPageKeys`）ごとの値（純粋。ほかの filter と同じ出所と読み方）。値は JSON の型のまま
  * （string・number・boolean・null）。照らす鍵のない指定は空の一覧。値がない・伏せの印（null）・読めない・scalar でなければ null（作らない。送らずに止める）。
  */
-export const apiLedgerKeyValuesOf = (
+const apiLedgerKeyValuesOf = (
   api: Pick<NonNullable<ScenarioRevision['api']>, 'ledgerPageKeys'>,
   createPageKeyValues: Readonly<Record<string, string | null>> | null | undefined,
 ): readonly WorkerStartApiWriteLedgerKeyValue[] | null => createPageKeyValuesOf(api.ledgerPageKeys ?? [], createPageKeyValues, isLedgerKeyValue);
@@ -202,7 +203,7 @@ export const readVerificationTargetRejectionOf = (
  * 候補の画面の path と同じことを確かめた）。ほか・決められないときは null（一覧の画面の定義は使わない）。LU-7 fix round 3 で、前の名前 `apiCreateReadListPagePathOf` から中身に合う名前に変えた。
  */
 export const readListPagePathForWriteOf = (
-  scenario: Pick<ScenarioRevision, 'kind' | 'transport'> & { readonly api?: Pick<NonNullable<ScenarioRevision['api']>, 'ledger'> },
+  scenario: Pick<ScenarioRevision, 'kind' | 'transport' | 'verification'> & { readonly api?: Pick<NonNullable<ScenarioRevision['api']>, 'ledger'> },
   evidence: Pick<DiscoveryCandidate, 'page'>,
 ): string | null => {
   if (scenarioTransportOf(scenario) !== API_SCENARIO_TRANSPORT) {
@@ -211,7 +212,12 @@ export const readListPagePathForWriteOf = (
   if (scenario.kind === CREATE_SCENARIO_KIND) {
     return readListPagePathOf(evidence.page.path);
   }
-  return scenario.kind === UPDATE_SCENARIO_KIND ? scenario.api?.ledger?.listRow?.listPagePath ?? null : null;
+  const ledger = scenario.kind === UPDATE_SCENARIO_KIND ? scenario.api?.ledger ?? null : null;
+  if (ledger === null || ledger.listRow !== undefined) {
+    return ledger?.listRow?.listPagePath ?? null;
+  }
+  // DEF-351: 別の編集の画面の更新は、一覧の画面で照合する更新（照合の専用の印）だけ（`{id}` の画面で照合する更新の読む画面を増やさない）。
+  return scenario.verification.readVerification?.verificationOnly === true ? readListPagePathOfEditTemplate(ledger.formPathTemplate) : null;
 };
 
 /** API のシナリオの照合の READ に使える画面の path か（`{id}` の型か、OP-R: API の登録の一覧の画面）。 */

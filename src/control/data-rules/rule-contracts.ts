@@ -299,10 +299,10 @@ export const SYNTHETIC_PHONE_PATTERNS = Object.freeze({
 } as const satisfies Readonly<Record<SyntheticPhoneFormat, RegExp>>);
 
 /** 合成のメールアドレスの局所部の形（ASCII の小文字・数字と、`.`・`_`・`-`。英数字で始まり、英数字で終わる。64 文字まで）。 */
-export const SYNTHETIC_EMAIL_LOCAL_PART_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/u;
+const SYNTHETIC_EMAIL_LOCAL_PART_PATTERN = /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/u;
 
 /** 合成のメールアドレスの局所部の頭（人を指さない語。T29c）。 */
-export const SYNTHETIC_EMAIL_LOCAL_PREFIX = 'sample';
+const SYNTHETIC_EMAIL_LOCAL_PREFIX = 'sample';
 
 /** 合成のメールアドレスの局所部の、決定的に作る数字の桁の数（T29c）。 */
 export const SYNTHETIC_EMAIL_LOCAL_DIGITS = 10;
@@ -312,7 +312,7 @@ const DECIMAL_RADIX = 10;
 export const maxNumberOfDigits = (digits: number): number => DECIMAL_RADIX ** digits - 1;
 
 /** OP-2: 作り物の文字（`GENERIC_TEXT`）の頭（人や物を指さない語。合成のメールアドレスの局所部の頭と同じ語）。 */
-export const SYNTHETIC_TEXT_PREFIX = SYNTHETIC_EMAIL_LOCAL_PREFIX;
+const SYNTHETIC_TEXT_PREFIX = SYNTHETIC_EMAIL_LOCAL_PREFIX;
 
 /** OP-2: 作り物の文字の、決定的に作る数字の桁の数（値の候補を多くし、送らずに止まった回の値が履歴に入っても尽きないため。設計書 4.1.2 の R4）。 */
 export const SYNTHETIC_TEXT_DIGITS = 8;

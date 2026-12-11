@@ -80,7 +80,7 @@
   - `BrowserContextFactory` は、Context の構築に失敗した場合、Context が閉じられたかどうかに関係なく、`ContextConstructionError` を投げる。このエラーは、その Context の Ledger を持つ。
   - factory は、失敗した Context と Ledger の対応を消さない。
   - Passive、Interaction の session、幅の走査の session の、3つの経路のどれでも、この Ledger を集計する。
-- Interaction の監査で `InteractionOwnerCleanupError` が起きた場合、Page Auditor は、エラーが保持する session で `close()` を1回試みる。そのうえで、ページを `PARTIAL` にし、理由を記録する。
+- Interaction の監査で `InteractionOwnerCleanupError` が起きた場合、Page Auditor は、エラーが保持する閉じ直しの口で閉じ直す（閉じきれなければページの終わりにもう一度。下の 4.5.8）。そのうえで、ページを `PARTIAL` にし、理由を記録する。
 - `close()` が reject しても、`isClosed()` が真なら、Context は閉じられている。この場合も異常として記録する（基盤修正の設計書 4.1）。
 
 ### 4.3.0 ナビゲーションの結果（2026-09-24 追加）
@@ -278,7 +278,7 @@ Page Auditor は、発見した Interaction の候補を、機械的に除外さ
 #### 4.5.8 Interaction の後片付けの失敗
 
 - `InteractionOwnerCleanupError` が起きた場合は、4.3 のとおりに扱う。
-  - エラーが保持する session で、`close()` を1回試みる。
+  - エラーが保持する閉じ直しの口（`abandoned.retryClose`）で、1回閉じ直す。閉じきれなければ、レーンの手放した Context の一覧に入れ、ページの終わりにもう一度閉じ直す（Q13・B-04。待つのは `INTERACTION_CLEANUP_ALLOWANCE_MS` まで）。閉じ直すたびに、最初の不調の後の違反の数を比べ直し、方針の外の違反があれば `OWNER_CLOSE_SAFETY_FAILURE` にする。方針で許した送信は違反に数えず、`INTERACTION_OWNER_CLEANUP_ALLOWED_SENDS_PASSED` として記録だけする（DEF-417 の比べ。Q25・B-03 で改めた。2026-12-05 再監査で直した）。
   - Desktop のビューポートを `PARTIAL` にし、理由を `COLLECTOR_INCOMPLETE`、`interaction:cleanup` とする。
   - エラーが保持する Safety の snapshot も、Evidence と違反の集計に含める。
 - そのページの残りの候補は、監査しない。件数は、4.5.7 と同じように記録する。
@@ -473,6 +473,7 @@ run.json に、次の環境の事実を記録する（設計書 18.1）。
   - `blockedActions`、`blockedRequestsByMethod`、違反、記録の切り詰めは、この登録にあるすべての Ledger の snapshot からだけ集計する。
     - 対象は、PREFLIGHT、環境の事実、metadata の取得、各ページ（Passive、Interaction、幅の走査）、再試行の前の試行の Ledger である。
     - Page Auditor が例外を投げた場合も、その試行の Ledger は登録にあるので、漏れない。
+    - 2026-12-05 から（Q54b。C-13）: ページを確定したときに、ページの保存に入れた Ledger のうち、Context の Guard が閉じ終えて（`CLOSED`）違反を持たないものは、snapshot を保存の足し込み（`savedSafety`。`RunSafetyTotals`）に足して、登録から外す。閉じ終えた後は記録が増えないので、値は Browser を閉じた後の snapshot と同じ。閉じきれずに手放した Context の Ledger と、違反を持つ Ledger は、Run の終わりまで登録に残す（後に届いた記録も集計に入り、違反の一覧の順も変わらない）。合成の測りで、Ledger 10,000 個の持ち分は 77MiB から 0.3MiB になった。
   - ページの `safety` の Evidence は、Rule の入力として、そのまま残す。
   - `guardEnabled` は、PREFLIGHT で Guard の有効を確かめた場合に真とする。
 
@@ -493,7 +494,7 @@ run.json に、次の環境の事実を記録する（設計書 18.1）。
 | `failedRequiredWork` | 次の2つの和<br>・`FAILED` のページの数<br>・`EXECUTION_FAILED` の Interaction の数 |
 | `notVerifiedRequiredWork` | `NOT_VERIFIABLE` の Interaction のうち、区分が `CHECK_NOT_COMPLETED` のものの数（I15a） |
 | `incompleteCollectorCount` | `PARTIAL` のビューポートの数 |
-| `requiredArtifactsValid` | すべての `PageAuditResult` と Finding が、`validateArtifact` で page と finding のスキーマに合う |
+| `requiredArtifactsValid` | すべての `PageAuditResult` と Finding が、`validateArtifact` で page と finding のスキーマに合う（2026-12-04 Q51b: Coordinator の終わりは Finding だけを確かめ、page は書き手（`ArtifactWriter.writeRun`）が伏せてディスクの形にした中身で確かめる。合わなければ書き手が偽にして Run Status を導き直す） |
 | `timedOutRequiredWork`、`blockedRequiredWork`、`notObservedRequiredWork` | 0 |
 
 - `timedOutRequiredWork` などを 0 にするのは、該当する事実が、すでに `PARTIAL` のビューポートと理由に含まれているためである。

@@ -15,6 +15,8 @@ import {
   PROFILE_VALIDATION_ERROR_DESCRIPTIONS,
   describeConfigError,
 } from '../../../../src/presentation/messages.js';
+// DEF-424: 資格情報の画面へ案内する理由（T26e）の集まりは、サイトの画面の段と同じ `isCredentialFixReason`（`display/next-steps.ts` の 1 か所）。
+import { isCredentialFixReason } from '../display/next-steps';
 import type { AuthSetupErrorView } from '../server/auth-setup-errors';
 import { authSetupErrorSummaryText } from './AuthSetupForm';
 
@@ -22,9 +24,6 @@ type StartReason = keyof typeof AUDIT_JOB_START_REJECTION_DESCRIPTIONS;
 
 /** 認証の設定の画面へ案内する、開始できない理由（T25e。認証の設定を作る・保存し直す・直す）。 */
 const AUTH_SETUP_REASONS: ReadonlySet<StartReason> = new Set(['AUTH_SETUP_MISSING', 'AUTH_SETUP_STALE', 'AUTH_SETUP_INVALID']);
-
-/** 資格情報の画面へ案内する、開始できない理由（T26e）。 */
-const CREDENTIAL_REASONS: ReadonlySet<StartReason> = new Set(['CREDENTIAL_MISSING', 'CREDENTIAL_STALE']);
 
 /** ログインの確かめの画面（止めた状態の解除）へ案内する、開始できない理由（T26e）。 */
 const HOLD_REASONS: ReadonlySet<StartReason> = new Set(['AUTO_LOGIN_HELD']);
@@ -79,7 +78,7 @@ export function StartReasonDetails({
           </Link>
         </div>
       ) : null}
-      {CREDENTIAL_REASONS.has(reason) ? (
+      {isCredentialFixReason(reason) ? (
         <div className="button-row">
           <Link to="/credentials/$profileId" params={{ profileId }} className="button" data-testid={`${testIdPrefix}-open-credentials`}>
             {LOCAL_UI_LOGIN_CHECK_TEXT.openCredentials}

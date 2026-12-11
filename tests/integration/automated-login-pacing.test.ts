@@ -6,8 +6,8 @@
 //   サーバに届くのは、ログインの段の最後の要求（ログインの POST と、その応答のリダイレクトの先の画面）が届いてから、設定の間隔以上後である
 //   （ログインの段の Guard が、送った時刻と応答を受けた時刻を pacer に記録する）。
 // - CCX-22（CC-085）: 監査（AUDIT）のジョブも同じ。Run Coordinator に、ログインの段と同じ pacer を渡すと、Run の最初の読み込み（robots.txt）が
-//   サーバに届くのは、ログインの段の最後の要求が届いてから設定の間隔以上後で、Run の読み込みどうしも設定の間隔以上空く。`run.json` の負荷の
-//   記録（読み込みの回数）には、ログインの段の読み込みを入れない。
+//   サーバに届くのは、ログインの段の最後の要求が届いてから設定の間隔以上後で、sitemap.xml・最初のページも同じ（P03: robots.txt・sitemap.xml の後は
+//   待たないが、ログインの段の起点は残る。DEF-338: 同じページの Mobile の読み込みは待たない）。`run.json` の負荷の記録（読み込みの回数）には、ログインの段の読み込みを入れない。
 import { randomBytes } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -31,8 +31,11 @@ import {
   type AutomatedLoginFixtureRequest,
 } from '../helpers/automated-login-fixture.js';
 import { BROWSER_DEFAULT_FAVICON_PATH, DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
+import { recordingLoadsWithInterval } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
 import { createTestCredentialStore, type TestCredentialStore } from '../helpers/test-credential-store.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const PROFILE_ID = 'pacing-auth';
 /**
@@ -40,9 +43,6 @@ const PROFILE_ID = 'pacing-auth';
  * 次の Browser と Context を作るまでは、ループバックの fixture では、これより十分に短いので、pacer は間隔のちょうどまで待つ。
  */
 const NAVIGATION_INTERVAL_MS = 2_000;
-const TEST_TIMEOUT_MS = 60_000;
-/** 監査の Run の test の時間の上限（ms。robots.txt、sitemap.xml、Desktop と Mobile の 4 回を、間隔ごとに読む）。 */
-const RUN_TEST_TIMEOUT_MS = 120_000;
 const p = AUTOMATED_LOGIN_FIXTURE_PATHS;
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stage goes through the navigation pacing (%s)', (_name, launch) => {
@@ -155,10 +155,10 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stag
 
     expect.soft(postArrival - formArrival, 'interval from the login page to the login POST').toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
     expect.soft(nextArrival - lastLoginArrival, 'interval from the login stage to the first load after it').toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('starts the audit Run at least the interval after the login stage when the Run Coordinator receives the same pacer (CCX-22)', async () => {
-    const pacer = createNavigationPacer({ minIntervalMs: NAVIGATION_INTERVAL_MS, now: () => Date.now(), sleep: wait });
+    const { pacer, loads } = recordingLoadsWithInterval(NAVIGATION_INTERVAL_MS);
     const loginRequests = await logInWith(pacer);
     const loginNavigations = pacer.snapshot().navigationCount;
     const runStart = fixture.requests.length;
@@ -166,6 +166,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stag
     temporaryDirectories.push(outputDirectory);
 
     const result = await new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: createTestConfig(fixture.originA, p.homePlain, {
         crawl: { minNavigationIntervalMs: NAVIGATION_INTERVAL_MS, maxPages: 1 },
         viewports: { stressWidths: [] },
@@ -173,8 +174,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stag
       }),
       launchBrowser: launched,
       createSafetyLedger: () => new SafetyLedger(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       outputDirectory,
       navigationPacer: pacer,
     }).run();
@@ -190,16 +190,19 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-102 fix: the automated login stag
     const lastLoginArrival = Math.max(...loginRequests.map(({ atMs }) => atMs));
     expect.soft((runRequests[0]?.atMs ?? Number.NaN) - lastLoginArrival, 'interval from the login stage to the first load of the Run')
       .toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
+    // P03: robots.txt・sitemap.xml は `SITE_FILE` で、後の読み込みの間隔の起点を残さない。ログインの段の起点は消さないので、sitemap.xml と最初のページも
+    // ログインの段の最後の要求から間隔以上後に届き、そのうえで site file を待たない。DEF-338: 同じページの Mobile の読み込みは待たない。
+    const runLoads = loads.slice(loginNavigations);
+    expect(runLoads.map(({ load }) => load)).toEqual(['SITE_FILE', 'SITE_FILE', 'NEXT_SCREEN', 'WITHIN_SCREEN']);
+    expect(runLoads.slice(1).map(({ waitedMs }) => waitedMs)).toEqual([0, 0, 0]);
     for (const [index, request] of runRequests.entries()) {
-      if (index > 0) {
-        expect.soft(request.atMs - (runRequests[index - 1]?.atMs ?? Number.NaN), `interval before ${request.path} (${index})`)
-          .toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
-      }
+      expect.soft(request.atMs - lastLoginArrival, `interval from the login stage to ${request.path} (${index})`)
+        .toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
     }
     // Run の負荷の記録は、Run の読み込みだけを数える（ログインの段の 2 回を入れない）。
     expect(loginNavigations).toBe(2);
     expect(result.run.load.navigationCount).toBe(runRequests.length);
     expect(pacer.snapshot().navigationCount).toBe(loginNavigations + runRequests.length);
     expect(result.pages.summaries().map((page) => page.status)).toEqual(['AUDITED']);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });

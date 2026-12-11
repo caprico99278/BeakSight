@@ -56,7 +56,10 @@ const RESPONSE_HEADER_NAMES = new Set([
   'expires',
   'last-modified',
   'location',
+  // R12-U1: 回数の制限の待ち（429）。値は数と日時だけ。
+  'ratelimit',
   'request-id',
+  'retry-after',
   'correlation-id',
   'server',
   'server-timing',
@@ -70,6 +73,17 @@ const RESPONSE_HEADER_NAMES = new Set([
   'x-request-id',
   'x-session-id',
 ]);
+
+/** R12-U1: 名前の頭で選ぶ応答のヘッダ（回数の制限の残りと期限。値は数と日時だけ）。 */
+const RESPONSE_HEADER_NAME_PREFIXES: readonly string[] = Object.freeze(['ratelimit-', 'x-ratelimit-']);
+
+/** 記録する要求のヘッダか（名前は小文字）。 */
+const isRecordedRequestHeader = (name: string): boolean => REQUEST_HEADER_NAMES.has(name);
+
+/** 記録する応答のヘッダか（名前は小文字）。 */
+const isRecordedResponseHeader = (name: string): boolean => (
+  RESPONSE_HEADER_NAMES.has(name) || RESPONSE_HEADER_NAME_PREFIXES.some((prefix) => name.startsWith(prefix))
+);
 
 interface HeaderObservation {
   readonly evidence: HeaderEvidence;
@@ -154,11 +168,9 @@ function copyTiming(timing: ReturnType<Request['timing']>): NetworkTimingEvidenc
 
 function selectedHeaders(
   headers: Record<string, string>,
-  selectedNames: ReadonlySet<string>,
+  isSelected: (lowerCaseName: string) => boolean,
 ): HeaderObservation {
-  const selected = Object.fromEntries(Object.entries(headers).filter(([name]) => (
-    selectedNames.has(name.toLowerCase())
-  )));
+  const selected = Object.fromEntries(Object.entries(headers).filter(([name]) => isSelected(name.toLowerCase())));
   // LZ-2: 値の長さの上限（前は `MAX_HEADER_VALUE_LENGTH`）は置かない。伏せた値を切り詰めずに残す。
   return Object.freeze({
     evidence: Object.freeze({ status: 'OBSERVED', values: Object.freeze(redactHeaders(selected)) }),
@@ -175,7 +187,7 @@ function failedHeaders(error: unknown): HeaderObservation {
 
 function startHeaderObservation(
   readAllHeaders: () => Promise<Record<string, string>>,
-  selectedNames: ReadonlySet<string>,
+  isSelected: (lowerCaseName: string) => boolean,
 ): Promise<HeaderObservation> {
   let allHeaders: Promise<Record<string, string>>;
   try {
@@ -183,7 +195,7 @@ function startHeaderObservation(
   } catch (error) {
     return Promise.resolve(failedHeaders(error));
   }
-  return allHeaders.then((headers) => selectedHeaders(headers, selectedNames), failedHeaders);
+  return allHeaders.then((headers) => selectedHeaders(headers, isSelected), failedHeaders);
 }
 
 function failedTransferSize(error: unknown): ResponseTransferSizeEvidence {
@@ -245,12 +257,12 @@ const HEADERS_NOT_READ_TEXT = 'The headers were not read before the request reco
  */
 function startedHeaders(
   record: { headers: Promise<HeaderObservation> | null; readHeaders: (() => Promise<Record<string, string>>) | null },
-  selectedNames: ReadonlySet<string>,
+  isSelected: (lowerCaseName: string) => boolean,
 ): Promise<HeaderObservation> {
   if (record.headers === null) {
     const read = record.readHeaders;
     record.readHeaders = null;
-    record.headers = read === null ? Promise.resolve(failedHeaders(new Error(HEADERS_NOT_READ_TEXT))) : startHeaderObservation(read, selectedNames);
+    record.headers = read === null ? Promise.resolve(failedHeaders(new Error(HEADERS_NOT_READ_TEXT))) : startHeaderObservation(read, isSelected);
   }
   return record.headers;
 }
@@ -261,7 +273,7 @@ function captureRequest(request: MutableNetworkRequestEvidence): RequestSnapshot
     url: request.url,
     method: request.method,
     resourceType: request.resourceType,
-    headers: startedHeaders(request, REQUEST_HEADER_NAMES),
+    headers: startedHeaders(request, isRecordedRequestHeader),
     timing: Object.freeze({ ...request.timing }),
     redirectFromRequestId: request.redirectFromRequestId,
     redirectToRequestId: request.redirectToRequestId,
@@ -289,7 +301,7 @@ function captureResponse(response: MutableNetworkResponseEvidence): ResponseSnap
     url: response.url,
     status: response.status,
     statusText: response.statusText,
-    headers: startedHeaders(response, RESPONSE_HEADER_NAMES),
+    headers: startedHeaders(response, isRecordedResponseHeader),
     timing: Object.freeze({ ...response.timing }),
     isNavigationRequest: response.isNavigationRequest,
     isMainFrame: response.isMainFrame,
@@ -398,7 +410,7 @@ export interface DataRequestEndpoints {
 const DATA_REQUEST_RESOURCE_TYPES: ReadonlySet<string> = new Set(['fetch', 'xhr', 'image', 'font', 'stylesheet', 'script']);
 
 /** L2: 進みの見張りが終えるまでに、ブラウザが返さなかった header と転送量の読み取りの文。 */
-export const NETWORK_READ_UNRETURNED_TEXT = 'The browser did not return this value before the progress watch ended';
+const NETWORK_READ_UNRETURNED_TEXT = 'The browser did not return this value before the progress watch ended';
 const UNRETURNED_HEADERS: HeaderObservation = Object.freeze({
   evidence: Object.freeze({ status: 'FAILED', errorText: NETWORK_READ_UNRETURNED_TEXT }),
   truncated: false,
@@ -412,7 +424,7 @@ const UNRETURNED_ERROR_CONTEXT = (approvedService: boolean): ResponseErrorContex
 /**
  * DEF-245 の続き: 写しの時点で要求が終わっていない（ページが本文を読まない要求で、Chromium が終わりの事象を出さない）ので、本文を待たなかった応答の文。
  */
-export const NETWORK_RESPONSE_NOT_ENDED_TEXT = 'The request had not ended when the evidence was taken, so its body was not read';
+const NETWORK_RESPONSE_NOT_ENDED_TEXT = 'The request had not ended when the evidence was taken, so its body was not read';
 const NOT_ENDED_BODY_TEXT = NETWORK_RESPONSE_NOT_ENDED_TEXT;
 
 const LOAD_PHASE: BlockedEventPhase = 'LOAD';
@@ -636,11 +648,11 @@ export class NetworkCollector {
     const dataRequests = createDataRequestTracker();
     /** 設計者の判断 2026-11-11 の C: 1 件の記録として残す要求と、その応答のヘッダの読み取りを始める（要求が終わった後に呼ぶ）。 */
     const startKeptHeaders = (requestRecord: MutableNetworkRequestEvidence, sequences: readonly number[]): void => {
-      void startedHeaders(requestRecord, REQUEST_HEADER_NAMES);
+      void startedHeaders(requestRecord, isRecordedRequestHeader);
       for (const sequence of sequences) {
         const response = responses.get(sequence);
         if (response !== undefined) {
-          void startedHeaders(response, RESPONSE_HEADER_NAMES);
+          void startedHeaders(response, isRecordedResponseHeader);
         }
       }
     };

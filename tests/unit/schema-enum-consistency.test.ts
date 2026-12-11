@@ -8,7 +8,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
 import * as actionContracts from '../../src/control/actions/action-contracts.js';
-import { SAFE_RECORD_ID_PATTERN } from '../../src/control/actions/action-outcome.js';
+import { SAFE_RECORD_ID_PATTERN } from '../../src/core/record-id-path-pattern.js';
 import * as scenarioContracts from '../../src/control/approval/scenario-contracts.js';
 import * as authSetupContracts from '../../src/control/auth/auth-setup-contracts.js';
 import * as automatedLoginResults from '../../src/control/auth/automated-login-results.js';
@@ -19,10 +19,12 @@ import * as entryCheck from '../../src/control/entry-check.js';
 import * as workerProtocol from '../../src/control/worker-protocol.js';
 import * as contracts from '../../src/core/contracts.js';
 import * as evidenceTypes from '../../src/core/evidence-types.js';
+import * as safetyRecordDispositions from '../../src/core/safety-violation-dispositions.js';
 import { createEvidenceId } from '../../src/core/ids.js';
 import * as apiRequestShape from '../../src/core/api-request-shape.js';
 import { AUDIT_SEND_POLICIES } from '../../src/core/audit-send-policy.js';
 import { AUDIT_PAGE_SCOPE_KINDS } from '../../src/core/audit-page-scope.js';
+import { CRAWL_SAMPLING_MODES } from '../../src/core/crawl-sampling.js';
 import { JSON_SCALAR_VALUE_TYPES } from '../../src/core/json-value.js';
 import * as apiShapeClassification from '../../src/discovery/api-shape-classification.js';
 import * as discoveryCandidateContracts from '../../src/discovery/candidate-contracts.js';
@@ -97,13 +99,20 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('run', '/$defs/jobSafetyViolation/properties/stage/enum', 'JOB_SAFETY_VIOLATION_STAGES'),
   // WSO: 点検の範囲（「チェックした画面だけ」。保存は run.json の定義を参照する）。
   mapping('run', '/properties/pageScope/properties/kind/enum', 'AUDIT_PAGE_SCOPE_KINDS'),
+  // S1a: 似た画面の読み方（実効の設定の `crawl.sampling.mode`。任意の項目）。
+  mapping('run', '/properties/effectiveConfig/properties/crawl/properties/sampling/properties/mode/enum', 'CRAWL_SAMPLING_MODES'),
+  // DEF-417・Q12（B-08）: 後片付けの不調のコード（page の記録と、run.json の安全の要約のコードごとの数）。
+  mapping('page', '/$defs/ownerCleanupAnomalies/properties/events/items/properties/code/enum', 'INTERNAL_TROUBLE_CODES'),
+  mapping('run', '/properties/safety/properties/ownerCleanupAnomaliesByCode/propertyNames/enum', 'INTERNAL_TROUBLE_CODES'),
   // checkpoint.schema.json（R2。中断した Run の再開の設計書 4.1、4.2）: 保存の状態、実行の終わり方（実行の途中は null）、
   // 巡回の記録の状態。checkpoint-page.schema.json は、page.schema.json の定義を参照するだけで、enum を持たない。
   mapping('checkpoint', '/properties/state/enum', 'RUN_CHECKPOINT_STATES'),
   mapping('checkpoint', '/$defs/execution/properties/endReason/enum', 'RUN_EXECUTION_END_REASONS', NULLABLE),
   mapping('checkpoint', '/$defs/frontierEntry/properties/state/enum', 'CRAWL_URL_STATES'),
   // DUP: 同じ作りの表に入れた、点検を終えたページの深さと、軽い点検・点検を省いたページの記録の深さ。
-  mapping('checkpoint', '/properties/frontier/properties/pageReferences/items/properties/depth/enum', 'PAGE_REFERENCE_DEPTHS'),
+  mapping('checkpoint', '/$defs/frontier/properties/pageReferences/items/properties/depth/enum', 'PAGE_REFERENCE_DEPTHS'),
+  // Q41（設計書 4.3.3）: 読める版の一覧（1.0 は巡回の記録を丸ごと持ち、2.0 は journal に置ける）。
+  mapping('checkpoint', '/properties/schemaVersion/enum', 'RUN_CHECKPOINT_READABLE_SCHEMA_VERSIONS'),
   mapping('page', '/properties/sameness/properties/depth/enum', 'PAGE_SAMENESS_DEPTHS'),
   // page.schema.json: ページとビューポート
   // BN-a（設計書 `2026-10-23-beaksight-bundle-beaksight-block-noise-design.md` 3.1 の 5）: 読める page.json の版と、止めた事象の時点。
@@ -120,6 +129,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('page', '/$defs/consoleEvidence/properties/consoleMessages/items/properties/type/enum', 'CONSOLE_MESSAGE_TYPES'),
   // page.schema.json: Link
   mapping('page', '/$defs/urlRejectionReason/enum', 'URL_REJECTION_REASONS'),
+  // R12-U6: 要素のページの中の置き場所（リンク・重複する id・見出しの順の要素）。
+  mapping('page', '/$defs/pagePlace/enum', 'PAGE_PLACES'),
   // page.schema.json: DOM
   mapping('page', '/$defs/domEvidence/properties/visibleText/properties/source/enum', 'VISIBLE_TEXT_SOURCES'),
   mapping(
@@ -171,6 +182,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('page', '/$defs/focusCheckEvidence/properties/items/items/properties/kind/enum', 'FOCUS_CHECK_ITEM_KINDS'),
   // AUDR2: 通常の Tab の確かめの結果。
   mapping('page', '/$defs/focusCheckEvidence/properties/sequentialTabOutcome/enum', 'FOCUS_SEQUENTIAL_TAB_OUTCOMES'),
+  // DEF-403: フォーカスの確かめを 1 件目に任せた印。
+  mapping('page', '/$defs/focusCheckEvidence/properties/tabCheck/enum', 'FOCUS_TAB_CHECKS'),
   // EV-2: 対象まで動かして撮った画像の測り直しの記録（使う所・位置・画像に入ったか）。
   mapping('page', '/$defs/revealCapture/properties/targets/items/properties/purpose/enum', 'REVEAL_PURPOSES'),
   mapping('page', '/$defs/revealCapture/properties/targets/items/properties/position/enum', 'REVEAL_POSITIONS'),
@@ -191,6 +204,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('page', '/$defs/errorDisplay/oneOf/0/properties/matches/items/properties/source/enum', 'ERROR_DISPLAY_SOURCES'),
   // COV-4 の区切り 3: 操作で開いた状態の監査の結果。
   mapping('page', '/$defs/interactionEvidence/properties/openedState/properties/status/enum', 'OPENED_STATE_STATUSES'),
+  // DEF-375: 押下で変わった部分を読めなかったときの、残した対象。
+  mapping('page', '/$defs/interactionEvidence/properties/openedState/properties/changedParts/enum', 'OPENED_STATE_CHANGED_PARTS'),
   // AUD-3d の続き: axe の要素の矩形を読めなかった理由。
   mapping('page', '/$defs/accessibilityRule/properties/nodes/items/properties/region/oneOf/1/properties/reason/enum', 'ACCESSIBILITY_TARGET_REGION_REASONS'),
   // AUD-3b: 固定要素の重なりの hit-test の事実。
@@ -353,6 +368,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('discovery', '/$defs/page/oneOf/1/properties/reason/enum', 'DISCOVERY_UNREAD_REASONS'),
   // T37a（Task 37 の設計書 3.1）: 終わり方の詳しい理由（READ の確かめの成果物は、この enum を `$ref` で使う）。
   mapping('discovery', '/properties/endReasonDetail/enum', 'JOB_END_REASON_DETAILS'),
+  // PERF-06 L6: 操作のさがしのレーンの判断（任意の項目。値の一覧は `src/discovery/discovery-result.ts`）。
+  mapping('discovery', '/properties/discoveryLanes/properties/decision/enum', 'DISCOVERY_LANES_DECISIONS'),
   // T37a fix round 1: 読み手が受ける版（LG-4: 今の版だけ）。
   mapping('discovery', '/properties/schemaVersion/enum', 'DISCOVERY_ARTIFACT_READABLE_SCHEMA_VERSIONS'),
   // COV-3（網羅の設計書 3.3）: 選択肢を選んだ欄の種類（値の一覧は `src/discovery/discovery-result.ts`）。
@@ -362,6 +379,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('discovery', '/$defs/searchTrigger/properties/reads/items/properties/method/enum', 'SEARCH_READ_METHODS'),
   mapping('discovery', '/$defs/searchTrigger/properties/reads/items/properties/resourceType/enum', 'SEARCH_READ_RESOURCE_TYPES'),
   // COV-2: 操作さがしの checkpoint の再帰の待ち行列の書き出し（値の一覧は `src/discovery/coverage-queue.ts`）。
+  // Q54a（C-12）: 操作さがしの状態の保存の読める版（全体を持つ 2.0 と、journal に置く 3.0）。
+  mapping('discovery-checkpoint', '/properties/schemaVersion/enum', 'DISCOVERY_CHECKPOINT_READABLE_SCHEMA_VERSIONS'),
   mapping('discovery-checkpoint', '/$defs/edgeKind/enum', 'COVERAGE_EDGE_KINDS'),
   mapping('discovery-checkpoint', '/$defs/state/properties/status/enum', 'COVERAGE_STATE_STATUSES'),
   mapping('discovery-checkpoint', '/properties/coverage/properties/closedChains/items/properties/reason/enum', 'COVERAGE_CHAIN_CLOSE_REASONS'),
@@ -439,6 +458,7 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
 const coreExports: Readonly<Record<string, unknown>> = Object.freeze({
   ...contracts,
   ...evidenceTypes,
+  ...safetyRecordDispositions,
   ...discoveryResult,
   ...coverageQueue,
   ...searchReadContracts,
@@ -463,6 +483,8 @@ const coreExports: Readonly<Record<string, unknown>> = Object.freeze({
   AUDIT_SEND_POLICIES,
   // WSO: 点検の範囲（owner は `src/core/audit-page-scope.ts`。名前を指定して足す）。
   AUDIT_PAGE_SCOPE_KINDS,
+  // S1a: 似た画面の読み方（owner は `src/core/crawl-sampling.ts`。名前を指定して足す）。
+  CRAWL_SAMPLING_MODES,
 });
 
 const mappingKey =(schema: string, pointer: string): string => `${schema}.schema.json#${pointer}`;
@@ -517,7 +539,7 @@ describe('F12: schema enums and the core value arrays', () => {
   it('reads every schema that the mapping table refers to', () => {
     expect([...schemas.keys()].sort()).toEqual([
       // DEF-200: 操作さがしの状態の保存（列挙は、ほかのスキーマの参照だけ）。
-      'action-evidence', 'action-run', 'approval-summary', 'audit', 'checkpoint', 'checkpoint-page', 'discovery', 'discovery-checkpoint', 'entry-check', 'finding', 'page',
+      'action-evidence', 'action-run', 'approval-summary', 'audit', 'checkpoint', 'checkpoint-journal', 'checkpoint-page', 'discovery', 'discovery-checkpoint', 'discovery-checkpoint-journal', 'entry-check', 'finding', 'page',
       'read-evidence', 'report-summary', 'run',
     ]);
   });
@@ -641,6 +663,11 @@ const CONTROL_ENUM_MAPPINGS: readonly ControlEnumMapping[] = Object.freeze([
   controlMapping('candidate', '/$defs/submissionProbe/properties/opener/properties/openerWords/items/enum', 'DISCOVERY_OPENER_WORDS'),
   // COV-2c（SREV-COV の I-1）: 押下の鎖を閉じた理由。
   controlMapping('candidate', '/$defs/submissionProbe/properties/chainEnd/enum', 'SUBMISSION_PROBE_CHAIN_ENDS'),
+  // DEF-445: 覆われた対象の覆いの種類。
+  controlMapping('candidate', '/$defs/submissionProbe/properties/cover/properties/position/enum', 'SUBMISSION_PROBE_COVER_POSITIONS'),
+  controlMapping('candidate', '/$defs/submissionProbe/properties/cover/properties/role/enum', 'SUBMISSION_PROBE_COVER_ROLES'),
+  controlMapping('candidate', '/$defs/submissionProbe/properties/cover/properties/front/enum', 'SUBMISSION_PROBE_COVER_FRONTS'),
+  controlMapping('candidate', '/$defs/submissionProbe/properties/cover/properties/beforeFirstPress/enum', 'SUBMISSION_PROBE_COVER_BEFORE_FIRST_PRESS'),
   controlMapping('candidate', '/$defs/apiRequestShape/properties/filters/items/properties/operator/enum', 'SUBMISSION_PROBE_FILTER_OPERATORS'),
   controlMapping('candidate', '/$defs/apiRequestShape/properties/prefer/items/enum', 'API_PREFER_SHAPES'),
   controlMapping('candidate', '/$defs/apiRequestBody/properties/kind/enum', 'API_REQUEST_BODY_KINDS'),
@@ -791,7 +818,6 @@ describe('T22a: control schema enums and the src/control value arrays', () => {
       'ui-discovery-start',
       // T43c: 画面の入口の確かめの開始の Server Function の入力（Task 43 の設計書 4.3。enum を持たない）。
       'ui-entry-check-start',
-      'ui-login-check-start',
       // FM-1: 画面のログインの段の表の 1 行の「登録する」の Server Function の入力（手動の操作を減らす設計書 2.1。enum を持たない）。
       'ui-login-stage-row-key',
       'ui-login-stage-row-register',

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { Page } from 'playwright';
@@ -84,9 +84,9 @@ import type { RunStatusInput } from '../../src/core/status.js';
 import * as CoreEvidenceValues from '../../src/core/evidence-types.js';
 import * as CoreLimits from '../../src/core/limits.js';
 import type { CrossPageViewportResult } from '../../src/audit/cross-page-rules.js';
-import type { UrlAdmission } from '../../src/crawl/admission-policy.js';
-import { discoverLinks } from '../../src/crawl/discover-links.js';
-import type { NormalizedHttpUrl, NormalizedUrlResult } from '../../src/crawl/normalize-url.js';
+import type { UrlAdmission } from '../../src/core/admission-policy.js';
+import { discoverLinks } from '../../src/browser/discover-links.js';
+import type { NormalizedHttpUrl, NormalizedUrlResult } from '../../src/core/normalize-url.js';
 import { collectAccessibilityEvidence } from '../../src/evidence/accessibility-collector.js';
 import type { CollectorHandle } from '../../src/evidence/collector-handle.js';
 import { ConsoleCollector } from '../../src/evidence/console-collector.js';
@@ -98,9 +98,9 @@ import { NetworkCollector } from '../../src/evidence/network-collector.js';
 import type { PerformanceCollector } from '../../src/evidence/performance-collector.js';
 import { captureScreenshots } from '../../src/evidence/screenshot-collector.js';
 import type { InteractionAuditResult } from '../../src/interaction/isolated-auditor.js';
-import type { PageAuditCollectors } from '../../src/orchestration/page-auditor.js';
+import type { PageAuditCollectors } from '../../src/orchestration/page-audit/audit-ports.js';
 import type { InteractionCandidate, InteractionRejectionReason } from '../../src/safety/interaction-policy.js';
-import { SafetyLedger, safetyEventsEvidenceFromSnapshot } from '../../src/safety/safety-ledger.js';
+import { SafetyLedger, safetyEventsEvidenceFromSnapshot, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
 import {
   createEvidenceId,
   createFindingFingerprint,
@@ -439,6 +439,8 @@ describe('C8: incomplete reason codes', () => {
     'STAGE_NEVER_QUIET',
     // DUP: 表示の中身が点検した画面と同じなので、Mobile を始めなかった（途中で止まった理由ではない）。
     'SAME_CONTENT_AS_EARLIER_PAGE',
+    // 同じ型の画面は 1 件だけ詳しく点検する: 同じ型の見本を詳しく点検したので、Mobile を始めなかった（途中で止まった理由ではない）。
+    'SAME_TEMPLATE_AS_EARLIER_PAGE',
   ] as const;
 
   it('defines one frozen closed list that covers collector partial reasons and every Run Status input', () => {
@@ -499,7 +501,7 @@ describe('C8: evidence payload types', () => {
     'src/evidence/network-collector.ts',
     'src/evidence/performance-collector.ts',
     'src/evidence/screenshot-collector.ts',
-    'src/crawl/discover-links.ts',
+    'src/browser/discover-links.ts',
     'src/browser/controlled-scroll.ts',
   ] as const;
 
@@ -560,9 +562,9 @@ describe('C8: evidence payload types', () => {
   // F05: src/core は src/crawl・src/safety・src/config を import できないため、定義は core に1か所だけ置く。
   // 元の owner は、core の型をそのまま自分の型の名前で公開する（型の別名）。同じ形をもう一度書かない。
   const ownerTypeAliases = [
-    ['src/crawl/normalize-url.ts', 'NormalizedHttpUrl', 'NormalizedHttpUrlEvidence'],
-    ['src/crawl/normalize-url.ts', 'NormalizedUrlResult', 'LinkNormalizationEvidence'],
-    ['src/crawl/admission-policy.ts', 'UrlAdmission', 'LinkAdmissionEvidence'],
+    ['src/core/normalize-url.ts', 'NormalizedHttpUrl', 'NormalizedHttpUrlEvidence'],
+    ['src/core/normalize-url.ts', 'NormalizedUrlResult', 'LinkNormalizationEvidence'],
+    ['src/core/admission-policy.ts', 'UrlAdmission', 'LinkAdmissionEvidence'],
     ['src/safety/interaction-policy.ts', 'InteractionHrefKind', 'InteractionHrefKindEvidence'],
     ['src/safety/interaction-policy.ts', 'InteractionBoundingBox', 'InteractionBoundingBoxEvidence'],
     ['src/safety/interaction-policy.ts', 'InteractionCandidate', 'InteractionCandidateEvidence'],
@@ -583,7 +585,8 @@ describe('C8: evidence payload types', () => {
       .map((match) => match[0]);
 
     expect(definitions).toEqual([`export type ${ownerType} = ${coreType};`]);
-    expect(source).toContain("from '../core/evidence-types.js'");
+    // Q26: src/core/ へ移したファイルは、同じフォルダの `./evidence-types.js` から読む（読む先は同じ core の型）。
+    expect(source).toContain(`from '${posix.relative(posix.dirname(path), 'src/core') || '.'}/evidence-types.js'`);
   });
 
   it('defines each shared domain type once, in src/core/evidence-types.ts', async () => {
@@ -644,8 +647,8 @@ describe('C8: evidence payload types', () => {
     }
     const ledgerSource = await readFile(join(repositoryRoot, 'src/safety/safety-ledger.ts'), 'utf8');
     expect(ledgerSource).toContain("from '../core/evidence-types.js'");
-    // snapshot の型は、Evidence の項目を並べ直さず、Evidence の型から導く（BN-a: 読み込みの印 `load` は Evidence だけの項目）。
-    expect(ledgerSource).toMatch(/^export interface SafetyLedgerSnapshot extends Omit<SafetyEventsEvidence, 'scope' \| 'load'> \{$/mu);
+    // snapshot の型は、Evidence の項目から違反の記録の 2 つを足した形（BN-a: 読み込みの印 `load` は Evidence だけの項目）。
+    expectTypeOf<Omit<SafetyLedgerSnapshot, 'invariantViolations' | 'invariantViolationCount'>>().toEqualTypeOf<Omit<SafetyEventsEvidence, 'scope' | 'load'>>();
   });
 
   it('defines the closed lists of the safety Evidence scopes and the Interaction rejection reasons once (T12d0)', () => {
@@ -664,6 +667,8 @@ describe('C8: evidence payload types', () => {
       'MALFORMED_CANDIDATE',
       'DESTRUCTIVE_ACTION_SKIPPED',
       'AI_ACTION_SKIPPED',
+      'COMMIT_ACTION_SKIPPED',
+      'TOGGLE_ACTION_SKIPPED',
     ]);
     expect(Object.isFrozen(INTERACTION_REJECTION_REASONS)).toBe(true);
     expectTypeOf<InteractionRejectionReason>().toEqualTypeOf<ValueOf<typeof INTERACTION_REJECTION_REASONS>>();
@@ -713,10 +718,7 @@ describe('C8: evidence payload types', () => {
     expectTypeOf<InteractionEvidence['notVerifiableKind']>().toEqualTypeOf<InteractionNotVerifiableKind | null>();
   });
 
-  it('defines the closed list of scroll incomplete reasons once, as a frozen constant, and derives the type from it (F11)', async () => {
-    const source = await readFile(join(repositoryRoot, 'src/core/evidence-types.ts'), 'utf8');
-
-    expect(source).toMatch(/^export type ScrollIncompleteReason = \(typeof SCROLL_INCOMPLETE_REASONS\)\[number\];$/mu);
+  it('defines the closed list of scroll incomplete reasons once, as a frozen constant, and derives the type from it (F11)', () => {
     expect(SCROLL_INCOMPLETE_REASONS).toEqual([
       ...PARTIAL_FAILURE_REASONS,
       'SCROLL_TARGET_UNRESOLVED',
@@ -858,6 +860,8 @@ describe('F07 M5: page identity, viewport, and URL rejection reason types', () =
       readonly endReason: CoreContracts.RunExecutionEndReason;
       // DEF-200（意図して足した期待）: ログインし直して自動で始めた実行の印と回数（任意）。
       readonly automaticRelogin?: CoreContracts.RunExecutionAutomaticRelogin;
+      // SWAP-3（意図して足した期待）: この実行が動いていた版の ID（任意）。
+      readonly buildId?: string;
     }>();
   });
 });

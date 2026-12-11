@@ -12,8 +12,8 @@ import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
-import { executeAuditRun, type AuditRunDependencies, type AuditRunOutcome } from '../../src/cli/audit-run.js';
-import { RUN_UNAVAILABLE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { executeAuditRun, type AuditRunDependencies, type AuditRunOutcome } from '../../src/orchestration/audit-run.js';
+import { RUN_UNAVAILABLE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { listRunDirectories } from '../../src/core/artifact-layout.js';
 import { acquireRunExclusion } from '../../src/core/run-exclusion.js';
@@ -22,6 +22,8 @@ import { RunCoordinator } from '../../src/orchestration/run-coordinator.js';
 import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
 import { createDeferred, type Deferred } from '../helpers/deferred.js';
 import { fastRunConfig } from '../helpers/run-harness.js';
+import { clockOf } from '../helpers/fake-clock.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -75,8 +77,8 @@ async function runOverlappingStarts(config: AuditConfig, launchBrowser: BrowserL
     const other = signals[1 - index]!;
     return {
       launchBrowser,
-      clock: () => new Date(Date.now() + clockOffsetMs),
-      now: () => Date.now(),
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
+      clock: clockOf(() => new Date(Date.now() + clockOffsetMs), () => Date.now()),
       createRunCoordinator: (dependencies) => {
         signals[index]!.reachedCoordinator.resolve();
         const coordinator = new RunCoordinator(dependencies);
@@ -118,5 +120,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-057: two overlapping starts on th
     if (after.kind === 'ACQUIRED') {
       await after.release();
     }
-  }, SUITE_TIMEOUT_MS);
+  });
 });

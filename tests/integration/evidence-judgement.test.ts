@@ -6,6 +6,7 @@
 // - コントラストは、axe の版と、色から計算した丸める前の比を残し、文に「比（基準）」で出す。
 // - 見えている読み込み中の表示を、その状態の DOM の記録に残す。
 // - LCP は、スクロールの前に読んだ値を残す。
+// - R12-U5: TTFB・FCP の内訳、区間の取れた・取れていない、CLS の移動の新旧の座標を、ページの中の値から記録に写す（要求は増やさない）。
 import type { Browser, BrowserContext, Page } from 'playwright';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ACCESSIBILITY_RULES } from '../../src/audit/accessibility-rules.js';
@@ -24,6 +25,8 @@ import { collectDomEvidence } from '../../src/evidence/dom-collector.js';
 import { collectFocusChecks } from '../../src/evidence/focus-check-collector.js';
 import { collectLayoutEvidence } from '../../src/evidence/layout-collector.js';
 import { PerformanceCollector } from '../../src/evidence/performance-collector.js';
+import { NetworkCollector } from '../../src/evidence/network-collector.js';
+import { performancePhasesOf } from '../../src/audit/performance-observation.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { withGuardedPassivePage } from '../helpers/gate-harness.js';
@@ -86,6 +89,8 @@ const PAGES: Readonly<Record<string, string>> = Object.freeze({
   // 先頭の小さな見出しと、ずっと下の大きな塊（スクロールで描かれる）。
   '/lcp': `${head}<body style="margin: 0"><h1 id="top" style="font-size: 16px">見出し</h1><div style="height: 4000px"></div>`
     + '<div id="big" style="width: 1200px; height: 700px; background: #369; color: #fff; font-size: 200px">大きな塊</div></body></html>',
+  // R12-U5: 描画の後に、テストが上に帯を差し込んで本文を下へ動かす（入力のない移動）。
+  '/shift': `${head}<body style="margin: 0"><p id="text" style="margin: 0; font-size: 24px">本文の段落です。</p></body></html>`,
 });
 
 let browser: Browser;
@@ -223,10 +228,43 @@ describe('EV-1: the judgements that do not add a load', () => {
     const collector = new PerformanceCollector();
     const before = await onPage('/lcp', async (page) => {
       // 描画の後に web-vitals が値を渡すまで待つ（スクロールはしない）。
-      await expect.poll(async () => (await collector.readLcpBeforeScroll(page))?.status).toBe('OBSERVED');
-      return collector.readLcpBeforeScroll(page);
+      await expect.poll(async () => (await collector.readBeforeScroll(page))?.lcp?.status).toBe('OBSERVED');
+      return (await collector.readBeforeScroll(page))?.lcp;
     }, (context) => collector.installBeforeNavigation(context));
     expect(before?.status).toBe('OBSERVED');
     expect(before?.attribution?.target).toContain('top');
+  });
+
+  it('R12-U5: records the TTFB and FCP breakdowns, the observed and unobserved phases, and the rects of the layout shift', async () => {
+    const collector = new PerformanceCollector();
+    const { evidence, before } = await onPage('/shift', async (page) => {
+      const network = NetworkCollector.attach(page);
+      // 最初の描画の後に動かす（描画の前の差し込みは移動にならない）。
+      await expect.poll(async () => (await collector.readBeforeScroll(page))?.lcp?.status).toBe('OBSERVED');
+      await page.evaluate(() => {
+        const band = document.createElement('div');
+        band.style.height = '300px';
+        document.body.insertBefore(band, document.body.firstChild);
+      });
+      await expect.poll(async () => (await collector.readBeforeScroll(page))?.cls?.attribution?.shifts?.length ?? 0).toBeGreaterThan(0);
+      const read = await collector.readBeforeScroll(page);
+      const collected = await collector.collect(page, await network.snapshot(), { beforeScroll: read });
+      network.detach();
+      return { evidence: collected, before: read };
+    }, (context) => collector.installBeforeNavigation(context));
+    expect(evidence.webVitals?.TTFB.attribution).toEqual(expect.objectContaining({ waitingDuration: expect.any(Number), requestDuration: expect.any(Number) }));
+    expect(evidence.webVitals?.FCP.attribution).toEqual(expect.objectContaining({ timeToFirstByte: expect.any(Number), firstByteToFCP: expect.any(Number) }));
+    const phases = performancePhasesOf(evidence.navigationTiming, evidence.webVitals);
+    const statusOf = (source: string, name: string) => phases.find((phase) => phase.source === source && phase.name === name)?.status;
+    expect(statusOf('NAVIGATION', 'waiting')).toBe('OBSERVED');
+    expect(statusOf('NAVIGATION', 'redirect')).toBe('NOT_OBSERVED');
+    const [shift] = evidence.webVitals?.CLS.attribution?.shifts ?? [];
+    expect(shift?.hadRecentInput).toBe(false);
+    expect(shift?.sourceCount).toBeGreaterThan(0);
+    const [moved] = shift?.sources ?? [];
+    expect((moved?.currentRect.y ?? 0) - (moved?.previousRect.y ?? 0)).toBe(300);
+    expect(evidence.clsBeforeScroll?.status).toBe('OBSERVED');
+    expect(evidence.scrollPositionBeforeScroll).toEqual({ x: 0, y: 0 });
+    expect(before?.scrollPosition).toEqual({ x: 0, y: 0 });
   });
 });

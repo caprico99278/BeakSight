@@ -6,18 +6,18 @@
 // - 枠の識別の digest（`notificationFrameDigestOf`）は、枠と祖先の目印の形と、閉じるボタンの名前から作り、画面の path と値は入れない。
 // - この段では枠を閉じない（見分けて返すだけ。閉じるのは NO-2）。
 // - 置き場所: 見分けた結果は、見るだけの点検と操作さがしの両方で、閉じるボタンを押す前の読み取りに使う（押す部品と同じ層）。ページを読む部品は、
-//   操作さがしの押す部品（`src/interaction/submission-probe.ts`）と同じく、isolated world の読み取りの部品（`src/discovery/isolated-read.ts`）だけで読む。
+//   操作さがしの押す部品（`src/interaction/submission-probe.ts`）と同じく、isolated world の読み取りの部品（`src/browser/discovery/isolated-read.ts`）だけで読む。
 import type { Page } from 'playwright';
 import {
-  composeInPage, DISCOVERY_CANDIDATE_ELEMENT_CRITERIA, FRONT_WINDOW_MIN_VIEWPORT_RATIO, type PressableButtonFacts, type PressableButtonFactsCriteria, type StandardReaders,
+  composeInPage, DISCOVERY_CANDIDATE_ELEMENT_CRITERIA, FRONT_WINDOW_MIN_VIEWPORT_RATIO, SCOPED_LANDMARK_NAMES, SECTIONING_SCOPE_SELECTOR,
+  type PressableButtonFacts, type PressableButtonFactsCriteria, type StandardReaders,
 } from '../browser/in-page-readers.js';
 import { deadlineWithinTimeoutAtMs } from '../core/deadline.js';
-import { DISCOVERY_SETTLE_POLICY, waitForDiscoverySettled, type DiscoverySettlePolicy, type QuietSource } from '../discovery/settle.js';
+import { DISCOVERY_SETTLE_POLICY, waitForDiscoverySettled, type DiscoverySettlePolicy, type QuietSource } from '../browser/discovery/settle.js';
 import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 import { isRecord } from '../core/guards.js';
 import { PRODUCTION_OBSERVATION_WINDOWS, observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
 import type {
-  NotificationFrameEvidence,
   NotificationFrameHiddenAt,
   NotificationFrameHiddenReason,
   NotificationFrameStatus,
@@ -46,7 +46,10 @@ import {
 } from '../discovery/classification-words.js';
 import { beginNotificationPress, notificationPressNavigationsOf, pointsToExternalScheme } from '../safety/passive-request-guard.js';
 import type { NotificationPressMode } from '../safety/request-policy.js';
-import { isPageInAuditScope } from '../orchestration/audit-scope-watch.js';
+import { isPageInAuditScope } from '../safety/audit-scope-watch.js';
+import type { InteractionCandidate } from '../safety/interaction-policy.js';
+import { INTERACTION_CANDIDATE_READ_TIMEOUT_MS, INTERACTION_CANDIDATE_SELECTOR, readInteractionCandidateRows } from './discover-candidates.js';
+import { candidatePlacesOf, openedRegionShapesOf, openWindowShapeOf, type CandidateRegions, type OpenedRegionFacts, type OpenWindowFacts } from './trail-replay.js';
 import {
   readElementInIsolatedWorld,
   readElementsInIsolatedWorld,
@@ -54,7 +57,7 @@ import {
   withSignaledElements,
   type InPageElementsResult,
   type IsolatedElementReference,
-} from '../discovery/isolated-read.js';
+} from '../browser/discovery/isolated-read.js';
 
 /** 通知の枠の見分けの閾値と、読み取りの上限（設計書 3.1）。 */
 export const NOTIFICATION_OVERLAY_LIMITS = Object.freeze({
@@ -78,19 +81,26 @@ export const NOTIFICATION_OVERLAY_LIMITS = Object.freeze({
 });
 
 /** 枠の識別の digest の形の名前。 */
-export const NOTIFICATION_FRAME_DIGEST_FORMAT = 'beaksight-notification-frame-identity/1';
+const NOTIFICATION_FRAME_DIGEST_FORMAT = 'beaksight-notification-frame-identity/1';
 
 /**
  * DEF-260: 枠の識別の digest に入れる、閉じるボタンの名前の長さ（UTF-16 のコード単位）。前にページの中で名前を切っていた長さ（64）と同じにして、
  * digest を変えない。判定（閉じる語・削除の語）には、切らない全部の名前を使う。
  */
-export const NOTIFICATION_FRAME_DIGEST_NAME_LENGTH = 64;
+const NOTIFICATION_FRAME_DIGEST_NAME_LENGTH = 64;
 
 /** 3.1 の 1: 固定の位置の値。 */
 const FRAME_POSITIONS = Object.freeze(['fixed', 'sticky'] as const);
 /** 3.1 の 1: 位置によらず枠の候補にする要素の selector（表示中のダイアログと popover）。 */
 const FRAME_DIALOG_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
 const FRAME_POPOVER_SELECTOR = ':popover-open';
+/** DEF-379: 見えていれば窓とする要素（ダイアログと popover）。 */
+const OPEN_WINDOW_SELECTOR = `${FRAME_DIALOG_SELECTOR}, ${FRAME_POPOVER_SELECTOR}`;
+/** DEF-379: 候補を囲む区画とする要素（設計書 4 章。窓と、区分の要素・role）。 */
+const OPENED_REGION_SELECTOR = [
+  OPEN_WINDOW_SELECTOR, 'form', 'fieldset', 'section', 'article', 'li',
+  ...['region', 'group', 'radiogroup', 'tabpanel'].map((role) => `[role~="${role}" i]`),
+].join(', ');
 /**
  * 3.1 の 2: 枠の候補にしない、ヘッダ・ナビ・フッタの landmark（要素の名前と role）。NO-2（ARIA の決まり。HTML-AAM）: 明示の `role` がある要素は、その
  * `role` だけで決める。`header`・`footer` は、区分の要素（`SECTIONING_SCOPE_SELECTOR`）の中にないときだけ landmark（`banner`・`contentinfo`）にする
@@ -98,13 +108,7 @@ const FRAME_POPOVER_SELECTOR = ':popover-open';
  */
 const EXCLUDED_LANDMARK_NAMES = Object.freeze(['header', 'nav', 'footer'] as const);
 const EXCLUDED_LANDMARK_ROLES = Object.freeze(['banner', 'navigation', 'contentinfo'] as const);
-/** 区分の中では landmark にならない要素の名前（ARIA の決まり）。 */
-export const SCOPED_LANDMARK_NAMES = Object.freeze(['header', 'footer'] as const);
-/** `header`・`footer` を landmark にしない、区分の要素と role（ARIA の決まり）。 */
-export const SECTIONING_SCOPE_SELECTOR = [
-  'article', 'aside', 'main', 'nav', 'section',
-  '[role="article"]', '[role="complementary"]', '[role="main"]', '[role="navigation"]', '[role="region"]',
-].join(', ');
+// 区分の中では landmark にならない要素の名前と、その区分の selector は、ページの中の部品と共有する（`src/browser/in-page-readers.ts`。R12-U6 で移した）。
 /** NO-2: 見えていても、利用者から隠された要素（自分か祖先）。枠の候補にしない。 */
 const CONCEALED_SELECTOR = '[inert], [aria-hidden="true"]';
 /** 識別に使う、祖先の目印（要素の名前と role）。操作さがしの共通の枠の目印（`submission-probe.ts` の `LAYOUT_LANDMARK_INPUT`）と同じ形（`name[role]`）で読む。 */
@@ -619,11 +623,8 @@ export const notificationFrameDigestOf = (facts: NotificationFrameIdentityFacts)
       : facts.closeButtonNames.map((name) => foldNfkcCase(name.slice(0, NOTIFICATION_FRAME_DIGEST_NAME_LENGTH)).replace(/\s+/gu, ' ').trim()),
   ]));
 
-/** 見分けた枠の状態の閉じた一覧（定義は Evidence の型 `src/core/evidence-types.ts` の `NOTIFICATION_FRAME_STATUSES`）。 */
-export { NOTIFICATION_FRAME_STATUSES, type NotificationFrameStatus } from '../core/evidence-types.js';
-
 /** 見分けから外した理由（3.1 の 2 と、入れ子の外側。RVP-3: 自分の閉じるボタンの見つからない、モーダルでない前面の窓）。 */
-export const NOTIFICATION_FRAME_EXCLUSIONS = Object.freeze(['IN_LAYOUT_LANDMARK', 'CONTAINS_FRAME', 'FRONT_WINDOW'] as const);
+const NOTIFICATION_FRAME_EXCLUSIONS = Object.freeze(['IN_LAYOUT_LANDMARK', 'CONTAINS_FRAME', 'FRONT_WINDOW'] as const);
 export type NotificationFrameExclusion = (typeof NOTIFICATION_FRAME_EXCLUSIONS)[number];
 
 /** 見分けた枠。 */
@@ -861,28 +862,268 @@ export async function readOpenModalDialogKeys(page: Page, deadlineAtMs: number):
   return Object.freeze([...(outcome.value as string[])]);
 }
 
+/** DEF-379: 見えている窓（モーダルの小窓と、ほかの見えるダイアログ）の、見える見出しと名前。 */
+const readOpenWindowsInPage = composeInPage((R: StandardReaders, selector: string): OpenWindowFacts[] => {
+  const textOf = R.standardGetter<string | null>(Node.prototype, 'textContent');
+  const localNameOf = R.standardGetter<string>(Element.prototype, 'localName');
+  const lengthOf = R.standardGetter<number>(NodeList.prototype, 'length');
+  const modals = R.openModalDialogs().map(({ dialog }) => dialog);
+  const found: OpenWindowFacts[] = [];
+  const add = (element: Element, modal: boolean): void => {
+    const headings: [number, string][] = [];
+    const list = Element.prototype.querySelectorAll.call(element, 'h1, h2, h3, h4, h5, h6');
+    for (let index = 0; index < lengthOf(list); index += 1) {
+      const heading = NodeList.prototype.item.call(list, index);
+      if (heading instanceof Element && R.isVisible(heading)) headings.push([Number(localNameOf(heading).slice(1)), textOf(heading) ?? '']);
+    }
+    found.push({ modal, headings, label: Element.prototype.getAttribute.call(element, 'aria-label') ?? '' });
+  };
+  for (const dialog of modals) add(dialog, true);
+  const others = Document.prototype.querySelectorAll.call(document, selector);
+  for (let index = 0; index < lengthOf(others); index += 1) {
+    const element = NodeList.prototype.item.call(others, index);
+    if (element instanceof Element && !modals.includes(element) && R.isVisible(element)) add(element, false);
+  }
+  return found;
+});
+
+const isHeadings = (value: unknown): value is OpenWindowFacts['headings'] => Array.isArray(value)
+  && value.every((heading: unknown) => Array.isArray(heading) && typeof heading[0] === 'number' && typeof heading[1] === 'string');
+
+const isOpenWindowFacts = (value: unknown): value is OpenWindowFacts => isRecord(value) && typeof value['modal'] === 'boolean' && typeof value['label'] === 'string'
+  && isHeadings(value['headings']);
+
 /**
- * REV-AUD2 の I-1: 見えているモーダルの小窓がある画面で、`selector` に当たる要素（文書の順）のうち、小窓の中にあるものの番号。モーダルの小窓がなければ null。
+ * DEF-379: 見えている窓の形（`openWindowShapeOf`。文はページの外の digest だけにする）を読む（isolated world で読むだけ。ページに何も書かず、要求を足さない）。
+ * 読めなければ null。
  */
-const readModalCandidateOrdinalsInPage = composeInPage((R: StandardReaders, selector: string): number[] | null => {
-  const dialogs = R.openModalDialogs();
-  if (dialogs.length === 0) return null;
-  const list = Document.prototype.querySelectorAll.call(document, selector);
+export async function readOpenWindowShapes(page: Page, deadlineAtMs: number): Promise<readonly string[] | null> {
+  const outcome = await readInIsolatedWorld(page, readOpenWindowsInPage, OPEN_WINDOW_SELECTOR, deadlineAtMs);
+  return outcome.status === 'READ' && Array.isArray(outcome.value) && outcome.value.every(isOpenWindowFacts)
+    ? Object.freeze(outcome.value.map(openWindowShapeOf)) : null;
+}
+
+/**
+ * DEF-379: 操作の候補（`selectors[0]` に当たる要素の文書の順）ごとの、囲む区画（いちばん近い、`selectors[1]` に当たるか、id が `controls` にある祖先）の番号と、
+ * 区画の事実。
+ */
+const readCandidateRegionsInPage = composeInPage((R: StandardReaders, input: { candidates: string; region: string; controls: readonly string[] }): {
+  regions: OpenedRegionFacts[]; regionOf: number[]; headingOf: number[];
+} => {
+  const textOf = R.standardGetter<string | null>(Node.prototype, 'textContent');
+  const localNameOf = R.standardGetter<string>(Element.prototype, 'localName');
+  const lengthOf = R.standardGetter<number>(NodeList.prototype, 'length');
+  const parentOf = R.standardGetter<Element | null>(Node.prototype, 'parentElement');
+  const attributeOf = (element: Element, name: string): string => Element.prototype.getAttribute.call(element, name) ?? '';
+  const within = (region: Element, selector: string): Element[] => {
+    const list = Element.prototype.querySelectorAll.call(region, selector);
+    const found: Element[] = [];
+    for (let index = 0; index < lengthOf(list); index += 1) {
+      const item = NodeList.prototype.item.call(list, index);
+      if (item instanceof Element) found.push(item);
+    }
+    return found;
+  };
+  const list = Document.prototype.querySelectorAll.call(document, input.candidates);
+  const candidates: Element[] = [];
+  for (let index = 0; index < lengthOf(list); index += 1) {
+    const item = NodeList.prototype.item.call(list, index);
+    if (item instanceof Element) candidates.push(item);
+  }
+  const elements: Element[] = [];
+  const regions: OpenedRegionFacts[] = [];
+  const visibleHeadings: Element[][] = [];
+  const regionOf = candidates.map((candidate) => {
+    let region = parentOf(candidate);
+    while (region !== null && !Element.prototype.matches.call(region, input.region) && !input.controls.includes(attributeOf(region, 'id'))) region = parentOf(region);
+    if (region === null) return -1;
+    const known = elements.indexOf(region);
+    if (known >= 0) return known;
+    const owner = region;
+    elements.push(owner);
+    const ordinals: number[] = [];
+    candidates.forEach((other, ordinal) => { if (owner !== other && Node.prototype.contains.call(owner, other)) ordinals.push(ordinal); });
+    const headings = within(owner, 'h1, h2, h3, h4, h5, h6').filter((heading) => R.isVisible(heading));
+    visibleHeadings.push(headings);
+    regions.push({
+      headings: headings.map((heading): [number, string] => [Number(localNameOf(heading).slice(1)), textOf(heading) ?? '']),
+      fields: within(owner, 'input, select, textarea').map((field): [string, string, string] => [localNameOf(field), attributeOf(field, 'type'), attributeOf(field, 'name')]),
+      ordinals,
+    });
+    return elements.length - 1;
+  });
+  // DEF-407: 区画の中で候補より前（文書の順。候補を含む見出しも前）の、いちばん近い見える見出しの番号（なければ -1）。
+  const headingOf = candidates.map((candidate, ordinal) => (visibleHeadings[regionOf[ordinal] ?? -1] ?? []).reduce(
+    (found, heading, index) => ((Node.prototype.compareDocumentPosition.call(heading, candidate) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0 ? index : found),
+    -1,
+  ));
+  return { regions, regionOf, headingOf };
+});
+
+const isOpenedRegionFacts = (value: unknown): value is OpenedRegionFacts => isRecord(value)
+  && isHeadings(value['headings'])
+  && Array.isArray(value['fields']) && value['fields'].every((field: unknown) => Array.isArray(field) && field.length === 3 && field.every((part) => typeof part === 'string'))
+  && Array.isArray(value['ordinals']) && value['ordinals'].every((ordinal: unknown) => Number.isSafeInteger(ordinal));
+
+/**
+ * DEF-379: 候補（`candidates`。直前に見つけたもの）の鍵から、囲む区画の形（`openedRegionShapesOf`。文はページの外の digest だけにする）を読む（isolated world で読む
+ * だけ。要求を足さない）。`controls` は、押した物の `aria-controls` の id。読めない・候補の数が合わないときは null。
+ */
+export async function readOpenedRegionShapes(
+  page: Page,
+  selector: string,
+  candidates: readonly InteractionCandidate[],
+  controls: readonly string[],
+  deadlineAtMs: number,
+): Promise<ReadonlyMap<string, string> | null> {
+  const read = await readCandidateRegions(page, { candidates: selector, region: OPENED_REGION_SELECTOR, controls }, candidates.length, deadlineAtMs);
+  return read === null ? null : openedRegionShapesOf(candidates, read.regions, read.regionOf);
+}
+
+/** 候補ごとの囲む区画（`input.region` に当たるいちばん近い祖先）を読む。読めない・候補の数が `count` と合わないときは null。 */
+async function readCandidateRegions(
+  page: Page,
+  input: { readonly candidates: string; readonly region: string; readonly controls: readonly string[] },
+  count: number,
+  deadlineAtMs: number,
+): Promise<CandidateRegions | null> {
+  const outcome = await readInIsolatedWorld(page, readCandidateRegionsInPage, input, deadlineAtMs);
+  const value: unknown = outcome.status === 'READ' ? outcome.value : null;
+  if (!isRecord(value) || !Array.isArray(value['regions']) || !value['regions'].every(isOpenedRegionFacts) || !Array.isArray(value['regionOf'])
+    || !value['regionOf'].every((index: unknown): index is number => Number.isSafeInteger(index)) || value['regionOf'].length !== count
+    || !Array.isArray(value['headingOf']) || !value['headingOf'].every((index: unknown): index is number => Number.isSafeInteger(index))
+    || value['headingOf'].length !== count) return null;
+  return { regions: value['regions'], regionOf: value['regionOf'], headingOf: value['headingOf'] };
+}
+
+/** DEF-390: 見出しのある、いちばん近い区画。 */
+const HEADED_REGION_SELECTOR = `:is(${OPENED_REGION_SELECTOR}):has(h1, h2, h3, h4, h5, h6)`;
+
+/**
+ * DEF-390（設計書 `doc/design/2026-12-02-beaksight-def-390-press-once-per-page-design.md` 2 章の 1）: 候補（`candidates`。直前に見つけた全部）の鍵から、場所
+ * （`candidatePlacesOf`。文はページの外の digest だけにする）を読む（isolated world で読むだけ。要求を足さない）。読めない・候補が変わったときは null。
+ */
+export async function readCandidatePlaces(
+  page: Page,
+  candidates: readonly InteractionCandidate[],
+  deadlineAtMs: number = SYSTEM_CLOCK.now() + INTERACTION_CANDIDATE_READ_TIMEOUT_MS,
+): Promise<ReadonlyMap<string, string> | null> {
+  const input = { candidates: INTERACTION_CANDIDATE_SELECTOR, controls: [] };
+  const rows = await readInteractionCandidateRows(page, deadlineAtMs);
+  if (rows === null || rows.candidates.length !== candidates.length || !rows.candidates.every(({ candidateId }, index) => candidateId === candidates[index]?.candidateId)) return null;
+  const windows = await readCandidateRegions(page, { ...input, region: OPEN_WINDOW_SELECTOR }, candidates.length, deadlineAtMs);
+  const regions = await readCandidateRegions(page, { ...input, region: HEADED_REGION_SELECTOR }, candidates.length, deadlineAtMs);
+  return windows === null || regions === null ? null : candidatePlacesOf(candidates, { rows: rows.rows, landmarks: rows.landmarks, windows, regions });
+}
+
+/**
+ * REV-AUD2 の I-1: 見えているモーダルの小窓がある画面で、`selector` に当たる要素（文書の順）のうち、小窓の中にあるものの番号。
+ * DEF-397: 印のあるモーダルがなく、`changed`（押下で新しく見えた・変わった部分の selector）があれば、画面いっぱいの幕より前面の小窓の中の候補の番号
+ * （`readModalCandidateOrdinals` の説明）。どちらでもなければ null。
+ */
+const readModalCandidateOrdinalsInPage = composeInPage((R: StandardReaders, input: { selector: string; changed: readonly string[] | null }): number[] | null => {
+  const list = Document.prototype.querySelectorAll.call(document, input.selector);
   const length = R.standardGetter<number>(NodeList.prototype, 'length')(list);
-  const inside: number[] = [];
+  const candidates: Element[] = [];
   for (let index = 0; index < length; index += 1) {
     const element = NodeList.prototype.item.call(list, index);
-    if (element !== null && dialogs.some(({ dialog }) => dialog === element || Node.prototype.contains.call(dialog, element))) inside.push(index);
+    if (element instanceof Element) candidates.push(element);
   }
-  return inside;
+  const contains = (outer: Element, inner: Element): boolean => outer === inner || Node.prototype.contains.call(outer, inner);
+  const ordinalsOf = (keep: (element: Element) => boolean): number[] => candidates.flatMap((element, index) => (keep(element) ? [index] : []));
+  const dialogs = R.openModalDialogs();
+  if (dialogs.length > 0) return ordinalsOf((element) => dialogs.some(({ dialog }) => contains(dialog, element)));
+  if (input.changed === null) return null;
+  // DEF-397: 押下で新しく見えた・変わった部分（押した要素は入れない）。幕と、中央の前面の小窓は、この中の要素でなければならない。
+  const changed: Element[] = [];
+  for (const selector of input.changed) {
+    try {
+      const element = Document.prototype.querySelector.call(document, selector);
+      if (element !== null) changed.push(element);
+    } catch {
+      // 引けない形は使わない。
+    }
+  }
+  const appeared = (element: Element): boolean => changed.some((part) => contains(part, element));
+  const root = R.documentProperty<Element>('documentElement');
+  const width = R.standardGetter<number>(Element.prototype, 'clientWidth')(root);
+  const height = R.standardGetter<number>(Element.prototype, 'clientHeight')(root);
+  if (!(width > 2 && height > 2)) return null;
+  const hitAt = (x: number, y: number): Element | null => Document.prototype.elementFromPoint.call(document, x, y);
+  const corners = [hitAt(1, 1), hitAt(width - 2, 1), hitAt(1, height - 2), hitAt(width - 2, height - 2)];
+  const center = hitAt(width / 2, height / 2);
+  const [firstCorner] = corners;
+  if (center === null || firstCorner === undefined || corners.some((hit) => hit === null)) return null;
+  const parentOf = R.standardGetter<Element | null>(Node.prototype, 'parentElement');
+  // 幕: 四隅の hit-test がどれもその要素かその子孫に当たり、position が fixed か sticky で表示の範囲の全体を覆い、押下で現れた要素（いちばん外側）。
+  let curtain: Element | null = null;
+  for (let element: Element | null = firstCorner; element !== null; element = parentOf(element)) {
+    const owner = element;
+    const { position } = window.getComputedStyle(owner);
+    const box = Element.prototype.getBoundingClientRect.call(owner);
+    if ((position === 'fixed' || position === 'sticky') && box.left <= 0 && box.top <= 0 && box.right >= width && box.bottom >= height
+      && appeared(owner) && corners.every((hit) => hit !== null && contains(owner, hit))) curtain = owner;
+  }
+  // 中央が幕そのもの（前面の小窓がない）なら、前面が分からないので絞らない。
+  if (curtain === null || center === curtain) return null;
+  const veil = curtain;
+  /** 要素を含み、幕を含まない、いちばん外側の祖先（その要素の窓）。要素が幕を含めば null。 */
+  const windowOf = (element: Element): Element | null => {
+    if (contains(element, veil)) return null;
+    let found = element;
+    for (let parent = parentOf(found); parent !== null && !contains(parent, veil); parent = parentOf(parent)) found = parent;
+    return found;
+  };
+  // 前面: 幕の子孫と、中央の hit-test が当たった、幕の外の窓（押下で現れたもの）。
+  const fronts: Element[] = [veil];
+  if (!contains(veil, center)) {
+    const centerWindow = windowOf(center);
+    if (centerWindow === null || !appeared(centerWindow)) return null;
+    fronts.push(centerWindow);
+  }
+  const inFront = (element: Element): boolean => fronts.some((front) => contains(front, element));
+  // 表示の範囲にある候補: 自分に当たる点があれば前面（その窓も前面にする）、どの点も前面（幕か前面の小窓）に当たれば幕の後ろ。ほかの物に当たれば絞らない。
+  const behind = new Set<Element>();
+  const offscreen: Element[] = [];
+  const topWindows: Element[] = [];
+  for (const element of candidates) {
+    if (inFront(element)) continue;
+    const points = R.hitPointsOf(Element.prototype.getBoundingClientRect.call(element), width, height, 1);
+    if (points.length === 0) {
+      offscreen.push(element);
+      continue;
+    }
+    const hits = points.map(([x, y]) => hitAt(x, y));
+    if (hits.some((hit) => hit !== null && contains(element, hit))) {
+      const own = windowOf(element);
+      if (own !== null) topWindows.push(own);
+    } else if (hits.every((hit) => hit !== null && inFront(hit))) {
+      behind.add(element);
+    }
+  }
+  fronts.push(...topWindows);
+  // 表示の範囲の外の候補: 前面の窓の中になければ幕の後ろ（幕は固定で表示の範囲の全体を覆うので、動かしても前に出ない）。
+  for (const element of offscreen) {
+    if (!inFront(element)) behind.add(element);
+  }
+  return ordinalsOf((element) => !behind.has(element));
 });
 
 /**
  * REV-AUD2 の I-1（設計書 5.3 の「REV-AUD2 の後の判断」）: 開いた状態がモーダル（判定の 1 か所 `R.openModalDialogs`）のとき、操作の候補（`selector` に当たる要素の
- * 文書の順の番号）のうち、小窓の中のものの番号を読む（isolated world で読むだけ）。モーダルでない・読めなければ null（候補を絞らない）。
+ * 文書の順の番号）のうち、小窓の中のものの番号を読む（isolated world で読むだけ）。
+ * DEF-397（ユーザーの判断 2026-12-02）: 印のあるモーダルがなく、`changed`（押下で新しく見えた・変わった部分の selector。押した要素を除く）を渡したときは、画面
+ * いっぱいの幕（四隅の hit-test がその要素かその子孫に当たり、position が fixed か sticky で表示の範囲の全体を覆い、押下で現れた要素）があれば、幕の後ろの候補
+ * （hit-test が幕か前面の小窓に当たる候補と、表示の範囲の外で前面の窓の中にない候補）を除いた番号を読む。前面の小窓は、幕の子孫・中央の hit-test が当たる幕の外の
+ * 窓（押下で現れたもの）・自分に hit-test が当たる候補の窓。モーダルでない・幕がない・中央が幕そのもの・読めなければ null（候補を絞らない）。
  */
-export async function readModalCandidateOrdinals(page: Page, selector: string, deadlineAtMs: number): Promise<readonly number[] | null> {
-  const outcome = await readInIsolatedWorld(page, readModalCandidateOrdinalsInPage, selector, deadlineAtMs);
+export async function readModalCandidateOrdinals(
+  page: Page,
+  selector: string,
+  deadlineAtMs: number,
+  changed: readonly string[] | null = null,
+): Promise<readonly number[] | null> {
+  const outcome = await readInIsolatedWorld(page, readModalCandidateOrdinalsInPage, { selector, changed }, deadlineAtMs);
   if (outcome.status !== 'READ' || !Array.isArray(outcome.value) || !outcome.value.every((ordinal) => Number.isSafeInteger(ordinal))) return null;
   return Object.freeze([...(outcome.value as number[])]);
 }
@@ -960,10 +1201,11 @@ export interface NotificationDismissalOptions {
    */
   readonly pressMode: NotificationPressMode;
   /**
-   * この Run（このビューポートの種類）で、もう見た枠の digest（設計書 3.3。`firstSeen` を決める）。渡すと、見た枠の digest を足す。省略すると、
-   * どの枠も初めてとして扱う。
+   * この Run（このビューポートの種類）の見た枠の digest の覚え（設計書 3.3。`firstSeen` を決める）。枠を覚えるときに呼び、初めての digest なら記録して真、
+   * 見た digest なら偽を返す（PERF-03 の S7: 判定と記録を 1 つの同期の呼び出しにし、同時に動くほかの点検と共有しても、同じ枠を初めてとするのは 1 回）。
+   * 省略すると、どの枠も初めてとして扱う。
    */
-  readonly seenDigests?: Set<string>;
+  readonly claimSeenDigest?: (digest: string) => boolean;
   /** 閉じる（隠す）前に、押すか隠す枠のうち初めての枠があるときだけ呼ぶ（設計書 3.3。閉じる前の layout を測るため）。 */
   readonly beforeFirstDismissal?: () => Promise<void>;
   /**
@@ -1038,7 +1280,7 @@ const rememberFrames = (
   known: readonly DismissalFrame[],
   outcome: ReadFrames,
   initial: boolean,
-  seenBefore: ReadonlySet<string>,
+  isFirstSeen: (digest: string) => boolean,
 ): DismissalFrame[] => {
   const frames = [...known];
   for (const frame of outcome.frames) {
@@ -1051,7 +1293,7 @@ const rememberFrames = (
     }
     if (!initial && !isActedFrame(frame)) continue;
     frames.push(Object.freeze({
-      id, digest: frame.digest, status: frame.status, firstSeen: !seenBefore.has(frame.digest),
+      id, digest: frame.digest, status: frame.status, firstSeen: isFirstSeen(frame.digest),
       pressed: false, dismissed: false, hidden: false, hiddenReason: hiddenReasonBeforePressOf(frame), modal: frame.modal, hiddenAt: null,
       frameElement: frame.frameElement,
     }));
@@ -1097,7 +1339,7 @@ export interface NotificationDismissalPort {
 }
 
 /** 本物の口（Playwright の page。押す期間と移動の数は、その Context の Guard に頼む）。 */
-export const notificationDismissalPortOf = (page: Page): NotificationDismissalPort => Object.freeze({
+const notificationDismissalPortOf = (page: Page): NotificationDismissalPort => Object.freeze({
   readFrames: async (deadlineAtMs: number) => {
     try {
       return await readNotificationFrames(page, deadlineAtMs);
@@ -1140,7 +1382,7 @@ export function dismissNotificationFrames(page: Page, options: NotificationDismi
 }
 
 /**
- * 閉じる輪（RB-9。口と時計を差し込める）。途中の結果は `progress` に書き、見た枠の digest を `seenDigests` に足す。例外を投げない（閉じる前の測りの失敗も、
+ * 閉じる輪（RB-9。口と時計を差し込める）。途中の結果は `progress` に書き、見た枠の digest を `claimSeenDigest` で覚える。例外を投げない（閉じる前の測りの失敗も、
  * 呼ぶ側が記録する）。
  * - fix round 3（設計書 3.2.2 の 1・2）: 押す期間は、最初に押すか隠す直前に始める。見るだけの点検は Context を閉じるまで、操作さがしは凍結まで続ける（終えない）。
  * - fix round 3（3.2.2 の 4・5）: 移動を試みたかは、押す期間に Guard が見た main frame の移動とポップアップの数で見る（同じ文書の中の移動は数えない）。
@@ -1153,14 +1395,23 @@ export async function dismissNotificationFramesWith(
   const { deadlineAtMs } = options;
   const limits = NOTIFICATION_DISMISSAL_LIMITS;
   const windows = observationWindowsOrProduction(options.observationWindows).notification;
-  const within = (timeoutMs: number): number => Math.min(deadlineAtMs, clock.now() + timeoutMs);
+  const within = (timeoutMs: number): number => deadlineWithinTimeoutAtMs(deadlineAtMs, timeoutMs, clock);
   const first = await port.readFrames(within(limits.readTimeoutMs));
   if (first.status !== 'READ') {
     return UNREADABLE_OVERLAY;
   }
-  const seenBefore = new Set(options.seenDigests ?? []);
+  // PERF-03 の S7: この呼び出しで初めてとした digest（同じ呼び出しの中では、同じ digest の枠も初めてのまま。前は呼び出しの始めの写しで決めていた）。見たかの
+  // 判定と記録は、枠を覚えるときの 1 つの同期の呼び出し（`claimSeenDigest`）。
+  const firstSeenHere = new Set<string>();
+  const isFirstSeen = (digest: string): boolean => {
+    if (firstSeenHere.has(digest)) return true;
+    if (options.claimSeenDigest?.(digest) === false) return false;
+    firstSeenHere.add(digest);
+    return true;
+  };
+  let frames = rememberFrames([], first, true, isFirstSeen);
   // 閉じる（隠す）前に、押すか隠す枠のうち初めての枠があるときだけ測る（設計書 3.3。閉じる前の layout）。
-  if (options.beforeFirstDismissal !== undefined && first.frames.some((frame) => isActedFrame(frame) && !seenBefore.has(frame.digest))) {
+  if (options.beforeFirstDismissal !== undefined && first.frames.some((frame) => isActedFrame(frame) && firstSeenHere.has(frame.digest))) {
     try {
       await options.beforeFirstDismissal();
     } catch {
@@ -1168,7 +1419,6 @@ export async function dismissNotificationFramesWith(
     }
   }
 
-  let frames = rememberFrames([], first, true, seenBefore);
   let pressCount = 0;
   let truncated = first.truncated;
   let moved = false;
@@ -1191,7 +1441,6 @@ export async function dismissNotificationFramesWith(
     truncated,
   });
   const publish = (): NotificationOverlayEvidence => {
-    for (const frame of frames) options.seenDigests?.add(frame.digest);
     const current = evidence();
     if (options.progress !== undefined) options.progress.current = current;
     return current;
@@ -1236,7 +1485,7 @@ export async function dismissNotificationFramesWith(
     if (refreshMoved()) break;
     current = await port.readFrames(within(limits.readTimeoutMs));
     if (current.status === 'READ') {
-      frames = rememberFrames(frames, current, false, seenBefore);
+      frames = rememberFrames(frames, current, false, isFirstSeen);
       truncated ||= current.truncated;
     }
     publish();
@@ -1275,7 +1524,7 @@ async function pressCloseButton(page: Page, reference: IsolatedElementReference,
     const outcome = await withSignaledElements(page, [reference.backendNodeId], deadlineAtMs, async ([signal]) => {
       if (signal === undefined) return false;
       await page.locator(elementPathSelectorOf(path, signal)).click({
-        timeout: Math.max(1, deadlineAtMs - Date.now()),
+        timeout: Math.max(1, deadlineAtMs - SYSTEM_CLOCK.now()),
         noWaitAfter: true,
       });
       return true;

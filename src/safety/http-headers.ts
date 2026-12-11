@@ -5,7 +5,7 @@
 //   区別せずに読む。最初に当たった文字列の値を返す。
 import { isRecord } from '../core/guards.js';
 
-/** `Retry-After` のヘッダの名前（429 の応答。読み方は `src/control/auth/automated-login-timing.ts`）。 */
+/** `Retry-After` のヘッダの名前（429 の応答。読み方は `src/core/retry-after.ts`）。 */
 export const RETRY_AFTER_HEADER = 'retry-after';
 
 /** ヘッダの値（名前の大文字と小文字を区別しない。最初に当たった文字列の値。ヘッダの組でないか、なければ `undefined`）。 */

@@ -1,13 +1,23 @@
+import type { CheckpointJournalPosition } from '../core/checkpoint-journal.js';
 import type { PageId } from '../core/contracts.js';
 import { isRecord } from '../core/guards.js';
 import { isPageId } from '../core/ids.js';
-import type { RunCheckpoint, RunCheckpointPage, RunCheckpointPageWriteOptions, RunCheckpointStore } from './run-checkpoint.js';
+import { crawlFrontierJournalLines, type CrawlFrontierSnapshot } from './crawl-frontier.js';
+import {
+  storedRunCheckpoint,
+  type RunCheckpoint,
+  type RunCheckpointPage,
+  type RunCheckpointPageWriteOptions,
+  type RunCheckpointStore,
+} from './run-checkpoint.js';
 
 // 再開のための保存のセッション（中断した Run の再開の設計書 4.3.1。この意味の owner）。
 // 保存、再開の後始末、最後の状態の書き出しを、1つの部品にまとめる。
 // - ファイルの読み書きは、注入された保存の書き手（`RunCheckpointStore`。本番は `ArtifactWriter`）に任せる（ARCH08）。
 // - SPEC-2: ロックは持たない。監査中の印（出力先の排他。`src/core/run-exclusion.ts`）は、呼び出し側（CLI とワーカー）が Run の全体で
 //   持つ（再開する Run を選ぶ前に取るので、選んだ Run をほかの起動が進めることはない）。
+// - Q41（設計書 4.3.3）: 巡回の記録は、前に書けた状態の保存の巡回の記録から変わった分だけを journal に足し（`crawlFrontierJournalLines`）、`state.json` には
+//   journal の位置を書く。最後の `FINISHED` だけは、巡回の記録を丸ごと `state.json` に書く（終わった Run の片付けで、journal をページの保存と同じく消すため）。
 // - 作るのは CLI か、テストである。Run Coordinator は、始める、ページの保存、状態の保存だけを頼む。最後の状態の書き出し（終える）と、
 //   やめるは、CLI が呼ぶ（設計書 4.3.1）。
 
@@ -35,6 +45,12 @@ export interface RunCheckpointSessionResumeStartOptions {
   readonly mode: Extract<RunCheckpointSessionStartMode, 'RESUME'>;
   /** 再開に使う保存の、終わったページの ID（`state.json` の `completedPageIds`）。後始末で、これにないページのものを消す。 */
   readonly completedPageIds: readonly PageId[];
+  /**
+   * Q41（設計書 4.3.3）: 再開に使う保存の巡回の記録（`frontier`）と、それを置いた journal の位置（`frontierJournal`。journal のない保存（前の版と、丸ごと持つ
+   * 保存）は `null`）。最初の保存は、journal をこの位置に切り詰めて、この巡回の記録から変わった分を足す（`null` なら、巡回の記録の全部を journal の始まりの行に書く）。
+   */
+  readonly frontier: CrawlFrontierSnapshot;
+  readonly frontierJournal: CheckpointJournalPosition | null;
 }
 
 /** `RunCheckpointSession.start` の指定。 */
@@ -67,6 +83,7 @@ type SessionPhase = 'IDLE' | 'STARTING' | 'ACTIVE' | 'ENDED';
 
 const STORE_OPERATION_NAMES = Object.freeze([
   'writeCheckpointPage',
+  'appendCheckpointJournal',
   'writeCheckpointState',
   'cleanUpForResume',
 ] as const satisfies readonly (keyof RunCheckpointStore)[]);
@@ -98,6 +115,8 @@ export class RunCheckpointSession {
   readonly #store: RunCheckpointStore;
   #phase: SessionPhase = 'IDLE';
   #runDirectory = '';
+  /** Q41: 前に書けた状態の保存の巡回の記録と、それを置いた journal の位置（まだなければ `null`。次の保存で、巡回の記録の全部を始まりの行に書く）。 */
+  #journal: { readonly frontier: CrawlFrontierSnapshot; readonly position: CheckpointJournalPosition | null } | null = null;
 
   /** 不正な指定（書き手の 3 つの操作が関数でない）は `TypeError` を投げる。 */
   constructor(options: RunCheckpointSessionOptions) {
@@ -130,6 +149,9 @@ export class RunCheckpointSession {
     }
     if (options.mode === 'RESUME') {
       assertCompletedPageIds(options.completedPageIds);
+      if (!isRecord(options.frontier) || (options.frontierJournal !== null && !isRecord(options.frontierJournal))) {
+        throw new TypeError('RunCheckpointSession.start with RESUME requires the crawl frontier of the checkpoint and its journal position');
+      }
     }
     if (this.#phase !== 'IDLE') {
       throw new Error('RunCheckpointSession has already been started');
@@ -140,6 +162,7 @@ export class RunCheckpointSession {
         ? null
         : Object.freeze([...await this.#store.cleanUpForResume(runDirectory, options.completedPageIds)]);
       this.#runDirectory = runDirectory;
+      this.#journal = options.mode === 'NEW_RUN' ? null : { frontier: options.frontier, position: options.frontierJournal };
       this.#phase = 'ACTIVE';
       return removedPaths === null
         ? Object.freeze<RunCheckpointSessionNewRunStart>({ ok: true })
@@ -161,10 +184,12 @@ export class RunCheckpointSession {
       : this.#store.writeCheckpointPage(this.#runDirectory, page, options));
   }
 
-  /** 状態の保存（R2 の `createRunCheckpoint` の値）を、書き手の `writeCheckpointState` で書く。失敗は reject する。 */
+  /**
+   * 状態の保存（R2 の `createRunCheckpoint` の値）を書く（`#writeState`）。失敗は reject する。
+   */
   async saveState(state: RunCheckpoint): Promise<void> {
     this.#requireActive('saveState');
-    await this.#store.writeCheckpointState(this.#runDirectory, state);
+    await this.#writeState(state);
   }
 
   /**
@@ -175,7 +200,7 @@ export class RunCheckpointSession {
   async finish(finalState: RunCheckpoint): Promise<void> {
     this.#requireActive('finish');
     this.#phase = 'ENDED';
-    await this.#store.writeCheckpointState(this.#runDirectory, finalState);
+    await this.#writeState(finalState);
   }
 
   /**
@@ -186,6 +211,23 @@ export class RunCheckpointSession {
     if (this.#phase === 'ACTIVE') {
       this.#phase = 'ENDED';
     }
+  }
+
+  /**
+   * Q41（設計書 4.3.3）: 状態の保存を書く。`FINISHED` は、巡回の記録を丸ごと持つ `state.json` を書く（journal に足さない）。ほかは、前に書けた保存の巡回の記録
+   * から変わった分を、書き手の `appendCheckpointJournal` で journal に足して確定し、その位置を持つ `state.json` を `writeCheckpointState` で書く（設計書の書く順）。
+   * 前に書けた保存は、両方が書けたときだけ置き換える（`state.json` を書けなければ、次の保存は、前の位置に切り詰めて、前の記録から足し直す）。
+   */
+  async #writeState(state: RunCheckpoint): Promise<void> {
+    if (state.state === 'FINISHED') {
+      await this.#store.writeCheckpointState(this.#runDirectory, storedRunCheckpoint(state, null));
+      return;
+    }
+    const previous = this.#journal;
+    const lines = crawlFrontierJournalLines(previous?.position === null ? null : previous?.frontier ?? null, state.frontier);
+    const position = await this.#store.appendCheckpointJournal(this.#runDirectory, previous?.position ?? null, lines);
+    await this.#store.writeCheckpointState(this.#runDirectory, storedRunCheckpoint(state, position));
+    this.#journal = { frontier: state.frontier, position };
   }
 
   #requireActive(operation: string): void {

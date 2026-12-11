@@ -1,6 +1,7 @@
 import type { BrowserContext, Page } from 'playwright';
 import { ContextConstructionError, type BrowserContextFactory } from '../browser/context-factory.js';
-import type { ResourceDeliveryRole } from '../browser/resource-delivery.js';
+import type { ResourceDeliveryRole } from '../safety/resource-delivery.js';
+import type { WorkContextFactory } from '../browser/work-context-factory.js';
 import type { Viewport } from '../config/types.js';
 import { awaitBeforeDeadline, deadlineWithinTimeoutAtMs, resolveTimeoutMs } from '../core/deadline.js';
 import { CONTEXT_CLOSE_TIMEOUT_MS, SESSION_OPEN_TIMEOUT_MS } from '../core/limits.js';
@@ -10,6 +11,7 @@ import {
   type PassiveSessionCloseFailure,
   type PassiveSessionCloseTimeouts,
 } from './passive-session-close.js';
+import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
 // DEF-008（Task 18 の前の整理の設計書 4.2、4.3）: Guard の付いた Passive Context と page を、期限付きで作る部品。
 // 期限は、呼び出す側（`src/orchestration/`）で付ける。Guard と factory の振る舞いは変えず、待つのをやめるだけである。
@@ -68,6 +70,8 @@ export interface PassiveSessionOpenOptions {
    * （監査の段の送信の扱い `PASS_EXCEPT_DELETE` で、閉じる前にページを離れて待つ。`AUDIT_SEND_CLOSE_SETTLE_MS`）。省略は今のまま（渡さない）。
    */
   readonly pageAuditLoad?: true | undefined;
+  /** Q18: 期限を読む時計（テストだけが差し込む）。省略すると本物の時計。 */
+  readonly clock?: Pick<Clock, 'now'> | undefined;
 }
 
 /**
@@ -115,6 +119,22 @@ export type PassiveSessionOpenFactory = Pick<
   BrowserContextFactory,
   'createPassiveContext' | 'createPassivePage' | 'getSafetyLedger' | 'closePassiveContext'
 >;
+
+/**
+ * PERF-03 の S6・PERF-06 L2（唯一の置き場。監査の読み込みの口 `page-auditor.ts` とワーカーの 1 画面の読み込み `worker-run-session.ts` が共用）: Context を作る
+ * factory。`work` を渡すと、Context（Passive・幅の走査・Interaction）の作成だけを今の作業の帰属（`WorkContextFactory`。呼ぶたびに読む）で行う。page の作成・
+ * Ledger の読み出し・閉じる口は、包んだ factory のまま。省略すると factory そのもの。
+ */
+export const workAttributedContextFactoryOf = (
+  factory: BrowserContextFactory,
+  work: (() => WorkContextFactory) | undefined,
+): PassiveSessionOpenFactory & Pick<BrowserContextFactory, 'createInteractionSession'> => (work === undefined ? factory : Object.freeze({
+  createPassiveContext: (...args: Parameters<BrowserContextFactory['createPassiveContext']>) => work().createPassiveContext(...args),
+  createInteractionSession: (viewport: Viewport) => work().createInteractionSession(viewport),
+  createPassivePage: (...args: Parameters<BrowserContextFactory['createPassivePage']>) => factory.createPassivePage(...args),
+  getSafetyLedger: (context: BrowserContext) => factory.getSafetyLedger(context),
+  closePassiveContext: (...args: Parameters<BrowserContextFactory['closePassiveContext']>) => factory.closePassiveContext(...args),
+}));
 
 /**
  * `openPassiveContextBeforeDeadline` の結果。
@@ -190,9 +210,13 @@ const NO_CLOSE_FAILURES: readonly PassiveSessionCloseFailure[] = Object.freeze([
  * `options.timeoutMs` が正の安全な整数でなければ `RangeError` を投げる。
  */
 export function passiveSessionOpenDeadlineAtMs(
-  options: { readonly timeoutMs?: number | undefined; readonly notAfterMs?: number | undefined } = {},
+  options: {
+    readonly timeoutMs?: number | undefined;
+    readonly notAfterMs?: number | undefined;
+    readonly clock?: Pick<Clock, 'now'> | undefined;
+  } = {},
 ): number {
-  return deadlineWithinTimeoutAtMs(options.notAfterMs, resolveTimeoutMs(options.timeoutMs, SESSION_OPEN_TIMEOUT_MS));
+  return deadlineWithinTimeoutAtMs(options.notAfterMs, resolveTimeoutMs(options.timeoutMs, SESSION_OPEN_TIMEOUT_MS), options.clock);
 }
 
 /**
@@ -249,14 +273,15 @@ export async function openPassiveContextBeforeDeadline(
   options: PassiveSessionOpenOptions = {},
 ): Promise<PassiveContextOpenResult> {
   const { contextCloseTimeoutMs } = assertOpenArguments(deadlineAtMs, options);
-  if (Date.now() >= deadlineAtMs) {
+  const clock = options.clock ?? SYSTEM_CLOCK;
+  if (clock.now() >= deadlineAtMs) {
     return contextDeadlineExceeded();
   }
   // T44b: ページの監査の読み込みの印は、ある場合だけ渡す（ほかの呼び出しの引数は今のまま）。
   const creation = (async (): Promise<BrowserContext> => (options.pageAuditLoad === true
     ? factory.createPassiveContext(viewport, options.role, { pageAuditLoad: true })
     : factory.createPassiveContext(viewport, options.role)))();
-  const outcome = await awaitBeforeDeadline(creation, deadlineAtMs);
+  const outcome = await awaitBeforeDeadline(creation, deadlineAtMs, clock);
   switch (outcome.status) {
     case 'FULFILLED': {
       const context = outcome.value;
@@ -296,10 +321,12 @@ export async function openPassivePageBeforeDeadline(
   options: PassiveSessionOpenOptions = {},
 ): Promise<PassivePageOpenResult> {
   const { contextCloseTimeoutMs } = assertOpenArguments(deadlineAtMs, options);
-  if (Date.now() < deadlineAtMs) {
+  const clock = options.clock ?? SYSTEM_CLOCK;
+  if (clock.now() < deadlineAtMs) {
     const outcome = await awaitBeforeDeadline(
       (async (): Promise<Page> => factory.createPassivePage(context))(),
       deadlineAtMs,
+      clock,
     );
     if (outcome.status === 'FULFILLED') {
       return Object.freeze({ status: 'OPENED', page: outcome.value });
@@ -308,7 +335,7 @@ export async function openPassivePageBeforeDeadline(
       return Object.freeze({ status: 'FAILED', step: 'page' as const, error: outcome.reason });
     }
   }
-  const closeFailure = await closePassiveContextBeforeDeadline(factory, context, { timeoutMs: contextCloseTimeoutMs });
+  const closeFailure = await closePassiveContextBeforeDeadline(factory, context, { timeoutMs: contextCloseTimeoutMs, clock });
   return Object.freeze({
     status: 'DEADLINE_EXCEEDED',
     step: 'page',

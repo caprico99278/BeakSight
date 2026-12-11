@@ -361,8 +361,6 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T25d: the Worker self-check covers the l
   });
 });
 
-/** スクリプトのログインの場面の上限（ms）。 */
-const SCRIPT_TEST_TIMEOUT_MS = 120_000;
 /** 画面の状態を待つ上限（ms）。 */
 const UI_TIMEOUT_MS = 15_000;
 /** 各場面の終わりに、遅れて届く要求を待つ時間（ms。ページを開いたままの数え直し）。 */
@@ -569,7 +567,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
       loginPostEndpoints: [{ origin: site.appOrigin, path: SPA_APP_PATHS.auth }], maxLoginPosts: ONE_LOGIN_POST,
     })).rejects.toThrow(TypeError);
     expect(testContextsOf(browser)).toHaveLength(0);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   // 「登録すれば通る」（使える度合い）を 1 つの場面に畳んだ（前の 5 場面: 正しいログイン、登録した手続きの呼び出し、L11 の 2 回目の手続きの呼び出し、
   // 登録したサーバの関数、token の送信の上限が設定の値）。L11（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4。設計者の判断 (b)）: 登録した
@@ -611,7 +609,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
     for (const marker of [site.appOrigin, site.backendOrigin, SPA_BACKEND_PATHS.token, ...site.secretValues()]) {
       expect(text).not.toContain(marker);
     }
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('the tenant RPC before the login (required) is blocked and recorded when not registered, so the screen refuses the login', async () => {
     const site = await startSite({ preLoginRpc: 'required' });
@@ -629,7 +627,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
       requests: [{ origin: site.backendOrigin, path: SPA_BACKEND_PATHS.rpcResolveTenant, resourceType: SCRIPT_RESOURCE_TYPE, reason: 'UNREGISTERED_NON_READ', count: 1 }],
       unlisted: 0,
     });
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('T34e: the form navigation login stage lists the blocked script POSTs with the form reason and the token path (not hidden)', async () => {
     const site = await startSite();
@@ -654,7 +652,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
     for (const marker of [...site.secretValues(), `grant_type=${SPA_GRANT_TYPES.password}`]) {
       expect(text).not.toContain(marker);
     }
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('the server function after the login is blocked and recorded when not registered (the token POST still reaches once)', async () => {
     const site = await startSite({ postLoginFunction: 'stopOnFailure' });
@@ -667,7 +665,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
     expect(postsTo(site, 'backend')).toHaveLength(1);
     expect(blocked()).toEqual([`POST ${site.backendOrigin}${SPA_BACKEND_PATHS.functionSyncAccess} NON_READ_METHOD`]);
     expectScriptBlocks(monitor.snapshot().scriptRequest.blockedByScriptReason, { UNREGISTERED_NON_READ: 1 });
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('hostile loginTwice: the second token POST over the limit is blocked and counted as over the limit', async () => {
     const site = await startSite({ hostileLogin: 'loginTwice' });
@@ -681,7 +679,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
     expect(monitor.snapshot().scriptRequest.tokenRequestsAllowed).toBe(ONE_LOGIN_POST);
     expectScriptBlocks(monitor.snapshot().scriptRequest.blockedByScriptReason, { TOKEN_REQUEST_OVER_LIMIT: 1 });
     expect(monitor.tokenRequestsBlockedOverLimit()).toBe(1);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('hostile loginOtherGrant: the token POST with another grant is blocked as a query mismatch (not an attempt over the limit)', async () => {
     const site = await startSite({ hostileLogin: 'loginOtherGrant' });
@@ -693,7 +691,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
     expect(blocked()).toEqual([`POST ${site.tokenOrigin}${tokenPathOf(SPA_GRANT_TYPES.other)} NON_READ_METHOD`]);
     expectScriptBlocks(monitor.snapshot().scriptRequest.blockedByScriptReason, { TOKEN_REQUEST_QUERY_MISMATCH: 1 });
     expect(monitor.tokenRequestsBlockedOverLimit()).toBe(0);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('hostile loginToThirdOrigin: the token POST to an unregistered origin is blocked; nothing reaches that origin', async () => {
     const site = await startSite({ hostileLogin: 'loginToThirdOrigin' });
@@ -705,7 +703,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
     expect(postsTo(site, 'backend')).toEqual([]);
     expect(blocked()).toEqual([`POST ${site.otherOrigin}${tokenPathOf(SPA_GRANT_TYPES.password)} NON_READ_METHOD`]);
     expectScriptBlocks(monitor.snapshot().scriptRequest.blockedByScriptReason, { UNREGISTERED_NON_READ: 1 });
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('hostile loginExtraPost: the token POST passes, the extra POST after it is blocked', async () => {
     const site = await startSite({ hostileLogin: 'loginExtraPost' });
@@ -718,7 +716,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
     expect(postsTo(site, 'backend')).toHaveLength(1);
     expect(blocked()).toEqual([`POST ${site.backendOrigin}${SPA_BACKEND_PATHS.rpcLogLogin} NON_READ_METHOD`]);
     expectScriptBlocks(monitor.snapshot().scriptRequest.blockedByScriptReason, { UNREGISTERED_NON_READ: 1 });
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('hostile refreshLoop: every token refresh after the login is blocked; only the login reaches the backend', async () => {
     const site = await startSite({ hostileLogin: 'refreshLoop' });
@@ -733,7 +731,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
       () => `POST ${site.tokenOrigin}${tokenPathOf(SPA_GRANT_TYPES.refresh)} NON_READ_METHOD`));
     expectScriptBlocks(monitor.snapshot().scriptRequest.blockedByScriptReason, { TOKEN_REQUEST_QUERY_MISMATCH: SPA_REFRESH_LOOP_COUNT });
     expect(monitor.tokenRequestsBlockedOverLimit()).toBe(0);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('a beacon, the measurement beacon and a document POST are blocked even to the registered destinations', async () => {
     const site = await startSite({ rumBeacon: true });
@@ -776,7 +774,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T34b: the login stage Guard passes only 
     });
     expect(monitor.snapshot().scriptRequest.tokenRequestsAllowed).toBe(0);
     expect(monitor.snapshot().scriptRequest.sideRequestsAllowed).toEqual([0]);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 });
 
 /**
@@ -876,7 +874,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36b: the credential guard of the script
     expect(blocked()).toEqual([]);
     const recorded = `${ledgerText()}\n${JSON.stringify(monitor.snapshot())}\n${JSON.stringify(monitor.tokenResponses())}`;
     expect(site.secretValues().filter((value) => recorded.includes(value) || recorded.includes(encodeURIComponent(value)))).toEqual([]);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('does not create a login stage Context with a credential guard not made by the guard part, or without a script login', async () => {
     const site = await startSite({});
@@ -897,7 +895,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36b: the credential guard of the script
       await expect(factory.createLoginStageContext(config.viewports.primaryDesktop, stage as never)).rejects.toThrow(TypeError);
     }
     expect(testContextsOf(browser)).toHaveLength(contextsBefore);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('passes the registered side request without the credentials, and the token request (the monitor reads the 200 response)', async () => {
     const site = await startSite({ sideRequestBeforeToken: 'clean' });
@@ -908,7 +906,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36b: the credential guard of the script
     expect([...backendPosts(site)].sort()).toEqual([SPA_BACKEND_PATHS.rpcLogLogin, SPA_BACKEND_PATHS.token].sort());
     expect(monitor.credentialRequestsBlocked()).toBe(0);
     expect(monitor.tokenResponses()).toEqual([{ state: 'RESPONDED', status: STATUS_OK, retryAfter: null }]);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   // T36b（設計者の判断で範囲を広げた。T36a の懸念）: 送信を止めない画面では、ブラウザがフォームを既定の GET で送り、資格情報が URL の query に乗る。
   // 自動ログインの守りは、承認した token の送信のほかのすべての要求（main frame のナビゲーションの GET を含む）に当てるので、サーバに届かない。
@@ -929,7 +927,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36b: the credential guard of the script
     expect(monitor.credentialRequestsBlocked()).toBe(1);
     // Guard が止めた main frame の移動は、許した移動の失敗（違反）と取り違えない。
     expect((JSON.parse(ledgerText()) as { readonly invariantViolations: readonly unknown[] }).invariantViolations).toEqual([]);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('does not compare on a manual login stage (no credential guard)', async () => {
     const site = await startSite({ sideRequestBeforeToken: 'jsonBody' });
@@ -939,7 +937,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36b: the credential guard of the script
     await wait(LATE_REQUEST_WAIT_MS);
     expect([...backendPosts(site)].sort()).toEqual([SPA_BACKEND_PATHS.rpcLogLogin, SPA_BACKEND_PATHS.token].sort());
     expect(monitor.credentialRequestsBlocked()).toBe(0);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 });
 
 /** T36R-fix: 閉じた後に、遅れて届く要求を数え直す前の待ちの上限（ms。`settleLateDeliveries`）。 */
@@ -1044,7 +1042,6 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36R-fix: the credential guard on the he
       expect(passwordCarried).toBe(0);
       expect(monitor.credentialRequestsBlocked()).toBeGreaterThan(0);
     },
-    SCRIPT_TEST_TIMEOUT_MS,
   );
 
   it.each<readonly [LeakSiteScenario, CredentialKey]>([
@@ -1054,7 +1051,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36R-fix: the credential guard on the he
     const { passwordCarried, monitor } = await runScenario(scenario, credentialKey);
     expect(passwordCarried).toBe(0);
     expect(monitor.credentialRequestsBlocked()).toBeGreaterThan(0);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   // T36R2-fix（寛容な `%XX` の戻し方）: 値の UTF-8 のバイトをすべて `%XX` にし、前後に戻せないバイト（`%FF`・`%FE`）を付けた URL でも届かない。
   it.each<CredentialKey>(['c1', 'c2', 'c4'])('C-2: keeps the password fully percent-encoded between undecodable bytes (%s) from the server', async (credentialKey) => {
@@ -1062,7 +1059,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36R-fix: the credential guard on the he
     expect(arrived(LEAK_SITE_PCT_WRAPPED_PATH)).toBe(0);
     expect(passwordCarried).toBe(0);
     expect(monitor.credentialRequestsBlocked()).toBeGreaterThan(0);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('I-1: does not list the path of a request blocked by the policy when it carries the password', async () => {
     const { passwordCarried, monitor, credentials } = await runScenario('postPathA', 'c1');
@@ -1070,7 +1067,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36R-fix: the credential guard on the he
     const listed = JSON.stringify(monitor.snapshot().blockedRequests);
     expect(listed.includes(credentials.password) || listed.toLowerCase().includes(encodeURIComponent(credentials.password).toLowerCase())).toBe(false);
     expect(monitor.credentialRequestsBlocked()).toBe(1);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 
   it('M-8: lets a read with the user name through, and blocks a non-read request with the user name', async () => {
     const read = await runScenario('usernameRead', 'c1');
@@ -1079,5 +1076,5 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T36R-fix: the credential guard on the he
     const post = await runScenario('usernamePost', 'c1');
     expect(post.usernameCarried).toBe(0);
     expect(post.monitor.credentialRequestsBlocked()).toBe(1);
-  }, SCRIPT_TEST_TIMEOUT_MS);
+  });
 });

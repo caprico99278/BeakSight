@@ -401,7 +401,7 @@ describe('edgeCaseAuditRun: the Run for the HTML and bundle tests', () => {
     expect(result.run.incompleteReasons.some((reason) => reason.detail === HOSTILE_TEXT)).toBe(true);
     const interactionPayload = allEvidence(result).find((evidence) => evidence.type === 'interaction')?.payload as InteractionEvidence;
     // C18n: 危険な文字列は、理由の詳細に入れる（理由はコード）。
-    expect(interactionPayload.reason).toBe('CANDIDATE_REDISCOVERY_INCOMPLETE');
+    expect(interactionPayload.reason).toBe('CANDIDATE_IDENTITY_NOT_REDISCOVERED');
     expect(interactionPayload.reasonDetail).toBe(HOSTILE_TEXT);
     expect(interactionPayload.work.reasonDetail).toBe(HOSTILE_TEXT);
     expect(interactionPayload.evidence.before?.accessibleName).toContain(HOSTILE_STRINGS.attributeBreak);

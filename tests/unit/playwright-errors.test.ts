@@ -4,7 +4,7 @@ import {
   INVALID_INTERCEPTION_ID_FAILURE_TEXTS,
   isInvalidInterceptionIdFailure,
   isPlaywrightTimeoutError,
-} from '../../src/browser/playwright-errors.js';
+} from '../../src/safety/playwright-errors.js';
 
 // CC-017: Playwright の期限切れの判定は、`isPlaywrightTimeoutError` だけで行う。
 describe('isPlaywrightTimeoutError (CC-017)', () => {

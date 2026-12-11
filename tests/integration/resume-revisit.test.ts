@@ -24,6 +24,8 @@ import { ArtifactWriter } from '../../src/report/artifact-writer.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { createRunLauncher, expectSchemaValid, fastRunConfig } from '../helpers/run-harness.js';
+import { clockOf } from '../helpers/fake-clock.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 const SUITE_TIMEOUT_MS = 300_000;
 const START_PATH = '/crawl/index.html';
@@ -59,11 +61,11 @@ async function runCoordinator(
   const session = new RunCheckpointSession({ store });
   sessions.push(session);
   const coordinator = new RunCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config,
     launchBrowser: runLauncher.launcher,
     createSafetyLedger: () => new SafetyLedger(),
-    clock: () => new Date(),
-    now,
+    clock: clockOf(() => new Date(), now),
     outputDirectory,
     checkpointSession: session,
     ...(resumeFrom === undefined ? {} : { resumeFrom }),
@@ -183,6 +185,8 @@ describe('EV-5: resuming a run stopped by the time limit reads the partly finish
     const pages = resumed.pages.filter(({ pageUrl }) => new URL(pageUrl).pathname === CUT_PATH);
     expect(pages).toHaveLength(1);
     expect(pages[0]?.viewports.mobile.status).not.toBe('SKIPPED');
+    // SWAP-3: 採った読み直しは、この実行の番号。
+    expect(pages[0]?.executionIndex).toBe(1);
     expect(resumed.run.executions.at(-1)?.endReason).toBe('COMPLETED');
     await expectSchemaValid(resumed);
   });
@@ -209,6 +213,7 @@ describe('EV-5: a page read again writes its images apart, and the images of the
       writeCheckpointPage: async () => {
         throw new Error('simulated end of the process before the page checkpoint');
       },
+      appendCheckpointJournal: async (directory, from, lines) => writer.appendCheckpointJournal(directory, from, lines),
       writeCheckpointState: async (directory, state) => writer.writeCheckpointState(directory, state),
       cleanUpForResume: async (directory, completedPageIds) => writer.cleanUpForResume(directory, completedPageIds),
     };

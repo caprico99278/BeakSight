@@ -3,10 +3,12 @@ node_modules/
 
 # Build output
 dist/
+builds/
 /apps/local-ui/src/routeTree.gen.ts
 
 # Runtime audit output (may contain screenshots/data from real crawl targets)
-artifacts/
+# Root only: a bare `artifacts/` also matched the UI route folder apps/local-ui/src/routes/artifacts/ (Q11 #1).
+/artifacts/
 beaksight-output/
 
 # Local-only environment: real target configs, machine-specific overrides.

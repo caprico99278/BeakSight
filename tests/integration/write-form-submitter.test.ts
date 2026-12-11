@@ -13,7 +13,7 @@
 //   - FIX-237 fix round 1: 押す時点に送信ボタンを別の form に移す・付け替える・別のボタンを重ねると止める（届いた数 0）。
 import type { IncomingMessage } from 'node:http';
 import type { Browser, BrowserContext, Page } from 'playwright';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import {
   WRITE_FORM_REASONS,
@@ -54,7 +54,6 @@ const VIEWPORT = Object.freeze({ width: 900, height: 700 });
 const NAVIGATION_SETTLE_TIMEOUT_MS = 5_000;
 /** 全部の回の後に、遅れて届く要求を見逃さないために待つ時間（ms）。 */
 const LATE_DELIVERY_SETTLE_MS = 2_000;
-const ROUND_TIMEOUT_MS = 60_000;
 const URLENCODED: WriteFormEnctype = 'application/x-www-form-urlencoded';
 const MULTIPART: WriteFormEnctype = 'multipart/form-data';
 
@@ -144,7 +143,6 @@ const REPLACE_FORM_WITH_CLONE = (): void => {
 
 /** 入れ替えを続けるページの確かめの回数と、その時間の上限（ms）。 */
 const SWAP_WRITE_ROUNDS = 10;
-const SWAP_WRITE_TIMEOUT_MS = 300_000;
 /** 入れ替えの間隔の上限（ms。0 から、この値の手前までの乱数）。 */
 const SWAP_INTERVAL_LIMIT_MS = 40;
 
@@ -436,7 +434,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
       // ページの JS は、main world の action の getter を偽っている（isolated world で読むので、確かめは偽れない）。
       await expect(page.evaluate(() => (document.getElementById('f') as HTMLFormElement).action)).resolves.toBe(`${server.originA}${WRITE_FIXTURE_PATHS.create}`);
     }
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it('blocks an approved multipart spec on an urlencoded form (ENCTYPE_MISMATCH), and an invalid spec', async () => {
     const { page } = await openWriteStage(specFor(), GENERATED_VALUES);
@@ -456,7 +454,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     for (const spec of invalidSpecs) {
       await expect(inspectWriteForm(page, spec), JSON.stringify(spec.submittedFieldNames)).resolves.toEqual({ ok: false, reason: 'SPEC_INVALID' });
     }
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it.each<RichFormEnctype>(['urlencoded', 'multipart'])('fills and submits the %s form: the server receives the generated values and an empty file, once', async (enctype) => {
     const spec = specFor(enctype === 'multipart' ? MULTIPART : URLENCODED);
@@ -491,7 +489,47 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     expect(fields.get('serial')).toEqual([server.readonlyMarker]);
     expect(ledger.snapshot().invariantViolations).toEqual([]);
     expectNoMarkers(inspection, filled, submitted, monitor.snapshot(), ledger.snapshot());
-  }, ROUND_TIMEOUT_MS);
+  });
+
+  // DEF-369: 押した後の「止めた印」の読み取りを、送信で文書が替わった後まで遅らせて、順番を固定する（`TRIPPED` は、文書が替わった後に「止めた」と読めた形）。
+  it.each([
+    ['DOCUMENT_GONE', { ok: true, outcome: 'SUBMITTED' }],
+    ['TRIPPED', { ok: false, reason: 'SUBMIT_FAILED', clickAttempted: true }],
+  ] as const)('does not tell that it did not press when the POST arrived before the press mark is read (%s, DEF-369)', async (mark, expected) => {
+    const spec = specFor();
+    const { page, monitor } = await openWriteStage(spec, GENERATED_VALUES);
+    await page.goto(server.richFormUrl('plain'));
+    const inspection = await inspectWriteForm(page, spec);
+    if (!inspection.ok) throw new Error(`inspection failed: ${inspection.reason}`);
+    await expect(fillWriteForm(page, inspection.form, GENERATED_VALUES, monitor)).resolves.toEqual({ ok: true });
+    const context = page.context();
+    const openSession = context.newCDPSession.bind(context);
+    let heldReads = 0;
+    vi.spyOn(context, 'newCDPSession').mockImplementation(async (target) => {
+      const session = await openSession(target);
+      const send = session.send.bind(session) as (method: string, params?: Record<string, unknown>) => Promise<unknown>;
+      const held = async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
+        const declaration = String(params?.['functionDeclaration'] ?? '');
+        if (declaration.includes('entry.tripped') && !declaration.includes('addEventListener')) {
+          heldReads += 1;
+          await page.waitForURL(`**${WRITE_FIXTURE_PATHS.created}`, { timeout: NAVIGATION_SETTLE_TIMEOUT_MS });
+          if (mark === 'TRIPPED') return { result: { type: 'boolean', value: true } };
+        }
+        return send(method, params);
+      };
+      return new Proxy(session, { get: (real, key) => {
+        if (key === 'send') return held;
+        const value: unknown = Reflect.get(real, key, real);
+        return typeof value === 'function' ? value.bind(real) : value;
+      } });
+    });
+    const submitted = await submitWriteForm(page, inspection.form, GENERATED_VALUES);
+    expectedPosts += 1;
+    expect(heldReads).toBe(1);
+    expect(posts()).toBe(expectedPosts);
+    expect(monitor.submissionReport().submission).toBe('SENT');
+    expect(submitted).toEqual(expected);
+  });
 
   it('unchecks a checkbox whose generated value is null, and checks the generated radio', async () => {
     const values = { ...GENERATED_VALUES, agree: null };
@@ -508,7 +546,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     expect(fields.has('agree')).toBe(false);
     expect(fields.get('contact')).toEqual(['phone']);
     expect(monitor.submissionReport().submission).toBe('SENT');
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it.each<[string, RichFormVariant, Readonly<Record<string, string | null>>, readonly WriteFormReason[]]>([
     ['a form replaced while filling', 'replace-on-input', GENERATED_VALUES, ['FORM_CHANGED', 'VALUE_NOT_APPLIED']],
@@ -532,7 +570,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     expect(posts()).toBe(expectedPosts);
     expect(monitor.submissionReport().submission).toBe('NOT_SENT');
     expectNoMarkers(filled, submitted);
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it('submits nothing when the form changes between the fill and the submission', async () => {
     const spec = specFor();
@@ -550,7 +588,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     await expect(submitWriteForm(page, inspection.form, GENERATED_VALUES)).resolves.toEqual({ ok: false, reason: 'FORM_CHANGED', clickAttempted: false });
     await wait(QUIET_PERIOD_MS);
     expect(posts()).toBe(expectedPosts);
-  }, ROUND_TIMEOUT_MS);
+  });
 
   // DEF-237（設計書 `2026-11-09-beaksight-element-identity-design.md` 2 の 3）: 名前の欄に入れると、ページが同じ親の備考の欄の前に要素を 1 つ足す
   // （後ろの欄と送信ボタンの位置の道がずれる）。欄でない要素なら、同じ要素（backendNodeId）のまま入れて 1 回だけ届く。名前のない欄が足されて form の形が
@@ -585,7 +623,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     expect(fields.get('customer_name')).toEqual(['山田 太郎']);
     expect(fields.get('memo')).toEqual(['メモ & 1+1=2\r\n二行目']);
     expect(ledger.snapshot().invariantViolations).toEqual([]);
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it('stops when the page adds an unnamed field before a field while filling, and nothing reaches the server (DEF-237)', async () => {
     const spec = specFor();
@@ -599,7 +637,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     await wait(QUIET_PERIOD_MS);
     expect(posts()).toBe(expectedPosts);
     expect(monitor.submissionReport().submission).toBe('NOT_SENT');
-  }, ROUND_TIMEOUT_MS);
+  });
 
   it('stops the press at the press time when the submit button is rewritten while being pressed (LU-SFIX3-A)', async () => {
     const spec = specFor();
@@ -618,7 +656,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     await wait(QUIET_PERIOD_MS);
     expect(posts()).toBe(expectedPosts);
     expect(monitor.submissionReport().submission).toBe('NOT_SENT');
-  }, ROUND_TIMEOUT_MS);
+  });
 
   describe('DEF-114: the same-element check of the write stage', () => {
     /**
@@ -663,7 +701,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
       }
       await wait(QUIET_PERIOD_MS);
       expect(posts()).toBe(expectedPosts);
-    }, ROUND_TIMEOUT_MS);
+    });
 
     // T32R-fix-I1（独立レビュー T32R の I-1）: ページの JS が、欄（`customer_name`）と送信ボタン（`#go`）を、同じ位置の写し B とタイマーで
     // 入れ替え続けても、入力と click の的は確かめの時の要素 A で、同じ位置の写し B は的にならない（操作のたびに、合図つきの Locator で、位置の
@@ -696,7 +734,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
         expect(post).toEqual({ path: WRITE_FIXTURE_PATHS.create, entries: approvedBodyEntries() });
       }
       expectedPosts += arrived.length;
-    }, SWAP_WRITE_TIMEOUT_MS);
+    });
 
     // T32R2 の I-1: 操作の的の要素は照らすが、キーボードの入力は focus のある要素に入り、ページのスクリプトは focus を移せる（`fill` の値が、
     // form の外の囮 B に入る）。それでも、入れた後の値の読み直しと Guard の照合が守るので、承認の外の POST は届かず（届く POST は承認の期待の
@@ -731,7 +769,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
       }
       expect(violations).toEqual([]);
       expectedPosts += arrived.length;
-    }, SWAP_WRITE_TIMEOUT_MS);
+    });
   });
 
   describe('FIX-237 fix round 1: the form owner at the press time', () => {
@@ -803,7 +841,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
       expectedPressArrivals += 1;
       expect(pressArrivals.slice(before)).toEqual([`POST ${PRESS_CREATE_PATH} name=approved-name&memo=approved-memo`]);
       expect(outcome.violations).toEqual([]);
-    }, ROUND_TIMEOUT_MS);
+    });
 
     it.each<[PressChange, string]>([
       ['moveButtonToBSame', 'click'],
@@ -821,7 +859,6 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
         expect(outcome.report.submission).toBe('NOT_SENT');
         expect(pressArrivals.slice(before)).toEqual([]);
       },
-      ROUND_TIMEOUT_MS,
     );
 
     it('does not tell SUBMITTED when the press did not start a submission (another button laid over at the pointerdown)', async () => {
@@ -831,7 +868,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
       expect(outcome.report.submission).toBe('NOT_SENT');
       expect(outcome.submitted?.ok).toBe(false);
       expect(pressArrivals.slice(before)).toEqual([]);
-    }, ROUND_TIMEOUT_MS);
+    });
   });
 
   it('after all the rounds, no POST arrives late', async () => {
@@ -842,5 +879,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T30c: the write form submitter, with 
     // FIX-237: 何もしない画面の 1 回だけ。
     expect(pressArrivals).toHaveLength(expectedPressArrivals);
     expect(expectedPressArrivals).toBe(1);
-  }, ROUND_TIMEOUT_MS);
+  });
 });

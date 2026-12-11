@@ -1,4 +1,4 @@
-// 資源のキャッシュ（`src/browser/resource-delivery.ts` の `ResourceCache`）の合計の上限に、項目の付属分（URL の鍵と、持つ応答の header）も入れる。
+// 資源のキャッシュ（`src/safety/resource-delivery.ts` の `ResourceCache`）の合計の上限に、項目の付属分（URL の鍵と、持つ応答の header）も入れる。
 // 要求を出し続ける画面（本文が小さく、URL ごとに別の資源）で、本文の大きさだけを数えていたため、付属分が上限に入らずにメモリが増え続けた件。
 // 合計の上限はキャッシュの容量で、網羅を削る上限ではない（入りきらない分は、キャッシュせずに読むだけ）。
 import { describe, expect, it } from 'vitest';
@@ -7,7 +7,7 @@ import {
   ResourceCache,
   type ResourceCacheLimits,
   type ResourceCacheStoreFact,
-} from '../../src/browser/resource-delivery.js';
+} from '../../src/safety/resource-delivery.js';
 
 const ORIGIN = 'https://example.com';
 const LONG_SEGMENT = 'a'.repeat(200);

@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { AuditStageServiceRequests } from '../../src/browser/context-factory.js';
-import { executeAuditRun, type AuditRunOutcome } from '../../src/cli/audit-run.js';
+import { executeAuditRun, type AuditRunOutcome } from '../../src/orchestration/audit-run.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
@@ -34,8 +34,8 @@ import {
   type SpaAuthSite,
   type SpaAuthSiteOptions,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 240_000;
 /** 各 Run の後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
 /** 監査の段の token の更新までの時間（ms。ページの監査の間に送られる短さ）。 */
@@ -118,8 +118,7 @@ function useSpaAuditRun(launch: BothChromiumLauncher) {
     const config: AuditConfig = { ...base, site: { startUrl: `${site.appOrigin}${SPA_APP_PATHS.admin}`, allowedOrigins: [site.appOrigin] } };
     const outcome = await executeAuditRun(config, {
       launchBrowser: () => launch(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       ...(options.stopSignal === undefined ? {} : { stopSignal: options.stopSignal }),
       authentication,
       // DEF-245 の A: 見張りの反応なしの長さを短くする（本番は 180 秒）。
@@ -186,7 +185,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T35c: the audit Run of the script login 
     // 成果物（ZIP の中身を含む）に、会員のメールアドレス（サービスの Origin の URL の query の値）と秘密の目印が出ない。
     expect(memberEmail.length).toBeGreaterThan(0);
     expect(placesWithMarkers(filesUnder(runDirectory), [memberEmail, encodeURIComponent(memberEmail), ...site.secretValues()])).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // L11（設計書 `2026-11-09-beaksight-remove-limits-design.md` 4）: 要求の上限（1 分あたりで待つ・1 回の Run の上限で止める）の撤廃は
@@ -224,7 +223,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T35c: the audit Run of the script log
     await expect(auditAdmin(site, name, { auditStage, startNew: false })).rejects.toThrow(/AUDIT_STAGE_COUNTS_MISSING/u);
     await settleLateDeliveries(LATE_REQUEST_WAIT_MS, site);
     expect(backendRequests(site).length).toBe(afterFirst);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops by the session loss when the login state key disappears', async () => {
     const site = await startSite({ clearSessionAfterList: true });
@@ -232,12 +231,12 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T35c: the audit Run of the script log
     expect(run.runStatus).toBe('PARTIAL');
     expect(run.executions.at(-1)?.endReason).toBe('STOPPED_BY_AUTH_SESSION_LOST');
     expect(run.incompleteReasons.map(({ code }) => code)).toContain('AUTH_SESSION_LOST');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records the number of 401 responses of the service origin in run.json', async () => {
     const site = await startSite({ tokenLifetimeMs: EXPIRED_TOKEN_LIFETIME_MS });
     const { run } = await auditAdmin(site, `unauthorized-${runNumber()}`, { auditStage: auditStageOf(site, []), excludedPaths: ['/admin/members'] });
     expect(run.authentication?.serviceUnauthorizedResponses).toBeGreaterThan(0);
     expect(backendRequests(site).every((request) => request.bearerValid !== true)).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 });

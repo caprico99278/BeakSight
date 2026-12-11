@@ -19,24 +19,18 @@ import {
   RUN_UNAVAILABLE_EXIT_CODE,
   RUN_UNAVAILABLE_OUTCOME,
   SUCCESS_EXIT_CODE,
-} from '../../src/cli/exit-codes.js';
+} from '../../src/core/exit-codes.js';
 import { resolveRunCommandDependencies, runCli } from '../../src/cli/main.js';
 import {
   MAX_LISTED_CONFIG_DIFFERENCES,
-  checkpointFinishFailedLines,
-  differentConfigRunLines,
   differentVersionRunLines,
-  finalizingRunLines,
-  finishedCheckpointCleanupFailedLines,
-  joinLines,
-  resumingRunLines,
   runNoticeLines,
   runProgressLines,
+  runResumeNoticeLines,
   runSummaryLines,
-  unreadableCheckpointLines,
   usageLines,
 } from '../../src/cli/output.js';
-import { streamOutput, type CliOutput } from '../../src/cli/output-stream.js';
+import { joinLines, streamOutput, type CliOutput } from '../../src/core/output-stream.js';
 import { PRODUCTION_RUN_DEPENDENCIES, type RunCommandDependencies } from '../../src/cli/run-command.js';
 import { isConfigError } from '../../src/config/config-error.js';
 import {
@@ -52,6 +46,7 @@ import {
   RUN_EXECUTION_END_REASONS,
   type AuditRunResult,
   type RunExecutionEndReason,
+  type RunId,
   type RunLoad,
   type RunProgressReport,
   type RunSummary,
@@ -59,11 +54,8 @@ import {
 import { wait } from '../../src/core/deadline.js';
 import type { RunCheckpoint } from '../../src/orchestration/run-checkpoint.js';
 import { RunCheckpointSession } from '../../src/orchestration/run-checkpoint-session.js';
-import {
-  SITE_UNAVAILABLE_RECHECK_DELAYS_MS,
-  type RunCoordinatorCheckpointConclusion,
-  type RunNotice,
-} from '../../src/orchestration/run-coordinator.js';
+import type { RunCoordinatorCheckpointConclusion, RunNotice } from '../../src/orchestration/run-coordinator.js';
+import { SITE_UNAVAILABLE_RECHECK_DELAYS_MS } from '../../src/orchestration/site-availability.js';
 import {
   RUN_EXECUTION_END_REASON_CATALOG,
   RUN_STATUS_CATALOG,
@@ -109,6 +101,8 @@ import { createDeferred } from '../helpers/deferred.js';
 import { sampleRunCheckpoint, sampleRunCheckpointPage } from '../helpers/run-checkpoint-samples.js';
 import { captureCliOutput } from '../helpers/run-harness.js';
 import { buildIntoTemporaryDirectory, snapshotDirectory, type TemporaryBuild } from '../helpers/temporary-build.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
+import { clockOf } from '../helpers/fake-clock.js';
 
 const rootDirectory = process.cwd();
 const repositoryDistDirectory = resolve(rootDirectory, 'dist');
@@ -363,8 +357,7 @@ describe('CLI: arguments', () => {
             launched += 1;
             throw new Error('the browser must not be launched for a duplicated option');
           },
-          clock: () => new Date(),
-          now: () => Date.now(),
+          clock: SYSTEM_CLOCK,
         },
       },
     );
@@ -480,8 +473,7 @@ describe('CLI: --help', () => {
               launched += 1;
               throw new Error('the browser must not be launched for --help');
             },
-            clock: () => new Date(),
-            now: () => Date.now(),
+            clock: SYSTEM_CLOCK,
           },
         },
       );
@@ -798,7 +790,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(EXIT_CODES.FAILED);
@@ -823,7 +815,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(EXIT_CODES.FAILED);
@@ -841,7 +833,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(EXIT_CODES.FAILED);
@@ -866,7 +858,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: blockingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: blockingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(FAILURE_EXIT_CODE);
@@ -888,7 +880,7 @@ describe('CLI run: failures, in process without a browser', () => {
       throw new Error('browser launch is not allowed in this test');
     };
     // 同じ時計なので、2つの Run は同じ runId になる。
-    const dependencies = { run: { launchBrowser: countingLaunch, clock: () => startedAt, now: () => Date.now() } };
+    const dependencies = { run: { launchBrowser: countingLaunch, clock: clockOf(() => startedAt, () => Date.now()) } };
     const argv = ['run', '--config', path, '--output', output];
 
     const firstStdout = captureCliOutput();
@@ -937,7 +929,7 @@ describe('CLI run: failures, in process without a browser', () => {
     const stderr = captureCliOutput();
 
     const code = await runCli(['run', '--config', path, '--output', join(blockingFile, 'output')], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: countingLaunch, clock: () => new Date(), now: () => Date.now() },
+      run: { launchBrowser: countingLaunch, clock: SYSTEM_CLOCK },
     });
 
     expect(code).toBe(EXIT_CODES.FAILED);
@@ -958,7 +950,7 @@ describe('CLI run: failures, in process without a browser', () => {
 
     // 不正な時刻を返す時計は、Run Coordinator が reject する（呼び出し側の誤り）。
     const code = await runCli(['run', '--config', path, '--output', join(workDirectory, 'unexpected-output')], { stdout: stdout.output, stderr: stderr.output }, {
-      run: { launchBrowser: failingLaunch, clock: () => new Date(Number.NaN), now: () => Date.now() },
+      run: { launchBrowser: failingLaunch, clock: clockOf(() => new Date(Number.NaN), () => Date.now()), },
     });
 
     expect(code).toBe(FAILURE_EXIT_CODE);
@@ -1018,8 +1010,7 @@ describe('CLI run: the checkpoint conclusion when the output cannot be written (
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
       run: {
         launchBrowser: failingLaunch,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (dependencies) => {
           const session = dependencies.checkpointSession as RunCheckpointSession;
           expect(session).toBeInstanceOf(RunCheckpointSession);
@@ -1054,8 +1045,15 @@ describe('CLI run: the checkpoint conclusion when the output cannot be written (
 
   const checkpointPath = (runDirectory: string, file: 'state' | 'previousState'): string =>
     artifactFilePath(runDirectory, checkpointArtifactRelativePath(file));
-  const readState = async (runDirectory: string): Promise<unknown> =>
-    JSON.parse(await readFile(checkpointPath(runDirectory, 'state'), 'utf8')) as unknown;
+  // Q41: 途中の状態の保存は、巡回の記録を journal（`frontier.jsonl`）に置くので、書き手の読み方（journal から作り直す）で読む。`state.json` を使えないときは
+  // 失敗にする（前の保存に戻らない）。
+  const readState = async (runDirectory: string): Promise<unknown> => {
+    const read = await new ArtifactWriter().readCheckpointState<RunCheckpoint>(runDirectory, () => ({ ok: true }));
+    expect(read).toMatchObject({ ok: true, source: 'state' });
+    return read.ok ? read.state : undefined;
+  };
+  /** Q41: 途中の状態の保存を読んだ値（巡回の記録に加えて、journal の位置を持つ）。 */
+  const savedInProgress = (checkpoint: RunCheckpoint): unknown => ({ ...checkpoint, frontierJournal: expect.objectContaining({ length: expect.any(Number) }) });
 
   /** 出力の失敗を、日本語の文言と、出力の書き出しの失敗（`ArtifactWriteError`）の1行の詳細で示し、終了コード 1 で終えた。 */
   const expectOutputFailure = (run: OutputFailureRun): void => {
@@ -1091,7 +1089,7 @@ describe('CLI run: the checkpoint conclusion when the output cannot be written (
     expect(run.abandon).toHaveBeenCalledTimes(1);
     expect(run.abandon.mock.invocationCallOrder[0]).toBeGreaterThan(run.finish.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY);
     // 保存は、最後に書けた IN_PROGRESS のまま。
-    expect(await readState(run.runDirectory)).toEqual(SAVED_CHECKPOINT);
+    expect(await readState(run.runDirectory)).toEqual(savedInProgress(SAVED_CHECKPOINT));
   });
 
   it.each([
@@ -1106,7 +1104,7 @@ describe('CLI run: the checkpoint conclusion when the output cannot be written (
       expect(run.abandon).toHaveBeenCalledTimes(1);
       expect(run.finish).not.toHaveBeenCalled();
       // 保存の状態は変えない（出力をやり直せるよう、IN_PROGRESS のまま）。
-      expect(await readState(run.runDirectory)).toEqual(SAVED_CHECKPOINT);
+      expect(await readState(run.runDirectory)).toEqual(savedInProgress(SAVED_CHECKPOINT));
     },
   );
 
@@ -1457,8 +1455,7 @@ describe('CLI run: the progress line during the Run', () => {
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
       run: {
         launchBrowser: failingLaunch,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (dependencies) => ({
           run: async () => {
             dependencies.onProgress?.(progressSample);
@@ -1539,8 +1536,7 @@ describe('CLI run: the stop signal', () => {
     const code = await runCli(['run', '--config', path, '--output', output], { stdout: stdout.output, stderr: stderr.output }, {
       run: {
         launchBrowser: failingLaunch,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (dependencies) => ({
           run: async () => {
             received.push(dependencies.stopSignal);
@@ -1566,7 +1562,6 @@ describe('CLI run: the stop signal', () => {
     expect(resolved).toEqual({ ...PRODUCTION_RUN_DEPENDENCIES, stopSignal: controller.signal });
     expect(resolved.launchBrowser).toBe(PRODUCTION_RUN_DEPENDENCIES.launchBrowser);
     expect(resolved.clock).toBe(PRODUCTION_RUN_DEPENDENCIES.clock);
-    expect(resolved.now).toBe(PRODUCTION_RUN_DEPENDENCIES.now);
     expect(resolved.stopSignal).toBe(controller.signal);
     // 本番の依存そのものは変えない。
     expect(PRODUCTION_RUN_DEPENDENCIES.stopSignal).toBeUndefined();
@@ -1574,7 +1569,7 @@ describe('CLI run: the stop signal', () => {
 
   it('adds the stop signal to the given dependencies of run, without changing them', () => {
     const controller = new AbortController();
-    const given: RunCommandDependencies = { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() };
+    const given: RunCommandDependencies = { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK };
 
     const resolved = resolveRunCommandDependencies({ run: given, stopSignal: controller.signal }, PRODUCTION_RUN_DEPENDENCIES);
 
@@ -1584,7 +1579,7 @@ describe('CLI run: the stop signal', () => {
   });
 
   it('uses the dependencies of run as they are without a stop signal (the production ones when omitted)', () => {
-    const given: RunCommandDependencies = { launchBrowser: failingLaunch, clock: () => new Date(), now: () => Date.now() };
+    const given: RunCommandDependencies = { launchBrowser: failingLaunch, clock: SYSTEM_CLOCK };
 
     expect(resolveRunCommandDependencies({}, PRODUCTION_RUN_DEPENDENCIES)).toBe(PRODUCTION_RUN_DEPENDENCIES);
     expect(resolveRunCommandDependencies({ run: given }, PRODUCTION_RUN_DEPENDENCIES)).toBe(given);
@@ -1594,13 +1589,17 @@ describe('CLI run: the stop signal', () => {
 // R5a（中断した Run の再開の設計書 4.7.1 の「知らせ」）: 再開の流れの1行。文言は `messages.ts`、数の書式は `format.ts`、一覧を短くする
 // 書式は `truncatedListText` のもの。
 describe('CLI run: the notices of the resume', () => {
-  const RUN_ID = 'RUN-20261001000000';
+  const RUN_ID = 'RUN-20261001000000' as RunId;
+  const differentConfigRunLines = (differences: readonly string[]): readonly string[] =>
+    runResumeNoticeLines({ kind: 'CONFIG_DIFFERS', runId: RUN_ID, differences });
+  const resumingRunLines = (completedPages: number): readonly string[] =>
+    runResumeNoticeLines({ kind: 'RESUME', runId: RUN_ID, runDirectory: 'C:/out/RUN-20261001000000', completedPages });
 
   it('lists at most MAX_LISTED_CONFIG_DIFFERENCES paths of the different items, and adds the number of the rest', () => {
     expect(MAX_LISTED_CONFIG_DIFFERENCES).toBe(5);
-    expect(differentConfigRunLines(RUN_ID, ['crawl.maxPages'])).toEqual([differentConfigRunText(RUN_ID, 'crawl.maxPages')]);
-    expect(differentConfigRunLines(RUN_ID, ['a', 'b', 'c', 'd', 'e'])).toEqual([differentConfigRunText(RUN_ID, 'a、b、c、d、e')]);
-    expect(differentConfigRunLines(RUN_ID, ['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toEqual([
+    expect(differentConfigRunLines(['crawl.maxPages'])).toEqual([differentConfigRunText(RUN_ID, 'crawl.maxPages')]);
+    expect(differentConfigRunLines(['a', 'b', 'c', 'd', 'e'])).toEqual([differentConfigRunText(RUN_ID, 'a、b、c、d、e')]);
+    expect(differentConfigRunLines(['a', 'b', 'c', 'd', 'e', 'f', 'g'])).toEqual([
       '設定が違うため、途中の Run（RUN-20261001000000）は再開しません（違う項目: a、b、c、d、e、ほか 2 件）。新しい Run を始めます。',
     ]);
   });
@@ -1616,19 +1615,20 @@ describe('CLI run: the notices of the resume', () => {
   });
 
   it('shows the number of the finished pages in the resume notice as the progress line does', () => {
-    expect(resumingRunLines(RUN_ID, 3)).toEqual([
+    expect(resumingRunLines(3)).toEqual([
       '途中の Run（RUN-20261001000000。監査を終えたページ 3件）を、続きから再開します。最初から始めるには --new を付けてください。',
     ]);
-    expect(resumingRunLines(RUN_ID, 1234)).toEqual([
+    expect(resumingRunLines(1234)).toEqual([
       resumingRunText(RUN_ID, cliCountText(CLI_TEXT.progress.pagesFinished, formatCount(1234))),
     ]);
-    expect(resumingRunLines(RUN_ID, 1234)[0]).toContain('監査を終えたページ 1,234件');
+    expect(resumingRunLines(1234)[0]).toContain('監査を終えたページ 1,234件');
   });
 
-  it('shows one line for the other notices', () => {
-    expect(unreadableCheckpointLines(RUN_ID)).toEqual([unreadableCheckpointText(RUN_ID)]);
-    expect(finalizingRunLines(RUN_ID)).toEqual([finalizingRunText(RUN_ID)]);
-    expect(checkpointFinishFailedLines()).toEqual([CLI_TEXT.resume.finishFailed]);
-    expect(finishedCheckpointCleanupFailedLines('C:\out\pages')).toEqual([finishedCheckpointCleanupFailedText('C:\out\pages')]);
+  it('shows no line for a new Run, and one line for the other notices', () => {
+    expect(runResumeNoticeLines({ kind: 'NEW_RUN' })).toEqual([]);
+    expect(runResumeNoticeLines({ kind: 'CHECKPOINT_UNREADABLE', runId: RUN_ID })).toEqual([unreadableCheckpointText(RUN_ID)]);
+    expect(runResumeNoticeLines({ kind: 'FINALIZE_ONLY', runId: RUN_ID, runDirectory: 'C:/out/RUN-20261001000000' })).toEqual([finalizingRunText(RUN_ID)]);
+    expect(runResumeNoticeLines({ kind: 'CHECKPOINT_FINISH_FAILED' })).toEqual([CLI_TEXT.resume.finishFailed]);
+    expect(runResumeNoticeLines({ kind: 'CHECKPOINT_CLEANUP_FAILED', path: 'C:\out\pages' })).toEqual([finishedCheckpointCleanupFailedText('C:\out\pages')]);
   });
 });

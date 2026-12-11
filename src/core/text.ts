@@ -94,7 +94,7 @@ export const truncateWellFormed = (value: string, maxLength: number): string => 
 
 /**
  * LU-SFIX3-A（LU-SREV3 の Minor-1）: 比べるための Unicode の互換の正規化の形の名前（唯一の定義）。`foldNfkcCase` と、ページの中の関数に入力で渡す
- * 部品（一覧の行の値の比べ `src/discovery/read-executor.ts`。ページの中では import できない）が使う。
+ * 部品（一覧の行の値の比べ `src/browser/discovery/read-executor.ts`。ページの中では import できない）が使う。
  */
 export const UNICODE_COMPATIBILITY_NORMALIZATION_FORM = 'NFKC';
 

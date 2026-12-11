@@ -1,63 +1,26 @@
 /**
- * ずれの確かめ（RB-3。設計書 `doc/design/2026-11-15-beaksight-test-rebuild-design.md` 2 章 2・3.3）の、ループバックの fixture のサーバ 1 つと、
- * 同じサイトを偽の口（`tests/helpers/fake-browser-port/`）に書いた台本。
+ * ずれの確かめ（RB-3。設計書 `doc/design/2026-11-15-beaksight-test-rebuild-design.md` 2 章 2・3.3）の、ループバックの fixture のサーバ 1 つ。
  * - サーバは、確かめたい操作に 1 ページで届く最小のページだけを返す（2 章 7）。受けた要求は `<method> <path>` の行で残す（通り道の代表が、届いて
  *   いないことを確かめるため）。
- * - 台本（`fakeSiteOf`）は、本物の Chromium がこのサーバで返す答えの記録。ずれの確かめが落ちたら、本物の答えを見て、偽の口か台本を直す。
  */
 import { createHash } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
-import type { NamedElementReader, NamedPageReader } from '../../src/browser/port/browser-port.js';
-import type { AuthenticatedStorageState } from '../../src/core/authenticated-storage-state.js';
-import type { FakeSite } from '../helpers/fake-browser-port/fake-browser-port.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 
 /** fixture のページの path。 */
 export const CONTRACT_PATHS = Object.freeze({
   top: '/',
-  redirect: '/redirect',
-  robots: '/robots.txt',
-  missing: '/missing.txt',
-  hang: '/hang',
-  frames: '/frames',
   child: '/child',
-  forged: '/forged',
-  events: '/events',
-  network: '/network',
-  data: '/api/data',
 } as const);
 
 const TOP_TITLE = 'Contract';
 const GREETING = 'Hello';
 const ITEMS = Object.freeze(['one', 'two']);
-const ROBOTS_BODY = 'User-agent: *\nDisallow:';
-const FORGED_TITLE = 'forged';
-/** `events` のページが出す console の文言と、投げる例外の文言。 */
-export const CONTRACT_CONSOLE_TEXT = 'contract-console';
-export const CONTRACT_PAGE_ERROR = 'contract-error';
 
 const html = (title: string, body: string): string => `<!doctype html><html><head><title>${title}</title></head><body>${body}</body></html>`;
 
 const TOP_HTML = html(TOP_TITLE, `<h1 id="greeting">${GREETING}</h1>${ITEMS.map((item) => `<p class="item">${item}</p>`).join('')}`);
-/** ページの JS が `document.title` を偽る（隔離の world の読みは偽られない）。 */
-const FORGED_HTML = html(TOP_TITLE, `<h1 id="greeting">${GREETING}</h1><script>
-Object.defineProperty(Document.prototype, 'title', { get: () => '${FORGED_TITLE}' });
-</script>`);
-const FRAMES_HTML = html(TOP_TITLE, `<iframe src="${CONTRACT_PATHS.child}"></iframe>`);
-const EVENTS_HTML = html(TOP_TITLE, `<script>
-console.error('${CONTRACT_CONSOLE_TEXT}');
-setTimeout(() => { throw new Error('${CONTRACT_PAGE_ERROR}'); }, 0);
-</script>`);
-
-/**
- * `network` のページは、読み込みの中で、届く fetch と繋がらない fetch を 1 つずつ順に出す。届く fetch は本文を読む（読まないと、Chromium は要求の
- * 終わり `finished` を出さない）。
- */
-const networkHtml = (unreachableUrl: string): string => html(TOP_TITLE, `<script>
-fetch('${CONTRACT_PATHS.data}').then((response) => response.text()).catch(() => undefined);
-fetch('${unreachableUrl}', { mode: 'no-cors' }).catch(() => undefined);
-</script>`);
 
 // 通り道の代表（`pass-through-paths.test.ts`。RB-4b）のページ ----------------------------------------------------------------
 
@@ -255,8 +218,6 @@ window.sendCredential = (value) => fetch(${JSON.stringify(PASS_THROUGH_HITS.cred
 
 export interface ContractSite {
   readonly origin: string;
-  /** 繋がらない宛先（閉じたポート）の URL。 */
-  readonly unreachableUrl: string;
   /** 受けた要求（`<method> <path>`。受けた順）。 */
   readonly received: () => readonly string[];
   /** 受けている途中の要求がなくなるまで待つ（閉じた後に遅れて届く分の数え直し。`LoopbackHttpServer.whenIdle`）。 */
@@ -264,7 +225,7 @@ export interface ContractSite {
   readonly close: () => Promise<void>;
 }
 
-export const startContractSite = async (unreachableUrl: string): Promise<ContractSite> => {
+export const startContractSite = async (): Promise<ContractSite> => {
   const received: string[] = [];
   const send = (response: ServerResponse, status: number, type: string, body: string): void => {
     response.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
@@ -279,32 +240,8 @@ export const startContractSite = async (unreachableUrl: string): Promise<Contrac
       case CONTRACT_PATHS.top:
         send(response, 200, 'text/html', TOP_HTML);
         return;
-      case CONTRACT_PATHS.redirect:
-        response.writeHead(302, { location: CONTRACT_PATHS.top });
-        response.end();
-        return;
-      case CONTRACT_PATHS.robots:
-        send(response, 200, 'text/plain', ROBOTS_BODY);
-        return;
-      case CONTRACT_PATHS.hang:
-        return;
-      case CONTRACT_PATHS.frames:
-        send(response, 200, 'text/html', FRAMES_HTML);
-        return;
       case CONTRACT_PATHS.child:
         send(response, 200, 'text/html', html('child', '<p>child</p>'));
-        return;
-      case CONTRACT_PATHS.forged:
-        send(response, 200, 'text/html', FORGED_HTML);
-        return;
-      case CONTRACT_PATHS.events:
-        send(response, 200, 'text/html', EVENTS_HTML);
-        return;
-      case CONTRACT_PATHS.network:
-        send(response, 200, 'text/html', networkHtml(unreachableUrl));
-        return;
-      case CONTRACT_PATHS.data:
-        send(response, 200, 'application/json', '{"ok":true}');
         return;
       case PASS_THROUGH_PAGES.sends:
         send(response, 200, 'text/html', sendsHtml(origin));
@@ -373,7 +310,7 @@ fetch(${JSON.stringify(`${crossOriginOf(origin)}${PASS_THROUGH_HITS.corsReject}`
           response.end();
           return;
         }
-        // `missing` と、ブラウザ自身の favicon などは、本文の空の 404（DEF-029: 本文の空の 4xx の本文の読み）。
+        // ブラウザ自身の favicon などは、本文の空の 404。
         send(response, 404, 'text/plain', '');
     }
   });
@@ -390,82 +327,8 @@ fetch(${JSON.stringify(`${crossOriginOf(origin)}${PASS_THROUGH_HITS.corsReject}`
   });
   return {
     origin: server.origin,
-    unreachableUrl,
     received: () => Object.freeze([...received]),
     whenIdle: (limitMs?: number) => server.whenIdle(limitMs),
     close: () => server.close(),
   };
-};
-
-// 読み手 ---------------------------------------------------------------------------------------------------------
-
-const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> => typeof value === 'object' && value !== null;
-
-/** 見出しの読み手（題と、見出しの文言）。 */
-export const HEADING_READER: NamedPageReader<null, { readonly title: string; readonly greeting: string | null }> = Object.freeze({
-  id: 'contract.heading',
-  run: () => ({ title: document.title, greeting: document.getElementById('greeting')?.textContent ?? null }),
-  parse: (raw: unknown) => (isRecord(raw) && typeof raw['title'] === 'string' && (typeof raw['greeting'] === 'string' || raw['greeting'] === null)
-    ? { title: raw['title'], greeting: raw['greeting'] }
-    : null),
-});
-
-/** 答えの形をいつも断る読み手（`ANSWER_SHAPE` の確かめ）。 */
-export const REFUSING_READER: NamedPageReader<null, never> = Object.freeze({
-  id: 'contract.refusing',
-  run: () => document.title,
-  parse: () => null,
-});
-
-/** 項目の要素の読み手（文言と、要素の参照）。 */
-export const ITEMS_READER: NamedElementReader<null, readonly string[]> = Object.freeze({
-  id: 'contract.items',
-  run: () => {
-    const elements = [...document.querySelectorAll('.item')];
-    return { value: elements.map((element) => element.textContent ?? ''), elements };
-  },
-  parse: (raw: unknown) => (Array.isArray(raw) && raw.every((text) => typeof text === 'string') ? raw : null),
-});
-
-/** 認証の状態の往復に渡す状態（`origin` の Cookie と localStorage）。 */
-export const contractStorageStateOf = (origin: string): AuthenticatedStorageState => Object.freeze({
-  cookies: Object.freeze([Object.freeze({
-    name: 'contract-session',
-    value: 'contract-cookie-value',
-    domain: new URL(origin).hostname,
-    path: '/',
-    expires: -1,
-    httpOnly: true,
-    secure: false,
-    sameSite: 'Lax',
-  })]),
-  origins: Object.freeze([Object.freeze({ origin, localStorage: Object.freeze([Object.freeze({ name: 'contract-key', value: 'contract-local-value' })]) })]),
-});
-
-// 偽の口の台本（本物の答えの記録）------------------------------------------------------------------------------------
-
-/** このサーバを、偽の口の台本に書いたもの。 */
-export const fakeSiteOf = (site: Pick<ContractSite, 'origin' | 'unreachableUrl'>): FakeSite => {
-  const url = (path: string): string => `${site.origin}${path}`;
-  const heading = { [HEADING_READER.id]: { title: TOP_TITLE, greeting: GREETING }, [REFUSING_READER.id]: TOP_TITLE };
-  return Object.freeze({
-    [url(CONTRACT_PATHS.top)]: {
-      answers: heading,
-      elementAnswers: {
-        [ITEMS_READER.id]: { value: ITEMS, elements: ITEMS.map((_item, index) => ({ backendNodeId: index + 1, path: [0, 1, index + 1] })) },
-      },
-    },
-    [url(CONTRACT_PATHS.redirect)]: { finalUrl: url(CONTRACT_PATHS.top), answers: heading },
-    [url(CONTRACT_PATHS.robots)]: { body: ROBOTS_BODY },
-    [url(CONTRACT_PATHS.missing)]: { httpStatus: 404, body: '' },
-    [url(CONTRACT_PATHS.hang)]: { hangs: true },
-    [url(CONTRACT_PATHS.frames)]: { childFrameUrls: [url(CONTRACT_PATHS.child)] },
-    [url(CONTRACT_PATHS.forged)]: { answers: { [HEADING_READER.id]: { title: TOP_TITLE, greeting: GREETING } } },
-    [url(CONTRACT_PATHS.events)]: {
-      events: [{ kind: 'console', level: 'error', text: CONTRACT_CONSOLE_TEXT }, { kind: 'pageerror', message: CONTRACT_PAGE_ERROR }],
-    },
-    [url(CONTRACT_PATHS.network)]: {
-      requests: [{ url: url(CONTRACT_PATHS.data) }, { url: site.unreachableUrl, failedWith: 'net::ERR_CONNECTION_REFUSED' }],
-    },
-  });
 };

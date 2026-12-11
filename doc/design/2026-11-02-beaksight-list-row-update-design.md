@@ -132,7 +132,7 @@
    - 変える欄は、今の `chooseUpdateChangedField` で選ぶ（K3 の照合のため、一覧に出る文字の欄を先にできるかは、実装の時に確かめる。できなければ今のまま）。
 5. 承認の digest に `listRow` を入れ、版を `/6` にする（K5）。
 
-### 5.5 書き込みの段（`src/worker/write-create-run.ts`、`src/browser/api-write-submitter.ts`、`src/browser/write-form-submitter.ts`、`src/discovery/read-executor.ts`）
+### 5.5 書き込みの段（`src/worker/write-create-run.ts`、`src/browser/api-write-submitter.ts`、`src/browser/write-form-submitter.ts`、`src/browser/discovery/read-executor.ts`）
 
 一覧の行の形の流れ（API・フォームとも）:
 
@@ -205,7 +205,7 @@ IPC（`src/control/worker-protocol.ts`、`src/control/job/write-job-start.ts`）
 | API の型の分類 | `src/discovery/api-shape-classification.ts` | 拡張 |
 | 押す候補・押す順 | `src/discovery/submission-probe-contracts.ts` | 拡張（同じ識別を 1 つ・開き手の側の要求） |
 | 語の一覧 | `src/discovery/classification-words.ts` | 開き手の語を 1 つ足す |
-| 行の決まり | `src/discovery/read-executor.ts` | 拡張（値を含む行を返す読み取り） |
+| 行の決まり | `src/browser/discovery/read-executor.ts` | 拡張（値を含む行を返す読み取り） |
 | 送る時の照合 | `src/safety/api-write-payload-policy.ts` | 拡張（path の形の更新） |
 | 書き込みの段の Guard | `src/safety/passive-request-guard.ts` | 拡張（前の値を 1 回だけ後から入れる口）。**安全のレビューの対象** |
 | 台帳・承認の確かめ | `src/control/approval/scenario-policy.ts` | 拡張 |
@@ -255,12 +255,12 @@ IPC（`src/control/worker-protocol.ts`、`src/control/job/write-job-start.ts`）
 | `src/control/approval/scenario-contracts.ts`・`scenario-policy.ts`・`approval-digest.ts` | 台帳・確かめ・digest | 変更 |
 | `src/control/approval/api-scenario-autodraft.ts`・`api-scenario-draft.ts`・`update-autodraft.ts`・`form-scenario-autodraft.ts`・`autodraft-shared.ts` | 自動の下書き | 変更 |
 | `src/discovery/fingerprint.ts` | 識別の digest | 変更 |
-| `src/discovery/read-executor.ts` | 行の決まり | 変更 |
+| `src/browser/discovery/read-executor.ts` | 行の決まり | 変更 |
 | `src/browser/api-write-submitter.ts`・`write-form-submitter.ts` | 押す・入れる | 変更 |
 | `src/worker/write-create-run.ts` | 書き込みの段の流れ | 変更 |
 | `src/control/worker-protocol.ts`・`src/control/job/write-job-start.ts` | IPC・開始 | 変更 |
 | `schemas/control/scenario.schema.json`・`candidate.schema.json`・`schemas/discovery.schema.json` | スキーマ | 変更 |
-| `src/presentation/messages.ts`・`catalog.ts`、`apps/local-ui/src/display/write-screen-values.ts` | 文・表示 | 変更 |
+| `src/presentation/messages.ts`・`catalog.ts`、`apps/local-ui/src/shared/write-screen-values.ts` | 文・表示 | 変更 |
 | `fixtures/`（一覧の行の仮のサイト） | テスト | 新規 |
 
 ## 10. 対象外

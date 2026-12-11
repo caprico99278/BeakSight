@@ -49,6 +49,14 @@ describe('stage ports entry detectors (RB-8, RB-11)', () => {
   });
 });
 
+// DEF-338: 認証つきの点検のタブの並列（持ち主を作る口）は、本番の入口が渡さない（認証つきの点検は並び 1）。
+describe('the tab owner of the authenticated page works', () => {
+  it('is named in src/ only by its stage and the Run Coordinator', () => {
+    expect(SOURCE_FILES.filter(({ bare }) => /\bopenTabContextOwner\b/u.test(bare)).map(({ path }) => path).sort())
+      .toEqual(['src/orchestration/run-coordinator.ts', 'src/orchestration/tab-owner-stage.ts']);
+  });
+});
+
 describe.each(STAGE_PORTS)('stage ports entry ($name)', (port) => {
   it('(a) names the ports in src/ only in the stage flow', () => {
     expect(outsideFiles(SOURCE_FILES, port)).toEqual([]);

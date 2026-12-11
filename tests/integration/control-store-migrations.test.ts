@@ -488,8 +488,9 @@ describe('Control store migrations: version 20 drops the length limits of the UR
     expect(() => insertReadCheck(connection, 'read-long', pathOf(1_025))).toThrow();
     const before = snapshotOf(connection);
 
-    expect(runControlMigrations(connection)).toEqual({ foundSchemaVersion: BASE_VERSION + 2, schemaVersion: CONTROL_SCHEMA_VERSION });
-    expect(pragmaOf(connection, 'user_version')).toBe(CONTROL_SCHEMA_VERSION);
+    // RS1: 版 24 はジョブの行に列を足すので、行の比べは版 23 まで（版 24 の行の写しは、版 24 の場面で確かめる）。
+    expect(runControlMigrations(connection, CONTROL_MIGRATIONS.slice(0, 6))).toEqual({ foundSchemaVersion: BASE_VERSION + 2, schemaVersion: BASE_VERSION + 6 });
+    expect(pragmaOf(connection, 'user_version')).toBe(BASE_VERSION + 6);
     expect(snapshotOf(connection)).toEqual(before);
 
     // 前の上限を超える値を受ける。
@@ -604,10 +605,37 @@ describe('Control store migrations: version 23 allows one active job per profile
     expect(() => insertJob(connection, 'job-two', 'example-par-two')).toThrow();
     const before = connection.prepare('SELECT * FROM jobs ORDER BY job_id').all();
 
-    expect(runControlMigrations(connection)).toEqual({ foundSchemaVersion: BASE_VERSION + 5, schemaVersion: CONTROL_SCHEMA_VERSION });
+    expect(runControlMigrations(connection, CONTROL_MIGRATIONS.slice(0, 6))).toEqual({ foundSchemaVersion: BASE_VERSION + 5, schemaVersion: BASE_VERSION + 6 });
     expect(connection.prepare('SELECT * FROM jobs ORDER BY job_id').all()).toEqual(before);
     insertJob(connection, 'job-two', 'example-par-two');
     expect(() => insertJob(connection, 'job-three', 'example-par-one')).toThrow();
+    expect(connection.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
+  });
+});
+
+// RS1（設計書 `2026-12-10-beaksight-resume-all-stages-design.md` 2 章の D1）: 版 24 は、ジョブの行に連なりの ID の列を足す（前の版の行は連なりなし）。
+describe('Control store migrations: version 24 adds the chain id to the job rows (RS1)', () => {
+  const AT = '20261210000000';
+  const PROFILE_ID = 'example-rs1';
+  const insertJob = (connection: DatabaseSync, jobId: string, chainId: string): unknown =>
+    connection.prepare("INSERT INTO jobs (job_id, profile_id, profile_revision, state, start_new, created_at, job_kind, chain_id) VALUES (?, ?, 1, 'STARTING', 1, ?, 'AUDIT', ?)")
+      .run(jobId, PROFILE_ID, AT, chainId);
+
+  it('keeps the job rows of version 23 without a chain, and then accepts a chain id of the job id shape only', () => {
+    const connection = rawConnection('v24.sqlite');
+    connection.exec('PRAGMA foreign_keys = ON');
+    expect(runControlMigrations(connection, CONTROL_MIGRATIONS.slice(0, 6))).toEqual({ foundSchemaVersion: 0, schemaVersion: BASE_VERSION + 6 });
+    connection.prepare('INSERT INTO profiles (profile_id, revision, status, document, updated_at) VALUES (?, 1, ?, ?, ?)').run(PROFILE_ID, 'ACTIVE', '{}', AT);
+    connection.prepare("INSERT INTO jobs (job_id, profile_id, profile_revision, state, start_new, created_at, finished_at, job_kind) VALUES ('job-old', ?, 1, 'FINISHED', 1, ?, ?, 'AUDIT')")
+      .run(PROFILE_ID, AT, AT);
+    const before = connection.prepare('SELECT * FROM jobs').all();
+
+    expect(runControlMigrations(connection)).toEqual({ foundSchemaVersion: BASE_VERSION + 6, schemaVersion: CONTROL_SCHEMA_VERSION });
+    expect(connection.prepare('SELECT * FROM jobs').all()).toEqual(before.map((row) => ({ ...row, chain_id: null })));
+    insertJob(connection, 'job-new', 'job-old');
+    connection.prepare("UPDATE jobs SET state = 'FINISHED', finished_at = ? WHERE job_id = 'job-new'").run(AT);
+    expect(() => insertJob(connection, 'job-empty', '')).toThrow();
+    expect(() => insertJob(connection, 'job-upper', 'JOB-OLD')).toThrow();
     expect(connection.prepare('PRAGMA integrity_check').get()).toEqual({ integrity_check: 'ok' });
   });
 });

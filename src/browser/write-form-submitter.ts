@@ -86,7 +86,6 @@
  * 例外を投げない。
  */
 import type { Locator, Page } from 'playwright';
-import { wait } from '../core/deadline.js';
 import { isRecord } from '../core/guards.js';
 import type { ObservationWindows } from '../core/observation-windows.js';
 import { isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
@@ -98,7 +97,7 @@ import {
   withSignaledElements,
   type InPageElementsResult,
   type PressTimeFacts,
-} from '../discovery/isolated-read.js';
+} from './discovery/isolated-read.js';
 import { composeInPage, type StandardReaders } from './in-page-readers.js';
 import {
   CANDIDATE_FIELD_TYPES,
@@ -136,12 +135,13 @@ import {
   WRITE_STEP_TIMEOUT_MS,
   type WriteInputValueChange,
 } from './form-submission-common.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /**
  * フォームを読む・値を入れる・送る、それぞれを待つ長さ（ms）。L12b（T23）: 前の上限（ログインと同じ 10 秒）を撤廃し、書き込みの入力の部品の共通の値
  * （`WRITE_STEP_TIMEOUT_MS`。L0 の反応なしの長さ）にした。
  */
-export const WRITE_FORM_STEP_TIMEOUT_MS = WRITE_STEP_TIMEOUT_MS;
+const WRITE_FORM_STEP_TIMEOUT_MS = WRITE_STEP_TIMEOUT_MS;
 
 /**
  * 止めた理由（閉じた一覧。確かめの理由、入力と送信の理由の順）。
@@ -975,7 +975,7 @@ export async function locateRowWriteForms(
   const failed: RowWriteFormsOutcome = { status: 'FAILED' };
   try {
     const read = { ...spec, enctype: 'application/x-www-form-urlencoded', submittedFieldNames: [], methodOverride: null } as WriteFormSpec;
-    const outcome = await readInIsolatedWorld(page, readWriteFormsInPage, readInputOf(read, { valueNames: [], hiddenValueNames: [] }, false), Date.now() + timeoutMs);
+    const outcome = await readInIsolatedWorld(page, readWriteFormsInPage, readInputOf(read, { valueNames: [], hiddenValueNames: [] }, false), SYSTEM_CLOCK.now() + timeoutMs);
     if (outcome.status !== 'READ' || !isReadDocument(outcome.value)) {
       return failed;
     }
@@ -1066,7 +1066,7 @@ async function readAndDecide(
   timeoutMs: number,
   names: ValueReadNames = defaultValueReadNamesOf(spec),
 ): Promise<Decision> {
-  const outcome = await readInIsolatedWorld(page, readWriteFormsInPage, readInputOf(spec, names, false), Date.now() + timeoutMs);
+  const outcome = await readInIsolatedWorld(page, readWriteFormsInPage, readInputOf(spec, names, false), SYSTEM_CLOCK.now() + timeoutMs);
   if (outcome.status !== 'READ' || !isReadDocument(outcome.value)) {
     return { ok: false, reason: 'FORM_UNREADABLE' };
   }
@@ -1114,7 +1114,7 @@ async function readDecideAndTrack(
     page,
     readWriteFormsInPage as (input: WriteFormReadInput) => InPageElementsResult,
     readInputOf(spec, names, true),
-    Date.now() + timeoutMs,
+    SYSTEM_CLOCK.now() + timeoutMs,
     {
       choose: (value) => {
         if (!isReadDocument(value) || !isRecord(value) || !Array.isArray(value['elementPathKeys'])) {
@@ -1253,7 +1253,7 @@ async function runOnTrackedElements<T>(
   timeoutMs: number,
   run: (locate: LocateTrackedElement) => Promise<T>,
 ): Promise<SignaledRun<T>> {
-  const outcome = await withSignaledElements(page, state.elements.backendNodeIds, Date.now() + timeoutMs, async (signals) => {
+  const outcome = await withSignaledElements(page, state.elements.backendNodeIds, SYSTEM_CLOCK.now() + timeoutMs, async (signals) => {
     const signalOf = new Map(state.elements.paths.map((path, index) => [path.join(PATH_KEY_SEPARATOR), signals[index]] as const));
     const locate: LocateTrackedElement = async (path) => {
       const signal = signalOf.get(path.join(PATH_KEY_SEPARATOR));
@@ -1520,7 +1520,7 @@ export async function submitWriteForm(
       // LU-SFIX3-A（LU-SREV3 の Critical-1）: 押す時点の確かめ（ただ 1 つの部品 `pressWithPressTimeGuard`）。受け手を先に付け、確かめ直し（`reinspect`）で同じ
       // form・同じ送信ボタンで、受け手を付けた時点の送信ボタンが文書につながり、上書きの属性の有無が確かめ直しの送信ボタンと同じときだけ押す。押した後、事象が
       // 届いた時点の事実が付けた時点と違えば、受け手が止める。
-      const pressed = await pressWithPressTimeGuard(page, submitterId, Date.now() + timeoutMs, async (armedFacts) => {
+      const pressed = await pressWithPressTimeGuard(page, submitterId, SYSTEM_CLOCK.now() + timeoutMs, async (armedFacts) => {
         // DEF-237: 同じ送信ボタンかは、確かめ直しの番号（backendNodeId）の比べで決める。送信ボタンの事実は、確かめ直しで今読んだ位置で引く。
         const again = await reinspect(page, state, timeoutMs).catch(() => null);
         const currentPath = again?.layout.submitterPath;
@@ -1548,7 +1548,8 @@ export async function submitWriteForm(
       if (pressed === 'STOPPED') {
         stoppedAtPress = true;
       }
-      if (pressed !== 'PRESSED') {
+      // DEF-369: 押した後に止めた印を読めなかった（`UNKNOWN`。送信で文書が替わるなど）ときは、押した後として扱い、送ったかは下で Guard の送信の報告だけで決める。
+      if (pressed !== 'PRESSED' && pressed !== 'UNKNOWN') {
         throw new SignaledElementMissing();
       }
     });
@@ -1559,8 +1560,9 @@ export async function submitWriteForm(
         ? { ok: true, outcome: 'SUBMITTED' }
         : { ok: false, reason: 'SUBMIT_FAILED', clickAttempted: true };
     }
-    // LU-SFIX3-A: 押す時点の確かめの受け手が事象を止めた（ページの要素の受け手に届いていない）。押さなかった扱い。
-    if (stoppedAtPress) {
+    // LU-SFIX3-A: 押す時点の確かめの受け手が事象を止めた（ページの要素の受け手に届いていない）。押さなかった扱い。DEF-369: ただし、Guard の送信の報告が
+    // 送った側（止める前の事象などでページが送った）なら、押していないと言わない（下の `SUBMIT_FAILED`）。
+    if (stoppedAtPress && windowMonitors.get(form)?.submissionReport().submission === 'NOT_SENT') {
       return { ok: false, reason: 'FORM_CHANGED', clickAttempted: false };
     }
     if (!clickAttempted) {

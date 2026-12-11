@@ -4,18 +4,21 @@
  * - 参照の一覧（`buildArtifactReferences`）は、表示用モデルが 1 回だけ作る（`ReportViewModel.artifactReferences`）。HTML とバンドルは、これを使い、作り直さない。
  *   持つものは、パス・種類・撮り方・証拠 ID・ページ・ビューポート・試行・関係する Finding・欠けたか。
  * - 参照のパスの見分け（`isPageArtifactReferencePath`）は、配置の owner（`src/core/artifact-layout.ts`）の名前の形だけを認める（サイトのリンクの
- *   `pages/about.html` などを参照と取り違えないため）。JSON の中の参照を集めるのは `pageArtifactReferencePathsIn` の 1 か所（バンドルの作る時点の確かめが使う）。
+ *   `pages/about.html` などを参照と取り違えないため）。Q11 の候補 4: 形だけではサイト由来の値（題名・リンク・画像の `src` など）と区別できないので、バンドルの
+ *   作る時点の確かめは、BeakSight が書いた参照の欄の位置の値だけにこれを使う（`src/report/chatgpt-bundle.ts` の `referenceFieldValuesOf`）。
  * - 発表の前の確かめ（`missingArtifactReferencePaths`）は、参照先を `ReadArtifactFile` で 1 回ずつ読み、ないものを返す（AUD-1c）。
  */
 import {
   BEFORE_HIDE_SCREENSHOT_DIRECTORY,
   FOCUS_CHECK_SCREENSHOT_DIRECTORY_PREFIX,
+  OPENED_STATE_SCREENSHOT_DIRECTORY_PREFIX,
   PAGES_ARTIFACT_DIRECTORY,
   PAGE_ARTIFACT_FILE_NAMES,
   RECHECK_SCREENSHOT_DIRECTORY,
   RETRY_ARTIFACT_DIRECTORY_PREFIX,
   REVEAL_SCREENSHOT_DIRECTORY_PREFIX,
   SCREENSHOT_FILE_NAMES,
+  isFullPagePartDirectoryName,
   STRESS_WIDTH_SCREENSHOT_DIRECTORY_PREFIX,
   pageArtifactRelativePath,
   revisitIndexOfScreenshotPath,
@@ -36,13 +39,13 @@ import { earlierAttemptEvidenceIds, retryRecordsOf, visibleTextSourceOf } from '
 
 /**
  * 書き出し済みのファイルを、Run のディレクトリからの相対パス（区切りは `/`）で読む関数。ファイルがなければ `null` を返す。
- * CLI が、`artifactFilePath(runDirectory, relativePath)` と `readFile` で作って渡す（`src/cli/audit-run.ts` の `artifactFileReader`）。
+ * CLI が、`artifactFilePath(runDirectory, relativePath)` と `readFile` で作って渡す（`src/orchestration/audit-run.ts` の `artifactFileReader`）。
  */
 export type ReadArtifactFile = (relativePath: string) => Promise<Uint8Array | null>;
 
 /**
  * MEM-1（DEF-266）: 書き出し済みのファイルが、Run のディレクトリからの相対パス（区切りは `/`）にあるかを、読まずに確かめる関数（なければ偽）。
- * CLI が、`artifactFilePath(runDirectory, relativePath)` と `stat` で作って渡す（`src/cli/audit-run.ts` の `artifactFileExistence`）。
+ * CLI が、`artifactFilePath(runDirectory, relativePath)` と `stat` で作って渡す（`src/orchestration/audit-run.ts` の `artifactFileExistence`）。
  */
 export type ArtifactFileExists = (relativePath: string) => Promise<boolean>;
 
@@ -56,7 +59,7 @@ export interface MeasuredArtifactFile {
  * MEM-2（DEF-266）: ChatGPT 用バンドルを部ごとに作るときの、書き出し済みのファイルの読み方（Run のディレクトリからの相対パス。区切りは `/`）。
  * - `measure`: 中身を持ち続けずに（少しずつ読んで）大きさと sha256 を測る。ないファイルは `null`（「ない」の決まりは `ArtifactFileExists` と同じ）。
  * - `read`: 中身をまるごと読む（ないファイルは `null`）。その部を作るときに、その部のファイルだけを読む。
- * CLI が `src/cli/audit-run.ts` の `artifactBundleFiles` で作って渡す。
+ * CLI が `src/orchestration/audit-run.ts` の `artifactBundleFiles` で作って渡す。
  */
 export interface BundleArtifactFiles {
   readonly measure: (relativePath: string) => Promise<MeasuredArtifactFile | null>;
@@ -77,7 +80,7 @@ export async function measureArtifactFileOrNull(files: BundleArtifactFiles, rela
 }
 
 /** 参照の種類（ページの記録 `page.json`、見える文字 `visible-text.txt`、スクリーンショット）。 */
-export const ARTIFACT_REFERENCE_KINDS = Object.freeze(['PAGE_JSON', 'VISIBLE_TEXT', 'SCREENSHOT'] as const);
+const ARTIFACT_REFERENCE_KINDS = Object.freeze(['PAGE_JSON', 'VISIBLE_TEXT', 'SCREENSHOT'] as const);
 export type ArtifactReferenceKind = (typeof ARTIFACT_REFERENCE_KINDS)[number];
 
 /** ページの成果物のファイルへの参照の 1 件（パスごとに 1 件）。 */
@@ -151,10 +154,17 @@ export function isPageArtifactReferencePath(value: unknown): value is string {
   if (afterViewport.length === 1) {
     return CAPTURE_TYPE_BY_FILE_NAME.has(afterViewport[0] ?? '');
   }
+  // DEF-376: 縦に長いページの全体の画像を分けた、2 枚目からの画像（`part-<n>/full-page.png`）。
+  if (afterViewport.length === 2 && isFullPagePartDirectoryName(afterViewport[0] ?? '')) {
+    return afterViewport[1] === SCREENSHOT_FILE_NAMES.FULL_PAGE;
+  }
   // AUD-3d・4d: viewport の画像だけの段の印（`stress-<幅>` の後に、`recheck` か `focus-<番号>` が続いてよい）。
   const fileName = afterViewport.at(-1);
   const stages = afterViewport.slice(0, -1);
-  const afterStress = stages.length > 0 && isStressWidthDirectoryName(stages[0] ?? '') ? stages.slice(1) : stages;
+  // DEF-375: 開いた状態の画像（`state-<番号>`）も、幅の走査の幅と同じく、後に段の印が続いてよい。
+  const afterStress = stages.length > 0
+    && (isStressWidthDirectoryName(stages[0] ?? '') || isNumberedDirectoryName(stages[0] ?? '', OPENED_STATE_SCREENSHOT_DIRECTORY_PREFIX))
+    ? stages.slice(1) : stages;
   const stageOk = afterStress.length === 0
     ? stages.length === 1
     : afterStress.length === 1 && (afterStress[0] === RECHECK_SCREENSHOT_DIRECTORY
@@ -172,26 +182,6 @@ const isNumberedDirectoryName = (name: string, prefix: string): boolean => {
   const digits = name.slice(prefix.length);
   return /^[1-9][0-9]*$/u.test(digits) && isPositiveSafeInteger(Number(digits));
 };
-
-/** JSON の値の中の、ページの成果物のファイルへの参照（重複なし、現れた順）。キーは見ず、文字列の値だけを見る。 */
-export function pageArtifactReferencePathsIn(value: unknown): readonly string[] {
-  const found = new Set<string>();
-  const visit = (current: unknown): void => {
-    if (isPageArtifactReferencePath(current)) {
-      found.add(current);
-    } else if (Array.isArray(current)) {
-      for (const item of current) {
-        visit(item);
-      }
-    } else if (current !== null && typeof current === 'object') {
-      for (const item of Object.values(current)) {
-        visit(item);
-      }
-    }
-  };
-  visit(value);
-  return [...found];
-}
 
 /** 関係する Finding と欠けを付ける前の参照（MEM-4: 表示用モデルが、ページを 1 つずつ足すときに作る）。 */
 export type ArtifactReferenceDraft = Omit<ArtifactReferenceView, 'missing' | 'relatedFindingIds'>;

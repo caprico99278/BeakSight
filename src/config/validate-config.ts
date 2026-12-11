@@ -1,5 +1,7 @@
 import { AUDIT_SEND_POLICIES, isAuditSendPolicyName } from '../core/audit-send-policy.js';
-import { isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord } from '../core/guards.js';
+import { crawlSamplingProblemsOf, type CrawlSamplingProblemCode } from '../core/crawl-sampling.js';
+import { MAX_TIMER_DELAY_MS } from '../core/deadline.js';
+import { isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord, isStringArray } from '../core/guards.js';
 import {
   LOOPBACK_HOSTNAMES,
   canonicalizeAllowedOrigins,
@@ -7,7 +9,7 @@ import {
   isHttpProtocol,
   isLoopbackUrl,
   normalizeUrl,
-} from '../crawl/normalize-url.js';
+} from '../core/normalize-url.js';
 import type { AuditConfig, ConfigValidationResult, Viewport } from './types.js';
 
 type UnknownRecord = Record<string, unknown>;
@@ -19,8 +21,6 @@ const hasExactKeys = (value: UnknownRecord, keys: readonly string[]): boolean =>
 /** `value` から `keys` の項目を除いた写し（任意の項目を、決まった項目の確かめから外すため）。 */
 const withoutKeys = (value: UnknownRecord, keys: readonly string[]): UnknownRecord =>
   Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
-
-const isStringArray = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
 
 const validateHttpUrl = (value: string): URL | undefined => {
   try {
@@ -37,6 +37,8 @@ const validateHttpUrl = (value: string): URL | undefined => {
  * （Task 14〜17 の設計書 4.5.7）。`schemas/run.schema.json` の `effectiveConfig.crawl` も、正の整数の規則は同じにする（LZ-3a: ページの上限の上限はない）。
  * 0 を許す `minNavigationIntervalMs` は、この一覧に入れず、`validateNavigationInterval` で確かめる。
  * L14（設計書 `2026-11-09-beaksight-remove-limits-design.md` 6.1）: どれも利用者が指定したときだけ持つ（ないときは上限・期限なし）。
+ * N13: タイマーの期限になる項目（`timerDelayCrawlKeys`）だけは、Node.js の setTimeout の上限（`MAX_TIMER_DELAY_MS`）以下に限る。
+ * この上限は、ここ（検証）にだけあり、`schemas/run.schema.json` にはない（検証を通った設定だけが run に書かれる）。
  */
 const optionalCrawlIntegerKeys = [
   'maxPages',
@@ -48,6 +50,25 @@ const optionalCrawlIntegerKeys = [
   'interactionTimeoutMs',
   'maxInteractionsPerPage',
 ] as const;
+
+/**
+ * N13: そのままタイマーの期限（Playwright の `timeout` など）になる crawl の時間の項目。上限を超えると、すぐ時間切れになる。
+ * `maxRuntimeMs` などはタイマーへ直接渡らない（`Math.min` で丸めるか、`awaitBeforeDeadline` が分けて待つ）ので、ここに入れない。
+ */
+const timerDelayCrawlKeys: readonly string[] = ['navigationTimeoutMs', 'interactionTimeoutMs'];
+
+/** 似た画面の読み方（`crawl.sampling`）の誤りのコードごとの、設定のファイルの誤りの文（行の番号は後ろに付ける）。 */
+const SAMPLING_PROBLEM_ERRORS: Readonly<Record<CrawlSamplingProblemCode, string>> = Object.freeze({
+  SAMPLING_SHAPE: 'crawl.sampling must be an object with only mode and paths (a string array), or only mode when crawl.sampling.mode is TEMPLATE',
+  SAMPLING_MODE_UNSUPPORTED: 'crawl.sampling.mode must be ALL, PATHS or TEMPLATE',
+  SAMPLING_PATHS_EMPTY: 'crawl.sampling.paths must have one path or more when crawl.sampling.mode is PATHS',
+  SAMPLING_PATH_FORM: 'must be a normalized path that starts and ends with "/" (no URL, query, or fragment)',
+  SAMPLING_PATH_WHOLE_SITE: 'must not be "/" (the whole site)',
+  SAMPLING_PATH_OVERLAP: 'must not be the same place as, or inside or around, an earlier path',
+});
+
+const timerDelayLimitError = (key: string): string =>
+  `crawl.${key} must be at most ${MAX_TIMER_DELAY_MS} ms (the longest delay a Node.js timer accepts)`;
 
 /**
  * 許可 Origin にループバックでないものがある場合の、`crawl.minNavigationIntervalMs` の下限（ms）。
@@ -162,11 +183,16 @@ export const navigationIntervalFloorMsOf = (site: unknown): number => {
 /**
  * ページの読み込みの最小の間隔（`crawl.minNavigationIntervalMs`）を確かめる（サイトへの負荷の制御の設計書 3.2、4.2）。
  * 0 以上の整数でなければならない。下限（`navigationIntervalFloorMsOf`）より短くてはならない。
+ * N13: setTimeout の上限（`MAX_TIMER_DELAY_MS`）を超えてはならない（超えると待ちが 1ms に縮み、間隔が守られない）。
  */
 const validateNavigationInterval = (crawl: UnknownRecord, site: unknown, errors: string[]): void => {
   const { minNavigationIntervalMs } = crawl;
   if (!isNonNegativeSafeInteger(minNavigationIntervalMs)) {
     errors.push('crawl.minNavigationIntervalMs must be a non-negative integer');
+    return;
+  }
+  if (minNavigationIntervalMs > MAX_TIMER_DELAY_MS) {
+    errors.push(timerDelayLimitError('minNavigationIntervalMs'));
     return;
   }
   if (minNavigationIntervalMs < navigationIntervalFloorMsOf(site)) {
@@ -221,12 +247,18 @@ export const validateConfig = (input: unknown): ConfigValidationResult => {
   }
 
   const crawlKeys = ['minNavigationIntervalMs', 'allowedQueryParameters'];
-  if (!isRecord(crawl) || !hasExactKeys(withoutKeys(crawl, optionalCrawlIntegerKeys), crawlKeys)) {
+  if (!isRecord(crawl) || !hasExactKeys(withoutKeys(crawl, [...optionalCrawlIntegerKeys, 'sampling']), crawlKeys)) {
     errors.push('crawl must be an object with only supported settings');
   } else {
     for (const key of optionalCrawlIntegerKeys) {
-      if (Object.hasOwn(crawl, key) && !isPositiveSafeInteger(crawl[key])) {
+      if (!Object.hasOwn(crawl, key)) {
+        continue;
+      }
+      const value = crawl[key];
+      if (!isPositiveSafeInteger(value)) {
         errors.push(`crawl.${key} must be a positive integer`);
+      } else if (timerDelayCrawlKeys.includes(key) && value > MAX_TIMER_DELAY_MS) {
+        errors.push(timerDelayLimitError(key));
       }
     }
     // LZ-3a: ページの上限の上限（前は `MAX_CRAWL_MAX_PAGES` 100,000）は撤廃した。利用者が指定した正の整数をそのまま受ける。
@@ -236,6 +268,12 @@ export const validateConfig = (input: unknown): ConfigValidationResult => {
     validateNavigationInterval(crawl, site, errors);
     if (!isStringArray(crawl.allowedQueryParameters)) {
       errors.push('crawl.allowedQueryParameters must be a string array');
+    }
+    // 似た画面の読み方（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 任意の項目。確かめは owner（`crawlSamplingProblemsOf`）の 1 か所。
+    if (Object.hasOwn(crawl, 'sampling')) {
+      for (const { code, index } of crawlSamplingProblemsOf(crawl.sampling)) {
+        errors.push(index === null ? SAMPLING_PROBLEM_ERRORS[code] : `crawl.sampling.paths[${index}] ${SAMPLING_PROBLEM_ERRORS[code]}`);
+      }
     }
   }
 

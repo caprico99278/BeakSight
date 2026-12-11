@@ -21,6 +21,7 @@ import {
   type FrameClassificationFailureEvent,
   type FrameClassificationFailuresRecord,
   type InteractionRejectionReasonEvidence,
+  type OwnerCleanupAnomaliesRecord,
   type ReadNavigationFailureEvent,
   type ReadNavigationFailuresRecord,
   type PassedAuditSendRequestsRecord,
@@ -31,34 +32,10 @@ import {
   type SafetyEvidenceScope,
 } from '../core/evidence-types.js';
 import { deepFreeze } from '../core/immutable.js';
+import { isInternalTroubleCode } from '../core/safety-violation-dispositions.js';
 import { saturatingAdd, saturatingIncrement } from '../core/saturating-count.js';
 import { redactValueLikePathSegments } from '../core/url-path-redaction.js';
-import { canonicalHttpOriginOf, redactUrlCredentials } from '../crawl/normalize-url.js';
-
-// 事象の型と記録の上限の情報の型は、Safety の Evidence と同じ型なので、`src/core/evidence-types.ts` に1か所だけ置く
-// （Task 12・13 の設計書 5.4.1）。既存の import 元を保つため、同じ名前で re-export する。
-export type {
-  BlockedAuditExclusionEvent,
-  BlockedAuditExclusionsRecord,
-  BlockedClosingRequestEvent,
-  BlockedClosingRequestsRecord,
-  BlockedDownloadEvent,
-  BlockedExternalActionEvent,
-  BlockedInteractionNavigationEvent,
-  BlockedInteractionRequestEvent,
-  BlockedInteractionWebSocketEvent,
-  BlockedNavigationEvent,
-  BlockedPopupEvent,
-  BlockedRequestEvent,
-  BlockedWebSocketEvent,
-  ExcludedInteractionCandidateEvent,
-  ExternalSchemeNavigationEvent,
-  FrameClassificationFailureEvent,
-  FrameClassificationFailuresRecord,
-  ReadNavigationFailureEvent,
-  ReadNavigationFailuresRecord,
-  SafetyLedgerRecordLimits,
-} from '../core/evidence-types.js';
+import { canonicalHttpOriginOf, redactUrlCredentials } from '../core/normalize-url.js';
 
 /**
  * 不変条件の違反の1件（CC-015）。形の owner は core の `SafetyInvariantViolationSummary`（`src/core/contracts.ts`）で、
@@ -116,18 +93,6 @@ export interface SafetyLedgerSnapshot extends Omit<SafetyEventsEvidence, 'scope'
   /** 記録できなかった分も含む、違反の総数。`RunStatusInput.safetyInvariantViolations` に渡す。 */
   readonly invariantViolationCount: number;
 }
-
-/**
- * AS-a（設計書 `2026-10-19-beaksight-audit-send-policy-design.md` 2.3）: 監査の段の送信の扱い `PASS_EXCEPT_DELETE` で、Guard が通した読み取りでない要求の記録の形。
- * AS-b: 止めた要求と同じく Safety の Evidence の項目（`SafetyEventsEvidence.passedAuditSendRequests`）にしたので、型の定義は core の 1 か所（ここは別名）。
- * 1 件でも通したときだけ snapshot に入れる（今の出力は変えない）。
- */
-export type {
-  PassedAuditSendRequest,
-  PassedAuditSendRequestsRecord,
-  PassedAuditSendWebSocket,
-  PassedAuditSendWebSocketsRecord,
-} from '../core/evidence-types.js';
 
 /**
  * Safety Ledger の snapshot から、safety の Evidence の payload を作る（Task 12・13 の設計書 5.4.1）。
@@ -195,6 +160,18 @@ export function summarizePageSafety(snapshots: readonly SafetyLedgerSnapshot[]):
   return deepFreeze({ invariantViolationCount, invariantViolations, recordTruncated, frameClassificationFailureCount, readNavigationFailureCount });
 }
 
+/**
+ * DEF-418: Safety Ledger の作り方。`internalTroubles` は、分け方の表（`SAFETY_RECORD_DISPOSITIONS`）の内部の不調（`RECORD_AND_CONTINUE`）の扱い。
+ * - `RECORD_AND_CONTINUE`: 違反の数に入れず、不調の記録（`ownerCleanupAnomalies`）に残す。点検の Run の Ledger（`createAuditRunSafetyLedger`）が選ぶ。
+ * - `STOP_RUN`（省略）: どのコードも違反にする（ログイン・書き込み・発見・READ の確かめ・入口の確かめのジョブ。DEF-418 の範囲外として今のまま）。
+ */
+export interface SafetyLedgerOptions {
+  readonly internalTroubles?: 'RECORD_AND_CONTINUE' | 'STOP_RUN';
+}
+
+/** DEF-418: 点検の Run の Safety Ledger（内部の不調を記録して続ける）。点検の Run の入口が Run Coordinator に渡す。 */
+export const createAuditRunSafetyLedger = (): SafetyLedger => new SafetyLedger({ internalTroubles: 'RECORD_AND_CONTINUE' });
+
 // LZ-3a: 事象の数の上限（前は `MAX_LEDGER_EVENTS` 256・`MAX_LEDGER_INVARIANT_VIOLATIONS` 256。超えた事象は捨て、記録を不完全にした）は撤廃した。
 // 事象を残らず記録する（`recordLimits.droppedEventCount` は前の記録の形のために残し、いつも 0）。LZ-3c: method の種類 64 と数 65,535 の上限も撤廃した。
 // LZ-2: 文の長さの上限（前は `MAX_LEDGER_TEXT_LENGTH` 2,048）は撤廃した。文・URL・Origin・path は切り詰めない。
@@ -225,6 +202,10 @@ export class SafetyLedger {
   #readNavigationFailureCount = 0;
   /** CDPX: 許した要求を続ける命令が、OOPIF の target が先に外れたために送れなかった数（違反でない）。 */
   #detachedTargetContinueCount = 0;
+  /** DEF-418: 内部の不調（違反でない。DEF-417 の確かめの後片付けの不調を含む）。 */
+  readonly #ownerCleanupAnomalies: OwnerCleanupAnomaliesRecord['events'][number][] = [];
+  /** DEF-418: 内部の不調を記録して続けるか（`SafetyLedgerOptions.internalTroubles`）。 */
+  readonly #continuesInternalTroubles: boolean;
   readonly #invariantViolations: InvariantViolationEvent[] = [];
   #invariantViolationCount = 0;
   /** AS-a: 監査の段の送信の扱いで通した読み取りでない要求（総数、method ごとの数、method・Origin・path ごとの行、一覧に入れなかった数）。 */
@@ -251,6 +232,10 @@ export class SafetyLedger {
   #passedWebSocketDangerous = 0;
   /** FRET fix round 5: 押した page の、押す期間の後の止めの続きの間に、前から開いていた接続が送った frame の数。 */
   #passedWebSocketFramesAfterDialogPress = 0;
+
+  constructor(options: SafetyLedgerOptions = {}) {
+    this.#continuesInternalTroubles = options.internalTroubles === 'RECORD_AND_CONTINUE';
+  }
 
   /**
    * FRET fix round 5（設計者の判断 (A)）: 窓を開くボタンの確かめが押した page で、押す期間の後から page を閉じるまでに、前から開いていた WebSocket の接続が送った
@@ -507,11 +492,21 @@ export class SafetyLedger {
     this.#detachedTargetContinueCount = saturatingIncrement(this.#detachedTargetContinueCount);
   }
 
+  /** m-4: 不変条件の違反の数だけを読む（`snapshot` と同じ値。写しを作らない。待つ間に何度も確かめる所が使う）。 */
+  get invariantViolationCount(): number {
+    return this.#invariantViolationCount;
+  }
+
   /**
    * 不変条件の違反を記録する。DEF-144: 違反が 1 つの要求に結びつくとき（`request`）は、その method と、URL から取り出した Origin と path を残す（通した要求の
    * 記録と同じ部品 `#originAndPathOf`。query・fragment・本文・値は持たない。Origin を作れない URL は Origin を `null`、path を空にする）。
+   * DEF-418: 内部の不調を記録して続ける Ledger では、分け方の表の内部の不調のコードを、違反でなく不調の記録（コードと文）に残す（Run を止めない）。
    */
   recordInvariantViolation(event: InvariantViolationInput): void {
+    if (this.#continuesInternalTroubles && isInternalTroubleCode(event.code)) {
+      this.#pushEvent(this.#ownerCleanupAnomalies, { code: event.code, message: event.message });
+      return;
+    }
     this.#invariantViolationCount = saturatingIncrement(this.#invariantViolationCount);
     const request = event.request === undefined
       ? undefined
@@ -598,6 +593,10 @@ export class SafetyLedger {
     // CDPX: target が外れて送れなかった続ける命令の数も、1 件でもあったときだけ入れる。
     const detachedTargetContinues: { readonly detachedTargetContinues?: DetachedTargetContinuesRecord } =
       this.#detachedTargetContinueCount === 0 ? {} : { detachedTargetContinues: Object.freeze({ count: this.#detachedTargetContinueCount }) };
+    // DEF-417・DEF-418: 内部の不調の記録も、1 件でもあったときだけ入れる。
+    const ownerCleanupAnomalies: { readonly ownerCleanupAnomalies?: OwnerCleanupAnomaliesRecord } = this.#ownerCleanupAnomalies.length === 0
+      ? {}
+      : { ownerCleanupAnomalies: Object.freeze({ count: this.#ownerCleanupAnomalies.length, events: immutableEvents(this.#ownerCleanupAnomalies) }) };
     return Object.freeze({
       blockedRequestsByMethod: Object.freeze(Object.assign(
         Object.create(null) as Record<string, number>,
@@ -632,6 +631,7 @@ export class SafetyLedger {
       ...frameClassificationFailures,
       ...readNavigationFailures,
       ...detachedTargetContinues,
+      ...ownerCleanupAnomalies,
     });
   }
 

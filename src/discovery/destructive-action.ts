@@ -10,39 +10,45 @@
 // - 要素の事実はページの中の部品（`src/browser/in-page-readers.ts` の `destructiveActionFactsOf`）が読み、この形（`DestructiveActionFacts`）で渡す。
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../core/default-excluded-url-words.js';
 import { foldNfkcCase } from '../core/text.js';
-import { isRecord } from '../core/guards.js';
+import { isRecord, isStringArray } from '../core/guards.js';
 import {
   AI_ACTION_WORDS,
   AI_ICON_WORDS,
   AI_REGION_RUN_WORDS,
   AI_REGION_WORDS,
   AI_REQUEST_PATH_WORDS,
+  COMMIT_ACTION_WORDS,
+  COMMIT_CONFIRM_ANSWER_WORDS,
+  COMMIT_ICON_WORDS,
+  COMMIT_WORD_NOUN_SUFFIXES,
   CRAWL_URL_EXTRA_NOUN_WORDS,
   CRAWL_URL_NOUN_GUIDE_WORDS,
   DESTRUCTIVE_ACTION_EXTRA_WORDS,
   DESTRUCTIVE_ACTION_LOGOFF_WORDS,
   DESTRUCTIVE_ACTION_URL_EXTRA_WORDS,
   DESTRUCTIVE_CLOSE_CANCEL_WORDS,
+  DESTRUCTIVE_ICON_WORDS,
   DESTRUCTIVE_LINK_TEXT_JA_WORDS,
   DESTRUCTIVE_WORD_NOUN_SUFFIXES,
   DISCOVERY_DESTRUCTIVE_WORDS,
+  DISCOVERY_SUBMIT_PRESS_WORDS,
   NOTIFICATION_CLOSE_DESTRUCTIVE_OBJECT_WORDS,
   NOTIFICATION_CLOSE_SYMBOLS,
 } from './classification-words.js';
 import { fieldNameWordsOf, isAsciiWord, textsHaveBoundedWord } from './classify.js';
 
 /** 操作の前の判定の語（危険な語と、操作の前の判定だけが足す語の和）。 */
-export const DESTRUCTIVE_ACTION_WORDS: readonly string[] = Object.freeze([...DISCOVERY_DESTRUCTIVE_WORDS, ...DESTRUCTIVE_ACTION_EXTRA_WORDS]);
+const DESTRUCTIVE_ACTION_WORDS: readonly string[] = Object.freeze([...DISCOVERY_DESTRUCTIVE_WORDS, ...DESTRUCTIVE_ACTION_EXTRA_WORDS]);
 
 /**
  * 巡回の移る先の URL に当てる語（既定の除外の語と、区切りが `_` のログアウトの語・ログオフの語。REV-SD2 の M-7: URL にだけ、削除・取り消しの名詞も足す）。
  */
-export const CRAWL_DESTRUCTIVE_URL_WORDS: readonly string[] = Object.freeze([
+const CRAWL_DESTRUCTIVE_URL_WORDS: readonly string[] = Object.freeze([
   ...DEFAULT_EXCLUDED_URL_WORDS, ...DESTRUCTIVE_ACTION_URL_EXTRA_WORDS, ...DESTRUCTIVE_ACTION_LOGOFF_WORDS, ...CRAWL_URL_EXTRA_NOUN_WORDS,
 ]);
 
 /** REV-SD の M-2: リンクの文字に当てる語（巡回の URL の狭い一覧から URL だけの名詞を除いたものと、日本語の動きの語）。 */
-export const DESTRUCTIVE_LINK_TEXT_WORDS: readonly string[] = Object.freeze([
+const DESTRUCTIVE_LINK_TEXT_WORDS: readonly string[] = Object.freeze([
   ...DEFAULT_EXCLUDED_URL_WORDS, ...DESTRUCTIVE_ACTION_URL_EXTRA_WORDS, ...DESTRUCTIVE_ACTION_LOGOFF_WORDS, ...DESTRUCTIVE_LINK_TEXT_JA_WORDS,
 ]);
 
@@ -51,7 +57,7 @@ export const textsHaveDestructiveActionWord = (texts: readonly string[]): boolea
 const textsHaveDestructiveWord = textsHaveDestructiveActionWord;
 
 /** 削除の method（form の `method`・`formmethod`・`_method` の値・`data-method`。大文字小文字を問わない）。 */
-export const DESTRUCTIVE_HTTP_METHOD = 'delete';
+const DESTRUCTIVE_HTTP_METHOD = 'delete';
 
 /**
  * 操作の前に読む、要素の事実（ページの中の部品が読む。値は書かれたまま）。
@@ -86,8 +92,6 @@ export interface DestructiveActionFacts {
 export const destructiveActionFactsOfNames = (names: readonly string[]): DestructiveActionFacts => Object.freeze({
   names, methods: [], htmxDelete: false, urls: [], baseUrl: '', chosenTexts: [], inRow: false, frame: null, confirmText: null,
 });
-
-const isStringArray = (value: unknown): value is readonly string[] => Array.isArray(value) && value.every((item) => typeof item === 'string');
 
 /** ページから受け取った値を、事実の形に確かめる（形が違えば null）。 */
 export const destructiveActionFactsFrom = (value: unknown): DestructiveActionFacts | null => {
@@ -221,6 +225,28 @@ export const isAiAction = (facts: DestructiveActionFacts): boolean =>
   textsHaveBoundedWord(facts.names, AI_ACTION_WORDS)
   || textsHaveBoundedWord(facts.iconTokens ?? [], AI_ICON_WORDS)
   || (textsHaveBoundedWord(facts.regionTexts ?? [], AI_REGION_WORDS) && textsHaveBoundedWord(facts.names, AI_REGION_RUN_WORDS));
+
+/** B4: 認証つきの Interaction の確定の語（確定の語と、押す順の送信・確定の語の和）と、その日本語の語の直後で当てない語。 */
+const COMMIT_WORDS: readonly string[] = Object.freeze([...DISCOVERY_SUBMIT_PRESS_WORDS, ...COMMIT_ACTION_WORDS]);
+const COMMIT_NOUN_SUFFIXES: readonly string[] = Object.freeze([...DESTRUCTIVE_WORD_NOUN_SUFFIXES, ...COMMIT_WORD_NOUN_SUFFIXES]);
+
+const isNameless = (facts: DestructiveActionFacts): boolean => facts.names.every((name) => comparable(name) === '');
+
+/** B4: 名前のないアイコンだけのボタンで、アイコンの手がかりが削除の語か（認証つきの Interaction だけが使う。名前のあるボタンは名前で決める）。 */
+export const isDestructiveIconAction = (facts: DestructiveActionFacts): boolean =>
+  isNameless(facts) && textsHaveBoundedWord(facts.iconTokens ?? [], [...DESTRUCTIVE_ACTION_WORDS, ...DESTRUCTIVE_ICON_WORDS]);
+
+/**
+ * 認証つきの読み取りの操作（設計書 `2026-11-30-beaksight-auth-read-interactions-design.md` 2 章の 6。B4）: 確定の操作（保存・公開・送信など）か。真なら押さない
+ * （認証つきの Interaction だけ。公開の Run は使わない）。どれかに当たれば真。
+ * - 名前が確定の語に当たる（日本語の語の直後が名詞の続く語なら当てない。「公開日」「承認済み」）。
+ * - 確かめの枠の中で、名前が枠の操作を進める答えの語（「はい」「OK」）に当たる。
+ * - 名前がなく、アイコンの手がかりが確定の語に当たる。
+ */
+export const isCommitAction = (facts: DestructiveActionFacts): boolean =>
+  textsHaveBoundedWord(facts.names, COMMIT_WORDS, COMMIT_NOUN_SUFFIXES)
+  || (facts.confirmText !== null && textsHaveBoundedWord(facts.names, COMMIT_CONFIRM_ANSWER_WORDS))
+  || (isNameless(facts) && textsHaveBoundedWord(facts.iconTokens ?? [], [...COMMIT_WORDS, ...COMMIT_ICON_WORDS]));
 
 /** AIW の 4: AI の送信の見分けで数えない要求の種類（静的なファイルと画面の移動）。 */
 const AI_REQUEST_IGNORED_RESOURCE_TYPES: ReadonlySet<string> = new Set(['document', 'script', 'stylesheet', 'image', 'font', 'media', 'manifest', 'texttrack']);

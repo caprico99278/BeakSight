@@ -27,7 +27,7 @@
 // - T38c（Task 38 の設計書 3.3、T38d の申し送り）: 送り方が `API` のシナリオは、kind によらず、分類と kind の一致の代わりに、最後の発見の索引の候補の
 //   型の digest の一覧（`candidateShapeDigests`。`scenario-facts.ts` の `candidateShapeDigestsOf`。管理データの版 13）に、シナリオの型の digest
 //   （`api.shapeDigest`）が含まれることを見る。候補の識別・`MISSING`・`NOT_REVISITED`（→ `CANDIDATE_MISSING`）と規則の digest（→ `CANDIDATE_CHANGED`）は
-//   FORM と同じ。含まれない・型のない候補 → `CANDIDATE_SHAPE_CHANGED`、一覧がない（版 13 の前に書いた行で、その後に発見していない）→
+//   FORM と同じ。含まれない・型のない候補 → `CANDIDATE_SHAPE_CHANGED`、一覧がない（版 13 の前に書いた行で、その後に発見していない。DEF-357: 最後の発見で型を見ていない候補）→
 //   `CANDIDATE_SHAPES_UNAVAILABLE`（発見のやり直しが要る。止める側）。型の違いは索引のドリフトに数えないので、ここで照らす。API の UPDATE は型にした
 //   識別の digest を持たない（T38b の契約）ので、その記録の画面を次の発見で読み直さないと `CANDIDATE_MISSING`（限界。Task 41 で扱う）。
 //   v3 の承認の digest の記録は、v4 で求め直した digest と違うので、縛った値がどれも同じなら `SCENARIO_REVISION_CHANGED`（再承認が要る）。
@@ -38,7 +38,7 @@
 //   持たない（スキーマの決まり）。候補は一覧の画面そのものなので、API の登録と同じく候補の識別の digest で確かめる（`apiCreateCandidateReasonsOf`）。
 // - 呼び出し側の誤り（別のプロファイルの事実、別のシナリオ・プロファイルの記録、不正な時刻）は `RangeError`。
 import { dateOfCompactUtcTimestamp, formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
-import { isOriginInAllowedOrigins } from '../../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../../core/normalize-url.js';
 import { apiShapeApprovedOriginOf, type ApiRequestOriginShape } from '../../core/api-request-shape.js';
 import type { AuditMode } from '../contracts.js';
 import type { DiscoveryCandidateIndexView } from '../job/discovery-index-store.js';
@@ -152,6 +152,16 @@ export interface ApprovalCurrentFacts {
   /** 照らす READ の定義の今の事実（プロファイルの定義の一覧。シナリオが参照しない定義を含んでよい）。 */
   readonly readChecks: readonly ScenarioReadCheckFact[];
 }
+
+/** 最後の発見で、候補か送信の型を確かめられなかっただけの理由（DEF-356・DEF-357。中身が変わったとは言えない）。 */
+const NOT_SEEN_REASONS: ReadonlySet<ApprovalInvalidityReason> = new Set<ApprovalInvalidityReason>(['CANDIDATE_MISSING', 'CANDIDATE_SHAPES_UNAVAILABLE']);
+
+/**
+ * DEF-356・DEF-357（設計書 `2026-11-30-beaksight-selected-write-guarantee-design.md` の束 3）: 承認が、最後の発見で確かめられなかったことだけで無効か（読まなかった・
+ * 見つからなかった・押せなかった）。許可は今までどおり出ない。承認は取り消さず、次の発見で同じ中身を確かめられれば、また有効になる。
+ */
+export const isApprovalOnlyNotSeen = (validity: ApprovalValidity): boolean =>
+  !validity.approved && validity.reasons.length > 0 && validity.reasons.every((reason) => NOT_SEEN_REASONS.has(reason));
 
 /** 判定の入力。 */
 export interface ApprovalValidityInput {
@@ -280,7 +290,7 @@ const apiCandidateReasonsOf = (
   const { api } = scenario;
   const { apiShapeOrigin, latestDiscoveryProfileRevision, latestDiscoverySwitchOnlySinceDiscovery, profile } = facts;
   // T38R-fix の C-2: 型の Origin の番号の位置に、シナリオの Origin が今もあること。索引を書いた発見の改訂が今の改訂であること。
-  // Origin の比べ方は、URL の意味の owner（`src/crawl/normalize-url.ts`）の部品に任せる（GATE-ARCH04）。DEF-220: 番号は区分ごとの一覧で解く（契約の 1 か所）。
+  // Origin の比べ方は、URL の意味の owner（`src/core/normalize-url.ts`）の部品に任せる（GATE-ARCH04）。DEF-220: 番号は区分ごとの一覧で解く（契約の 1 か所）。
   const approvedAtIndex = apiShapeOrigin === null ? undefined : apiShapeApprovedOriginOf(apiShapeOrigin, profile);
   const originApproved = api !== undefined && approvedAtIndex !== undefined && isOriginInAllowedOrigins([approvedAtIndex], api.request.origin);
   return [
@@ -361,7 +371,9 @@ const apiUpdateCandidateReasonsOf = (
   if (found.length === 0 || (approval !== null && approval.bound.candidateIdentityDigest !== scenario.candidate.identityDigest)) {
     return { ok: false, reasons: ['CANDIDATE_MISSING'] };
   }
-  const reasonsByCandidate = found.map((candidate): readonly ApprovalInvalidityReason[] => [
+  // DEF-357: 型を見た候補があれば、その中で決める（押していない別のレコードの画面の候補と混ぜない。型の記録のない候補は、もともと受けない）。
+  const seen = found.filter(({ shapeDigests, keyFieldDigests }) => shapeDigests != null && keyFieldDigests != null);
+  const reasonsByCandidate = (seen.length > 0 ? seen : found).map((candidate): readonly ApprovalInvalidityReason[] => [
     ...(ruleDigests.some((digest) => digest !== candidate.ruleDigest) ? ['CANDIDATE_CHANGED' as const] : []),
     ...apiShapeReasonsOf(scenario.api, candidate.shapeDigests ?? null, candidate.keyFieldDigests ?? null),
   ]);

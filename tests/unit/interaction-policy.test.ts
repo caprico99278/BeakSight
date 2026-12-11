@@ -117,6 +117,45 @@ describe('classifyInteractionCandidate', () => {
     });
   });
 
+  // R12-U7（ユーザーの判断 2026-12-11）: 公開の Run は、見るだけの GET の form の送信とクリアのボタンを押す。条件に外れる form は今の理由のまま押さない。
+  describe('read-only GET forms of a public Run', () => {
+    const forms = { allowedOrigins: new Set(['https://example.test']) };
+    const formButton = (type: string, submission: Partial<NonNullable<InteractionCandidate['formSubmission']>> = {}): InteractionCandidate => candidate({
+      ariaExpanded: null, ariaControls: null, controlledVisible: null, controlledHidden: null,
+      formAssociated: true, formMethod: 'get', formAction: 'https://example.test/search', type,
+      formSubmission: { method: 'get', action: 'https://example.test/search', sensitiveField: false, dangerousWords: false, ...submission },
+    });
+
+    it.each(['submit', 'reset', 'button'])('admits the %s button of a read-only GET form', (type) => {
+      expect(classifyInteractionCandidate(formButton(type), 'PUBLIC', forms)).toEqual({ action: 'ALLOW', reason: 'MECHANICALLY_SAFE' });
+    });
+
+    it.each([
+      ['a POST form', { method: 'post' }],
+      ['a dialog form', { method: 'dialog' }],
+      ['an unknown method', { method: 'fetch' }],
+      ['an action outside the allowed origins', { action: 'https://external.example/search' }],
+      ['a non-http action', { action: 'javascript:void(0)' }],
+      ['a password or file field, or a multipart encoding', { sensitiveField: true }],
+      ['a dangerous word on a button of the form', { dangerousWords: true }],
+    ] as const)('keeps rejecting the submit button of %s', (_label, submission) => {
+      expect(classifyInteractionCandidate(formButton('submit', submission), 'PUBLIC', forms)).toEqual({ action: 'REJECT', reason: 'SUBMISSION_CONTROL' });
+    });
+
+    it('keeps the current reasons without the public Run range, and in the authenticated range', () => {
+      expect(classifyInteractionCandidate(formButton('submit'))).toEqual({ action: 'REJECT', reason: 'SUBMISSION_CONTROL' });
+      expect(classifyInteractionCandidate(formButton('reset'))).toEqual({ action: 'REJECT', reason: 'RESET_CONTROL' });
+      expect(classifyInteractionCandidate(formButton('button'))).toEqual({ action: 'REJECT', reason: 'FORM_ASSOCIATED' });
+      expect(classifyInteractionCandidate({ ...formButton('submit'), commitAction: false, toggleAction: false }, 'AUTHENTICATED', forms))
+        .toEqual({ action: 'REJECT', reason: 'SUBMISSION_CONTROL' });
+    });
+
+    it('keeps the other judgements on a pressable form button', () => {
+      expect(classifyInteractionCandidate({ ...formButton('submit'), destructiveAction: true }, 'PUBLIC', forms))
+        .toEqual({ action: 'REJECT', reason: 'DESTRUCTIVE_ACTION_SKIPPED' });
+    });
+  });
+
   // L10（INV-LIMITS の N3・N4）: 前は、長さの上限を超える名前（300 文字）も契約違反として拒んだ。長さの上限は撤廃したので、ここでは中身が食い違う候補だけを確かめる
   // （長い名前は、下の L10 のテストで受け入れることを確かめる）。
   it('fails closed on internally inconsistent candidate data', () => {
@@ -225,6 +264,8 @@ describe('interactionRejectionLedgerRecord (M2)', () => {
     ['NAVIGATION_HREF', 'EXCLUDED_CANDIDATE'],
     ['DESTRUCTIVE_ACTION_SKIPPED', 'EXCLUDED_CANDIDATE'],
     ['AI_ACTION_SKIPPED', 'EXCLUDED_CANDIDATE'],
+    ['COMMIT_ACTION_SKIPPED', 'EXCLUDED_CANDIDATE'],
+    ['TOGGLE_ACTION_SKIPPED', 'EXCLUDED_CANDIDATE'],
     ['DISABLED', 'NONE'],
     ['NOT_VISIBLE', 'NONE'],
     ['MALFORMED_CANDIDATE', 'NONE'],

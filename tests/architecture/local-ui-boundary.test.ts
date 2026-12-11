@@ -255,7 +255,7 @@ describe('Local UI boundary detectors', () => {
       "import { AxeBuilder } from '@axe-core/playwright';",
       "import { guard } from '../../../../src/safety/passive-request-guard.js';",
       "import type { Run } from '../../../../src/orchestration/run.js';",
-      "import { crawl } from '../../../../src/crawl/normalize-url.js';",
+      "import { crawl } from '../../../../src/crawl/crawl-queue.js';",
       "export * from '../../../../src/report/html.js';",
       "const m = await import('../../../../src/cli/main.js');",
       'const m = await import(`../../../../src/browser/${name}.js`);',

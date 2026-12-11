@@ -29,11 +29,11 @@ import type { WorkerStartWrite } from '../../src/control/worker-protocol.js';
 import { ACTION_RUN_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { wait } from '../../src/core/deadline.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
+import { beforeNavigationOf, createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import { templatedIdentityDigestForRecordIdOf } from '../../src/discovery/fingerprint.js';
-import { readCandidatePage } from '../../src/discovery/read-executor.js';
-import { InFlightRequestCounter } from '../../src/discovery/settle.js';
+import { readCandidatePage } from '../../src/browser/discovery/discover-page.js';
+import { InFlightRequestCounter } from '../../src/browser/discovery/settle.js';
 import { authenticatedContextOptions, type RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { executeWriteCreateRun, type WriteCreateRunOutcome } from '../../src/worker/write-create-run.js';
@@ -227,8 +227,10 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-2: the update write job flow (%s
     const starts: number[] = [];
     let rechecks = 0;
     const inner = createNavigationPacer({ minIntervalMs: config.crawl.minNavigationIntervalMs, now: () => Date.now(), sleep: wait });
-    const pacer: NavigationPacer = forwardingNavigationPacer(inner, async () => {
-      const waited = await inner.beforeNavigation();
+    const loads: (string | undefined)[] = [];
+    const pacer: NavigationPacer = forwardingNavigationPacer(inner, async (lane, load) => {
+      const waited = await beforeNavigationOf(inner, lane, load);
+      loads.push(load);
       starts.push(Date.now());
       return waited;
     });
@@ -267,9 +269,9 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-2: the update write job flow (%s
       approvalFacts: write.approvalFacts,
     });
     expect(reports).toEqual([{ submission: document.submission, blockReason: document.blockReason }]);
-    starts.slice(1).forEach((start, index) => {
-      expect(start - (starts[index] ?? Number.NaN), `interval before navigation ${index + 1}`).toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
-    });
+    // DEF-340: 間隔は、この書き込みの最初の読み込み（別の画面からの移り）の前だけ。
+    expect(loads).toEqual(loads.map((_load, index) => (index === 0 ? 'NEXT_SCREEN' : 'WITHIN_SCREEN')));
+    expect(inner.snapshot().totalWaitMs).toBe(0);
     return { outcome, document, report, reports, rechecks, starts, memberId, priorName, newName };
   };
 
@@ -311,7 +313,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-2: the update write job flow (%s
       fieldName: 'name', role: 'CHANGED', previousValue: run.priorName, newValue: run.newName, matched: true,
     });
     expect(run.report.approvalSummary).toMatchObject({ scenario: { kind: 'UPDATE' }, humanDecisions: expect.arrayContaining(['UPDATE_FIELD_ROLES']) });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // LU-SFIX3-B（LU-SREV3 の Important-2）: 形 C（送信先の最後の区切りが対象の番号のフォームの更新）の窓の前（N2）に守るのは、送信先の型（`/members/{id}`）と
   // 表の path（`/members`）。更新の画面のページの JS が送る、ほかの会員への POST と表の path への POST は、送る前の確かめの Context でも書き込みの段の Context
@@ -329,7 +331,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-2: the update write job flow (%s
     expect(site.postBodies.length - postsBefore).toBe(1 + otherTable);
     expectedPosts += 1 + otherTable;
     expect(run.document).toMatchObject({ submission: 'SENT', result: 'VERIFIED', reason: 'READ_VERIFICATION_MATCHED' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-11: 本物の画面から判定へ渡る代表（保つ欄の副作用・同じ form の入力の誤り）は、更新の後の照合の分け方と判定（`form-result-judgement`・
   // `action-outcome`）、更新の後の照合と READ の順（`write-run-loop`）の単体に移した。
@@ -356,7 +358,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-2: the update write job flow (%s
       submission: 'NOT_SENT', blockReason, httpStatus: null, reservationState: 'RELEASED', result: 'BLOCKED', update: { updateEvidence: null },
     });
     expect(site.memberOf(run.memberId)).toMatchObject({ name: run.priorName, active: WRITE_SITE_MEMBER_DEFAULTS.active, published: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-11: 秘密に見える hidden（`code`・`key`）の form で送らない判定は、write-form-update（更新の form）と write-create-run（登録の form）が確かめる。
 
@@ -367,7 +369,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-2: the update write job flow (%s
     expectedPosts += 1;
     expect(site.postBodies.length - before).toBe(1);
     expect(run.document).toMatchObject({ submission: 'SENT', result: 'VERIFIED' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not send when the recheck before the click is rejected, or when the stop signal comes', async () => {
     const rejected = await runUpdate('success', { recheck: () => Promise.resolve({ allowed: false, reason: 'GRANT_INVALID' }) });
@@ -377,7 +379,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T31g-2: the update write job flow (%s
     const stopped = await runUpdate('success', { stop });
     expect(stopped.document).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', result: 'BLOCKED', reservationState: 'RELEASED' });
     expect(stopped.rechecks).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // SLIM W-3: L12b（前の値の長さの上限の撤廃）の場面は消した（撤廃した上限の名残。撤廃は Gate の grep で確かめる）。
 

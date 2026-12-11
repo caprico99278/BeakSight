@@ -22,6 +22,8 @@ import { PRODUCTION_OBSERVATION_WINDOWS } from '../core/observation-windows.js';
 import {
   API_FILTER_OPERATORS,
   apiArrayElementPathOf,
+  apiShapeEndpointKeyOf,
+  isApprovedApiShapeOrigin,
   type ApiJsonValueType,
   type ApiRequestShape,
 } from '../core/api-request-shape.js';
@@ -241,7 +243,7 @@ export const SAME_STATE_PRESSED_PROBE_REASON = 'SAME_STATE_PRESSED' satisfies Su
  * `formaction` が http(s) でないスキーム（`mailto:`・`tel:`・独自のスキームなど）を指す（押す前に見分けた）か、押下で外部スキームへ移ろうとした（Guard が
  * 止めて違反を記録した）。押す回数は使わない。
  */
-export const SUBMISSION_PROBE_ONLY_NOT_EXECUTABLE_REASONS = Object.freeze(['EXTERNAL_SCHEME', 'OPENER_SIDE_REQUEST', 'AI_GENERATION_REQUEST'] as const);
+const SUBMISSION_PROBE_ONLY_NOT_EXECUTABLE_REASONS = Object.freeze(['EXTERNAL_SCHEME', 'OPENER_SIDE_REQUEST', 'AI_GENERATION_REQUEST'] as const);
 export type SubmissionProbeOnlyNotExecutableReason = (typeof SUBMISSION_PROBE_ONLY_NOT_EXECUTABLE_REASONS)[number];
 /** DEF-144: 外部スキームで押さなかった理由（成果物の数 `externalSchemeProbesOf` が数える理由）。 */
 export const EXTERNAL_SCHEME_PROBE_REASON = 'EXTERNAL_SCHEME' satisfies SubmissionProbeOnlyNotExecutableReason;
@@ -254,7 +256,7 @@ export const OPENER_SIDE_REQUEST_PROBE_REASON = 'OPENER_SIDE_REQUEST' satisfies 
 /**
  * AIW の 4（ユーザーの判断 2026-11-20）: 押下で AI の送信が出た。登録・更新を試せる候補にしない（書き込みの段で AI の生成を呼ばない。型は残す）。
  */
-export const AI_GENERATION_REQUEST_PROBE_REASON = 'AI_GENERATION_REQUEST' satisfies SubmissionProbeOnlyNotExecutableReason;
+const AI_GENERATION_REQUEST_PROBE_REASON = 'AI_GENERATION_REQUEST' satisfies SubmissionProbeOnlyNotExecutableReason;
 
 /**
  * AIW の 4: AI の送信が出た押下の記録に、AI の操作の印（`aiAction`）を付け、登録・更新（`API_CREATE`・`API_UPDATE`）なら試せない形（`NOT_EXECUTABLE`・
@@ -400,7 +402,46 @@ export interface SubmissionProbeRecord extends SubmissionProbeObservationCounts,
    * 含むきっかけを除く。ほかの記録と、AIW の前の成果物は持たない。
    */
   readonly aiAction?: true;
+  /**
+   * DEF-444: 押下の窓に出たが、押下と関係がないとして結果を決める型から除いた、読み取りでない要求の数（`pressCausedObservationOf`。`nonReadRequestCount` には
+   * 入れない）。1 つ以上のときだけ持つ。DEF-444 の前の成果物は持たない。
+   */
+  readonly unrelatedRequestCount?: number;
+  /** DEF-445: 押す前の hit-test で覆われていた（`COVERED_BY_OTHER`）対象の、覆いの種類（`SubmissionProbeCover`）。読めたときだけ持つ。DEF-445 の前の成果物は持たない。 */
+  readonly cover?: SubmissionProbeCover;
 }
+
+/** DEF-445: 覆った物の役割の閉じた一覧（最前面の要素か祖先の、最初に当たったもの。上から順に見る）。 */
+export const SUBMISSION_PROBE_COVER_ROLES = Object.freeze(['TOP_LAYER_DIALOG', 'ARIA_MODAL', 'DIALOG', 'ARIA_BUSY', 'PROGRESSBAR', 'NONE'] as const);
+export type SubmissionProbeCoverRole = (typeof SUBMISSION_PROBE_COVER_ROLES)[number];
+
+/** DEF-445: 覆った要素か祖先の position の閉じた一覧。 */
+export const SUBMISSION_PROBE_COVER_POSITIONS = Object.freeze(['FIXED', 'STICKY', 'OTHER'] as const);
+export type SubmissionProbeCoverPosition = (typeof SUBMISSION_PROBE_COVER_POSITIONS)[number];
+
+/** DEF-445: 最前面の要素が対象の祖先か body（か html）かの閉じた一覧。 */
+export const SUBMISSION_PROBE_COVER_FRONTS = Object.freeze(['TARGET_ANCESTOR', 'BODY', 'OTHER'] as const);
+export type SubmissionProbeCoverFront = (typeof SUBMISSION_PROBE_COVER_FRONTS)[number];
+
+/** DEF-445: この文書の最初の押下の前の hit-test の閉じた一覧（その時に押す対象でなかったら `UNKNOWN`）。 */
+export const SUBMISSION_PROBE_COVER_BEFORE_FIRST_PRESS = Object.freeze(['REACHABLE', 'COVERED', 'UNKNOWN'] as const);
+export type SubmissionProbeCoverBeforeFirstPress = (typeof SUBMISSION_PROBE_COVER_BEFORE_FIRST_PRESS)[number];
+
+/**
+ * DEF-445: 覆いの種類（値・文字・名前は持たない）。`position` は覆った要素か祖先の fixed・sticky、`fullScreen` はその要素が画面を覆いきるか、`role` は役割、
+ * `front` は最前面の要素が対象の祖先か body（か html）か、`beforeFirstPress` はこの文書の最初の押下の前の hit-test（その時に押す対象でなかったら `UNKNOWN`）。
+ */
+export interface SubmissionProbeCover {
+  readonly position: SubmissionProbeCoverPosition;
+  readonly fullScreen: boolean;
+  readonly role: SubmissionProbeCoverRole;
+  readonly front: SubmissionProbeCoverFront;
+  readonly beforeFirstPress: SubmissionProbeCoverBeforeFirstPress;
+}
+
+/** DEF-445: 覆いの種類を付けた写し（純粋）。 */
+export const withSubmissionProbeCover = (record: SubmissionProbeRecord, cover: SubmissionProbeCover): SubmissionProbeRecord =>
+  Object.freeze({ ...record, cover: Object.freeze({ ...cover }) });
 
 /** COV-2c: 押下の鎖を閉じた理由の閉じた一覧（同じ作りの部品が増えただけ）。 */
 export const SUBMISSION_PROBE_CHAIN_ENDS = Object.freeze(['NO_NEW_STRUCTURE'] as const);
@@ -444,6 +485,15 @@ const NOT_PRESSED_REASONS: ReadonlySet<SubmissionProbeReason> = new Set<Submissi
   'TARGET_NOT_STABLE', 'TARGET_NOT_VISIBLE', 'STATE_NOT_REBUILT', 'SAME_SHAPE_NO_CHANGE',
 ]);
 
+/**
+ * DEF-357（設計書 `2026-11-30-beaksight-selected-write-guarantee-design.md` の束 3）: この候補の送信の型を見ていないか（probe がない・押せなかった・押したが観察
+ * できなかった）。型が変わった・型のないことが分かった（送信がなかった・書き込みの型でなかった）のとは分ける。削除・AI の操作に当たるので押さなかった候補は、
+ * 書き込みに使わないことが分かっているので、見ていないとはしない。
+ */
+export const isSubmissionProbeShapeUnseen = (record: SubmissionProbeRecord | undefined): boolean =>
+  record === undefined || (record.result === 'NOT_OBSERVED'
+    && record.reason !== DESTRUCTIVE_ACTION_SKIPPED_PROBE_REASON && record.reason !== AI_ACTION_SKIPPED_PROBE_REASON);
+
 /** COV-1: 段の記録を付けた写し（1 段目は付けない）。 */
 export const withSubmissionProbeStage = (record: SubmissionProbeRecord, stage: SubmissionProbeStage): SubmissionProbeRecord =>
   (stage.number <= 1 ? record : Object.freeze({
@@ -466,7 +516,34 @@ export interface SubmissionProbeOpener {
 /** 観察の結果（観察の口の結果のうち、分類と数に使うもの。`src/safety/submission-observation.ts` の `SubmissionObservationResult` と同じ形）。 */
 export interface SubmissionProbeObservation extends SubmissionProbeObservationCounts {
   readonly shapes: readonly ApiRequestShape[];
+  /** DEF-444: 結果を決める型から除いた、読み取りでない要求の数（`pressCausedObservationOf` だけが付ける）。 */
+  readonly unrelatedRequestCount?: number;
 }
+
+/**
+ * DEF-444: 押下の観察から、押下と関係のない要求の型を除いた観察（分類と記録の数に使う唯一の決まり。純粋）。除くのは次の 2 つ（除いた数は
+ * `unrelatedRequestCount`。読み取りでない要求の数は、除いた数だけ減らし、型の数より少なくしない）。
+ * 1. QUIET-3: 押さずにいた間にも出た口（`unrelatedEndpointKeys`。`apiShapeEndpointKeyOf` の鍵）への型。除くと型が 1 つも残らないときは除かない（押下が送ったのが
+ *    その口と同じ口だけなら、区別できないので、その型で決める）。
+ * 2. 承認した宛先（`isApprovedApiShapeOrigin`）への型が 1 つ以上あるとき、サイトの Origin でも承認した宛先でもない宛先（区分 `OTHER`）への型（外部のエラーを
+ *    集めるサービスへの報告など）。その宛先への型だけのときは除かない（今どおり `UNAPPROVED_ORIGIN`）。
+ */
+export const pressCausedObservationOf = (
+  observation: SubmissionProbeObservation,
+  unrelatedEndpointKeys: ReadonlySet<string>,
+): SubmissionProbeObservation => {
+  const notRepeated = observation.shapes.filter((shape) => !unrelatedEndpointKeys.has(apiShapeEndpointKeyOf(shape)));
+  const pressed = notRepeated.length === 0 ? observation.shapes : notRepeated;
+  const kept = pressed.some(({ origin }) => isApprovedApiShapeOrigin(origin)) ? pressed.filter(({ origin }) => origin.kind !== 'OTHER') : pressed;
+  const excluded = observation.shapes.length - kept.length;
+  if (excluded === 0) return observation;
+  return Object.freeze({
+    ...observation,
+    shapes: Object.freeze(kept),
+    nonReadRequestCount: Math.max(kept.length, observation.nonReadRequestCount - excluded),
+    unrelatedRequestCount: (observation.unrelatedRequestCount ?? 0) + excluded,
+  });
+};
 
 const NO_FIELDS: SubmissionProbeFieldCounts = Object.freeze({ filledFieldCount: 0, skippedFieldCount: 0 });
 
@@ -524,6 +601,7 @@ export const observedSubmissionProbeOf = (
     skippedFieldCount: fields.skippedFieldCount,
     inputFields: frozenInputFieldsOf(inputFields),
     ...openerEntryOf(opener),
+    ...(observation.unrelatedRequestCount === undefined ? {} : { unrelatedRequestCount: observation.unrelatedRequestCount }),
   });
 };
 
@@ -787,7 +865,7 @@ export const hasSubmissionProbeConfirmWord = (submitterWords: readonly string[])
   submitterWords.some((word) => CONFIRM_WORDS.has(word));
 
 /** DEF-208-4（A）: 共通の枠のボタンの識別の digest の形の名前。 */
-export const SHARED_LAYOUT_IDENTITY_DIGEST_FORMAT = 'beaksight-shared-layout-identity/1';
+const SHARED_LAYOUT_IDENTITY_DIGEST_FORMAT = 'beaksight-shared-layout-identity/1';
 
 /** DEF-208-4（A）: 共通の枠のボタンの識別の事実（値と画面の path を持たない）。 */
 export interface SharedLayoutIdentityFacts {

@@ -24,7 +24,6 @@ import {
 import { runDiscoveryOnSite } from '../helpers/discovery-site-run.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
 
-const TEST_TIMEOUT_MS = 120_000;
 /** 目印の形の画面の form の数と、読む画面の数（目印の形の画面だけ。リンクはない）。 */
 const MARKER_SHAPE_FORMS = 3;
 const ONE_PAGE = 1;
@@ -128,7 +127,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27R2 I3: the marker shapes of the di
     } finally {
       await browser.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('discovers the three forms, takes the word from the submit value and the image alt, and writes no marker into discovery.json', async () => {
     const run = await runDiscoveryOnSite({
@@ -160,5 +159,5 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27R2 I3: the marker shapes of the di
     expect(page.record.candidates).toHaveLength(MARKER_SHAPE_FORMS);
     // 秘密の目印は、成果物に出ない。
     expect(hasMarker(run.documentText)).toBe(false);
-  }, TEST_TIMEOUT_MS);
+  });
 });

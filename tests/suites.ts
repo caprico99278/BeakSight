@@ -7,18 +7,56 @@
  * （enum・namespace・引数のプロパティを使わない）。
  */
 
-/** 単体の系の project の名前（unit・component・architecture）。 */
+/** 単体の系の project の名前（unit・component・architecture）。T04: 1 つのワーカーで続けて流すファイルの間で、モジュールを共有する（`isolate: false`）。 */
 export const UNIT_PROJECT_NAME = 'unit';
+/** T04: 単体の系のうち、ファイルごとに別のプロセスで流す（isolate）project の名前（ファイルは `UNIT_ISOLATED_TEST_FILES`）。 */
+export const UNIT_ISOLATED_PROJECT_NAME = 'unit-isolated';
 /** 結合のうち、重い組でないものの project の名前。 */
 export const INTEGRATION_PROJECT_NAME = 'integration';
 /** 結合のうち、重い組の project の名前。 */
 export const HEAVY_PROJECT_NAME = 'heavy';
+/** T04: `test:full` のルートの回で、CLI の回の一覧（`CLI_CHROMIUM_TEST_FILES`）を CLI の Chromium で流す project の名前。 */
+export const CLI_PROJECT_NAME = 'cli';
 
 /** 単体の系の project が読むファイル。 */
 export const UNIT_PROJECT_INCLUDE: readonly string[] = Object.freeze([
   'tests/unit/**/*.test.ts',
   'tests/component/**/*.test.ts',
   'tests/architecture/**/*.test.ts',
+]);
+
+/**
+ * T04: 単体の系で、ファイルごとに別のプロセスで流すファイル（`unit-isolated` の project。ほかの単体の系は `unit` の project で、続けて流すファイルの間で
+ * モジュールを共有する）。条件は 2 つ（Architecture Gate が、この一覧と条件の両向きの一致を確かめる）:
+ * - `vi.mock`・`vi.doMock` でモジュールを差し替える。モジュールを共有すると、同じワーカーで先に読まれたモジュールには差し替えが効かない
+ *   （2026-12-09 の測り: 共有した回で、この形のファイルだけが流す順によって落ちた）。
+ * - テストの Chromium を起こす（`tests/helpers/chromium.ts` の起動の口）。
+ */
+export const UNIT_ISOLATED_TEST_FILES: readonly string[] = Object.freeze([
+  // vi.mock・vi.doMock
+  'tests/component/accessibility-collector.test.ts',
+  'tests/component/performance-collector.test.ts',
+  'tests/unit/accessibility-check-evidence.test.ts',
+  'tests/unit/audit-job-handover.test.ts',
+  'tests/unit/audit-press-phases.test.ts',
+  'tests/unit/build-versions.test.ts',
+  'tests/unit/control-profile-policy.test.ts',
+  'tests/unit/factory-auth-series.test.ts',
+  'tests/unit/interaction-roll-call.test.ts',
+  'tests/unit/output-start-lock.test.ts',
+  'tests/unit/run-coordinator.test.ts',
+  'tests/unit/tab-context-owner.test.ts',
+  'tests/unit/trail-replay.test.ts',
+  'tests/unit/view-model.test.ts',
+  'tests/unit/worker-run-session.test.ts',
+  // テストの Chromium を起こす（context-factory は vi.mock も使う）
+  'tests/component/browser-settings.test.ts',
+  'tests/component/context-factory.test.ts',
+  'tests/component/discover-links.test.ts',
+  'tests/component/dom-collector.test.ts',
+  'tests/component/page-frame.test.ts',
+  'tests/component/visibility.test.ts',
+  'tests/unit/schema-validator.test.ts',
 ]);
 
 /** 結合の project（重い組を含む）が読むファイル。RB-3: ずれの確かめ（`tests/contract/`）も、本物の Chromium を使う結合として読む。 */
@@ -119,6 +157,8 @@ export const BOTH_CHROMIUM_LEAK_CHECK_FILES: readonly string[] = Object.freeze([
   'tests/integration/guard-submission-observation.test.ts', // 凍結の後の probe の押下で、事前確認を含め何も届かない
   'tests/integration/guard-popup-close-race.test.ts', // Context を閉じる途中と CDP の付いていないポップアップの要求が届かない
   'tests/integration/guard-worker-websocket.test.ts', // Worker の中の WebSocket の Upgrade が届かない
+  'tests/integration/guard-oopif-detached-preflight.test.ts', // DEF-028: 事前確認の間に消えた OOPIF の PUT が、通した要求の記録なしに届かない（READ_ONLY では届かない）
+  'tests/integration/oopif-guard.test.ts', // C18i・CDPX（Q03）: OOPIF が読み込みで出す POST・sendBeacon・PUT・DELETE、POST のフォーム、横取りの取り付けの失敗（Network.enable）、閉じた target の止めの失敗の、どれでも書き込みがサーバに届かない
   // 発見（TEST-SLIM D2）
   'tests/integration/discovery-submission-probe.test.ts', // 凍結の probe の押下で書き込み・削除・敵対的な保存・行の編集の送信が届かない
   'tests/integration/entry-check-run.test.ts', // 許可 Origin の外へ移るログインで、外の Origin に何も届かない
@@ -126,6 +166,7 @@ export const BOTH_CHROMIUM_LEAK_CHECK_FILES: readonly string[] = Object.freeze([
   'tests/integration/discovery-coverage-safety.test.ts', // 網羅の押下と移り先の読み込みの POST・beacon・目印が届かない
   'tests/integration/discovery-token-refresh.test.ts', // 凍結の間、入力の値・危険な語・DELETE を運ぶ更新が届かない
   'tests/integration/discovery-token-refresh-disguise.test.ts', // 見せかけの token の更新が届かず、押下で書いた値が次の画面へ渡らない
+  'tests/integration/interaction-auth-service-access.test.ts', // AUTH-B1: 認証つきの隔離 Context から、サービスの Origin へ読み取りでない要求・未確認の更新が届かない
   'tests/integration/discovery-run.test.ts', // 読み取りでない要求・読まないパス・ログインの画面・ページ自身の beacon と POST が届かず、秘密が成果物に出ない
   'tests/integration/discovery-screen-watch.test.ts', // DEF-289: 動くボタンを force で押す・作り直された要素を押し直す・読み込み直して続きを押す間に、読み取りでない要求が届かない
   // SLIM-1（X3）: 部品の export（`probe-scene-site.ts` の `PROBE_SCENE_LAUNCHERS`、`isolated-interaction-cases.ts` の DEF-045 の組）を通して 2 つの Chromium で流していた
@@ -147,12 +188,11 @@ export const BOTH_CHROMIUM_LEAK_CHECK_FILES: readonly string[] = Object.freeze([
  * RB-3（設計書 `doc/design/2026-11-15-beaksight-test-rebuild-design.md` 2 章 2・3.3）: ずれの確かめ（`tests/contract/`。どのファイルも、どちらかの
  * 一覧に載せる）。Chromium（Playwright）の版を上げるときは、必ず流す（`node tests/run-suite.mjs chromium-upgrade` が、口の操作ごとを両方の Chromium で、
  * 通り道ごとを両方に広げて流す）。
- * - 口の操作ごと（本物の口と偽の口が同じ答えを返す）: 速い組。テストの既定の Chromium で流す。
+ * - 口の操作ごと（本物の Chromium での口の操作）: 速い組。テストの既定の Chromium で流す。
  * - 通り道ごとの代表（口で止めたら、本物の Chromium でもサイトに届かない）: 2 つの Chromium の組の入口を通すので、漏れの確かめの一覧と、遅い組の
  *   CLI の Chromium の一覧に載る（区切りでは CLI の起動の設定の 1 回）。
  */
 export const CONTRACT_PORT_TEST_FILES: readonly string[] = Object.freeze([
-  'tests/contract/port-operations.test.ts',
   // RB-5: Browser の lease（段の後に Context が残らない、借りた Browser でも Worker の自己検査が働く）。
   'tests/contract/browser-lease.test.ts',
 ]);
@@ -173,7 +213,9 @@ export const CONTRACT_PATH_TEST_FILES: readonly string[] = Object.freeze(['tests
 
 /** 遅い組: 一時ビルドの本番（CLI・ワーカー）を子の process で動かす端から端のテスト（Gate の条件 `BUILT_PRODUCT`）。 */
 export const SLOW_BUILT_PRODUCT_TEST_FILES: readonly string[] = Object.freeze([
+  'tests/integration/audit-version-handover.test.ts',
   'tests/integration/audit-worker.test.ts',
+  'tests/integration/build-version-swap.test.ts',
   'tests/integration/cli.test.ts',
   'tests/integration/control-audit-jobs-worker.test.ts',
   'tests/integration/setup-local-built.test.ts',
@@ -198,6 +240,8 @@ export const SLOW_UI_SERVER_TEST_FILES: readonly string[] = Object.freeze([
   'apps/local-ui/tests/server-guards.test.ts',
   // 束 S2（UI-2）: 開発のサーバ（同時に 1 つと、起動の失敗の場面）。
   'apps/local-ui/tests/dev-server.test.ts',
+  // Q24（D-07）: port の使用中で止まる起動の部品が、管理データを書き換えない。
+  'apps/local-ui/tests/launcher-port-in-use.test.ts',
   // 束 S3（UI-3）: サイトの一覧・作成・詳細・設定の画面。
   'apps/local-ui/tests/site-screens-ui.test.ts',
   // 束 S4（UI-4）: 作業の画面と、行から開く画面。
@@ -205,6 +249,8 @@ export const SLOW_UI_SERVER_TEST_FILES: readonly string[] = Object.freeze([
   // 束 S5a・S5b（UI-5）: 偽のワーカーの発見・一覧でチェック・書き込みの段の画面と、手動のログイン・自動ログインの画面。
   'apps/local-ui/tests/fake-worker-screens-ui.test.ts',
   'apps/local-ui/tests/login-worker-screens-ui.test.ts',
+  // DEF-406: 作業の画面の「まとめてダウンロードする」で、11 個以上のファイルが全部保存される（Chromium の続けてのダウンロードの上限）。
+  'apps/local-ui/tests/download-all-artifacts-ui.test.ts',
 ]);
 
 /**
@@ -244,6 +290,7 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
   'tests/integration/guard-canceled-document.test.ts',
   'tests/integration/guard-external-cancel.test.ts',
   'tests/integration/guard-login-stage.test.ts',
+  'tests/integration/guard-oopif-detached-preflight.test.ts',
   'tests/integration/guard-page-errors.test.ts',
   'tests/integration/guard-popup-close-race.test.ts',
   'tests/integration/guard-response-received-failures.test.ts',
@@ -251,6 +298,7 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
   'tests/integration/guard-unload-requests.test.ts',
   'tests/integration/guard-worker-websocket.test.ts',
   'tests/integration/guard-write-stage.test.ts',
+  'tests/integration/interaction-auth-service-access.test.ts',
   'tests/integration/isolated-element-bridge.test.ts',
   'tests/integration/isolated-interaction-audit.test.ts',
   'tests/integration/isolated-reads-forgery.test.ts',
@@ -262,6 +310,7 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
   'tests/integration/login-form-fields.test.ts',
   'tests/integration/login-observation-hostile.test.ts',
   'tests/integration/modal-open-state.test.ts',
+  'tests/integration/oopif-guard.test.ts',
   'tests/integration/passive-request-guard-browser.test.ts',
   'tests/integration/preflight.test.ts',
   'tests/integration/preloading-disabled.test.ts',
@@ -287,13 +336,29 @@ export const SLOW_CLI_CHROMIUM_LAUNCH_TEST_FILES: readonly string[] = Object.fre
 
 /**
  * 遅い組: 同じ process の中だけで済むが、1 ファイルが 2 分を超えたテスト（構造の条件に当たらないもの）。数は、2026-11-15 の各組の報告のファイルの秒
- * （単独の流し）。細くして 2 分以内になったら、ここから外して速い組にする。
+ * （単独の流し）。細くして 2 分以内になったら、ここから外して速い組にする。E-11: 2 分以内でも、子の process で大きなヒープを測るテストはここに置く。
+ * T03: 結合の回（`vitest.config.ts`）は、この一覧のファイルを同じ group の中で先に始める（`tests/helpers/slow-long-first-sequencer.ts`）。
  */
 export const SLOW_LONG_TEST_FILES: readonly string[] = Object.freeze([
+  'tests/integration/api-tenant-filter-update-run.test.ts', // 185 秒（T02 の測り 2026-12-08。1 ワーカー）
   'tests/integration/arr-3-array-rows-write.test.ts', // 152 秒
+  'tests/integration/auth-tab-parallel.test.ts', // 255 秒（Q27 の測り。1 ワーカー。PERF-AUTH T9: 点検の段だけのジョブ 6 回（P=1 は型ごとに 1 回を場面の間で使い回す）と、帰属・違反の直接の Run 2 回）
+  'tests/integration/discovery-lane-login.test.ts', // 1146〜1185 秒（Q27b の測り。1 ワーカー。ほかの作業と同じ端末。PERF-06 L7: 点検 → 操作のさがし → READ のまとめて実行を 12 回。1 場面に 1 回）
+  'tests/integration/discovery-parallel.test.ts', // 165〜173 秒（PERF-06 D8: 公開の画面の組の操作のさがしを P=1・P=2・止めと再開で 4 回）
+  'tests/integration/discovery-press-readiness.test.ts', // 133 秒（T02 の測り 2026-12-08。1 ワーカー）
   'tests/integration/form-list-row-update-run.test.ts', // 130 秒
-  'tests/integration/notification-dismissal.test.ts', // 354 秒
+  'tests/integration/notification-dismissal.test.ts', // 162 秒（T02 の測り 2026-12-07。短い観察の窓の後。前は 242 秒）
+  'tests/integration/opened-state-ends.test.ts', // 122 秒（T02 の測り 2026-12-07。1 ワーカー。テストの短い観察の窓を差し込んだ後。前は 159 秒）
+  'tests/integration/opened-state-expansion.test.ts', // 222 秒（T02 の測り。短い観察の窓の後。前は 315 秒）
+  'tests/integration/opened-state-review.test.ts', // 522 秒（T02 の測り。短い観察の窓の後。前は 579 秒）
+  'tests/integration/page-auditor-recheck.test.ts', // 193 秒（T02 の測り 2026-12-08。1 ワーカー。短い観察の窓の後。同じ端末でほかの監査が動いていた回）
   'tests/integration/page-auditor.test.ts', // 178 秒
+  'tests/integration/parallel-page-audit.test.ts', // 140 秒（T02 の測り 2026-12-08。短い観察の窓の後。同じ端末でほかの監査が動いていた回）。前は 303 秒（PERF-03・PERF-05: 17 画面の Run を P=1 と P=2 で 1 回ずつ）
+  'tests/integration/press-once-per-page.test.ts', // 351 秒（T02 の測り。短い観察の窓の後。前は 416 秒）
+  'tests/integration/press-reuse-across-pages.test.ts', // 142 秒（T02 の測り 2026-12-08。同上）
+  'tests/integration/resume-page-memory.test.ts', // 22〜40 秒（E-11: 2 分以内だが、子の process で 40 ページと 120 ページのヒープを測り、メモリを使うので区切りに流す）
+  'tests/integration/stable-button-identity.test.ts', // 171 秒（T02 の測り 2026-12-08。同上）
+  'tests/integration/trail-verification.test.ts', // 295 秒（T02 の測り。短い観察の窓の後。前は 350 秒）
   'tests/integration/write-create-run.test.ts', // 192 秒
 ]);
 

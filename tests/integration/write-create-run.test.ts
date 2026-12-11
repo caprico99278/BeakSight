@@ -11,7 +11,7 @@
 // - 送らない: 画面の digest の不一致、確かめ直しの拒否・時間切れ、ページの JS が送信の前に欄を足す・値を変える・form を差し替える・送信の先を新しい
 //   窓にする（サーバの POST の記録で数え、全部の回の後に 2 秒待って数え直す）。
 // - `action-run.json` がスキーマに合い、秘密の目印（セッションの値、CSRF のトークン、readonly の値）を含まない。送信の報告は 1 回で、成果物と同じ。
-// - 読み込みの間隔: 読み込みの開始どうしの間が、設定の `crawl.minNavigationIntervalMs` 以上。
+// - 読み込みの間隔（DEF-340）: 1 件の書き込みの中では待たない（この書き込みの最初の読み込みだけが画面の移り）。
 // - DEF-099 fix: 承認の POST は BeakSight（`src/safety/write-submission-sender.ts`）が中継を通して 1 回だけ送る。応答の前に接続が切れても POST は
 //   1 件で、`UNKNOWN`（`NO_RESPONSE`）・予約 `UNKNOWN`。https（テストだけの自前の証明書）では、成功の回を確かめ、送り手が証明書を
 //   信頼しない場合は送らない（`NOT_SENT`。POST は届かない。製品の TLS の確かめが働く）。https の回のブラウザは、テストの起動の引数で証明書の誤りを
@@ -32,7 +32,7 @@ import type { WorkerStartWrite } from '../../src/control/worker-protocol.js';
 import { ACTION_RUN_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { wait } from '../../src/core/deadline.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
+import { beforeNavigationOf, createNavigationPacer, type NavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
 import { executeWriteCreateRun, type WriteCreateRunOutcome } from '../../src/worker/write-create-run.js';
@@ -212,8 +212,10 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
     let rechecks = 0;
     const inner = createNavigationPacer({ minIntervalMs: config.crawl.minNavigationIntervalMs, now: () => Date.now(), sleep: wait });
     let recheckResolvedAt: number | null = null;
-    const pacer: NavigationPacer = forwardingNavigationPacer(inner, async () => {
-      const waited = await inner.beforeNavigation();
+    const loads: (string | undefined)[] = [];
+    const pacer: NavigationPacer = forwardingNavigationPacer(inner, async (lane, load) => {
+      const waited = await beforeNavigationOf(inner, lane, load);
+      loads.push(load);
       starts.push(Date.now());
       hooks.onNavigation?.(starts.length - 1);
       return waited;
@@ -262,17 +264,11 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       approvalFacts: write.approvalFacts,
     });
     expect(reports).toEqual([{ submission: document.submission, blockReason: document.blockReason }]);
-    starts.slice(1).forEach((start, index) => {
-      expect(start - (starts[index] ?? Number.NaN), `interval before navigation ${index + 1}`).toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
-    });
-    // DEF-100 fix: Guard は、送った文書の要求（承認の POST は送り手が書き始めた時刻）を pacer に記録し、どの読み込みの開始も、それより前に
-    // 送った時刻から間隔以上空く（サイトに届く間隔も設定以上）。
+    // DEF-340: 間隔は、この書き込みの最初の読み込み（別の画面からの移り）の前だけ。1 件の書き込みの前後の読み込みと押す前は待たない。
+    expect(loads).toEqual(loads.map((_load, index) => (index === 0 ? 'NEXT_SCREEN' : 'WITHIN_SCREEN')));
+    expect(inner.snapshot().totalWaitMs).toBe(0);
+    // DEF-100 fix: Guard は、送った文書の要求（承認の POST は送り手が書き始めた時刻）を pacer に記録する（次の画面の間隔の起点）。
     expect(sents.length).toBeGreaterThan(0);
-    for (const [index, start] of starts.entries()) {
-      for (const sent of sents.filter((at) => at < start)) {
-        expect(start - sent, `interval from a sent document before navigation ${index}`).toBeGreaterThanOrEqual(NAVIGATION_INTERVAL_MS);
-      }
-    }
     return { name, outcome, document, report, reports, rechecks, starts, recheckResolvedAt };
   };
 
@@ -307,7 +303,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
     expect(Number(evidence.response?.judgedAt)).toBeGreaterThanOrEqual(Number(evidence.submission.submittedAt));
     expect(Object.values(evidence.guard?.blockedByPayloadReason ?? {}).every((count) => count === 0)).toBe(true);
     expect(run.report.approvalSummary).toMatchObject({ scenario: { kind: 'CREATE' }, grantAtStart: { grantId: 'grant-w' } });
-  }, TEST_TIMEOUT_MS);
+  });
 
   if (!tls) {
     // http の回: すべての結果の種類と、送らない回（https の回は、下の DEF-099 fix の回だけ）。
@@ -362,7 +358,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
           stage: 'FILL', reason: 'FORM_CHANGED', fieldPosition: null, fieldType: null, fieldAttributes: null, valueChange: null,
         });
       }
-    }, TEST_TIMEOUT_MS);
+    });
 
     // RB-14a: 値を入れる間にページの JS が出す承認どおりの form の POST を止めること（T40R-fix-A）は guard-write-stage（窓を開かない POST・ページが自分で
     // 送る要求）が、止めたら押さない判定（`UNEXPECTED_REQUEST`）は単体 write-stage-steps（`submissionWindowVerdictOf`）が確かめる。
@@ -385,7 +381,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       expect(run.document).toMatchObject({
         submission: 'NOT_SENT', blockReason: 'PAYLOAD_MISMATCH', httpStatus: null, reservationState: 'RELEASED', result: 'BLOCKED',
       });
-    }, TEST_TIMEOUT_MS);
+    });
   }
 
   // T31R-fix-1（C-1。DEF-108）: 秘密に見えない hidden・readonly の欄は、画面の確かめで読んだ値で照らす。ページの JS が送信の前に hidden の
@@ -402,7 +398,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       expect(run.document).toMatchObject({
         submission: 'NOT_SENT', blockReason: 'PAYLOAD_MISMATCH', httpStatus: null, reservationState: 'RELEASED', result: 'BLOCKED',
       });
-    }, TEST_TIMEOUT_MS);
+    });
 
     // T31R2-fix-1（C-1。DEF-108 の残り）: 見えない checkbox をチェックする、見えない select を選び直す、disabled の hidden を有効にして値を入れる
     // （T31R2 の E8 の形）は、届かない。秘密に見える名前の一覧に当たる一般の名前の hidden（`code`・`key`）がある画面は、期待を作らず送らない。
@@ -417,7 +413,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       expect(run.document).toMatchObject({
         submission: 'NOT_SENT', blockReason: 'PAYLOAD_MISMATCH', httpStatus: null, reservationState: 'RELEASED', result: 'BLOCKED',
       });
-    }, TEST_TIMEOUT_MS);
+    });
 
     it('C-1 (T31R2): does not send on a form with the hidden code and key (secret-like names other than the page-issued tokens)', async () => {
       site.setSecretHiddenFields(true);
@@ -431,7 +427,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       } finally {
         site.setSecretHiddenFields(false);
       }
-    }, TEST_TIMEOUT_MS);
+    });
 
     it('C-1: still sends when the page script rewrites the CSRF hidden (checked by the name only)', async () => {
       const before = site.postBodies.length;
@@ -439,7 +435,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       expectedPosts += 1;
       expect(site.postBodies.length - before).toBe(1);
       expect(run.document).toMatchObject({ submission: 'SENT' });
-    }, TEST_TIMEOUT_MS);
+    });
   }
 
   // T30R-fix-1（DEF-103）: 送る直前の確かめ直しは、押す前の最後の待ちと止める印の確かめの後（押す直前）。最後の待ちの間に止める印が来る・承認が
@@ -455,7 +451,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
       } });
       expect(site.postBodies.length - before).toBe(0);
       expect(run.document).toMatchObject({ submission: 'NOT_SENT', blockReason: 'PRECHECK_FAILED', reservationState: 'RELEASED', result: 'BLOCKED' });
-    }, TEST_TIMEOUT_MS);
+    });
 
     it('DEF-103: measures the window from the recheck answer to the POST arrival', async () => {
       const run = await runWrite('success', undefined, 'default', true, {});
@@ -467,7 +463,7 @@ describe.each(CASES)('T30f: the write job flow (%s)', (_name, launch, tls) => {
 `);
       expect(windowMs).toBeGreaterThanOrEqual(0);
       expect(windowMs).toBeLessThan(RECHECK_TO_POST_WINDOW_LIMIT_MS);
-    }, TEST_TIMEOUT_MS);
+    });
   }
 
   // RB-11: M-b（遅い応答の間にページが移り、応答をページに返せなかった）の段の輪の反応は `write-run-loop`、観察の順は `write-stage-steps` の

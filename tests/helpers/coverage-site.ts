@@ -4,7 +4,7 @@
 // - `/items/:id`: 番号だけ違う同じ作りの編集の画面（欄と「保存」。押すと fetch の PATCH）。
 // - `/orders/1`・`/orders/2`: 同じ作りで、状態の語（「確定」と「取り消し済み」）とボタンの語のない押下の送り先だけが違う画面（押すと fetch の POST）。
 // - `/cal?date=D`: 日付の「次へ」が終わりなく続く、空の日の画面。
-// - `/many`: 4 つの何もしないボタン、画面の区画を入れ替えるボタン（区画の中の最後のボタンが消える）、最後のボタン。
+// - `/many`: 4 つの何もしないボタン（CALDAY の「番号だけ違う同じ形の兄弟」にしないため、文字を変える）、画面の区画を入れ替えるボタン（区画の中の最後のボタンが消える）、最後のボタン。
 // - `/app/*`・`/api/*`: 予約の画面（`staged-probe-site.ts` の `bookingSiteHandler`）。
 // - `/invite?token=...`: 秘密に見える名前の query を持つ画面（`/hub` からだけリンクする）。
 // - COV-2b: `/swap`（段をまたいで同じ深さ・同じ識別の文字のないボタンが入れ替わる）、`/find`（押すと欄の値を query に入れて `/results` へ移る）、
@@ -73,8 +73,8 @@ const calOf = (date: string): string => {
 };
 
 const MANY = htmlOf('ボタン', `${NAV}<main><h1>ボタン</h1><div id="box">`
-  + '<button type="button" class="noop">項目 1</button><button type="button" class="noop">項目 2</button>'
-  + '<button type="button" class="noop">項目 3</button><button type="button" class="noop">項目 4</button>'
+  + '<button type="button" class="noop">青</button><button type="button" class="noop">赤</button>'
+  + '<button type="button" class="noop">緑</button><button type="button" class="noop">黄</button>'
   + '<button type="button" id="swap">表示を切り替え</button><button type="button" id="last">最後のボタン</button></div></main>'
   + '<script>document.querySelectorAll(".noop").forEach((b) => b.addEventListener("click", () => {}));'
   + 'document.getElementById("last").addEventListener("click", () => {});'

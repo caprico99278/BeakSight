@@ -1,11 +1,9 @@
 /**
- * Architecture Gate（RB-1。設計書 `2026-11-15-beaksight-test-rebuild-design.md` 3.1）: Playwright を import してよい所の正の一覧と、ブラウザに頼む口の
- * 型の owner。判定は `fs`、正規表現、文字列の走査だけ（`source-scan.ts` の共通の部品）。
+ * Architecture Gate（RB-1。設計書 `2026-11-15-beaksight-test-rebuild-design.md` 3.1）: Playwright を import してよい所の正の一覧。判定は `fs`、
+ * 正規表現、文字列の走査だけ（`source-scan.ts` の共通の部品）。
  * - (a) `src/` で Playwright のパッケージ（`PLAYWRIGHT_PACKAGE_PATTERN`。型だけの import を含む）を参照してよいのは、本物の口の adapter の所
  *   （`src/browser/playwright/**`）だけ。移る途中の例外は、ファイル → 参照の数の閉じた一覧（`MIGRATING_FILES`）。数が変わったら（減らしたら、
  *   一覧も減らす）誤りにする。使われなくなった例外も誤りにする。段ごとに一覧を減らし、最後に空にする。
- * - (b) 口の型（印・結果・事象）を定義するのは `src/browser/port/browser-port.ts` だけ。口の型のファイルからは、実行時の import をたどっても
- *   Playwright に届かない。
  * - ファイル全体を 1 秒以内に終える。
  */
 import { describe, expect, it } from 'vitest';
@@ -13,13 +11,11 @@ import {
   MAX_GATE_MS,
   PLAYWRIGHT_PACKAGE_PATTERN,
   findModuleSpecifiers,
-  findTransitiveForbiddenReferences,
   isPathUnder,
   judgeWithFileExceptions,
   loadSourceFiles,
   scanSource,
   startCpuStopwatch,
-  violationsOf,
   type FileExceptions,
   type ScannedSource,
 } from './source-scan.js';
@@ -29,23 +25,6 @@ const SOURCE_FILES = loadSourceFiles();
 
 /** Playwright を import してよい所（本物の口の adapter）。 */
 const ADAPTER_DIRECTORY = 'src/browser/playwright/';
-/** 口の型の owner。 */
-const PORT_TYPES_FILE = 'src/browser/port/browser-port.ts';
-/** 口の型の名前（定義は owner だけ）。 */
-const PORT_TYPE_NAMES: readonly string[] = Object.freeze([
-  'BrowserHandle',
-  'ContextHandle',
-  'PageHandle',
-  'ElementRef',
-  'PortOutcome',
-  'NavigationOutcome',
-  'PageEvent',
-  'NetworkEvent',
-  'NamedPageReader',
-  'NamedElementReader',
-  'BrowserPort',
-  'ReadOnlyPagePort',
-]);
 
 const MIGRATING = '移る途中（口の操作へ移す段で外す）';
 const migrating = (count: number): { readonly count: number; readonly reason: string } => Object.freeze({ count, reason: MIGRATING });
@@ -64,18 +43,18 @@ const MIGRATING_FILES: FileExceptions = Object.freeze({
   'src/browser/page-failure.ts': migrating(1),
   'src/browser/page-progress-signals.ts': migrating(1),
   'src/browser/page-settling.ts': migrating(1),
-  'src/browser/playwright-errors.ts': migrating(1),
+  'src/safety/playwright-errors.ts': migrating(1),
   'src/browser/write-form-submitter.ts': migrating(1),
-  'src/crawl/discover-links.ts': migrating(1),
-  'src/crawl/site-metadata.ts': migrating(1),
-  'src/discovery/cdp-session.ts': migrating(1),
-  'src/discovery/discover-page.ts': migrating(1),
-  'src/discovery/isolated-read.ts': migrating(1),
-  'src/discovery/listeners.ts': migrating(1),
-  'src/discovery/probe.ts': migrating(1),
-  'src/discovery/read-executor.ts': migrating(1),
-  'src/discovery/screen-watch.ts': migrating(1),
-  'src/discovery/settle.ts': migrating(1),
+  'src/browser/discover-links.ts': migrating(1),
+  'src/orchestration/site-metadata.ts': migrating(1),
+  'src/browser/discovery/cdp-session.ts': migrating(1),
+  'src/browser/discovery/discover-page.ts': migrating(1),
+  'src/browser/discovery/isolated-read.ts': migrating(1),
+  'src/browser/discovery/listeners.ts': migrating(1),
+  'src/browser/discovery/probe.ts': migrating(1),
+  'src/browser/discovery/read-executor.ts': migrating(1),
+  'src/browser/discovery/screen-watch.ts': migrating(1),
+  'src/browser/discovery/settle.ts': migrating(1),
   'src/evidence/accessibility-ax.ts': migrating(1),
   'src/evidence/accessibility-collector.ts': migrating(2),
   'src/evidence/console-collector.ts': migrating(1),
@@ -93,7 +72,7 @@ const MIGRATING_FILES: FileExceptions = Object.freeze({
   'src/interaction/submission-probe.ts': migrating(1),
   'src/orchestration/authenticated-run.ts': migrating(1),
   'src/orchestration/environment.ts': migrating(1),
-  'src/orchestration/page-auditor.ts': migrating(1),
+  'src/orchestration/audit-load-ports.ts': migrating(1),
   'src/orchestration/page-navigation.ts': migrating(1),
   'src/orchestration/passive-session-close.ts': migrating(1),
   'src/orchestration/passive-session-open.ts': migrating(1),
@@ -125,10 +104,6 @@ const MIGRATING_FILES: FileExceptions = Object.freeze({
 const playwrightReferencesOf = (source: Pick<ScannedSource, 'code'>): readonly string[] =>
   findModuleSpecifiers(source.code).filter((specifier) => PLAYWRIGHT_PACKAGE_PATTERN.test(specifier));
 
-/** (b) 口の型の名前の定義（`interface X`・`type X =`・`class X`）。 */
-const portTypeDefinitionsOf = (source: Pick<ScannedSource, 'bare'>): readonly string[] =>
-  PORT_TYPE_NAMES.filter((name) => new RegExp(`\\b(?:interface|class)\\s+${name}\\b|\\btype\\s+${name}\\b\\s*(?:<[^=]*>)?\\s*=`, 'u').test(source.bare));
-
 describe('RB-1: Playwright import allowlist detector', () => {
   it('(a) counts value and type-only references to the Playwright packages', () => {
     expect(playwrightReferencesOf(scanSource([
@@ -139,14 +114,9 @@ describe('RB-1: Playwright import allowlist detector', () => {
       "// import { x } from 'playwright';",
     ].join('\n')))).toEqual(['playwright', 'playwright-core', '@axe-core/playwright']);
   });
-
-  it('(b) finds a definition of a port type and ignores its use', () => {
-    expect(portTypeDefinitionsOf(scanSource('export interface PageHandle { readonly id: string }\ntype PortOutcome<T> = T;'))).toEqual(['PageHandle', 'PortOutcome']);
-    expect(portTypeDefinitionsOf(scanSource("import type { PageHandle } from './port.js';\nconst f = (p: PageHandle): void => undefined;"))).toEqual([]);
-  });
 });
 
-describe('RB-1: Playwright import allowlist and the port type owner', () => {
+describe('RB-1: Playwright import allowlist', () => {
   it('(a) only the adapter imports Playwright in src/, apart from the counted migrating files', () => {
     const judgement = judgeWithFileExceptions(
       SOURCE_FILES.filter((file) => !isPathUnder(file.path, ADAPTER_DIRECTORY)),
@@ -156,14 +126,6 @@ describe('RB-1: Playwright import allowlist and the port type owner', () => {
     expect(judgement.found).toEqual([]);
     expect(judgement.countMismatches).toEqual([]);
     expect(judgement.unusedExceptions).toEqual([]);
-  });
-
-  it('(b) defines the port types only in the owner, which does not reach Playwright at run time', () => {
-    expect(violationsOf(SOURCE_FILES.filter((file) => file.path !== PORT_TYPES_FILE), portTypeDefinitionsOf)).toEqual([]);
-    const owner = SOURCE_FILES.find((file) => file.path === PORT_TYPES_FILE);
-    expect(owner === undefined ? [] : portTypeDefinitionsOf(owner)).toEqual(PORT_TYPE_NAMES);
-    const files = new Map<string, ScannedSource>(SOURCE_FILES.map((file) => [file.path, file]));
-    expect(findTransitiveForbiddenReferences(files, [PORT_TYPES_FILE], () => false, (specifier) => PLAYWRIGHT_PACKAGE_PATTERN.test(specifier))).toEqual([]);
   });
 
   it('finishes the gate within the time limit', () => {

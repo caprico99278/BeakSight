@@ -79,5 +79,5 @@ describe('OP-R (R2): the update candidate of the edit dialog on the list page', 
     });
     // 更新の候補は窓の保存の 1 つだけ（「編集」は更新の候補にしない）。
     expect(probes.filter(({ result }) => result === 'API_UPDATE')).toEqual([{ words: ['保存'], result: 'API_UPDATE' }]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

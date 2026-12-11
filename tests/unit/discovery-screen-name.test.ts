@@ -81,6 +81,21 @@ describe('discoveryPageScreenNameOf (OP-2 fix round 1, the decision 2)', () => {
     expect(discoveryPageScreenNameOf(null, '/members/new')).toBeNull();
   });
 
+  // DEF-443: 同じ画面を何度も読む。表示の途中で記録した 1 回目に名前がなくても、後の記録の名前を使う。
+  it('uses the first heading among all the read records of the path, even when the first record has no name', () => {
+    const document = documentOf([
+      readPage('/members/new', { heading: null, title: null }),
+      readPage('/members/new', { heading: null, title: 'members' }),
+      readPage('/members/new', { heading: '会員の登録', title: 'members' }),
+    ]);
+    expect(discoveryPageScreenNameOf(document, '/members/new')).toBe('会員の登録');
+  });
+
+  it('uses the first title among all the read records of the path when no record has a heading', () => {
+    const document = documentOf([readPage('/members/new', { heading: null, title: null }), readPage('/members/new'), readPage('/members/new', { heading: null, title: '会員' })]);
+    expect(discoveryPageScreenNameOf(document, '/members/new')).toBe('会員');
+  });
+
   it('passes the discovery schema with the screen name, and rejects a name over the limit', async () => {
     const document = documentOf([readPage('/members/new', { heading: '会員の登録', title: null })]);
     const result = await validateArtifact('discovery', JSON.parse(JSON.stringify(document)));

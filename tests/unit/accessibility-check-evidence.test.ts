@@ -3,6 +3,7 @@
 import type { Page } from 'playwright';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AccessibilityNodeEvidence } from '../../src/core/evidence-types.js';
+import { PAGE_PLACE_CRITERIA } from '../../src/browser/in-page-readers.js';
 import {
   ACCESSIBILITY_CHECK_DATA_ALLOWLIST,
   collectAccessibilityEvidence,
@@ -143,7 +144,7 @@ describe('AUD-8: 確かめの data', () => {
     ]);
     // 色差でない Rule の要素は、無効の事実を読まない。AUD-3d の続き: 違反の要素なので、矩形だけを読む（読み取りの形が違うので、矩形は `NOT_READ`）。
     // DEF-310（RVP-5）: 名前の規則（`NAME_CONTEXT_AXE_RULE_IDS`。`image-alt` を含む）の違反の要素は、`aria-labelledby` の参照先も読む。
-    expect(reads).toEqual([{ targets: [{ target: ['img'], disabled: false, region: true, labelledBy: true }] }]);
+    expect(reads).toEqual([{ targets: [{ target: ['img'], disabled: false, region: true, labelledBy: true, headingPlace: false }], placeCriteria: PAGE_PLACE_CRITERIA }]);
     expect(node.disabledFacts).toBeNull();
     expect(node.region).toEqual({ status: 'UNREADABLE', reason: 'NOT_READ' });
   });
@@ -220,8 +221,8 @@ describe('AUD-8: 無効の事実（4-3）', () => {
     expect(reads).toEqual([expect.objectContaining({
       // DEF-310（RVP-5）: 色差の Rule は名前の規則でないので、参照先は読まない。
       targets: [
-        { target: ['#visual'], disabled: true, region: true, labelledBy: false },
-        { target: [['#host', '#inner']], disabled: true, region: true, labelledBy: false },
+        { target: ['#visual'], disabled: true, region: true, labelledBy: false, headingPlace: false },
+        { target: [['#host', '#inner']], disabled: true, region: true, labelledBy: false, headingPlace: false },
       ],
     })]);
     const [visual, disabled] = evidence.violations[0]?.nodes ?? [];

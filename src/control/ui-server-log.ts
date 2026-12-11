@@ -13,7 +13,7 @@
 //   書き込みは ArtifactWriter だけ。GATE-ARCH08。画面のサーバの部品 `apps/local-ui/src/server/ui-server-log-file.ts` が `node:fs` で渡す）。
 import { isRecord } from '../core/guards.js';
 import { REDACTED } from '../core/redaction.js';
-import { isSecretLikeHeaderName, isSecretUrlQueryParameterName } from '../core/secret-query-names.js';
+import { isSecretLikeHeaderName, isSecretUrlQueryName } from '../core/secret-query-names.js';
 import { redactServiceOriginUrl } from '../core/url-redaction.js';
 
 /** ファイルの大きさの上限（バイト）。超えるときは、古い行を捨てて、上限の半分まで残す。 */
@@ -111,7 +111,7 @@ const NAME_VALUE_PAIR = /([A-Za-z][A-Za-z0-9_.-]*)=([^\s;,&"'<>`]+)/gu;
 /** 伏せる秘密の短さの下限（短すぎる値で、ふつうの文を伏せない）。 */
 const MIN_SECRET_LENGTH = 8;
 
-const isSecretLikeName = (name: string): boolean => isSecretLikeHeaderName(name) || isSecretUrlQueryParameterName(name);
+const isSecretLikeName = (name: string): boolean => isSecretLikeHeaderName(name) || isSecretUrlQueryName(name);
 
 /** 行の中の、最初の秘密に見える header の名前の後を、行の終わりまで伏せる。 */
 const redactHeaderLikeLine = (line: string): string => {

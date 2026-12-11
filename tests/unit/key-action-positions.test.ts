@@ -8,7 +8,8 @@ import { createPageId } from '../../src/core/ids.js';
 import { keyActionKindOf } from '../../src/core/key-actions.js';
 import { CHATGPT_BUNDLE_GUIDE_TEXT, KEY_ACTION_TEXT } from '../../src/presentation/messages.js';
 import { CHATGPT_BUNDLE_FILE_NAMES, createChatGptBundle } from '../../src/report/chatgpt-bundle.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
+import { createKeyActionCollector, fixedOverlapKeyActionsOf } from '../../src/report/key-actions.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { auditRun, finding, idOf, page, record } from '../helpers/audit-run-fixture.js';
 
@@ -186,6 +187,41 @@ describe('BS-2: the positions of the key actions', () => {
     const { summary } = model.summary.keyActions;
     expect([summary.pagesWithKindInSharedFrame.BOOKING, summary.pagesWithKindInBody.BOOKING]).toEqual([2, 3]);
     expect([summary.pagesWithKindInSharedFrame.CONTACT, summary.pagesWithKindInBody.CONTACT]).toEqual([2, 0]);
+  });
+
+  // E-09: 集める部品を直に使う。最初の画面は、上端が表示の高さより上で、下端が 0 より下の候補だけ。割合は 1 で止める。前の試行の layout は読まない。
+  // 高さの中央は、偶数のページなら真ん中の 2 つの平均。
+  it('takes the first screen by its edges, caps the ratio, skips the earlier attempt and averages the middle two heights', () => {
+    const edges = [action('#last-in', HEIGHT - 1, { text: '予約' }), action('#first-out', HEIGHT, { text: '予約' }), action('#above', -40, { text: '予約' }),
+      action('#below-end', PAGE_HEIGHT + 100, { text: '予約' })];
+    const current = pageOf(1, edges);
+    const older = record('layout', 5, current.pageId, 'desktop', { primary: { status: 'COMPLETE', layout: layoutOf([action('#old', 0, { text: '予約' })]) }, stressSweep: null });
+    const shorter = pageOf(2, [], { layout: (base) => ({ ...base, document: { ...base.document, documentElementScrollHeight: 2000, bodyScrollHeight: 2000 } }) });
+    const collector = createKeyActionCollector();
+    collector.addPage({ ...current, evidence: [older, ...current.evidence] }, new Set([idOf(older)]));
+    collector.addPage(shorter, new Set());
+    const { pages, summary } = collector.result(() => null);
+    expect(pages[0]?.actions.map(({ inFirstView }) => inFirstView)).toEqual([true, false, false, false]);
+    expect(pages[0]?.actions.slice(2).map(({ positionRatio }) => positionRatio)).toEqual([0, 1]);
+    expect(summary.pageHeights.desktop).toEqual({ pageCount: 2, minPx: 2000, medianPx: (2000 + PAGE_HEIGHT) / 2, maxPx: PAGE_HEIGHT });
+  });
+
+  it('links the key actions only to the two fixed overlap rules, and only when the layout of the width has its record', () => {
+    const payload = { primary: { status: 'COMPLETE' as const, layout: layoutOf(BAR_ACTIONS) }, stressSweep: null };
+    const widths: (number | null)[] = [];
+    const revealsAt = (width: number | null) => {
+      widths.push(width);
+      return [];
+    };
+    expect(fixedOverlapKeyActionsOf({ ruleId: 'OVERSIZED_FIXED_ELEMENT', keys: [{ name: 'selector', value: '#bar' }] }, payload, revealsAt))
+      .toEqual({ overlayKinds: ['PHONE', 'MESSAGE', 'BOOKING'], coveredKinds: [], pressCheck: 'NOT_CHECKED' });
+    expect(widths).toEqual([null]);
+    expect(fixedOverlapKeyActionsOf({ ruleId: 'FIXED_HEADING_OVERLAP', keys: [{ name: 'selector', value: '#bar' }] }, payload, revealsAt)).toBeNull();
+    expect(fixedOverlapKeyActionsOf({ ruleId: 'FIXED_ELEMENT_OCCLUSION', keys: [{ name: 'overlaySelector', value: '#bar' }, { name: 'stressWidth', value: '320' }] }, payload, revealsAt))
+      .toBeNull();
+    const { keyActionElements: _unrecorded, ...withoutRecord } = payload.primary.layout;
+    const unrecorded = { ...payload, primary: { ...payload.primary, layout: withoutRecord } };
+    expect(fixedOverlapKeyActionsOf({ ruleId: 'FIXED_ELEMENT_OCCLUSION', keys: [{ name: 'overlaySelector', value: '#bar' }] }, unrecorded, revealsAt)).toBeNull();
   });
 
   it('does not say "none" for a page without a candidate, and writes the range of the detection instead', async () => {

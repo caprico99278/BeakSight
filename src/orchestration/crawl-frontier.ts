@@ -13,20 +13,15 @@ import {
 import type { NormalizedHttpUrlEvidence } from '../core/evidence-types.js';
 import { isNonNegativeSafeInteger } from '../core/guards.js';
 import { createSha256Fingerprint, isPageId, isSha256Fingerprint } from '../core/ids.js';
-import { deepFreeze } from '../core/immutable.js';
 import type { CrawlEnqueueOptions } from '../crawl/crawl-queue.js';
-import { normalizeUrl } from '../crawl/normalize-url.js';
-import { CoverageQueue, type CoverageQueueSnapshot } from '../discovery/coverage-queue.js';
+import { normalizeUrl } from '../core/normalize-url.js';
+import { checkpointJournalTableLines, type CheckpointJournalLine } from '../core/checkpoint-journal.js';
+import { samplingPlaceOf } from '../core/crawl-sampling.js';
+import { COVERAGE_QUEUE_JOURNAL_TABLES, CoverageQueue, type CoverageQueueSnapshot } from '../discovery/coverage-queue.js';
 import { stateLocationKeyOf } from '../discovery/state-keys.js';
 import type { IdAllocator } from './id-allocator.js';
+import type { PageWorkId } from './page-work.js';
 import { SITE_UNAVAILABLE_SKIP_REASON } from './site-availability.js';
-
-/**
- * Run Coordinator が URL ごとに持つ状態の閉じた一覧（Task 14〜17 の設計書 5.1、5.6.3。各状態の意味は `src/core/contracts.ts` を見る）。
- * 値の一覧は、再開のための保存のスキーマの enum と一致させるため、core に置く（共通部品台帳 2.2。R2 の Blocker B2）。
- * 既存の import 元を保つため、同じ名前で export し直す。
- */
-export { CRAWL_URL_STATES, type CrawlUrlState } from '../core/contracts.js';
 
 /** 1つの URL の記録（発見の順に並ぶ）。 */
 export interface CrawlUrlEntry {
@@ -56,6 +51,17 @@ export interface CrawlFrontierSnapshot {
   readonly openedPresses?: readonly OpenedPressKey[];
   /** DUP: 同じ作りの 1 回目と、点検を終えた画面の中身の表（受け付けた順）。前の版の保存にはない（空として読む）。 */
   readonly pageReferences?: readonly PageReferenceRecord[];
+  /** 似た画面を見本だけ読む: 見本で代表した行き先（見つけた順）。見本だけ読む場所のある Run だけが持つ。 */
+  readonly representedBySample?: readonly RepresentedPage[];
+}
+
+/**
+ * 似た画面を見本だけ読む（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 見本で代表した行き先（読まない画面。ページの記録と ID は作らない）と、
+ * 当たった場所。
+ */
+export interface RepresentedPage {
+  readonly path: string;
+  readonly url: NormalizedHttpUrlEvidence;
 }
 
 /**
@@ -67,32 +73,66 @@ export interface PageReferenceRecord {
   readonly pageId: PageId;
   readonly depth: PageReferenceDepth;
   readonly contentDigest: string | null;
+  /**
+   * DEF-403（設計書 `2026-12-02-beaksight-def-403-same-family-pages-design.md`）: 家族の鍵（`FULL` の画面の、家族の最初のものが FAMILY の 1 件目。前の版の
+   * 保存と、作れなかった画面にはない）。
+   */
+  readonly familyKey?: string;
 }
 
 const isPageReferenceRecord = (value: unknown): value is PageReferenceRecord => {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { templateKey, pageId, depth, contentDigest } = value as Record<string, unknown>;
+  const { templateKey, pageId, depth, contentDigest, familyKey } = value as Record<string, unknown>;
   return typeof templateKey === 'string' && isSha256Fingerprint(templateKey) && typeof pageId === 'string' && isPageId(pageId)
-    && (PAGE_REFERENCE_DEPTHS as readonly unknown[]).includes(depth) && (contentDigest === null || (typeof contentDigest === 'string' && isSha256Fingerprint(contentDigest)));
+    && (PAGE_REFERENCE_DEPTHS as readonly unknown[]).includes(depth) && (contentDigest === null || (typeof contentDigest === 'string' && isSha256Fingerprint(contentDigest)))
+    && (familyKey === undefined || (typeof familyKey === 'string' && isSha256Fingerprint(familyKey)));
 };
 
-/** COV-4 の区切り 3: 開いた状態の中で押す組（その状態の構造の鍵、候補の ID、同じ ID の中の順番）。 */
+/**
+ * COV-4 の区切り 3: 開いた状態の中で押す組（その状態の構造の鍵、候補の ID、文書の中の順番）。REV-338 の I-1: 同じ組かは、構造の鍵の代わりに入れ子を広げる鍵
+ * `expandKey`（`openedExpansionOf`）で見る（構造の鍵は、組の持ち主を見るためだけに使う。前の版の記録にはない）。
+ */
 export interface OpenedPressKey {
   readonly structureKey: string;
+  readonly expandKey?: string;
   readonly candidateId: string;
   readonly ordinal: number;
 }
 
-const openedPressKeyText = (key: OpenedPressKey): string => JSON.stringify([key.structureKey, key.candidateId, key.ordinal]);
+/** 押す組が同じかを見る文（唯一の形）。 */
+export const openedPressKeyText = (key: OpenedPressKey): string => JSON.stringify([key.expandKey ?? key.structureKey, key.candidateId, key.ordinal]);
 
-const isOpenedPressKey = (value: unknown): value is OpenedPressKey => {
+/** PERF-03 の S7: 予約の持ち主（作業の取った順。作り直しでも変わらない）。形の違う作業は `RangeError`。 */
+const reservationOrderOf = (work: PageWorkId): number => {
+  if (work === null || typeof work !== 'object' || !isNonNegativeSafeInteger(work.order)) {
+    throw new RangeError('opened state reservation needs a page work ID');
+  }
+  return work.order;
+};
+
+/** 予約の表（鍵から、作業の取った順ごとの値）に足す・外す（外した予約があれば真）。 */
+const reserve = <T>(reservations: Map<string, Map<number, T>>, key: string, order: number, value: T): void => {
+  reservations.set(key, (reservations.get(key) ?? new Map<number, T>()).set(order, value));
+};
+const unreserve = <T>(reservations: Map<string, Map<number, T>>, key: string, order: number): boolean => {
+  const owners = reservations.get(key);
+  if (owners?.delete(order) !== true) {
+    return false;
+  }
+  if (owners.size === 0) {
+    reservations.delete(key);
+  }
+  return true;
+};
+
+const isOpenedPressKey =(value: unknown): value is OpenedPressKey => {
   if (typeof value !== 'object' || value === null) {
     return false;
   }
-  const { structureKey, candidateId, ordinal } = value as Record<string, unknown>;
-  return typeof structureKey === 'string' && isSha256Fingerprint(structureKey) && typeof candidateId === 'string' && candidateId.length > 0
+  const { structureKey, expandKey, candidateId, ordinal } = value as Record<string, unknown>;
+  return typeof structureKey === 'string' && isSha256Fingerprint(structureKey) && (expandKey === undefined || isSha256Fingerprint(expandKey)) &&typeof candidateId === 'string' && candidateId.length > 0
     && isNonNegativeSafeInteger(ordinal);
 };
 
@@ -136,6 +176,8 @@ export interface StoredCrawlFrontierSnapshot {
   readonly openedPresses?: unknown;
   /** DUP: 同じ作りの 1 回目と、点検を終えた画面の中身の表（JSON から読んだ値。形の違う値は `RangeError`）。前の版の保存にはない。 */
   readonly pageReferences?: unknown;
+  /** 似た画面を見本だけ読む: 見本で代表した行き先（JSON から読んだ値。形の違う値は `RangeError`）。見本だけ読む場所のない Run の保存にはない。 */
+  readonly representedBySample?: unknown;
 }
 
 /** `CrawlFrontier.restore` の設定。`maxDepth` と `allowedQueryParameters` は、Run の設定から取る。 */
@@ -148,6 +190,8 @@ export interface CrawlFrontierRestoreOptions {
   readonly allowedQueryParameters: ReadonlySet<string>;
   /** この理由のコードの `SKIPPED` を、`QUEUED` に戻す（待ち行列に戻す）。 */
   readonly requeueSkipReasonCodes: ReadonlySet<IncompleteReasonCode>;
+  /** 見本だけ読む場所（`samplingPathsOf(config.crawl)`。省略は空）。 */
+  readonly samplingPaths?: readonly string[];
 }
 
 /** 深さの上限を超えた URL の理由（設計書 5.6.3）。 */
@@ -161,6 +205,12 @@ interface MutableEntry {
   skipReason: IncompleteReason | null;
   /** COV-4: 待ち行列の状態の ID（場所の鍵。`stateIdOfUrl`）。 */
   readonly stateId: string;
+  /**
+   * Q41: `snapshot` の記録の覚え（状態と理由が変わらない間は同じ凍結した値を渡す。写しと、保存の変わった分の見分けを軽くする）と、覚えたときの理由
+   * （同じ値かを見る）。
+   */
+  stored: CrawlUrlEntry | null;
+  storedReason: IncompleteReason | null;
 }
 
 /**
@@ -177,6 +227,63 @@ const stateIdOfUrl = (url: NormalizedHttpUrlEvidence): string => {
 
 const isCrawlUrlState = (value: unknown): value is CrawlUrlState =>
   typeof value === 'string' && (CRAWL_URL_STATES as readonly string[]).includes(value);
+
+/** Q41: 巡回の記録の写しの表（場所と鍵）。待ち行列の書き出しの表は、その持ち主（`COVERAGE_QUEUE_JOURNAL_TABLES`）が決める。 */
+const FRONTIER_JOURNAL_TABLES = Object.freeze([
+  { at: ['entries'], keyOf: (value: unknown): string => (value as CrawlUrlEntry).url },
+  ...COVERAGE_QUEUE_JOURNAL_TABLES.map(({ name, keyOf }) => ({ at: ['coverage', name], keyOf })),
+  { at: ['openedStructureKeys'], keyOf: (value: unknown): string => value as string },
+  { at: ['openedPresses'], keyOf: (value: unknown): string => openedPressKeyText(value as OpenedPressKey) },
+  { at: ['pageReferences'], keyOf: (value: unknown): string => (value as PageReferenceRecord).pageId },
+  { at: ['representedBySample'], keyOf: (value: unknown): string => (value as RepresentedPage).url },
+] as const satisfies readonly { readonly at: readonly string[]; readonly keyOf: (value: unknown, index: number) => string }[]);
+
+/** 写しの `at` の場所の値（ない欄は `undefined`）。 */
+const valueAt = (snapshot: CrawlFrontierSnapshot, at: readonly string[]): unknown =>
+  at.reduce<unknown>((node, part) => (typeof node === 'object' && node !== null ? (node as Record<string, unknown>)[part] : undefined), snapshot);
+
+/** 写しの、表を空にした形（journal の始まりの行の値）。 */
+const emptyFrontierOf = (snapshot: CrawlFrontierSnapshot): CrawlFrontierSnapshot => ({
+  entries: [],
+  ...(snapshot.coverage === undefined ? {} : { coverage: { format: snapshot.coverage.format, states: [], pending: [], pressed: [], closedChains: [] } }),
+  ...(snapshot.openedStructureKeys === undefined ? {} : { openedStructureKeys: [] }),
+  ...(snapshot.openedPresses === undefined ? {} : { openedPresses: [] }),
+  ...(snapshot.pageReferences === undefined ? {} : { pageReferences: [] }),
+  ...(snapshot.representedBySample === undefined ? {} : { representedBySample: [] }),
+});
+
+/**
+ * Q41（中断した Run の再開の設計書 4.3.3）: 前に保存した写し（`previous`。`null` は journal の始まり）から、今の写し（`next`）にする journal の行
+ * （`src/core/checkpoint-journal.ts` の形）。表ごとに、前と今の同じ値（`snapshot` が使い回す凍結した記録）を `===` で飛ばすので、費用は表の長さの比べと、
+ * そのページで変わった分の行だけになる。前の写しと欄の形（待ち行列の書き出しの版、欄のあるなし）が違えば、始まりの行から書く。読み直すと
+ * （`replayCheckpointJournal`）、`next` と同じ値になる。
+ */
+export function crawlFrontierJournalLines(previous: CrawlFrontierSnapshot | null, next: CrawlFrontierSnapshot): CheckpointJournalLine[] {
+  const empty = emptyFrontierOf(next);
+  const sameShape = previous !== null && JSON.stringify(emptyFrontierOf(previous)) === JSON.stringify(empty);
+  const lines: CheckpointJournalLine[] = sameShape ? [] : [{ at: [], value: empty }];
+  for (const { at, keyOf } of FRONTIER_JOURNAL_TABLES) {
+    const after = valueAt(next, at);
+    if (Array.isArray(after)) {
+      const before = sameShape ? valueAt(previous, at) : [];
+      lines.push(...checkpointJournalTableLines(at, before as readonly unknown[], after as readonly unknown[], keyOf));
+    }
+  }
+  return lines;
+}
+
+/** Q41: `snapshot` の 1 つの記録（凍結した値。状態と理由が変わるまで同じ値を使い回す。理由は写す）。 */
+const storedEntryOf = (entry: MutableEntry): CrawlUrlEntry => {
+  if (entry.stored !== null && entry.stored.state === entry.state && entry.storedReason === entry.skipReason) {
+    return entry.stored;
+  }
+  const { url, depth, pageId, state, skipReason } = entry;
+  entry.stored = Object.freeze({
+    url, depth, pageId, state, skipReason: skipReason === null ? null : Object.freeze({ code: skipReason.code, detail: skipReason.detail }),
+  });
+  entry.storedReason = skipReason;
+  return entry.stored;
+};
 
 /** 深さの上限による `SKIPPED` か（`discover` は、この URL を待ち行列に入れない）。 */
 const isSkippedByDepthLimit = (entry: MutableEntry): boolean =>
@@ -232,6 +339,8 @@ const restoreEntry = (stored: StoredCrawlUrlEntry, index: number, options: Crawl
     state: requeued ? 'QUEUED' : state,
     skipReason: requeued ? null : reason,
     stateId: stateIdOfUrl(normalized.url),
+    stored: null,
+    storedReason: null,
   };
   if (options.maxDepth !== undefined && depth > options.maxDepth && !isSkippedByDepthLimit(entry)) {
     throw invalid(`depth ${depth} exceeds the max depth ${options.maxDepth} without ${MAX_DEPTH_REACHED_REASON.code}`);
@@ -257,22 +366,57 @@ export class CrawlFrontier {
   readonly #entriesByStateId = new Map<string, MutableEntry>();
   /** COV-4: `next` で渡し、まだ `completePage` を受けていない状態の ID。 */
   readonly #reading = new Set<string>();
-  /** COV-4 の区切り 3: 監査した開いた状態の構造の鍵（受け付けた順）。 */
-  readonly #openedStructureKeys = new Set<string>();
+  /**
+   * COV-4 の区切り 3: 監査した開いた状態の構造の鍵（受け付けた順）と、その持ち主の画面（DEF-330: その画面の読み直しでは受け付け直す。I-2: 2 つ以上ありうる。
+   * 分からなければ空。`snapshot` には書かず、再開では保存済みの画面の記録から作り直す。組の持ち主は、その構造の持ち主）。
+   */
+  readonly #openedStructureKeys = new Map<string, Set<PageId>>();
   /** COV-4 の区切り 3: 開いた状態の中で押した組（受け付けた順）。 */
   readonly #openedPresses = new Map<string, OpenedPressKey>();
+  /**
+   * PERF-03 の S7（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 3 章）: 作業が予約した、確定していない開いた状態の構造の鍵と押す組
+   * （鍵・組の文から、作業の取った順ごとの値）。後の作業には渡さないが（I-2: 前の作業は、後の作業の予約があっても受け付けられる）、`snapshot` には書かない
+   * （確定で上の 2 つに移し、作り直しで外す）。
+   */
+  readonly #reservedStructureKeys = new Map<string, Map<number, PageId>>();
+  readonly #reservedPresses = new Map<string, Map<number, OpenedPressKey>>();
+  /** I-2: 作業（取った順）ごとの、前の作業の確定していない予約を見て受け付けなかった構造の鍵と組の文（`openedRefusalsHold` が照らす。決着で消す）。 */
+  readonly #openedRefusals = new Map<number, { readonly structures: Set<string>; readonly presses: Set<string> }>();
   /** DUP: 同じ作りの 1 回目と、点検を終えた画面の中身の表（ページの ID ごとに 1 件。受け付けた順）。 */
   readonly #pageReferences = new Map<PageId, PageReferenceRecord>();
+  /**
+   * P25: 先入れした辺（読んでいる途中のページの URL・入れた状態の ID・作った記録・見本で代表した行き先の URL）。取り消すか、そのページの `completePage` で
+   * 外す。
+   */
+  #early: {
+    readonly url: string;
+    readonly stateIds: readonly string[];
+    readonly entries: readonly MutableEntry[];
+    readonly represented: readonly string[];
+  } | null = null;
+  /** 見本だけ読む場所（空は全部読む）。 */
+  readonly #samplingPaths: readonly string[];
+  /** 場所ごとの、その下の記録（見本。前の見本が監査を終えられなければ 2 つ以上）。 */
+  readonly #samplesByPlace = new Map<string, MutableEntry[]>();
+  /** 見本で代表した行き先（URL ごと。見つけた順）。 */
+  readonly #representedBySample = new Map<string, RepresentedPage>();
+  /**
+   * P25: 先入れを取り消して空いたページの ID（振った順）。次に作る記録が先に使う（先入れなしと同じ ID にする）。使っている採番器は戻さない（`id-allocator.ts`
+   * の決まり）。空いた ID はいつも最後に振った ID なので、保存に書く採番器だけを、その数だけ戻す（`reservedPageIdCount`）。
+   */
+  readonly #reservedPageIds: PageId[] = [];
   /** L14: 深さの上限。`undefined` は上限なし（利用者が指定したときだけ効く）。 */
   readonly #maxDepth: number | undefined;
   readonly #allocator: IdAllocator;
 
-  constructor(maxDepth: number | undefined, allocator: IdAllocator) {
+  /** `samplingPaths` は見本だけ読む場所（`samplingPathsOf(config.crawl)`。省略は空で、全部読む）。 */
+  constructor(maxDepth: number | undefined, allocator: IdAllocator, samplingPaths: readonly string[] = []) {
     if (maxDepth !== undefined && !isNonNegativeSafeInteger(maxDepth)) {
       throw new RangeError('crawl max depth must be a non-negative safe integer');
     }
     this.#maxDepth = maxDepth;
     this.#allocator = allocator;
+    this.#samplingPaths = Object.freeze([...samplingPaths]);
   }
 
   /**
@@ -285,7 +429,7 @@ export class CrawlFrontier {
    * 不正な記録（`restoreEntry`）は `RangeError`、同じ URL と同じページの ID が2回ある場合は `Error` を投げる。
    */
   static restore(snapshot: StoredCrawlFrontierSnapshot, options: CrawlFrontierRestoreOptions): CrawlFrontier {
-    const frontier = new CrawlFrontier(options.maxDepth, options.allocator);
+    const frontier = new CrawlFrontier(options.maxDepth, options.allocator, options.samplingPaths);
     const pageIds = new Set<PageId>();
     snapshot.entries.forEach((stored, index) => {
       const entry = restoreEntry(stored, index, options);
@@ -301,6 +445,21 @@ export class CrawlFrontier {
     const entries = [...frontier.#entries.values()];
     for (const entry of entries) {
       frontier.#entriesByStateId.set(entry.stateId, entry);
+      frontier.#addSample(entry);
+    }
+    // 似た画面を見本だけ読む（設計書 2.2 の再開）: 見本の決まりは記録から作り直し（`#addSample`）、代表した行き先は保存から読む（前に外した画面は戻さない）。
+    const represented: unknown = snapshot.representedBySample ?? [];
+    if (!Array.isArray(represented)) {
+      throw new RangeError('crawl frontier snapshot has represented pages that are not a list');
+    }
+    for (const page of represented as readonly unknown[]) {
+      const { path, url } = (typeof page === 'object' && page !== null ? page : {}) as Record<string, unknown>;
+      const normalized = typeof url === 'string' ? normalizeUrl(url, url, options.allowedQueryParameters) : undefined;
+      if (normalized === undefined || !normalized.ok || normalized.url !== url || typeof path !== 'string'
+        || samplingPlaceOf(normalized.url, frontier.#samplingPaths) !== path || frontier.#entries.has(normalized.url)) {
+        throw new RangeError('crawl frontier snapshot has a represented page that is not a page under a sampling place');
+      }
+      frontier.#representedBySample.set(normalized.url, Object.freeze({ path, url: normalized.url }));
     }
     // COV-4 の区切り 3（設計者の判断 2026-11-10）: 監査した開いた状態の構造の鍵。前の版の保存（欄がない）は、空の集合として読む。
     const openedKeys: unknown = snapshot.openedStructureKeys ?? [];
@@ -308,7 +467,7 @@ export class CrawlFrontier {
       throw new RangeError('crawl frontier snapshot has opened structure keys that are not fingerprint digests');
     }
     for (const key of openedKeys as readonly string[]) {
-      frontier.#openedStructureKeys.add(key);
+      frontier.#openedStructureKeys.set(key, new Set());
     }
     const presses: unknown = snapshot.openedPresses ?? [];
     if (!Array.isArray(presses) || !presses.every(isOpenedPressKey)) {
@@ -353,19 +512,26 @@ export class CrawlFrontier {
 
   /** すべての URL の記録（発見の順。`entries` と同じ形）と、COV-4 の待ち行列の書き出し。深く凍結した、JSON にできる値。frontier は変えない。 */
   snapshot(): CrawlFrontierSnapshot {
-    return deepFreeze({
-      entries: [...this.#entries.values()].map(({ url, depth, pageId, state, skipReason }) => ({
-        url,
-        depth,
-        pageId,
-        state,
-        skipReason: skipReason === null ? null : { code: skipReason.code, detail: skipReason.detail },
-      })),
+    // Q41: 記録・押した組・画面の表は、凍結した同じ値を使い回す（変わらない記録は、前の写しと同じ値。保存の変わった分を、同じ値かで見分ける）。項目はどれも
+    // 凍結した値なので、配列と全体を凍結すれば深く凍結した値になる（項目をたどり直さない）。
+    return Object.freeze({
+      entries: Object.freeze(Array.from(this.#entries.values(), storedEntryOf)),
       coverage: this.#queue.snapshot(),
-      openedStructureKeys: [...this.#openedStructureKeys],
-      openedPresses: [...this.#openedPresses.values()].map((press) => ({ ...press })),
-      pageReferences: [...this.#pageReferences.values()].map((reference) => ({ ...reference })),
+      openedStructureKeys: Object.freeze([...this.#openedStructureKeys.keys()]),
+      openedPresses: Object.freeze([...this.#openedPresses.values()]),
+      pageReferences: Object.freeze([...this.#pageReferences.values()]),
+      ...(this.#samplingPaths.length === 0 ? {} : { representedBySample: Object.freeze([...this.#representedBySample.values()]) }),
     });
+  }
+
+  /** 似た画面を見本だけ読む: 見本で代表した行き先（見つけた順。凍結した値）。 */
+  pagesRepresentedBySample(): readonly RepresentedPage[] {
+    return Object.freeze([...this.#representedBySample.values()]);
+  }
+
+  /** Q41: その URL の今の状態（発見していなければ `undefined`）。 */
+  stateOf(url: string): CrawlUrlState | undefined {
+    return this.#entries.get(url)?.state;
   }
 
   /**
@@ -379,55 +545,196 @@ export class CrawlFrontier {
     this.#pageReferences.set(reference.pageId, Object.freeze({ ...reference }));
   }
 
-  /** DUP: 作りの鍵の 1 回目（最初に受け付けた `FULL` の画面。なければ `null`）。 */
-  pageReferenceOf(templateKey: string): PageId | null {
-    for (const reference of this.#pageReferences.values()) {
-      if (reference.templateKey === templateKey && reference.depth === 'FULL') {
-        return reference.pageId;
-      }
-    }
-    return null;
-  }
-
-  /** DUP: 同じ作りで、表示の中身の要約が同じ、点検を終えた画面（最初に受け付けたもの。なければ `null`）。 */
-  samePageOf(templateKey: string, contentDigest: string): PageId | null {
-    for (const reference of this.#pageReferences.values()) {
-      if (reference.templateKey === templateKey && reference.contentDigest === contentDigest) {
-        return reference.pageId;
-      }
-    }
-    return null;
+  /** DUP: 同じ作りの表（受け付けた順）。表に聞く判定は `page-audit-plan.ts` の `samenessAnswersAmong`（PERF-03 の S10 の見込みの表と 1 か所）。 */
+  pageReferences(): readonly PageReferenceRecord[] {
+    return [...this.#pageReferences.values()];
   }
 
   /**
    * COV-4 の区切り 3（入れ子の開いた状態。設計者の判断 2026-11-10）: 開いた状態の中で押す組を受け付ける。Run の全体で初めての組なら記録して真（押す）、見た組
    * なら偽。押した組は `snapshot` に残る（再開の後も押し直さない）。形の違う値は `RangeError`。
+   * PERF-03 の S7: `work` を渡すと、その作業の予約にする（I-2: 論理の順で後の作業には偽。`snapshot` には `confirmOpenedReservations` の後に残る）。
    */
-  acceptOpenedPress(press: OpenedPressKey): boolean {
+  acceptOpenedPress(press: OpenedPressKey, work?: PageWorkId): boolean {
     if (!isOpenedPressKey(press)) {
       throw new RangeError('opened press must have a fingerprint structure key, a candidate ID and a non-negative ordinal');
     }
+    const order = work === undefined ? null : reservationOrderOf(work);
     const text = openedPressKeyText(press);
-    if (this.#openedPresses.has(text)) {
+    // 読み直しで受け付け直せるかは、前に受け付けたときの構造の持ち主で見る（読み直しでは文が変わって、別の構造の鍵になりうる）。
+    const known = this.#openedPresses.get(text);
+    if ((known !== undefined && !this.#rereadsOpened(known.structureKey, work))
+      || this.#reservedEarlier(this.#reservedPresses.get(text), order, () => this.#refusalsOf(order).presses.add(text))) {
       return false;
     }
-    this.#openedPresses.set(text, Object.freeze({ structureKey: press.structureKey, candidateId: press.candidateId, ordinal: press.ordinal }));
+    const accepted = Object.freeze({
+      structureKey: press.structureKey, ...(press.expandKey === undefined ? {} : { expandKey: press.expandKey }), candidateId: press.candidateId, ordinal: press.ordinal,
+    });
+    if (order === null) {
+      this.#openedPresses.set(text, accepted);
+    } else {
+      reserve(this.#reservedPresses, text, order, accepted);
+    }
     return true;
+  }
+
+  /**
+   * I-2（設計書 `doc/design/2026-11-30-beaksight-def-331-nested-press-once-per-page-design.md` の変更履歴）: 作業 `order` から見て、自分か前の作業の予約があるか（後の作業の
+   * 予約だけなら偽）。前の作業の予約なら `refused` を呼ぶ。作業のない呼び出し（`null`）は、どの予約でも真。
+   */
+  #reservedEarlier(reserved: ReadonlyMap<number, unknown> | undefined, order: number | null, refused: () => void): boolean {
+    if (reserved === undefined) {
+      return false;
+    }
+    if (order === null || reserved.has(order)) {
+      return true;
+    }
+    const earlier = [...reserved.keys()].some((owner) => owner < order);
+    if (earlier) {
+      refused();
+    }
+    return earlier;
+  }
+
+  #refusalsOf(order: number | null): { readonly structures: Set<string>; readonly presses: Set<string> } {
+    const refusals = (order === null ? undefined : this.#openedRefusals.get(order)) ?? { structures: new Set<string>(), presses: new Set<string>() };
+    if (order !== null) {
+      this.#openedRefusals.set(order, refusals);
+    }
+    return refusals;
+  }
+
+  /**
+   * I-2: 確定のときの照らし。`work` が、前の作業の予約を見て受け付けなかった構造と組が、どれも確定したか。前の作業が作り直し・捨てで外していれば偽（その証拠は残って
+   * いないので、`work` も作り直して受け付け直す。DEF-325 の照らしと同じ）。
+   */
+  openedRefusalsHold(work: PageWorkId): boolean {
+    const refusals = this.#openedRefusals.get(reservationOrderOf(work));
+    return refusals === undefined
+      || ([...refusals.structures].every((key) => this.#openedStructureKeys.has(key)) && [...refusals.presses].every((text) => this.#openedPresses.has(text)));
   }
 
   /**
    * COV-4 の区切り 3（設計者の判断 2026-11-10）: 開いた状態の構造の鍵を受け付ける。Run の全体で初めての鍵なら記録して真（その状態を監査する）、見た鍵なら偽。
    * 見た鍵は `snapshot` に残り、再開の後も同じ状態を 2 回監査しない。digest でない値は `RangeError`。
+   * PERF-03 の S7: `work` を渡すと、その作業の予約にする（I-2: 論理の順で後の作業には偽。`snapshot` には `confirmOpenedReservations` の後に残る）。
    */
-  acceptOpenedStructure(structureKey: string): boolean {
+  acceptOpenedStructure(structureKey: string, work?: PageWorkId): boolean {
     if (!isSha256Fingerprint(structureKey)) {
       throw new RangeError('opened structure key must be a fingerprint digest');
     }
-    if (this.#openedStructureKeys.has(structureKey)) {
+    const order = work === undefined ? null : reservationOrderOf(work);
+    if ((this.#openedStructureKeys.has(structureKey) && !this.#rereadsOpened(structureKey, work))
+      || this.#reservedEarlier(this.#reservedStructureKeys.get(structureKey), order, () => this.#refusalsOf(order).structures.add(structureKey))) {
       return false;
     }
-    this.#openedStructureKeys.add(structureKey);
+    if (order === null || work === undefined) {
+      this.#openedStructureKeys.set(structureKey, new Set());
+    } else {
+      reserve(this.#reservedStructureKeys, structureKey, order, work.pageId);
+    }
     return true;
+  }
+
+  /**
+   * M-3: `work` が受け付けた構造の鍵の予約だけを外す（その開いた状態の確かめが、記録を残さずに終わった）。ほかにその鍵を持つ作業も確定もなければ真（`releaseOpenedReservations`
+   * の返す鍵と同じ扱い）。
+   */
+  releaseOpenedStructure(structureKey: string, work: PageWorkId): boolean {
+    return unreserve(this.#reservedStructureKeys, structureKey, reservationOrderOf(work)) && !this.holdsOpenedStructure(structureKey);
+  }
+
+  /** DEF-330: `work` が、確定した構造の鍵の持ち主の画面の読み直し（EV-5）か（読み直しだけが、自分の画面の鍵と組を受け付け直す）。 */
+  #rereadsOpened(structureKey: string, work: PageWorkId | undefined): boolean {
+    return work !== undefined && work.revisit !== null && this.#openedStructureKeys.get(structureKey)?.has(work.pageId) === true;
+  }
+
+  /**
+   * PERF-03 の S7: 作業の予約（開いた状態の構造の鍵と押す組）を確定する（予約した順に `snapshot` に残る）。結果を残す作業だけが呼ぶ（DEF-330: 捨てる作業は
+   * `releaseOpenedReservations`）。DEF-330: 前の結果を置き換えた読み直しなら、その画面の鍵と組のうち受け付け直さなかったもの（証拠が置き換わって残っていない）は
+   * 外す（後の画面が受け付けられる）。外した構造の鍵を返す。
+   */
+  confirmOpenedReservations(work: PageWorkId): ReadonlySet<string> {
+    const order = reservationOrderOf(work);
+    const dropped = new Set<string>();
+    this.#openedRefusals.delete(order);
+    if (work.revisit !== null) {
+      // ほかにも持ち主の画面がある鍵とその組は、その画面の証拠が残るので外さない。
+      for (const [text, press] of this.#openedPresses) {
+        const owners = this.#openedStructureKeys.get(press.structureKey);
+        if (owners?.size === 1 && owners.has(work.pageId) && this.#reservedPresses.get(text)?.has(order) !== true) {
+          this.#openedPresses.delete(text);
+        }
+      }
+      for (const [key, owners] of this.#openedStructureKeys) {
+        if (this.#reservedStructureKeys.get(key)?.has(order) !== true && owners.delete(work.pageId) && owners.size === 0) {
+          this.#openedStructureKeys.delete(key);
+          dropped.add(key);
+        }
+      }
+    }
+    for (const [key, reserved] of [...this.#reservedStructureKeys]) {
+      const pageId = reserved.get(order);
+      if (pageId !== undefined && unreserve(this.#reservedStructureKeys, key, order)) {
+        this.#openedStructureKeys.set(key, (this.#openedStructureKeys.get(key) ?? new Set<PageId>()).add(pageId));
+      }
+    }
+    for (const [text, reserved] of [...this.#reservedPresses]) {
+      const press = reserved.get(order);
+      if (press !== undefined && unreserve(this.#reservedPresses, text, order)) {
+        this.#openedPresses.set(text, press);
+      }
+    }
+    return dropped;
+  }
+
+  /**
+   * PERF-03 の S7: 作業の確定していない予約を外す（作り直し・結果を捨てる作業。後の作業が受け付けられる。確定した鍵と組は失わない）。外した構造の鍵のうち、確定した
+   * 鍵でも、ほかの作業の予約でもないものを返す（DEF-330: その構造を「見た」とした結果は使い回さない）。
+   */
+  releaseOpenedReservations(work: PageWorkId): ReadonlySet<string> {
+    const order = reservationOrderOf(work);
+    const released = new Set<string>();
+    this.#openedRefusals.delete(order);
+    for (const key of [...this.#reservedStructureKeys.keys()]) {
+      if (this.releaseOpenedStructure(key, work)) {
+        released.add(key);
+      }
+    }
+    for (const text of [...this.#reservedPresses.keys()]) {
+      unreserve(this.#reservedPresses, text, order);
+    }
+    return released;
+  }
+
+  /**
+   * DEF-330: 再開の初めに、確定した構造の鍵の持ち主を、保存済みの画面の記録（`owners`。鍵から、その構造を監査した画面）から作り直す。どの画面の記録にもない鍵
+   * （前の版が捨てた試行の分など。証拠が Run に残っていない）とその組は外し、受け付け直せるようにする。
+   */
+  adoptOpenedStructureOwners(owners: ReadonlyMap<string, ReadonlySet<PageId>>): void {
+    for (const key of this.#openedStructureKeys.keys()) {
+      const pages = owners.get(key);
+      if (pages === undefined) {
+        this.#openedStructureKeys.delete(key);
+      } else {
+        this.#openedStructureKeys.set(key, new Set(pages));
+      }
+    }
+    for (const [text, { structureKey }] of this.#openedPresses) {
+      if (!this.#openedStructureKeys.has(structureKey)) {
+        this.#openedPresses.delete(text);
+      }
+    }
+  }
+
+  /** DEF-330: 構造の鍵が受け付けられているか（確定・予約を問わない）。 */
+  holdsOpenedStructure(structureKey: string): boolean {
+    return this.#openedStructureKeys.has(structureKey) || this.#reservedStructureKeys.has(structureKey);
+  }
+
+  /** DEF-330: 確定した構造の鍵の持ち主の画面（鍵がないか、持ち主が分からなければ空）。 */
+  openedStructureOwners(structureKey: string): ReadonlySet<PageId> {
+    return this.#openedStructureKeys.get(structureKey) ?? new Set();
   }
 
   /** 発見した URL の数（開始の URL を含む。設計書 5.6.5 の `discoveredPageCount`）。 */
@@ -468,6 +775,9 @@ export class CrawlFrontier {
    */
   completePage(url: NormalizedHttpUrlEvidence, outcome: CrawlPageOutcome): readonly CrawlUrlEntry[] {
     const entry = this.#entry(url);
+    if (this.#early?.url === url) {
+      this.#early = null;
+    }
     const edges = outcome.edges.filter((edge) => edge.url !== url);
     const queued = new Set<string>();
     if (this.#reading.delete(entry.stateId)) {
@@ -486,20 +796,97 @@ export class CrawlFrontier {
         }
       }
     }
-    // 待ち行列に入った（場所の鍵がまだなかった）辺だけに、記録を作る（辺の順。閉じた続きの辺は入らないので、記録も作らない）。
-    const added: CrawlUrlEntry[] = [];
+    return this.#addQueuedEdges(edges, queued, entry.depth + 1).created.map((created) => this.#snapshot(created));
+  }
+
+  /**
+   * P25: 読んでいる途中のページ（`next` で渡し、まだ `completePage` を受けていない、鎖の始まりの URL）の移動の辺を、確定の前に入れる。記録の作り方・ページの ID の
+   * 振り方・辺の順は `completePage` と同じ（後の `completePage` では、同じ辺は見た状態になり、記録を作り直さない）。新しく入った URL の記録を返す。
+   * 取り消せるのは、最後に先入れしたページの分だけ（`withdrawEarlyEdges`）。
+   */
+  addEarlyEdges(url: NormalizedHttpUrlEvidence, outcomeEdges: CrawlPageOutcome['edges']): readonly CrawlUrlEntry[] {
+    const entry = this.#entry(url);
+    if (!this.#reading.has(entry.stateId) || this.#early !== null) {
+      throw new Error('crawl early edges need a page being read, once');
+    }
+    const edges = outcomeEdges.filter((edge) => edge.url !== url);
+    const stateIds = this.#queue.addEarlyEdges(entry.stateId, edges.map((edge) => ({ kind: edge.kind, url: edge.url, frame: null, openedRegion: null })));
+    const { created, represented } = this.#addQueuedEdges(edges, new Set(stateIds), entry.depth + 1);
+    this.#early = { url, stateIds, entries: created, represented };
+    return created.map((added) => this.#snapshot(added));
+  }
+
+  /**
+   * 待ち行列に入った（場所の鍵がまだなかった）辺だけに、記録を作る（辺の順。閉じた続きの辺は入らないので、記録も作らない。`completePage` と先入れの 1 か所）。
+   * 似た画面を見本だけ読む（設計書 2.2）: 見本だけ読む場所の下の画面は、その場所に生きている見本（待っている・読んでいる・読み終えた記録）があれば記録を
+   * 作らず、見本で代表した行き先にする。見本の決まりは、待ち行列に入れる時に決める（レーンの数に左右されない）。待ち行列の場所の鍵には入れたままにし
+   * （終わりのない続きの閉じ方を全部読むときと同じにする）、`next` が記録のない状態として読まずに飛ばす。
+   */
+  #addQueuedEdges(edges: readonly CrawlPageEdge[], queued: ReadonlySet<string>, depth: number): { readonly created: MutableEntry[]; readonly represented: string[] } {
+    const created: MutableEntry[] = [];
+    const represented: string[] = [];
     for (const edge of edges) {
-      const stateId = stateIdOfUrl(edge.url);
-      if (!queued.has(stateId) || this.#entries.has(edge.url)) {
+      if (!queued.has(stateIdOfUrl(edge.url)) || this.#entries.has(edge.url) || this.#representedBySample.has(edge.url)) {
         continue;
       }
-      const created = this.#addEntry(edge.url, entry.depth + 1);
-      if (created.state !== 'SKIPPED') {
-        created.state = 'QUEUED';
+      const place = samplingPlaceOf(edge.url, this.#samplingPaths);
+      if (place !== null && this.#hasLiveSample(place)) {
+        this.#representedBySample.set(edge.url, Object.freeze({ path: place, url: edge.url }));
+        represented.push(edge.url);
+        continue;
       }
-      added.push(this.#snapshot(created));
+      const entry = this.#addEntry(edge.url, depth);
+      if (entry.state !== 'SKIPPED') {
+        entry.state = 'QUEUED';
+      }
+      created.push(entry);
     }
-    return added;
+    return { created, represented };
+  }
+
+  /** 場所に、生きている見本（監査を終えられなかった・飛ばした記録でないもの）があるか。 */
+  #hasLiveSample(place: string): boolean {
+    return (this.#samplesByPlace.get(place) ?? []).some((entry) => entry.state !== 'FAILED' && entry.state !== 'SKIPPED');
+  }
+
+  /** 見本だけ読む場所の下の記録を、その場所の見本にする（記録を作るときと、作り直すとき）。 */
+  #addSample(entry: MutableEntry): void {
+    const place = samplingPlaceOf(entry.url, this.#samplingPaths);
+    if (place !== null) {
+      this.#samplesByPlace.set(place, [...(this.#samplesByPlace.get(place) ?? []), entry]);
+    }
+  }
+
+  /**
+   * P25: 先入れした辺を取り消す（入れる前と同じ記録・待ち行列に戻す。先入れした URL の記録は、状態によらず消す）。先入れがなければ何もしない。消した記録の
+   * ページの ID は、次に作る記録が振った順に使う（先入れの後、確定の前に、ほかの URL の記録は作らないので、空いた ID はいつも最後に振った ID）。
+   */
+  withdrawEarlyEdges(): readonly string[] {
+    const early = this.#early;
+    if (early === null) {
+      return [];
+    }
+    this.#reservedPageIds.unshift(...early.entries.map(({ pageId }) => pageId));
+    this.#queue.withdrawEarlyStates(early.stateIds);
+    for (const created of early.entries) {
+      this.#entries.delete(created.url);
+      this.#entriesByStateId.delete(created.stateId);
+      this.#reading.delete(created.stateId);
+      for (const [place, samples] of this.#samplesByPlace) {
+        this.#samplesByPlace.set(place, samples.filter((sample) => sample !== created));
+      }
+    }
+    // 似た画面を見本だけ読む: 先入れで代表した行き先も戻す（見本の決まりも先入れの前に戻る）。
+    for (const url of early.represented) {
+      this.#representedBySample.delete(url);
+    }
+    this.#early = null;
+    return early.entries.map(({ url }) => url);
+  }
+
+  /** P25: 先入れの取り消しで空き、まだ使っていないページの ID の数（保存に書く採番器の次のページの連番を、この数だけ戻す）。 */
+  get reservedPageIdCount(): number {
+    return this.#reservedPageIds.length;
   }
 
   /**
@@ -597,10 +984,11 @@ export class CrawlFrontier {
   /** 初めての URL の記録を作る（ページの ID を採番する。深さが利用者の上限を超えるなら `SKIPPED`、ほかは `DISCOVERED`）。 */
   #addEntry(url: NormalizedHttpUrlEvidence, depth: number): MutableEntry {
     const entry: MutableEntry = {
-      url, depth, pageId: this.#allocator.allocatePageId(), state: 'DISCOVERED', skipReason: null, stateId: stateIdOfUrl(url),
+      url, depth, pageId: this.#reservedPageIds.shift() ?? this.#allocator.allocatePageId(), state: 'DISCOVERED', skipReason: null, stateId: stateIdOfUrl(url), stored: null, storedReason: null,
     };
     this.#entries.set(url, entry);
     this.#entriesByStateId.set(entry.stateId, entry);
+    this.#addSample(entry);
     if (this.#maxDepth !== undefined && depth > this.#maxDepth) {
       entry.state = 'SKIPPED';
       entry.skipReason = MAX_DEPTH_REACHED_REASON;

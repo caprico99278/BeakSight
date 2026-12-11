@@ -1,5 +1,5 @@
-// DEF-087（Task 27 の設計書 4.2、4.5）: isolated world の読み取り（`src/discovery/isolated-read.ts`）と、発見の CDP の session の開け閉め
-// （`src/discovery/cdp-session.ts`）の単体テスト。偽の page と session で確かめる（本物の Chromium の確かめは `discovery-probe.test.ts`）。
+// DEF-087（Task 27 の設計書 4.2、4.5）: isolated world の読み取り（`src/browser/discovery/isolated-read.ts`）と、発見の CDP の session の開け閉め
+// （`src/browser/discovery/cdp-session.ts`）の単体テスト。偽の page と session で確かめる（本物の Chromium の確かめは `discovery-probe.test.ts`）。
 // - 送る命令は、閉じた一覧（`ISOLATED_READ_CDP_COMMANDS`）の 3 つだけで、この順（main frame の id → isolated world → 関数の実行）。関数は
 //   文字列にして、引数は値（JSON）で、結果は値（`returnByValue`）で渡す。
 // - 読めなかった場合（例外の詳細、古い world の id、形の誤り、命令の失敗、期限切れ、session を開けない）は、すべて `FAILED`（fail-closed）。
@@ -7,8 +7,10 @@
 import type { CDPSession, Page } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
 import { wait } from '../../src/core/deadline.js';
-import { DISCOVERY_SESSION_DETACH_TIMEOUT_MS } from '../../src/discovery/cdp-session.js';
-import { ISOLATED_READ_CDP_COMMANDS, ISOLATED_READ_WORLD_NAME, readInIsolatedWorld } from '../../src/discovery/isolated-read.js';
+import { DISCOVERY_SESSION_DETACH_TIMEOUT_MS } from '../../src/browser/discovery/cdp-session.js';
+import {
+  ISOLATED_READ_CDP_COMMANDS, ISOLATED_READ_WORLD_NAME, pressWithPressTimeGuard, readInIsolatedWorld,
+} from '../../src/browser/discovery/isolated-read.js';
 
 const FRAME_ID = 'main-frame';
 const EXECUTION_CONTEXT_ID = 7;
@@ -136,6 +138,29 @@ describe('DEF-087: reading in an isolated world through CDP', () => {
     const { page, sent } = fakeSession(responder());
     expect(await readInIsolatedWorld(page, readInPageExample, INPUT, Date.now() - SHORT_DEADLINE_MS)).toEqual({ status: 'FAILED' });
     expect(sent).toEqual([]);
+  });
+
+  it.each([
+    ['PRESSED', 'the mark says it did not stop', async () => ({ result: { value: false } })],
+    ['STOPPED', 'the mark says it stopped', async () => ({ result: { value: true } })],
+    ['UNKNOWN', 'the mark is gone', async () => ({ result: { value: null } })],
+    ['UNKNOWN', 'the read throws in the page', async () => ({ result: { type: 'object' }, exceptionDetails: { text: 'Uncaught' } })],
+    ['UNKNOWN', 'the document was replaced after the press', async () => {
+      throw new Error('Protocol error (Runtime.callFunctionOn): Cannot find context with specified id');
+    }],
+  ] as const)('tells %s after the press when %s (DEF-369)', async (expected, _case, readMark) => {
+    const facts = JSON.stringify({
+      connected: true, localName: 'button', type: null, role: null, disabled: false, text: '', overrides: [false, false, false, false], formOwnerMatches: true,
+    });
+    let pressed = false;
+    const { page } = fakeSession(responder({
+      'DOM.resolveNode': async () => ({ object: { objectId: 'node' } }),
+      'Runtime.callFunctionOn': async () => (pressed ? readMark() : { result: { value: facts } }),
+    }));
+    const outcome = await pressWithPressTimeGuard(page, EXECUTION_CONTEXT_ID, Date.now() + DISCOVERY_SESSION_DETACH_TIMEOUT_MS, async () => true, async () => {
+      pressed = true;
+    });
+    expect(outcome).toBe(expected);
   });
 
   it('names the closed list of commands and the world', () => {

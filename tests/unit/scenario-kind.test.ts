@@ -18,8 +18,9 @@ describe('CC-106: the one owner of the scenario kinds', () => {
   });
 
   it('makes the scenario contract and the screen re-export the same values of the core', () => {
+    // Q44: 画面は閉じた一覧（`SCENARIO_KINDS`）を使わないので、画面向けの公開し直しは名前つきの値だけを公開し直す。
+    expect(scenarioContracts.SCENARIO_KINDS).toBe(SCENARIO_KINDS);
     for (const module of [scenarioContracts, approvalView]) {
-      expect(module.SCENARIO_KINDS).toBe(SCENARIO_KINDS);
       expect(module.CREATE_SCENARIO_KIND).toBe(CREATE_SCENARIO_KIND);
       expect(module.UPDATE_SCENARIO_KIND).toBe(UPDATE_SCENARIO_KIND);
     }

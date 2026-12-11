@@ -23,7 +23,7 @@ import { sha1Base64OfText } from '../core/ids.js';
 import { HTTP_HEADER_END, bareHostnameOf, connectTlsOverTunnel, requestProxyTunnel, tunnelAuthorityOf } from './proxy-tunnel.js';
 
 /** 握手の失敗の理由（閉じた一覧）。 */
-export const WEBSOCKET_RELAY_FAILURE_REASONS = Object.freeze([
+const WEBSOCKET_RELAY_FAILURE_REASONS = Object.freeze([
   'REQUEST_INVALID', 'HEADER_INVALID', 'PROXY_UNAVAILABLE', 'PROXY_REJECTED', 'TLS_FAILED', 'HANDSHAKE_REJECTED', 'TIMED_OUT', 'ABORTED',
 ] as const);
 export type WebSocketRelayFailureReason = (typeof WEBSOCKET_RELAY_FAILURE_REASONS)[number];

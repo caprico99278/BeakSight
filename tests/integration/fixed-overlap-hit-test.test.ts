@@ -21,7 +21,7 @@ import type { AuditConfig, Viewport } from '../../src/config/types.js';
 import type { EvidencePayloadByType, EvidenceRecord } from '../../src/core/contracts.js';
 import type { LayoutEvidence, NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { createEvidenceId, createPageId } from '../../src/core/ids.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectLayoutEvidence } from '../../src/evidence/layout-collector.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
@@ -31,8 +31,9 @@ import { withGuardedPassivePage } from '../helpers/gate-harness.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 3 * 60_000;
 const VIEWPORT: Viewport = Object.freeze({ width: 400, height: 300 });
 const OCCLUSION = 'FIXED_ELEMENT_OCCLUSION';
 const OVERSIZED = 'OVERSIZED_FIXED_ELEMENT';
@@ -156,7 +157,7 @@ describe('AUD-3b・3c: the classes of the fixed overlaps from the facts of the p
     expect(classOf(OVERSIZED, layout)).toBe('NONE');
     expect(notCountedOf(layout)[`${OCCLUSION}:GEOMETRY_ONLY`]).toBeGreaterThan(0);
     expect(notCountedOf(layout)[`${OVERSIZED}:GEOMETRY_ONLY`]).toBe(1);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('reports a transparent cover that catches the pointer as POINTER_ONLY, with the facts of each point', async () => {
     const layout = await layoutOf('/pointer-only');
@@ -171,7 +172,7 @@ describe('AUD-3b・3c: the classes of the fixed overlaps from the facts of the p
       expect(hitTest?.overlay).toMatchObject({ selector: '#cover', pointerEvents: 'auto', paintsOwnSurface: false, zIndex: '10', position: 'fixed' });
       expect(hitTest?.modal).toEqual({ dialogModal: false, ariaModal: false });
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('reports an opaque cover as RENDER_AND_POINTER', async () => {
     const layout = await layoutOf('/opaque-cover');
@@ -179,7 +180,7 @@ describe('AUD-3b・3c: the classes of the fixed overlaps from the facts of the p
     expect(classOf(OVERSIZED, layout)).toBe('RENDER_AND_POINTER');
     const [hitTest] = coverHitTestsOf(layout);
     expect(hitTest?.points[0]?.layers[0]).toMatchObject({ selector: '#cover', relation: 'OVERLAY', backgroundColor: 'rgb(255, 255, 255)', effectiveOpacity: 1 });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not report a normal modal (showModal), and counts it as MODAL', async () => {
     const layout = await layoutOf('/modal');
@@ -187,7 +188,7 @@ describe('AUD-3b・3c: the classes of the fixed overlaps from the facts of the p
     expect(classOf(OVERSIZED, layout)).toBe('NONE');
     expect(notCountedOf(layout)[`${OCCLUSION}:MODAL`]).toBeGreaterThan(0);
     expect(coverHitTestsOf(layout)[0]?.modal).toMatchObject({ dialogModal: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('reports an opaque band with pointer-events: none as RENDER_ONLY', async () => {
     const layout = await layoutOf('/render-only');
@@ -195,13 +196,13 @@ describe('AUD-3b・3c: the classes of the fixed overlaps from the facts of the p
     expect(classOf(OVERSIZED, layout)).toBe('RENDER_ONLY');
     // hit-test は `pointer-events: none` の帯を返さない（最前面は覆われる内容）。
     expect(coverHitTestsOf(layout)[0]?.points.every((point) => point.topRelation !== 'OVERLAY')).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not report the content under a bottom band that the scroll reveals, and counts it as SCROLL_REVEALABLE', async () => {
     const layout = await layoutOf('/scroll-band');
     expect(classOf(OCCLUSION, layout)).toBe('NONE');
     expect(notCountedOf(layout)[`${OCCLUSION}:SCROLL_REVEALABLE`]).toBeGreaterThan(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('prefers COVERED: a fixed frame that holds the content is not a cover', async () => {
     const layout = await layoutOf('/frame-with-content');
@@ -211,7 +212,7 @@ describe('AUD-3b・3c: the classes of the fixed overlaps from the facts of the p
     const frame = layout.fixedElements.find((element) => element.selector === '#cover');
     // 最前面は外枠の中の内容か外枠で、外枠の下には祖先のほかに何もない。
     expect(frame?.hitTest?.points.every((point) => !point.targetFound)).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-3b・3c: the facts of the classes at a width of the stress sweep', () => {
@@ -233,11 +234,11 @@ describe('AUD-3b・3c: the facts of the classes at a width of the stress sweep',
     const root = await mkdtemp(join(tmpdir(), 'beaksight-hit-test-'));
     temporaryDirectories.push(root);
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: root,
       navigationPacer: createTestNavigationPacer(config),
       safetyViolationRecorded: () => false,
@@ -254,5 +255,5 @@ describe('AUD-3b・3c: the facts of the classes at a width of the stress sweep',
     const stressFinding = outcome.result.findings.find((finding) => finding.ruleId === OCCLUSION && finding.groupingKeys?.some(({ name, value }) => name === 'stressWidth' && value === '800'));
     expect(stressFinding).toBeDefined();
     expect(fixedOverlapOfFinding({ ruleId: OCCLUSION, keys: stressFinding?.groupingKeys ?? [] }, layout.payload)?.overlapClass).toBe('RENDER_AND_POINTER');
-  }, TEST_TIMEOUT_MS);
+  });
 });

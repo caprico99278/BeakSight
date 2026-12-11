@@ -2,7 +2,7 @@ import type { Browser, Page } from 'playwright';
 import { describe, expect, it, vi } from 'vitest';
 import { createPageId } from '../../src/core/ids.js';
 import { DOM_COLLECTION_PART_SIZE, DOM_TEXT_PART_LENGTH, collectDomEvidence, recordedDomEvidenceOf } from '../../src/evidence/dom-collector.js';
-import { probePageCandidates } from '../../src/discovery/probe.js';
+import { probePageCandidates } from '../../src/browser/discovery/probe.js';
 import { useHeadlessChromium } from '../helpers/chromium.js';
 
 let browser: Browser;
@@ -188,7 +188,7 @@ describe('collectDomEvidence', () => {
     expect(evidence.forms).toEqual([
       {
         method: 'get',
-        action: '',
+        action: null,
         fields: [{
           type: 'text',
           name: 'inside',
@@ -210,7 +210,7 @@ describe('collectDomEvidence', () => {
       },
       {
         method: 'get',
-        action: '',
+        action: null,
         fields: [],
         submitControls: [{ type: 'submit', name: 'borrowed', value: '', text: 'Borrowed', truncated: false }],
         omittedFieldCount: 0,
@@ -476,8 +476,8 @@ describe('collectDomEvidence facts for Task 12 rules (V5)', () => {
 
       // RVP-5: その id を参照する要素の数（0 と 1 以上を区別する）。
       expect(evidence.duplicateIds).toEqual([
-        { id: 'dup', count: 3, truncated: false, referenceCount: 3 },
-        { id: 'twice', count: 2, truncated: false, referenceCount: 0 },
+        { id: 'dup', count: 3, truncated: false, referenceCount: 3, places: ['NONE', 'NONE', 'NONE'] },
+        { id: 'twice', count: 2, truncated: false, referenceCount: 0, places: ['NONE', 'NONE'] },
       ]);
       expect(evidence.truncation.omittedDuplicateIdCount).toBe(0);
       expect(Object.isFrozen(evidence.duplicateIds)).toBe(true);
@@ -677,6 +677,18 @@ describe('collectDomEvidence collection in parts and truncation records (V9, COV
       expect(evidence.images[0]).toMatchObject({ src: url, resolvedUrl: url, truncated: false });
       expect(evidence.forms[0]).toMatchObject({ action: url, truncated: false });
       expect(evidence.truncation.documentFields).toEqual({ title: false, metaDescription: false, canonicalUrl: false, lang: false });
+    } finally {
+      await page.close();
+    }
+  });
+
+  // R12-U3: action の属性のない form（`null`）と、空の値の form（`''`）を分けて記録する。
+  it('records a missing action attribute as null and an empty one as an empty string', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent('<form><input name="q"></form><form action=" "><input name="r"></form>');
+      const evidence = await collectDomEvidence(page, createPageId(40));
+      expect(evidence.forms.map(({ action }) => action)).toEqual([null, '']);
     } finally {
       await page.close();
     }

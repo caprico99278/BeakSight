@@ -1,8 +1,9 @@
-import type { BrowserContext, Page } from 'playwright';
+import type { BrowserContext } from 'playwright';
 import type { BrowserContextFactory } from '../browser/context-factory.js';
 import { awaitBeforeDeadline, resolveTimeoutMs } from '../core/deadline.js';
 import { CONTEXT_CLOSE_TIMEOUT_MS } from '../core/limits.js';
 import { isPassiveRequestGuardClosed } from '../safety/passive-request-guard.js';
+import { SYSTEM_CLOCK, type Clock } from '../core/clock.js';
 
 /**
  * 閉じる処理のどの手順で失敗したか。`context` は Context を閉じる処理。
@@ -37,6 +38,10 @@ export interface PassiveSessionCloseFailure {
 export interface PassiveCloseDeadlineOptions {
   /** 待つ時間の上限（ms）。正の安全な整数。 */
   readonly timeoutMs?: number | undefined;
+  /** Q18: 期限を読む時計（テストだけが差し込む）。省略すると本物の時計。 */
+  readonly clock?: Pick<Clock, 'now'> | undefined;
+  /** P02: factory の `closePassiveContext` の `onReleased`（同じ画面の次のセッションを、閉じる前の待ちと重ねて始めてよい印）。 */
+  readonly onReleased?: (() => void) | undefined;
 }
 
 /**
@@ -67,9 +72,11 @@ export async function closePassiveContextBeforeDeadline(
   if (isPassiveRequestGuardClosed(context)) {
     return null;
   }
+  const clock = options.clock ?? SYSTEM_CLOCK;
   const outcome = await awaitBeforeDeadline(
-    (async (): Promise<void> => factory.closePassiveContext(context))(),
-    Date.now() + timeoutMs,
+    (async (): Promise<void> => factory.closePassiveContext(context, options.onReleased))(),
+    clock.now() + timeoutMs,
+    clock,
   );
   switch (outcome.status) {
     case 'FULFILLED':
@@ -89,6 +96,7 @@ export async function closePassiveContextBeforeDeadline(
  *   Playwright は、閉じ始めたページの要求で Context の route を呼ばないためである）。
  * - Context を閉じる処理の期限は `timeouts.contextCloseTimeoutMs`（既定は `CONTEXT_CLOSE_TIMEOUT_MS`。DEF-008）。Guard がすでに
  *   Context を閉じていれば、閉じ直さない。
+ * - P02: `onReleased` は factory の `closePassiveContext` へ渡す（閉じ終える前に、次のセッションを始めてよい印）。
  *
  * 失敗は投げずに、一覧で返す（Context を閉じる処理の失敗だけなので、0件か1件）。例外にするか、理由として記録するかは、
  * 呼び出し側が決める。例外を投げる（reject する）のは、注入した Context を閉じる処理の期限が正の安全な整数でない場合
@@ -98,13 +106,14 @@ export async function closePassivePageAndContext(
   factory: Pick<BrowserContextFactory, 'closePassiveContext'>,
   context: BrowserContext | undefined,
   timeouts: PassiveSessionCloseTimeouts = {},
+  onReleased?: () => void,
 ): Promise<readonly PassiveSessionCloseFailure[]> {
   const contextCloseTimeoutMs = resolveTimeoutMs(timeouts.contextCloseTimeoutMs, CONTEXT_CLOSE_TIMEOUT_MS);
   const failures: PassiveSessionCloseFailure[] = [];
   if (context === undefined) {
     return Object.freeze(failures);
   }
-  const contextFailure = await closePassiveContextBeforeDeadline(factory, context, { timeoutMs: contextCloseTimeoutMs });
+  const contextFailure = await closePassiveContextBeforeDeadline(factory, context, { timeoutMs: contextCloseTimeoutMs, onReleased });
   if (contextFailure !== null) {
     failures.push(contextFailure);
   }

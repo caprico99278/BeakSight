@@ -624,6 +624,11 @@ export interface SpaAuthSiteOptions {
    */
   readonly memberListEditMovesAway?: boolean | 'NEW_TAB';
   /**
+   * DEF-367（React のふつうの形）: `memberListEditMovesAway` の登録と編集の画面の欄と保存のボタンを、送信先を書かない `<form>` で包む（保存は submit のボタンで、
+   * スクリプトが submit を受け持ち、既定の送信を止めて同じ API を呼ぶ）。省略は今のまま（form なし）。
+   */
+  readonly memberSaveInForm?: boolean;
+  /**
    * DEF-198（一覧の行の更新の設計書 5.9。実テスト環境の形）: form のない会員の画面の保存に、所属の絞り込みと本文の鍵を足す。登録の POST の本文に、ページが
    * 入れる所属の鍵（`SPA_MEMBER_TENANT_KEY` = `SPA_MEMBER_TENANT_VALUE`）。更新の PATCH は `id=eq.<番号>&<所属の鍵>=eq.<所属の値>&select=…` で、本文に
    * 番号の鍵 `id` と所属の鍵（ページが入れる値）。サーバは、行の所属（登録の本文の値。`addMember` の行は `SPA_MEMBER_TENANT_VALUE`）と、所属の絞り込みが
@@ -1722,7 +1727,10 @@ const run = async () => {
     }
     setState(C.member, response.ok ? 'saved' : 'error');
   };
-  byId('save').addEventListener('click', onSave);
+  // DEF-367: memberSaveInForm は、送信先を書かない form の submit をスクリプトが受け持つ（既定の送信は止める）。
+  const memberForm = document.querySelector('#member-form');
+  if (memberForm === null) byId('save').addEventListener('click', onSave);
+  else memberForm.addEventListener('submit', (event) => { event.preventDefault(); void onSave(event); });
   // OP-P（P1・P2）: 3 つの欄がそろった入力の事象の後、遅れて 1 回だけ、保存のボタンか欄を作り直す（React の再描画。押す前に起きる）。
   if (C.inputQuirk === 'rerenderSaveAfterFill' || C.inputQuirk === 'rerenderFieldsAfterFill' || C.inputQuirk === 'resetFieldsAfterFill') {
     const fieldIds = ['name', 'member-email', 'note'];
@@ -2509,13 +2517,17 @@ export async function startSpaAuthSite(options: SpaAuthSiteOptions = {}): Promis
     const crowdedEditScreen = options.crowdedEditScreen === true;
     const createSaveInDialog = options.createSaveInDialog === true;
     const plainFormless = extraPressTargets === 0 && !secondSaveButton && hostileInput === null && !crowdedEditScreen && !createSaveInDialog;
+    /** DEF-367: 会員の欄と保存のボタンを、送信先を書かない form で包む（指定のときだけ）。 */
+    const inFormOf = (page: string): string => (options.memberSaveInForm === true
+      ? page.replace('<label>名前', '<form id="member-form"><label>名前').replace('<button id="save" type="button">保存</button>', '<button id="save" type="submit">保存</button></form>')
+      : page);
     if (formlessMemberScreens && url.pathname === SPA_APP_PATHS.memberNew) {
       // OP-L（L1）: 遅れて描く指定のときは、欄と保存のボタンを template に入れ、スクリプトが遅れて描く。
       if (plainFormless && memberNewRenderDelayMs !== null) {
         return html(deferredMemberNewPageOf(FORMLESS_MEMBER_NEW_PAGE));
       }
       const newPage = plainFormless
-        ? FORMLESS_MEMBER_NEW_PAGE
+        ? inFormOf(FORMLESS_MEMBER_NEW_PAGE)
         : formlessMemberPageHtml('会員の登録', false, extraPressTargets, secondSaveButton, hostileInput, createSaveInDialog);
       // ARR-2: 札の欄を、備考の欄の前に置く（登録の画面だけ）。ARR-3: 行の欄も、備考の欄の前に置く。
       const rowsPage = options.memberArrayRows === undefined ? newPage : newPage.replace('<label>備考', `${arrayRowsHtmlOf(options.memberArrayRows)}<label>備考`);
@@ -2527,7 +2539,7 @@ export async function startSpaAuthSite(options: SpaAuthSiteOptions = {}): Promis
     if (formlessMemberScreens && (/^\/admin\/members\/[0-9]+\/edit$/u.test(url.pathname)
       || (editMovesAway && /^\/admin\/members\/[0-9]+$/u.test(url.pathname)))) {
       return html(plainFormless
-        ? FORMLESS_MEMBER_EDIT_PAGE
+        ? inFormOf(FORMLESS_MEMBER_EDIT_PAGE)
         : formlessMemberPageHtml('会員の更新', true, extraPressTargets, secondSaveButton, hostileInput, false, crowdedEditScreen));
     }
     // T43d: `sharedHeaderLink` のときは、ログインの画面と管理画面の両方に、同じ見出しのリンク（`SPA_SHARED_HEADER_LINK`）を出す。

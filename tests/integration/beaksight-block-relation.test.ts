@@ -32,6 +32,7 @@ import { READ_METHODS } from '../helpers/leak-places.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createRunLauncher, runWithCoordinator } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 const RUN_TEST_TIMEOUT_MS = 300_000;
 const HTTP_OK = 200;
@@ -142,6 +143,7 @@ beforeAll(async () => {
   });
   outputDirectory = await mkdtemp(join(tmpdir(), 'beaksight-bn-cd-'));
   const result: AuditRunResult = await runWithCoordinator({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     config: createTestConfig(app.origin, INDEX_PATH, { viewports: { stressWidths: [] } }),
     launchBrowser: runLauncher.launcher,
     outputDirectory,

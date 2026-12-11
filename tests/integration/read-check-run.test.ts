@@ -31,7 +31,7 @@ import type { WorkerStartReadCheck } from '../../src/control/worker-protocol.js'
 import { DISCOVERY_ARTIFACT_FILE_NAME, READ_EVIDENCE_ARTIFACT_FILE_NAME, artifactFilePath } from '../../src/core/artifact-layout.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
 import { discoveryCandidatesOf, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import type { ReadCheckExpectation, ReadCheckParameters } from '../../src/discovery/read-check-contracts.js';
 import type { ReadCheckExecutedEvidence, ReadEvidenceDocument } from '../../src/discovery/read-check-evaluation.js';
@@ -50,10 +50,11 @@ import {
   type DiscoverySiteRequest,
 } from '../helpers/discovery-site-fixture.js';
 import { READ_METHODS } from '../helpers/leak-places.js';
+import { beforeNavigationOf, type NavigationLoadKind } from '../../src/crawl/navigation-pacer.js';
 import { createTestNavigationPacer, forwardingNavigationPacer } from '../helpers/navigation-pacer.js';
 import { TEST_FACTORY_OPTIONS, createTestConfig } from '../helpers/test-config.js';
 import { TEST_SHORT_SETTLE_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
-import { discoverySettlePolicyOf } from '../../src/discovery/settle.js';
+import { discoverySettlePolicyOf } from '../../src/browser/discovery/settle.js';
 
 const TEST_TIMEOUT_MS = 240_000;
 /** 読み込みの最小の間隔（ms。ループバックの fixture なので短くする）。 */
@@ -68,10 +69,18 @@ const pathOf = (path: string): string => path.split('?')[0] ?? path;
  * 読み込みの間隔の確かめ（`discovery-run.test.ts` と同じ方式）: 読み込みの開始（pacer の記録）の間隔が設定の値以上（許容なし）で、開始の数と
  * サーバに届いた管理画面の HTML の要求の数が同じで、k 番目の要求は k 番目の開始の後に届く。
  */
-const expectPaced = (starts: readonly number[], documents: readonly { readonly at: number }[], intervalMs: number): void => {
+const expectPaced = (
+  starts: readonly number[], loads: readonly (NavigationLoadKind | undefined)[], documents: readonly { readonly at: number }[], intervalMs: number,
+): void => {
   expect(starts).toHaveLength(documents.length);
-  starts.slice(1).forEach((start, index) => {
-    expect(start - (starts[index] ?? Number.NaN), `interval before navigation ${index + 1}`).toBeGreaterThanOrEqual(intervalMs);
+  // DEF-340: 間隔は次の画面の前だけ（同じ画面の READ の URL は待たない）。種類のない読み込みはない。
+  // P13: 間隔は、前の画面の最初の読み込み（`NEXT_SCREEN`）から数える。
+  expect(loads).toHaveLength(starts.length);
+  expect([...new Set(loads)].sort()).toEqual(['NEXT_SCREEN', 'WITHIN_SCREEN']);
+  const nextScreenStarts = starts.filter((_start, index) => loads[index] === 'NEXT_SCREEN');
+  nextScreenStarts.forEach((start, index) => {
+    if (index === 0) return;
+    expect(start - (nextScreenStarts[index - 1] ?? Number.NaN), `interval before screen ${index}`).toBeGreaterThanOrEqual(intervalMs);
   });
   documents.forEach((request, index) => {
     expect(request.at, `request ${index} reaches the server after its start`).toBeGreaterThanOrEqual(starts[index] ?? Number.NaN);
@@ -186,6 +195,7 @@ interface Run {
   readonly text: string;
   readonly sessionLost: readonly string[];
   readonly starts: readonly number[];
+  readonly loads: readonly (NavigationLoadKind | undefined)[];
 }
 
 /**
@@ -200,6 +210,7 @@ const runReadChecks = async (readChecks: readonly WorkerStartReadCheck[], overri
   const config: AuditConfig = { ...shared, output: { ...shared.output, directory: join(outputDirectory, `job-${readCheckJobCount}`) } };
   const sessionLost: string[] = [];
   const starts: number[] = [];
+  const loads: (NavigationLoadKind | undefined)[] = [];
   const pacer = createTestNavigationPacer(config);
   const outcome = await executeReadCheckRun({
     config,
@@ -212,8 +223,9 @@ const runReadChecks = async (readChecks: readonly WorkerStartReadCheck[], overri
     stopSignal: new AbortController().signal,
     // RB-11（TEST-TIME-B）: ループバックの fixture なので、読む前の落ち着きの待ちを短くする（本番の値は `production-wait-values`）。
     settlePolicy: discoverySettlePolicyOf(TEST_SHORT_SETTLE_OBSERVATION_WINDOWS),
-    navigationPacer: forwardingNavigationPacer(pacer, async () => {
-      const waitedMs = await pacer.beforeNavigation();
+    navigationPacer: forwardingNavigationPacer(pacer, async (lane, load) => {
+      const waitedMs = await beforeNavigationOf(pacer, lane, load);
+      loads.push(load);
       starts.push(pacer.snapshot().lastNavigationStartedAtMs ?? Number.NaN);
       return waitedMs;
     }),
@@ -230,7 +242,7 @@ const runReadChecks = async (readChecks: readonly WorkerStartReadCheck[], overri
   expect((await validateArtifact('read-evidence', document)).ok).toBe(true);
   // AS-b: 結果の記録に、実効の監査の段の送信の扱いを残す（このファイルの設定は既定の読み取りだけ）。
   expect(document.auditSendPolicy).toBe('READ_ONLY');
-  return { outcome, document, text, sessionLost, starts };
+  return { outcome, document, text, sessionLost, starts, loads };
 };
 
 const executed = (document: ReadEvidenceDocument, readCheckId: string): ReadCheckExecutedEvidence => {
@@ -277,7 +289,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow, the reque
     expect(requests.filter(({ path }) => path.startsWith(R.privateArea) || path.includes('delete') || path.includes('api_key'))).toEqual([]);
     expect(documentsSince(since).map(({ path }) => pathOf(path))).toEqual([R.exitSearch, R.orders, R.secretSearch]);
     expect(run.text.includes('example-value')).toBe(false);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not read when a value or a name to send has a dangerous word of the discovery, also a Japanese one (T27R-fix-1, DEF-088)', async () => {
     const orders = formOn(discovered, R.orders);
@@ -297,7 +309,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow, the reque
     expect(site.requests.slice(since).filter(({ method }) => !READ_METHODS.has(method))).toEqual([]);
     expect(run.document.checks.map((check) => (check.state === 'EXECUTED' ? [check.result, check.detail, check.url] : [])))
       .toEqual(checks.map(() => ['READ_BLOCKED_BY_POLICY', 'PARAMETER_DANGEROUS_WORD', null]));
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not read when a field to send became hidden, readonly or disabled after the definition was saved (CCX-10, fail-closed)', async () => {
     const shape = formOn(discovered, R.shape);
@@ -314,7 +326,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow, the reque
       expect(site.requests.slice(since).filter(({ path }) => path.includes('?') || pathOf(path) === R.orders), variant).toEqual([]);
       expect(site.requests.slice(since).filter(({ method }) => !READ_METHODS.has(method)), variant).toEqual([]);
     }
-  }, TEST_TIMEOUT_MS * 2);
+  });
 
   it('cannot load another page in a Context after the freeze (the reason the READ URL is read in a new Context)', async () => {
     const config = configFor();
@@ -338,7 +350,7 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow, the reque
       await factory.close();
       await browser.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow (%s)', (_name, launcher) => {
@@ -390,12 +402,12 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow (%s)', 
     expect(readUrls.map((url) => url.searchParams.get('q') ?? url.searchParams.get('status') ?? url.searchParams.get('id')))
       .toEqual(['りんご', 'りんご', 'closed', 'ぶどう', 'A-2', 'A-2', 'A-1']);
     expect(requests.filter(({ path }) => path.includes('authenticity_token') || path.includes('scope='))).toEqual([]);
-    expectPaced(run.starts, documents, NAVIGATION_INTERVAL_MS);
+    expectPaced(run.starts, run.loads, documents, NAVIGATION_INTERVAL_MS);
 
     // 秘密と表の全体: 成果物に出ない（表の各行の目印も出ない）。
     expect(leaked(run.text)).toEqual([]);
     expect(site.secretValues().length).toBeGreaterThan(5);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('returns UNDETERMINED without comparing for HTTP 4xx and 5xx', async () => {
     const broken = formOn(discovered, R.brokenSearch);
@@ -406,7 +418,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow (%s)', 
     const run = await runReadChecks(checks);
     expect(run.document.checks.map((check) => (check.state === 'EXECUTED' ? [check.result, check.detail, check.httpStatus, check.expectations] : [])))
       .toEqual([['UNDETERMINED', 'HTTP_ERROR_STATUS', 404, []], ['UNDETERMINED', 'HTTP_ERROR_STATUS', 500, []]]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // PRE42-CC 組 R（CC-042）: 600 以上の決まっていない status も、今どおり誤りとして扱う（対象の画面の候補を読まない）。
   it('treats a non-standard HTTP status of 600 or more of the target page as an error, and does not read its candidates', async () => {
@@ -416,7 +428,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow (%s)', 
     const target = await runReadChecks([readCheckOf(broken, { kind: 'missing' }, [{ kind: 'TEXT_CONTAINS', text: '誤り' }])]);
     expect(target.document.checks.map((check) => (check.state === 'EXECUTED' ? [check.result, check.detail] : [check.state])))
       .toEqual([['UNDETERMINED', 'TARGET_PAGE_UNREADABLE']]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-164: READ の URL の画面が 600 以上の status を返しても、観察した status を捨てずに成果物を書く（判定は今どおり誤り）。成果物の `httpStatus` の
   // 範囲は、Chromium が渡しうる値（`OBSERVABLE_HTTP_STATUS_RANGE`）。
@@ -426,7 +438,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow (%s)', 
     const run = await runReadChecks([readCheckOf(broken, { kind: 'missing' }, [{ kind: 'TEXT_CONTAINS', text: '誤り' }])]);
     expect(run.document.checks.map((check) => (check.state === 'EXECUTED' ? [check.result, check.detail, check.httpStatus, check.expectations] : [check.state])))
       .toEqual([['UNDETERMINED', 'HTTP_ERROR_STATUS', 600, []]]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not read when the candidate drifted (a field added, POST) or is no longer READ (a JS binding), or the page is unknown', async () => {
     const shape = formOn(discovered, R.shape);
@@ -449,7 +461,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T27e: the READ check job flow (%s)', 
     const unknown = await runReadChecks([readCheckOf(shape, { q: 'りんご' }, expectations, null)]);
     expect(unknown.document.checks.map((check) => (check.state === 'EXECUTED' ? [check.result, check.detail] : []))).toEqual([['READ_CANDIDATE_DRIFTED', 'TARGET_PAGE_UNKNOWN']]);
     expect(documentsSince(since)).toEqual([]);
-  }, TEST_TIMEOUT_MS * 2);
+  });
 
   // RB-11: セッションの切れと止める印で残りを確かめない段の輪は、偽の段の口の単体（`tests/unit/read-check-loop.test.ts`）が確かめる。
 });

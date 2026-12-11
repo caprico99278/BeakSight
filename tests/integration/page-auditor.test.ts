@@ -31,7 +31,7 @@ import {
 } from '../../src/core/limits.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import type { NavigationPacer } from '../../src/crawl/navigation-pacer.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { collectAccessibilityEvidence } from '../../src/evidence/accessibility-collector.js';
 import { collectResizedStressLayout, collectStressLayout, type StressLayoutOptions } from '../../src/evidence/layout-collector.js';
 import { isOutsideRunAuditScope } from '../../src/orchestration/authenticated-run.js';
@@ -48,6 +48,7 @@ import { createDeferred } from '../helpers/deferred.js';
 import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const AUDIT_TEST_TIMEOUT_MS = 180_000;
 const SLOW_RESPONSE_DELAY_MS = 30_000;
@@ -162,8 +163,7 @@ async function auditFixture(server: FixtureServer, pathname: string, options: Au
     contextFactory,
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     navigationPacer: createTestNavigationPacer(config),
     ...(options.createRuleEngine === undefined ? {} : { createRuleEngine: options.createRuleEngine }),
@@ -406,7 +406,7 @@ describe('PageAuditor Desktop and Mobile independence (Task 14 Step 3)', () => {
     expect(desktopOverflow.every((finding) => finding.message.startsWith('レスポンシブの幅'))).toBe(true);
     expect(remainingContextCount).toBe(0);
     await expect(validateArtifact('page', JSON.parse(JSON.stringify(result)) as unknown)).resolves.toEqual({ ok: true });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor on a page whose main container scrolls by itself (DEF-207)', () => {
@@ -425,7 +425,7 @@ describe('PageAuditor on a page whose main container scrolls by itself (DEF-207)
       expect(dom?.payload.headings.map((heading) => heading.text)).toContain('Late inner heading');
     }
     await expect(validateArtifact('page', JSON.parse(JSON.stringify(result)) as unknown)).resolves.toEqual({ ok: true });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor navigation failures (4.3.0, 4.5.4)', () => {
@@ -472,7 +472,7 @@ describe('PageAuditor navigation failures (4.3.0, 4.5.4)', () => {
     expect(evidenceTypesOf(outcome, 'mobile')).toEqual([]);
     expect(remainingContextCount).toBe(0);
     await expect(validateArtifact('page', JSON.parse(JSON.stringify(result)) as unknown)).resolves.toEqual({ ok: true });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   it('marks both viewports FAILED on an external redirect (not audited) and records the network Evidence', async () => {
     const external = await startServer();
@@ -497,7 +497,7 @@ describe('PageAuditor navigation failures (4.3.0, 4.5.4)', () => {
     expect(outcome.safety.invariantViolationCount).toBe(0);
     expect(remainingContextCount).toBe(0);
     await expect(validateArtifact('page', JSON.parse(JSON.stringify(result)) as unknown)).resolves.toEqual({ ok: true });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   /**
    * 理由が `NAVIGATION_FAILED` で、`detail` が `FAILED:<Chromium のエラーのコード>` の形、かつ、そのコードが網の層の失敗の一覧
@@ -545,7 +545,7 @@ describe('PageAuditor navigation failures (4.3.0, 4.5.4)', () => {
     }
     expect(remainingContextCount).toBe(0);
     await expect(validateArtifact('page', JSON.parse(JSON.stringify(result)) as unknown)).resolves.toEqual({ ok: true });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // RB-10: collector の例外・PARTIAL・設定で外した段は、偽の口の単体（`tests/unit/page-auditor-steps.test.ts`）へ移した。
@@ -581,7 +581,7 @@ describe('PageAuditor collector failures (4.5.5)', () => {
       // 失敗させた段の画像は残らない（AUD-3d の続き: 確かめ直しの段の画像は、別の部品で撮るので残る）。
       expect(evidenceOf(outcome, 'screenshot', viewport).filter((record) => record.capture?.phase !== 'recheck')).toHaveLength(0);
     }
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   it('marks the viewport FAILED when the renderer process crashes, without waiting for work on the crashed page', async () => {
     const server = await startServer();
@@ -627,7 +627,7 @@ describe('PageAuditor collector failures (4.5.5)', () => {
     expect(remainingContextCount).toBe(0);
     await expect(validateArtifact('page', JSON.parse(JSON.stringify(outcome.result)) as unknown))
       .resolves.toEqual({ ok: true });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
 });
 
@@ -645,8 +645,7 @@ describe('PageAuditor attempt argument (DEF-007)', () => {
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: tmpdir(),
       navigationPacer: createTestNavigationPacer(config),
       safetyViolationRecorded: NEVER_STOP_FOR_SAFETY,
@@ -701,15 +700,13 @@ describe('PageAuditor page close deadline (DEF-006, DEF-038)', () => {
     expect(pageCloseStartedAt).toEqual([]);
     expect(contextCloseStartedAt).toHaveLength(2);
     expect(elapsedMs).toBeLessThan(AUDIT_TEST_TIMEOUT_MS / 2);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // P18c（DEF-008。Task 18 の前の整理の設計書 4.2、4.4）: Page Auditor の Context と page の作成・終了と、Interaction の session の
 // 作成を、期限付きで待つ。作成の期限切れはビューポートの失敗（`DEADLINE_EXCEEDED`、場面 `passive-context`）、終了の期限切れは
 // 閉じる処理の失敗として記録する。遅れて届いた Context と session は閉じる。どのテストも、実際の期限を待たず、短い期限を注入する。
 describe('PageAuditor session open and close deadlines (DEF-008)', () => {
-  /** 期限を守らない（終わらない処理を待ち続ける）場合に、テストを失敗にする上限。 */
-  const DEADLINE_AUDIT_TEST_TIMEOUT_MS = 60_000;
   /** session の作成の期限切れの理由のコード（C18n）。詳細はない。 */
   const SESSION_OPEN_DEADLINE_REASON = 'SESSION_OPEN_DEADLINE';
   /** Passive の Context と page の作成の期限切れの理由（ビューポートの失敗）。 */
@@ -800,7 +797,7 @@ describe('PageAuditor session open and close deadlines (DEF-008)', () => {
     expect(server.getRequestObservations()).toEqual([]);
     await expect(validateArtifact('page', JSON.parse(JSON.stringify(outcome.result)) as unknown))
       .resolves.toEqual({ ok: true });
-  }, DEADLINE_AUDIT_TEST_TIMEOUT_MS);
+  });
 
   it('records passive-context-close for a Context close that does not finish, and goes on to the next viewport', async () => {
     const server = await startServer();
@@ -847,7 +844,7 @@ describe('PageAuditor session open and close deadlines (DEF-008)', () => {
       expect(waited).toBeGreaterThanOrEqual(SHORT_CLOSE_DEADLINE_MS - TIMER_TOLERANCE_MS);
       expect(waited).toBeLessThan(CONTEXT_CLOSE_TIMEOUT_MS);
     }
-  }, DEADLINE_AUDIT_TEST_TIMEOUT_MS);
+  });
 
   // RB-10: 閉じる期限切れの代表は上の 1 本（Passive の Context）。幅の走査の閉じる期限切れと失敗の理由の訳は偽の口の単体、候補の session の作成の期限切れ
   // （`SESSION_OPEN_DEADLINE`）は isolated-auditor と passive-session-open の単体が受け持つ。遅れて届く失敗の代表は下の 1 本。
@@ -900,7 +897,7 @@ describe('PageAuditor session open and close deadlines (DEF-008)', () => {
     } finally {
       process.off('unhandledRejection', onUnhandledRejection);
     }
-  }, DEADLINE_AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 describe('PageAuditor on an SVG image without intrinsic dimensions (T12b)', () => {
@@ -914,7 +911,7 @@ describe('PageAuditor on an SVG image without intrinsic dimensions (T12b)', () =
       expect(dom?.payload.images).toMatchObject([{ resolvedUrl: `${server.origin}/unsized-image.svg`, complete: true }]);
     }
     expect(outcome.result.findings.filter((finding) => finding.ruleId === 'IMAGE_LOAD_FAILED')).toEqual([]);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // P14e（R14 の I1、設計書 4.5.7）: ページの期限を守る。メインスレッドが止まったページでも、期限を過ぎたら残りの段階を行わず、
@@ -992,7 +989,7 @@ describe('PageAuditor page deadline (R14 I1)', () => {
     } finally {
       process.off('unhandledRejection', onUnhandledRejection);
     }
-  }, BUSY_LOOP_AUDIT_LIMIT_MS * 2);
+  });
 
   // RB-10: 止まった main thread の代表は上の 1 本。Run の時間の上限で次のビューポートを始めないことは偽の口の単体、見張りが Run の時間の上限で段を終える
   // ことは `tests/unit/progress-watch.test.ts` が受け持つ。
@@ -1024,7 +1021,7 @@ describe('PageAuditor Guard installation failure that closes the Context (R14r I
     expect(outcome.result.viewports.mobile.status).toBe('AUDITED');
     await expect(validateArtifact('page', JSON.parse(JSON.stringify(outcome.result)) as unknown))
       .resolves.toEqual({ ok: true });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   // RB-10: 幅の走査の道の GUARD_INSTALLATION_FAILED は、同じ事象（Guard が Context を閉じる）なので上の 1 本に寄せた。collector に期限を渡さず見張りの口を渡す
   // ことは、偽の口の単体へ移した。
@@ -1063,7 +1060,7 @@ describe('PageAuditor: the stress sweep waits for the page to settle before meas
     for (const { waitedMs } of settled) {
       expect(waitedMs).toBeGreaterThanOrEqual(TEST_SHORT_AUDIT_OBSERVATION_WINDOWS.pageSettle.stableWindowMs - TIMER_TOLERANCE_MS);
     }
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   it('settles a width that only keeps growing with no new structure, without waiting for the run time limit (T44R2 I-6, changed by L1 and DEF-245 D)', async () => {
     const server = await startServer();
@@ -1095,7 +1092,7 @@ describe('PageAuditor: the stress sweep waits for the page to settle before meas
     expect(outcome.result.viewports.desktop.incompleteReasons.filter(({ detail }) => detail?.startsWith('stress-layout:') === true)).toEqual([]);
     const [sweep] = firstPassLayoutOf(outcome, 'desktop')?.payload.stressSweep ?? [];
     expect(sweep?.width).toBe(320);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // P14e（R14 の m4）: Page Auditor を通しても、Passive では GET・HEAD 以外がサーバに届かず、遮断の事実から Finding ができる。
@@ -1129,7 +1126,7 @@ describe('PageAuditor Passive non-read requests (R14 m4)', () => {
       expect(findings[0]?.evidenceRefs).toEqual([safety[0]?.evidenceId]);
     }
     expect(outcome.safety.invariantViolationCount).toBe(0);
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // C18f（Task 19 の前の整理の設計書 4.5、RC18a の指摘2）: 違反を検出した後は、同じページの次のビューポートと、幅の走査の次の幅を
@@ -1188,7 +1185,7 @@ describe('PageAuditor: no new viewport or stress width after a safety invariant 
     expect(outcome.result.viewports.mobile).toMatchObject({ status: 'SKIPPED', incompleteReasons: [SAFETY_VIOLATION_ABORT] });
     await expect(validateArtifact('page', JSON.parse(JSON.stringify(outcome.result)) as unknown))
       .resolves.toEqual({ ok: true });
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 
   // DEF-247: 幅の走査の page が読み込みの初めに外部スキーム（mailto）へ移ろうとした幅は、その記録で幅を終える（DEF-245 の続きの C）。終えるときは、page だけを
   // 閉じず、その幅の session の口で Context ごと閉じるので、Guard が印のない session の切れを違反にしない（違反 0 で、Mobile も続ける）。
@@ -1206,7 +1203,7 @@ describe('PageAuditor: no new viewport or stress width after a safety invariant 
     const desktopCodes = outcome.result.viewports.desktop.incompleteReasons.map(({ code }) => code);
     expect(desktopCodes).not.toContain('STAGE_UNRESPONSIVE');
     expect(desktopCodes).toContain('DOCUMENT_LEFT_DURING_AUDIT');
-  }, AUDIT_TEST_TIMEOUT_MS);
+  });
 });
 
 // C18f（設計者の判断）: 違反の確かめは、Page Auditor の必須の依存である。渡し忘れると止まらない、という形を残さない。
@@ -1218,8 +1215,7 @@ describe('PageAuditor requires the safety violation check (C18f)', () => {
       contextFactory,
       config,
       allocator: new IdAllocator(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: tmpdir(),
       navigationPacer: createTestNavigationPacer(config),
     };
@@ -1239,8 +1235,7 @@ describe('PageAuditor requires the navigation pacer (load control design 4.1)', 
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator: new IdAllocator(),
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: tmpdir(),
       safetyViolationRecorded: NEVER_STOP_FOR_SAFETY,
     };

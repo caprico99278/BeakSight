@@ -38,17 +38,13 @@ import { auditRunArrayOf } from '../helpers/audit-run-fixture.js';
 import { LOADED_BROWSER_CLOSE_TIMEOUT_MS, LOADED_RESOURCE_SETTLING_TIMEOUT_MS } from '../helpers/loaded-deadline.js';
 import { TEST_RUN_PROGRESS_QUIET_LIMIT_MS } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 幅の走査の幅（主の Desktop と Mobile の幅と重ならない幅。Desktop の Context の中で開け閉めする Context。SLIM-GROUP L-4: 回転の確かめは 1 幅で足りる）。 */
 const STRESS_WIDTHS = Object.freeze([600]);
 /** 巡回するページの数の上限（管理画面、2 つ目の画面、別の Origin の部品の画面）。 */
 const MAX_PAGES = 4;
-/**
- * 複数のページを、幅の走査を含めて最後まで監査するテストの期限（ms。DEF-067）。単独での実行で 11〜16 秒かかり（2026-10-11 の 3 回の計測。最大は
- * CLI の起動の設定で約 16 秒）、全体の検証の混雑で既定の 30 秒を超えた。計測の最大のおよそ 7.5 倍にして、ほかの Run の全体を行うテストの期限
- * （`guard-response-received-failures.test.ts` などの `RUN_TEST_TIMEOUT_MS`）とそろえる。確かめる内容と Run の期限は変えない。
- */
-const FULL_RUN_TEST_TIMEOUT_MS = 120_000;
 
 /** 監査の段の除外（ログアウトを除外のパスに、管理画面を読む範囲に、危険な語は既定の一覧）。 */
 function exclusionsWith(auditPathPrefixes: readonly string[]): RunAuthentication['auditExclusions'] {
@@ -127,6 +123,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25c: the authenticated Run (%s)', (_
     readonly progressWatchQuietLimitMs?: number;
   }): Promise<{ readonly result: AuditRunResult; readonly coordinator: RunCoordinator }> {
     const coordinator = new RunCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: input.config,
       launchBrowser: launcher,
       createSafetyLedger: () => {
@@ -134,8 +131,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25c: the authenticated Run (%s)', (_
         input.ledgers?.push(ledger);
         return ledger;
       },
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       browserCloseTimeoutMs: LOADED_BROWSER_CLOSE_TIMEOUT_MS,
       // DEF-245 の A: 見張りの反応なしの長さを短くする（本番は 180 秒）。
       progressWatchQuietLimitMs: input.progressWatchQuietLimitMs ?? TEST_RUN_PROGRESS_QUIET_LIMIT_MS,
@@ -182,6 +178,8 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25c: the authenticated Run (%s)', (_
       expect(pathOf(page?.viewports.mobile.finalUrl ?? null), path).toBe(path);
     }
     // サーバに届いた管理画面の要求は、すべて認証済み（PREFLIGHT、Desktop、幅の走査、Mobile のすべての Context）。読み取り以外は 0。
+    // DEF-430: 3 ページとも、しっかり点検した（DUP・DEF-403 で幅の走査を任せたページがない）ことが、下の件数の前提。
+    expect(result.pages.filter(({ sameness }) => sameness !== undefined).map(({ pageUrl, sameness }) => ({ pageUrl, sameness }))).toEqual([]);
     const adminRequests = started.requests.filter(({ site: origin, path }) => origin === 'A' && path.startsWith(AUTH_SITE_PATHS.admin));
     expect(adminRequests.length).toBeGreaterThanOrEqual(auditedPaths.length * (2 + STRESS_WIDTHS.length));
     expect(adminRequests.filter(({ authenticated }) => !authenticated)).toEqual([]);
@@ -218,7 +216,7 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T25c: the authenticated Run (%s)', (_
     expect(second.result.run.runStatus).toBe('COMPLETE');
     expect(second.result.run.incompleteReasons.filter(({ code }) => code === 'AUTH_SESSION_LOST')).toEqual([]);
     expect(started.requests.filter(({ path }) => path.startsWith(AUTH_SITE_PATHS.login))).toEqual([]);
-  }, FULL_RUN_TEST_TIMEOUT_MS * 2);
+  });
 
   // SLIM-GROUP L-4: 期限切れのサーバの `AUTH_SESSION_LOST` の 2 場面は消した（`authenticated-url-secrets.test.ts` の切れと再開、`session-loss-evidence-run.test.ts` の
   // 読む範囲の外へ Guard が止める場面が確かめる）。

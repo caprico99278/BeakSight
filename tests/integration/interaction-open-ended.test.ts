@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { afterEach, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
@@ -16,8 +16,9 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 300_000;
 /** 押してからデータが届くまでの長さ（前の操作の期限 3 秒より長い）。 */
 const SLOW_DATA_MS = 4_000;
 
@@ -72,11 +73,11 @@ describe('L5: the interaction waits for the page to settle instead of a fixed ti
     const root = await mkdtemp(join(tmpdir(), 'beaksight-interaction-open-'));
     directories.push(root);
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: root,
       navigationPacer: createTestNavigationPacer(config),
       safetyViolationRecorded: () => false,
@@ -105,5 +106,5 @@ describe('L5: the interaction waits for the page to settle instead of a fixed ti
     ]);
     // Mobile: Desktop と同じ部品（詳しく）は確かめ直さず、Mobile にだけある部品（メニュー）だけを確かめる。
     expect(interactions('mobile').map(({ status }) => status)).toEqual(['VERIFIED']);
-  }, TEST_TIMEOUT_MS);
+  });
 });

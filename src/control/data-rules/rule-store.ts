@@ -51,7 +51,7 @@ import { assertStorableRuleSet, ruleSetHasSecretFieldFixedValues } from './rule-
  * - `RULE_SET_SECRET_FIELD_FIXED_VALUE`: 秘密に見える名前の欄に、人の固定の値がある（`rule-set-policy.ts` の
  *   `ruleSetHasSecretFieldFixedValues`。T29R-fix-1 の M-4。画面のサーバから移した）。
  */
-export const RULE_SET_STORE_REJECTION_REASONS = Object.freeze([
+const RULE_SET_STORE_REJECTION_REASONS = Object.freeze([
   'RULE_SET_SCENARIO_NOT_FOUND',
   'RULE_SET_PROFILE_RETIRED',
   'RULE_SET_MODE_NOT_WRITE',

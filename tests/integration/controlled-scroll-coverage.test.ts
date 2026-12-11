@@ -99,7 +99,7 @@ describe('L9: controlled scroll without deadlines or limits', () => {
       expect(container.selector).toMatch(/^:root > /u);
     }
     expect(scrollTops).toEqual([0, 50, 0]);
-  }, 60_000);
+  });
 
   it('stops a page that keeps adding rows of the same structure (NO_NEW_STRUCTURE)', async () => {
     const page = await openPage('/endless-rows');
@@ -111,7 +111,7 @@ describe('L9: controlled scroll without deadlines or limits', () => {
     expect(result.reason).toBe('NO_NEW_STRUCTURE');
     expect(rowCount).toBeGreaterThan(20);
     expect(result.restoration).toEqual({ status: 'RESTORED', position: { scrollX: 0, scrollY: 0 } });
-  }, 60_000);
+  });
 
   it('reads up to a section of a new structure that a later load adds, then stops (NO_NEW_STRUCTURE)', async () => {
     const page = await openPage('/late-section');
@@ -125,5 +125,5 @@ describe('L9: controlled scroll without deadlines or limits', () => {
     expect(result.reason).toBe('NO_NEW_STRUCTURE');
     expect(promoBottom).not.toBeNull();
     expect(result.observations.some((observation) => observation.scrollY + observation.viewportHeight >= (promoBottom ?? Infinity))).toBe(true);
-  }, 60_000);
+  });
 });

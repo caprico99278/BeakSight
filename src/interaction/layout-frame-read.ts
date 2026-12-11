@@ -4,10 +4,11 @@
 // - 読み取りは isolated world の要素の橋渡し（`readElementsInIsolatedWorld` の `argumentElements`）で渡した要素について行う（ページに何も書かない。文字の値は
 //   読まない）。鍵の組み立て（純粋）は `src/discovery/submission-probe-contracts.ts` の `layoutFrameStructureKeyOf`。
 import { VISIBILITY_CHECK_OPTIONS } from '../core/visibility.js';
-import { composeInPage, type LayoutLandmarkCriteria, type StandardReaders, type StateFieldCriteria } from '../browser/in-page-readers.js';
+import {
+  composeInPage, SCOPED_LANDMARK_NAMES, SECTIONING_SCOPE_SELECTOR, type LayoutLandmarkCriteria, type StandardReaders, type StateFieldCriteria,
+} from '../browser/in-page-readers.js';
 import { CANDIDATE_FIELD_TYPES } from '../discovery/candidate-contracts.js';
-import type { InPageElementsResult } from '../discovery/isolated-read.js';
-import { SCOPED_LANDMARK_NAMES, SECTIONING_SCOPE_SELECTOR } from './notification-overlay.js';
+import type { InPageElementsResult } from '../browser/discovery/isolated-read.js';
 
 /** COV-1: 状態の構造の鍵と、枠の部分の事実で読む欄の selector。 */
 export const FIELD_SELECTOR = 'input, textarea, select';

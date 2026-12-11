@@ -6,9 +6,9 @@ import { randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 
 /** 書き出しの途中の一時ファイルの名前（`<接頭辞><名前><区切り><UUID><接尾辞>`。`.<名前>.<UUID>.tmp`）の部品。 */
-export const TEMPORARY_FILE_PREFIX = '.';
-export const TEMPORARY_FILE_UUID_SEPARATOR = '.';
-export const TEMPORARY_FILE_SUFFIX = '.tmp';
+const TEMPORARY_FILE_PREFIX = '.';
+const TEMPORARY_FILE_UUID_SEPARATOR = '.';
+const TEMPORARY_FILE_SUFFIX = '.tmp';
 /** `randomUUID` が作る UUID の形（小文字の16進数の 8-4-4-4-12 桁）。 */
 const RANDOM_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 

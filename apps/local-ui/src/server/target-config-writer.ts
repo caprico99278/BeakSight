@@ -3,7 +3,7 @@
  * サーバだけで使う（`profile-functions.ts` の作成の Server Function）。
  * - 組み立て（`prepareGeneratedTargetConfig`）: 開始の URL と許可 Origin の欄の確かめ（`src/config/target-config-draft.ts`）の後、中身を
  *   `validateConfig`（設定の検証の owner）に通す。通った設定（`loadConfig` が読むときと同じ値）を、プロファイルの検証の文脈に使えるよう返す。
- * - 書き込み（`writeNewTargetConfig`）: パスは `local/targets/<id>.json` の形だけ（`display/start-url-draft.ts` の `generatedTargetConfigPathOf`
+ * - 書き込み（`writeNewTargetConfig`）: パスは `local/targets/<id>.json` の形だけ（`src/control/profile-id-draft.ts` の `generatedTargetConfigPathOf`
  *   と同じ形で、`isAcceptedTargetConfigPath` も通るもの）。任意のパスに書かない。同じフォルダの一時のファイル（`temporaryPathFor`）に書いて
  *   fsync してから、本体の名前へハードリンクを張る。名前がもうあればリンクは失敗する（`EEXIST`）ので、同じ名前のファイルを上書きしない。途中で
  *   止まっても、壊れた本体のファイルは残らない。一時のファイルは、成功でも失敗でも消す。ハードリンクを張れないファイルシステムでは、
@@ -26,7 +26,7 @@
 import { link as linkFile, mkdir, open, readFile, rename as renameFile, rm, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ConfigErrorKind } from '../../../../src/config/config-error.js';
-import { targetConfigTextWithoutByteOrderMark, targetConfigWithDefaultsOf } from '../../../../src/config/load-config.js';
+import { targetConfigTextWithoutByteOrderMark, targetConfigWithDefaultsOf, withoutOldHiddenDefaults } from '../../../../src/config/load-config.js';
 import {
   effectiveConfigInputOf,
   isReservedTargetConfigName,
@@ -40,21 +40,25 @@ import {
   type TargetCrawlLimitProblemCode,
   type TargetCrawlLimits,
   type TargetCrawlLimitsChangeFailure,
+  type TargetCrawlSampling,
+  type TargetCrawlSamplingProblemCode,
   type TargetSiteInput,
   type TargetSiteProblem,
 } from '../../../../src/config/target-config-draft.js';
 import type { AuditConfig } from '../../../../src/config/types.js';
 import { navigationIntervalFloorMsOf, validateConfig } from '../../../../src/config/validate-config.js';
 import { inspectRealArtifactEntry } from '../../../../src/core/contained-artifact-file.js';
+import { crawlSamplingProblemsOf } from '../../../../src/core/crawl-sampling.js';
 import { errorCodeOf } from '../../../../src/core/errors.js';
 import { isNonNegativeSafeInteger, isPositiveSafeInteger, isRecord } from '../../../../src/core/guards.js';
+import { isHttpProtocol } from '../../../../src/core/normalize-url.js';
 import { temporaryPathFor } from '../../../../src/core/temporary-file-name.js';
 import { ENVIRONMENT_KINDS, type EnvironmentKind, type ProfileValidationErrorCode } from '../../../../src/control/contracts.js';
 import { TEST_ORIGIN_MODES, environmentAcceptsEvidence } from '../../../../src/control/profile-combinations.js';
 import { isAcceptedTargetConfigPath, validateSiteProfile, type ProfileValidationContext } from '../../../../src/control/profile-policy.js';
 import type { ProfileContextResolver, ProfileStoreResult } from '../../../../src/control/store/profile-store.js';
 import { LOCAL_TARGET_CONFIG_DIRECTORY, TARGET_CONFIG_EXTENSION } from '../../../../src/control/target-config-locations.js';
-import { generatedTargetConfigPathOf, profileIdSuggestionOf, uniqueProfileIdOf } from '../display/start-url-draft';
+import { generatedTargetConfigPathOf, profileIdSuggestionOf, uniqueProfileIdOf } from '../../../../src/control/profile-id-draft.js';
 import { isolationUnverifiedEvidenceRefOf } from './isolation-evidence-ref';
 
 /** 名前がもうある（ハードリンクの失敗のコード）。 */
@@ -228,11 +232,14 @@ const validatedTargetConfigOf = (document: Record<string, unknown>, validate: Co
   return validation.ok ? validation.value : undefined;
 };
 
-/** 負荷の値（L14 の後の段: ページの上限と時間の上限は、指定したときだけ持つ）。 */
-const crawlLimitsOf = (limits: Pick<AuditConfig['crawl'], TargetCrawlLimitField> | TargetCrawlLimits): TargetCrawlLimits => ({
-  ...(limits.maxPages === undefined ? {} : { maxPages: limits.maxPages }),
-  ...(limits.maxRuntimeMs === undefined ? {} : { maxRuntimeMs: limits.maxRuntimeMs }),
-  minNavigationIntervalMs: limits.minNavigationIntervalMs,
+/** 負荷の値（L14 の後の段: ページの上限と時間の上限は、指定したときだけ持つ）。S1b: 似た画面の読み方は、場所を指定したときだけ持つ。 */
+const crawlLimitsOf = (crawl: Pick<AuditConfig['crawl'], TargetCrawlLimitField | 'sampling'>): TargetCrawlLimits => ({
+  ...(crawl.maxPages === undefined ? {} : { maxPages: crawl.maxPages }),
+  ...(crawl.maxRuntimeMs === undefined ? {} : { maxRuntimeMs: crawl.maxRuntimeMs }),
+  minNavigationIntervalMs: crawl.minNavigationIntervalMs,
+  ...(crawl.sampling?.mode === 'PATHS' ? { sampling: { mode: 'PATHS', paths: [...crawl.sampling.paths] } } : {}),
+  // S3: 同じ型の画面は 1 件だけ詳しく点検する（場所は持たない）。
+  ...(crawl.sampling?.mode === 'TEMPLATE' ? { sampling: { mode: 'TEMPLATE' } } : {}),
 });
 
 /** 今の負荷の値を読んだ結果。 */
@@ -257,11 +264,83 @@ export const readTargetCrawlLimits = (content: string, validate: ConfigValidator
   return { ok: true, limits: crawlLimitsOf(config.crawl), minNavigationIntervalFloorMs: navigationIntervalFloorMsOf(config.site), targetConfig: config };
 };
 
-/** 欄の値の誤り。 */
-export interface TargetCrawlLimitProblem {
-  readonly field: TargetCrawlLimitField;
-  readonly code: TargetCrawlLimitProblemCode;
-}
+/** 欄の値の誤り。S1b: 似た画面の読み方の場所の誤りは、行（送った `paths` の番号。場所の全体の誤りは `null`）を持つ。 */
+export type TargetCrawlLimitProblem =
+  | { readonly field: TargetCrawlLimitField; readonly code: TargetCrawlLimitProblemCode }
+  | { readonly field: 'sampling'; readonly code: TargetCrawlSamplingProblemCode; readonly index: number | null };
+
+/** S1b: 場所の行を path（`/` で始まり `/` で終わる）にそろえた値。開始の URL と違うサイトの URL か、場所の形にできない行は、その誤り。 */
+const samplingPathOf = (
+  row: string,
+  startOrigin: string,
+): { readonly ok: true; readonly path: string } | { readonly ok: false; readonly code: TargetCrawlSamplingProblemCode } => {
+  const value = row.trim();
+  let url: URL;
+  try {
+    url = new URL(value);
+    if (!isHttpProtocol(url.protocol)) {
+      throw new TypeError('not a URL of a site');
+    }
+    if (url.origin !== startOrigin) {
+      return { ok: false, code: 'SAMPLING_PATH_OTHER_SITE' };
+    }
+  } catch {
+    // path の行（先頭の `/` は足す）。`//` などで別の host に読まれる行は、場所の形にできない。
+    try {
+      url = new URL(value.startsWith('/') ? value : `/${value}`, startOrigin);
+    } catch {
+      return { ok: false, code: 'SAMPLING_PATH_FORM' };
+    }
+    if (url.origin !== startOrigin) {
+      return { ok: false, code: 'SAMPLING_PATH_FORM' };
+    }
+  }
+  // query と fragment は場所に含めない。path は URL の正規の形（巡回が比べる形）にそろえる。
+  return { ok: true, path: url.pathname.endsWith('/') ? url.pathname : `${url.pathname}/` };
+};
+
+/** S1b: 似た画面の読み方の確かめの結果（場所を path にそろえ、同じ場所と入れ子をまとめた値）。 */
+type SamplingEntry = { readonly ok: true; readonly sampling: TargetCrawlSampling } | { readonly ok: false; readonly problems: readonly TargetCrawlLimitProblem[] };
+
+/**
+ * S1b（設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.2）: 画面で入れた場所の行を、保存する形にする（変換はここの 1 か所）。URL の行は path に
+ * し（開始の URL と違うサイトは誤り）、`/` を前と後ろに足し、同じ場所と入れ子（一方が他方の下）は上の場所にまとめ、最後に設定の確かめ
+ * （`crawlSamplingProblemsOf`）を通す。誤りの `index` は、送った行の番号。
+ */
+const samplingEntryOf = (entered: TargetCrawlSampling, startOrigin: string): SamplingEntry => {
+  // S3: 同じ型の画面は 1 件だけ詳しく点検する（場所の欄はないので、そろえるものも誤りもない）。
+  if (entered.mode === 'TEMPLATE') {
+    return { ok: true, sampling: { mode: 'TEMPLATE' } };
+  }
+  const rows = entered.paths.map((row, index) => ({ row, index })).filter(({ row }) => row.trim().length > 0);
+  const problems: TargetCrawlLimitProblem[] = [];
+  const places: { readonly path: string; readonly index: number }[] = [];
+  for (const { row, index } of rows) {
+    const place = samplingPathOf(row, startOrigin);
+    if (place.ok) {
+      places.push({ path: place.path, index });
+    } else {
+      problems.push({ field: 'sampling', code: place.code, index });
+    }
+  }
+  if (problems.length > 0) {
+    return { ok: false, problems };
+  }
+  const merged = places.filter((place, position) =>
+    !places.some((other, otherPosition) => (other.path === place.path ? otherPosition < position : place.path.startsWith(other.path))));
+  const sampling: TargetCrawlSampling = { mode: 'PATHS', paths: merged.map(({ path }) => path) };
+  // まとめた後に残る誤りは、行 0・サイト全体（`/`）だけ。形と重なりの誤りは、上のそろえ方とまとめ方で起きない（起きれば、保存の前の
+  // `validateConfig` が拒む）。
+  const settingProblems = crawlSamplingProblemsOf(sampling).flatMap(({ code, index }): TargetCrawlLimitProblem[] =>
+    (code === 'SAMPLING_PATHS_EMPTY' || code === 'SAMPLING_PATH_WHOLE_SITE'
+      ? [{ field: 'sampling', code, index: index === null ? null : (merged[index]?.index ?? null) }]
+      : []));
+  return settingProblems.length > 0 ? { ok: false, problems: settingProblems } : { ok: true, sampling };
+};
+
+/** 似た画面の読み方が同じか（ないときは「全部読む」）。 */
+const sameSampling = (left: TargetCrawlSampling | undefined, right: TargetCrawlSampling | undefined): boolean =>
+  JSON.stringify(left ?? null) === JSON.stringify(right ?? null);
 
 /**
  * 欄の値の確かめ（`validateConfig` と同じ範囲。間隔の下限は `floorMs`。LZ-3a: ページの上限の上限はない）。L14 の後の段: ページの上限と
@@ -296,7 +375,10 @@ export type PreparedTargetCrawlLimitsChange =
     readonly problems: readonly TargetCrawlLimitProblem[];
   };
 
-/** 今の中身の 3 つの値だけを `limits` に変えた中身を組み立て、確かめる（ほかの項目は変えない）。 */
+/**
+ * 今の中身の 3 つの値と似た画面の読み方（S1b）だけを `limits` に変えた中身を組み立て、確かめる（ほかの項目は変えない。N02: 前の版の画面が既定を
+ * 丸ごと書いたファイルでは、効いていない前の既定の値を除く）。
+ */
 export const prepareTargetCrawlLimitsChange = (
   content: string,
   limits: TargetCrawlLimits,
@@ -307,18 +389,27 @@ export const prepareTargetCrawlLimitsChange = (
   if (document === undefined || current === undefined) {
     return { ok: false, reason: 'TARGET_CONFIG_INVALID', problems: [] };
   }
-  const after = crawlLimitsOf(limits);
-  const problems = crawlLimitProblemsOf(after, navigationIntervalFloorMsOf(current.site));
+  const { sampling: enteredSampling, ...enteredLimits } = limits;
+  const sampling = enteredSampling === undefined ? undefined : samplingEntryOf(enteredSampling, new URL(current.site.startUrl).origin);
+  const problems = [
+    ...crawlLimitProblemsOf(enteredLimits, navigationIntervalFloorMsOf(current.site)),
+    ...(sampling === undefined || sampling.ok ? [] : sampling.problems),
+  ];
   if (problems.length > 0) {
     return { ok: false, reason: 'CRAWL_LIMITS_INVALID', problems };
   }
+  const after = crawlLimitsOf({ ...enteredLimits, ...(sampling?.ok === true ? { sampling: sampling.sampling } : {}) });
   const before = crawlLimitsOf(current.crawl);
-  if (TARGET_CRAWL_LIMIT_FIELDS.every((field) => before[field] === after[field])) {
+  if (TARGET_CRAWL_LIMIT_FIELDS.every((field) => before[field] === after[field]) && sameSampling(before.sampling, after.sampling)) {
     return { ok: false, reason: 'CRAWL_LIMITS_UNCHANGED', problems: [] };
   }
   // L14 の後の段: 指定なしにした項目は、ファイルから除く（ほかの項目は変えない）。
-  const currentCrawl: Record<string, unknown> = { ...(isRecord(document['crawl']) ? document['crawl'] : {}) };
-  for (const field of TARGET_CRAWL_LIMIT_FIELDS) {
+  // N02: 前の版の画面が既定を丸ごと書いたファイルは、先に、効いていない前の既定の値を除く（`loadConfig` と同じ判定）。除かずに選んだ値を重ねると、
+  // 前の既定と同じ値（ページの上限 3、時間の上限 1 時間など）を選んだときに、読むときに捨てられ、保存した値が効かない。
+  const normalized = withoutOldHiddenDefaults(document);
+  const currentCrawl: Record<string, unknown> = { ...(isRecord(normalized) && isRecord(normalized['crawl']) ? normalized['crawl'] : {}) };
+  // S1b: 「全部読む」に戻したときは、似た画面の読み方（`crawl.sampling`）をファイルから除く。
+  for (const field of [...TARGET_CRAWL_LIMIT_FIELDS, 'sampling'] as const) {
     if (!Object.hasOwn(after, field)) {
       delete currentCrawl[field];
     }

@@ -8,12 +8,12 @@
 // - 範囲の中の一様な整数（`nextIntInclusive`）は、拒否のサンプリングで偏りを避ける（範囲の数で割り切れない端の値を捨てて取り直す）。
 //   範囲の数が 2^32 以下なら語 1 つ、それより大きければ語 2 つ（53 ビット）を使う。
 // - `Math.random`、`node:crypto` の乱数、今の時刻を使わない（`tests/architecture/data-rules-determinism.test.ts`）。
-import { isNonNegativeSafeInteger, isPositiveSafeInteger } from '../../core/guards.js';
+import { isNonEmptyString, isNonNegativeSafeInteger, isPositiveSafeInteger } from '../../core/guards.js';
 import { isSha256Fingerprint, sha256HexOfText } from '../../core/ids.js';
 import { sortedKeysJsonOf } from '../../core/sorted-keys-json.js';
 
 /** seed と列のブロックの形式の版（形式を変えたら上げる。同じ入力から前と違う値になるため）。 */
-export const DATA_SEED_FORMAT_VERSION = 1;
+const DATA_SEED_FORMAT_VERSION = 1;
 
 /** seed の形（SHA-256 の小文字の 16 進 64 桁）。 */
 const DATA_SEED_PATTERN = /^[0-9a-f]{64}$/u;
@@ -54,9 +54,7 @@ const UPPER_WORD_SHIFT = WORD_BITS * 2 - SAFE_INTEGER_BITS;
  * 拒否のサンプリングで取り直す回数の上限。1 回に捨てる確率は 1/2 未満なので、この回数を超える確率は 2^-64 未満（起きたら、決定的に
  * 同じ所で止まる誤りにする。終わらない繰り返しを作らない）。
  */
-export const MAX_REJECTION_DRAWS = 64;
-
-const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
+const MAX_REJECTION_DRAWS = 64;
 
 /** seed の形（小文字の 16 進 64 桁）の文字列か。 */
 export const isDataSeed = (value: unknown): value is DataSeed => typeof value === 'string' && DATA_SEED_PATTERN.test(value);
@@ -64,11 +62,11 @@ export const isDataSeed = (value: unknown): value is DataSeed => typeof value ==
 /** seed を作る（設計書 2 章の式）。入力の形が違えば `TypeError`。 */
 export const createDataSeed = (input: DataSeedInput): DataSeed => {
   if (
-    !nonEmptyString(input.profileId)
-    || !nonEmptyString(input.scenarioId)
+    !isNonEmptyString(input.profileId)
+    || !isNonEmptyString(input.scenarioId)
     || !isPositiveSafeInteger(input.scenarioRevision)
     || !isSha256Fingerprint(input.ruleSetDigest)
-    || !nonEmptyString(input.executionGrantId)
+    || !isNonEmptyString(input.executionGrantId)
   ) {
     throw new TypeError('data seed input must have non-empty ids, a positive revision and a rule set digest');
   }
@@ -123,7 +121,7 @@ const uniformBelow = (count: number, space: number, draw: () => number): number 
 
 /** seed と用途から、決定的な値の列を作る。seed の形が違うか、用途が空なら `TypeError`。 */
 export const createDeterministicStream = (seed: DataSeed, purpose: string): DeterministicStream => {
-  if (!isDataSeed(seed) || !nonEmptyString(purpose)) {
+  if (!isDataSeed(seed) || !isNonEmptyString(purpose)) {
     throw new TypeError('deterministic stream needs a data seed and a non-empty purpose');
   }
   let block = 0;

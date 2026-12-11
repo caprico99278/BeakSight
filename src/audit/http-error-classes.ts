@@ -24,6 +24,7 @@ import {
   isHttpStatusInRange,
 } from '../core/http-status.js';
 import { requestEndpointKeyOf } from '../core/request-endpoint-key.js';
+import { isMainFrameNavigation } from './rule-helpers.js';
 import type {
   ErrorDisplayEvidence,
   NetworkEvidence,
@@ -42,7 +43,7 @@ export const HTTP_ERROR_CLASS_RULE_IDS = Object.freeze(['HTTP_4XX', 'RESOURCE_4X
 export type HttpErrorClassRuleId = (typeof HTTP_ERROR_CLASS_RULE_IDS)[number];
 
 /** 画面の誤りの表示の状態の閉じた一覧（あった・なかった・分からない）。 */
-export const ERROR_DISPLAY_STATES = Object.freeze(['SHOWN', 'NOT_SHOWN', 'UNKNOWN'] as const);
+const ERROR_DISPLAY_STATES = Object.freeze(['SHOWN', 'NOT_SHOWN', 'UNKNOWN'] as const);
 export type ErrorDisplayState = (typeof ERROR_DISPLAY_STATES)[number];
 
 /** データの要求とみなす資源の種類（Playwright の `resourceType`）。 */
@@ -121,8 +122,6 @@ export interface ClassifiedHttpError {
   /** もとの応答（Rule が、Finding にしない応答を見分けるため）。 */
   readonly response: NetworkResponseEvidence;
 }
-
-const isMainFrameNavigation = (response: NetworkResponseEvidence): boolean => response.isNavigationRequest && response.isMainFrame === true;
 
 /** 応答の Rule（区分を持たない `HTTP_5XX` と、範囲の外は `null`）。 */
 const ruleIdOf = (response: NetworkResponseEvidence): HttpErrorClassRuleId | null => {

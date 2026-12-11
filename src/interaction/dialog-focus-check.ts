@@ -26,11 +26,11 @@ import { MAX_SELECTOR_DEPTH } from '../core/limits.js';
 import { observationWindowsOrProduction } from '../core/observation-windows.js';
 import { foldNfkcCase } from '../core/text.js';
 import { destructiveActionFactsFrom, isAiAction, isDestructiveAction } from '../discovery/destructive-action.js';
-import { readElementsInIsolatedWorld, type InPageElementsResult } from '../discovery/isolated-read.js';
+import { readElementsInIsolatedWorld, type InPageElementsResult } from '../browser/discovery/isolated-read.js';
 import { dataFreePathKeyOf, layoutFrameStructureKeyOf } from '../discovery/submission-probe-contracts.js';
 import { settledReading } from '../evidence/focus-check-collector.js';
 import { EDITABLE_SELECTOR, pressDialogCheckKey, type ScrollKeyPressGuard } from '../evidence/reveal-and-capture.js';
-import { openReadDeadline } from '../orchestration/stage-deadline.js';
+import { openReadDeadline } from '../core/stage-deadline.js';
 import { LAYOUT_FRAME_INPUT, readLayoutFramesInPage } from './layout-frame-read.js';
 import { CLOSE_BUTTON_FACTS_CRITERIA, CLOSE_BUTTON_PRESSABLE_SELECTOR, isCloseButton } from './notification-overlay.js';
 

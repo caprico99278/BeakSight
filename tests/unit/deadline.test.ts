@@ -2,7 +2,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { awaitBeforeDeadline, resolveTimeoutMs, wait, yieldMacrotask } from '../../src/core/deadline.js';
+import { MAX_TIMER_DELAY_MS, awaitBeforeDeadline, resolveTimeoutMs, wait, yieldMacrotask } from '../../src/core/deadline.js';
 
 const repositoryRoot = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
@@ -172,6 +172,24 @@ describe('wait', () => {
     await pending;
 
     expect(resolved).toBe(true);
+  });
+
+  // N13: setTimeout の上限を超える遅延は、Node.js が 1ms にする。その場合も、求めた時間がたつまで解決しない。
+  it('resolves only after the requested delay when the delay is beyond the longest Node.js timer delay', async () => {
+    vi.useFakeTimers();
+    const delayMs = MAX_TIMER_DELAY_MS + 5_000;
+    let resolved = false;
+    const pending = wait(delayMs).then(() => {
+      resolved = true;
+    });
+
+    await vi.advanceTimersByTimeAsync(delayMs - 1);
+    expect(resolved).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+
+    expect(resolved).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

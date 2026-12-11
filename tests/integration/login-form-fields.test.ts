@@ -109,13 +109,13 @@ describe.each(LAUNCHERS)('FM2e: detecting the login fields without reading the v
     const text = JSON.stringify(reading);
     expect(text.includes(VALUE_MARKER)).toBe(false);
     expect(text.includes(TYPED_MARKER)).toBe(false);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('proposes nothing for a field without a candidate', async () => {
     const reading = await withPage('<form><input id="q" name="q" type="search"><button type="submit">検索</button></form>', readLoginFormFields);
     expect(reading?.fields.username).toEqual({ candidates: 0, selector: null });
     expect(reading?.fields.password).toEqual({ candidates: 0, selector: null });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // FM2R の Minor 14（レビューの D3 の形）: 秘密に見える `id`・`name`（64 桁の 16 進など。判定は `isValueLikeText`）は、案の CSS に使わない。ほかの形
   // （`tag[type="…"]`）がちょうど 1 つに当たれば、それを案にする。値は、どの結果にも出ない。
@@ -132,7 +132,7 @@ describe.each(LAUNCHERS)('FM2e: detecting the login fields without reading the v
       password: { candidates: 1, selector: 'input[type="password"]' },
       submit: { candidates: 1, selector: 'button[type="submit"]' },
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // FM2R の確かめ直しの R-2（レビューの D5 の形）: 値の形ごとに、`id` と `name` に入れても案に入らない（UUID、16 桁の 16 進、角括弧の中の 16 進、
   // 12 桁の数字などを含む）。ふつうの名前（`username`・`login[email]`）は、今どおり案に使う。
@@ -156,7 +156,7 @@ describe.each(LAUNCHERS)('FM2e: detecting the login fields without reading the v
       </form>`, readLoginFormFields);
       expect(reading?.fields.username.selector, `${attribute}=${value}`).toBe(selector);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('proposes nothing for a field with two or more candidates, and still proposes the other fields', async () => {
     const reading = await withPage(`<form>
@@ -169,7 +169,7 @@ describe.each(LAUNCHERS)('FM2e: detecting the login fields without reading the v
       password: { candidates: 1, selector: '#secret' },
       submit: { candidates: 2, selector: null },
     });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 const UI_TIMEOUT_MS = 15_000;
@@ -313,5 +313,5 @@ describe.each(LAUNCHERS)('FM2e: the login field proposals of the manual login st
       ['log', logged.join('')],
     ];
     expect(places.flatMap(([place, text]) => markers.filter((marker) => text.includes(marker)).map(() => place))).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

@@ -161,6 +161,11 @@ export function createNavigationPacer(options: {
 
 - `environment.ts` の `about:blank` の読み込みは、サイトに要求を送らないので、対象にしない。
 
+2026-12-06 追補（性能改善 P03。ユーザーの判断「案内のファイルの後は待たない」）: 起動の robots.txt・sitemap.xml の読み込みは、種類 `SITE_FILE`（`NavigationLoadKind`）で呼ぶ。自分の前は Run 全体の決まりで待つが、間隔の起点（開始・送った時刻）を残さない。このため、その後の sitemap.xml と入口は、これらを待たない（起動の待ちが、間隔 10 秒なら 20 秒から 0 秒）。記録（`navigationCount`・`totalWaitMs`・最後の開始の時刻）には数える。不調・減速の後（Run 全体の決まりのとき）は、今までどおり起点を残す。入口の後と画面から画面への間隔は変えない。
+
+2026-12-06 追補（性能改善 P13。ユーザーの判断「入れる」）: 起点を残さない読み込みの印を、レーンごとにした（`originFreeLoadByLane`）。`WITHIN_SCREEN` の読み込みは、レーンの起点だけを残さない（Run 全体の起点と記録には入れる）。このため、次の画面の間隔は、そのレーンの画面の最初の読み込みから数える。減速・不調の後と再開の待ちは変えない。詳しくは DEF-338 の設計書の追補。
+
+
 ### 4.2 設定
 
 - `crawl.minNavigationIntervalMs`（0 以上の整数。ミリ秒）と `crawl.maxInteractionsPerPage`（1 以上 100 以下の整数）を加える。既定値と範囲は 3.2 のとおり。

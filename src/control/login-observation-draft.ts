@@ -14,7 +14,7 @@
 //   （`loginFieldDraftsOf`。推測の印つき。保存しない）。
 import { isRecord } from '../core/guards.js';
 import { hasRedactedPathSegment, hasValueLikePathSegment } from '../core/url-path-redaction.js';
-import { canonicalHttpOriginOf, isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf, isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import {
   LOGIN_OBSERVED_QUERY_VALUE_NAMES,
   isLoginObservedQueryValue,

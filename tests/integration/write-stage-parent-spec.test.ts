@@ -13,6 +13,7 @@ import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { approvalExternalFactsOf } from '../../src/control/approval-external-facts.js';
 import { createScenario } from '../../src/control/approval/scenario-store.js';
+import { approveForCheck } from '../../src/control/approval/update-autodraft.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
 import { saveAuthSetup } from '../../src/control/store/auth-setup-store.js';
@@ -22,7 +23,7 @@ import { createProfile, getProfile } from '../../src/control/store/profile-store
 import { validateParentToWorkerMessage, type WorkerNextStageMessage, type WorkerStartMessage } from '../../src/control/worker-protocol.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
 import { CHECKED_WRITE_SCREENS_SCOPE, type AuditPageScopeKind } from '../../src/core/audit-page-scope.js';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import { createNavigationPacer } from '../../src/crawl/navigation-pacer.js';
 import { discoveryReadPagePaths, mergeDiscoveryCandidates, type DiscoveryDocument } from '../../src/discovery/discovery-result.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';
@@ -30,7 +31,7 @@ import { runChainStageOnce, validatedChainWriteOf, type ChainStageRunners } from
 import { executeWriteCreateRun } from '../../src/worker/write-create-run.js';
 import type { WorkerWriteSubmissionReport } from '../../src/worker/write-ipc.js';
 import { browserSharedForRun } from '../helpers/browser-proxies.js';
-import { chainWriteWorkerValues, runWriteChain } from '../helpers/chain-write-support.js';
+import { chainWriteWorkerValues, recordFinishedDiscoveryJob, runWriteChain } from '../helpers/chain-write-support.js';
 import { launchHeadlessChromium } from '../helpers/chromium.js';
 import { writeFakeWorker } from '../helpers/fake-audit-worker.js';
 import { awaitWorkersExit, createFakeWorkerJobManager, withOutputDirectory } from '../helpers/job-test-support.js';
@@ -49,6 +50,7 @@ import {
 import { WRITE_SITE_PATHS, startWriteSite, type WriteSite } from '../helpers/write-site-fixture.js';
 import { TEST_TARGET_PATH, testWriteProfile } from './control-profile-fixtures.js';
 import { DISCOVERY_JOB_ID, discoveryDocumentOf } from './execution-grant-fixtures.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const PROFILE_ID = 'example-parent-spec';
 const SCENARIO_ID = 'scenario-parent-spec';
@@ -84,6 +86,9 @@ async function prepareApprovedScenario(): Promise<void> {
   expect(createProfile(database, testWriteProfile(PROFILE_ID, MIN_PROFILE_REVISION, site.origin), { resolveContext }).ok).toBe(true);
   expect(saveAuthSetup(database, writeSiteAuthSetupOf(PROFILE_ID, site.origin), { resolveContext }).ok).toBe(true);
   createWriteSiteReadCheck(database, PROFILE_ID, candidates.search, nowText());
+  recordFinishedDiscoveryJob(database, {
+    profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, outputDirectory: resolve(workDirectory, OUTPUT_DIRECTORY), document: discovery(), at: nowText(),
+  });
   recordDiscoveryCandidates(database, {
     profileId: PROFILE_ID, jobId: DISCOVERY_JOB_ID, at: nowText(),
     entries: mergeDiscoveryCandidates([candidates.form, candidates.search]).map(discoveryIndexEntryOf), readPagePaths: discoveryReadPagePaths(discovery()),
@@ -98,6 +103,8 @@ async function prepareApprovedScenario(): Promise<void> {
   }
   // WSO: 2 場面目の書き込みも値を作れるよう、名前の候補を 2 つにする（送った値は生成の履歴に入り、同じ値は作らない）。
   attachNameRulesAndApprove(database, created, { scenarioId: SCENARIO_ID, names: ['試験 花子', '試験 次郎'], facts, now: new Date(), at: nowText() });
+  // Q19b（D-02）: 一覧のチェックの保存と同じ口で承認し直す（人の規則は、推した規則に替える）。書き込みの段の対象は、一覧でチェックした画面だけ。
+  expect(approveForCheck(database, [SCENARIO_ID], facts, nowText)).toEqual({ ok: true });
 }
 
 /** 点検を偽のワーカーで通し、偽のワーカーが受けた `START` と、書き込みの段の `NEXT_STAGE` を返す（WSO: `scope` は点検の範囲）。 */
@@ -205,7 +212,7 @@ describe('WSO: the inspection of the checked screens only reads the checked scre
     // 本物の点検の段（親が渡した画面だけ）。
     const before = site.requests.length;
     const outcome = await executeAuditRun(configFor(), {
-      launchBrowser: async () => browserSharedForRun(browser), clock: () => new Date(), now: () => Date.now(), authentication: authentication(),
+      launchBrowser: async () => browserSharedForRun(browser), clock: SYSTEM_CLOCK, authentication: authentication(),
       observationWindows: TEST_SHORT_SETTLE_OBSERVATION_WINDOWS,
     }, { startNew: true, pageScope: pages.map(({ origin, path }) => `${origin}${path}`) });
     expect(outcome.kind).toBe('RAN');

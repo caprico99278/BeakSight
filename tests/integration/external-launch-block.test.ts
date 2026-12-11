@@ -10,6 +10,7 @@
 // 厳守事項: Chromium は headless だけで起動する。外部スキームの宛先は、実在しないもの（`fixtures/external-scheme-targets.ts`）だけ。守りのない Context で
 // 移動させるのは、設定ありの CLI の Chromium の、登録のない独自のスキーム（`custom`）だけ（設定なしの Chromium に `mailto:` などを流さない。EL-0 の手違い）。
 // 例外（PRN）: 印刷の画面の場面だけは、設定ありの CLI の Chromium を headed で起動する（headless では印刷がもともと何もしないため）。外部スキームへは移らない。
+// 例外（DEF-396）: 窓を並びの区画に置く場面も headed で起動する（表示なしでは窓がない）。どこへも移らない（about:blank のまま）。
 import { existsSync } from 'node:fs';
 import type { Browser, LaunchOptions, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -22,6 +23,8 @@ import {
   PRODUCTION_CHROMIUM_LAUNCH_DEPENDENCIES,
   type ChromiumLaunchDependencies,
 } from '../../src/browser/chromium-launch.js';
+import { headedWorkAreaOf, laneWindowBounds, type HeadedWindowBounds } from '../../src/browser/headed-window-placement.js';
+import { WorkContextFactory } from '../../src/browser/work-context-factory.js';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { Viewport } from '../../src/config/types.js';
 import { wait } from '../../src/core/deadline.js';
@@ -490,6 +493,51 @@ describe('PRN: the launch component opens no print dialog', () => {
     } finally {
       await browser.close();
       await site.close();
+    }
+  });
+});
+
+/** DEF-396: 窓の中心が区画の中にあるか（窓の大きさは OS が少し丸めるので、中心で見る）。 */
+const centerInside = (window: HeadedWindowBounds, quadrant: HeadedWindowBounds): boolean => {
+  const x = window.left + window.width / 2;
+  const y = window.top + window.height / 2;
+  return x >= quadrant.left && x < quadrant.left + quadrant.width && y >= quadrant.top && y < quadrant.top + quadrant.height;
+};
+
+describe('DEF-396: the headed window of a lane is placed in its quadrant', () => {
+  it('places the window of lane 2 of a parallel stage in the top right quadrant, a window of a single lane stage on the whole work area, and keeps the audit viewport (headed)', async () => {
+    const options = chromiumLaunchOptions({ headless: false });
+    const browser = await launchChromiumWith({ ...options, args: [...withTestOnlyNoInternetArgs(options.args ?? [])] });
+    const factory = new BrowserContextFactory(browser, createTestConfig('http://127.0.0.1:9', '/'), () => new SafetyLedger(), TEST_FACTORY_OPTIONS);
+    try {
+      const area = headedWorkAreaOf(browser);
+      expect(area).toBeDefined();
+      const windowOf = async (laneLimit: number): Promise<{ readonly page: Page; readonly bounds: () => Promise<HeadedWindowBounds> }> => {
+        factory.useStageLaneLimit(laneLimit);
+        const context = await new WorkContextFactory(factory, 1).createPassiveContext(viewport);
+        const page = await factory.createPassivePage(context);
+        const session = await context.newCDPSession(page);
+        return {
+          page,
+          bounds: async () => {
+            const { bounds } = await session.send('Browser.getWindowForTarget');
+            return { left: bounds.left ?? 0, top: bounds.top ?? 0, width: bounds.width ?? 0, height: bounds.height ?? 0 };
+          },
+        };
+      };
+      const parallel = await windowOf(4);
+      await expect.poll(async () => centerInside(await parallel.bounds(), laneWindowBounds(area!, 1, 4))).toBe(true);
+      expect(parallel.page.viewportSize()).toEqual(viewport);
+      await expect(parallel.page.evaluate(() => [window.innerWidth, window.innerHeight])).resolves.toEqual([viewport.width, viewport.height]);
+      // DEF-440: 並びの上限が 1 の段の窓は、作業領域の全部（区画より大きい。OS が少し丸めるので、区画の 1.5 倍を超えるかで見る）。
+      const single = await windowOf(1);
+      await expect.poll(async () => {
+        const { width, height } = await single.bounds();
+        return width > area!.width * 0.75 && height > area!.height * 0.75;
+      }).toBe(true);
+    } finally {
+      await factory.close();
+      await browser.close();
     }
   });
 });

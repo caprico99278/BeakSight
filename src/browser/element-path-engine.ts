@@ -4,7 +4,7 @@
 //   `StandardReaders` の `elementPathOf`・`elementAtPath` の数え方。標準の getter でたどるので、DOM clobbering を受けない）。合図は
 //   `beaksight-` と暗号の乱数 32 桁の 16 進（`newElementPathSignal`）。合図がない・形が違うときは、要素を返さない（fail-closed）。
 // - 位置の要素に、合図の名前の、取り消せて泡立たない事象を送り、取り消されたときだけ要素を返す。取り消すのは、isolated world に付けた受け手
-//   （`src/discovery/isolated-read.ts` の `withSignaledElements`。的が、確かめの時の backendNodeId の要素のときだけ取り消す）。位置の要素と、
+//   （`src/browser/discovery/isolated-read.ts` の `withSignaledElements`。的が、確かめの時の backendNodeId の要素のときだけ取り消す）。位置の要素と、
 //   確かめの時の要素を、1 つの同期の呼び出しの中で照らすので、照らした後に入れ替わる窓がない（独立レビュー T32R の I-1）。
 // - DEF-237（設計書 `doc/design/2026-11-09-beaksight-element-identity-design.md`）: 同じ要素かは backendNodeId（合図の受け手）で決め、位置の道は探す
 //   ための手がかりにとどめる（この決まりは、この engine の 1 か所に置く）。道の要素が受け手でないとき（前の位置に要素が足された・要素が動いた）は、文書の
@@ -120,7 +120,7 @@ export function ensureElementPathEngine(): Promise<void> {
 
 /**
  * 位置の要素の、合図つきの Playwright のセレクタ（`beaksight-element-path=0/1/10;beaksight-…`）。使う前に `ensureElementPathEngine` を済ませ、
- * 合図の受け手を付けておく（`src/discovery/isolated-read.ts` の `withSignaledElements`）。
+ * 合図の受け手を付けておく（`src/browser/discovery/isolated-read.ts` の `withSignaledElements`）。
  */
 export const elementPathSelectorOf = (path: readonly number[], signal: string): string =>
   `${ELEMENT_PATH_ENGINE_NAME}=${path.join(ELEMENT_PATH_SEPARATOR)}${ELEMENT_PATH_SIGNAL_SEPARATOR}${signal}`;

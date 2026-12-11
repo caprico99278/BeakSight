@@ -69,7 +69,10 @@ describe('AUD-4b: the name context of the label-in-name violations from the acce
       await page.goto(`${origin}/name-context`, { waitUntil: 'load' });
       const before = requestCount;
       const evidence = await collectAccessibilityEvidence(page);
-      const axDirect = await readAccessibilityAxFacts(page, [[ '#off' ], [ '#on' ], [ '#missing' ], [ '#dup' ]]);
+      const axDirect = await readAccessibilityAxFacts(page, {
+        disabledTargets: [[ '#off' ], [ '#on' ], [ '#missing' ]],
+        nameContextTargets: [[ '#dup' ]],
+      }, (work) => work);
       // AX を読んでも（axe の後の読み取りを含む）、サーバへの要求は増えない。
       expect(requestCount).toBe(before);
 
@@ -96,12 +99,10 @@ describe('AUD-4b: the name context of the label-in-name violations from the acce
       const contrast = evidence.violations.find((rule) => rule.ruleId === 'color-contrast')?.nodes ?? [];
       expect(nodeOf(contrast, '#on')?.disabledFacts).toMatchObject({ status: 'READ', axDisabled: false, disabledForAssistiveTech: false });
       // 無効の操作と有効の操作の AX の状態（axe は無効の操作を色差で数えないので、読み取りの部品で直に確かめる）。
-      expect(axDirect).toEqual([
-        expect.objectContaining({ status: 'READ', axDisabled: true }),
-        expect.objectContaining({ status: 'READ', axDisabled: false }),
-        { status: 'UNREADABLE', reason: 'NOT_FOUND' },
-        expect.objectContaining({ status: 'READ', labelSegments: ['保存', '保存'] }),
-      ]);
+      expect(axDirect).toEqual({
+        axDisabled: [true, false, null],
+        nameContexts: [expect.objectContaining({ status: 'READ', labelSegments: ['保存', '保存'] })],
+      });
 
       // RVP-4: 無効のボタンの名前の指摘にだけ、無効の状態で見つけた文が付く。
       const record = { evidenceId: createEvidenceId('accessibility', 1), type: 'accessibility', pageId: createPageId(1), viewport: 'desktop',

@@ -32,7 +32,7 @@ import { renameWithRetry } from '../../core/rename-retry.js';
 import { isTemporaryFileName, temporaryPathFor } from '../../core/temporary-file-name.js';
 import { hasLoneSurrogate } from '../../core/text.js';
 import { formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
-import { canonicalHttpOriginOf } from '../../crawl/normalize-url.js';
+import { canonicalHttpOriginOf } from '../../core/normalize-url.js';
 import { PROFILE_ID_PATTERN } from '../contracts.js';
 import { validateControlDocument } from '../control-schema-validator.js';
 import { CREDENTIAL_PLATFORM } from './credential-platform.js';
@@ -72,7 +72,7 @@ export const CREDENTIAL_CHANGE_KINDS = Object.freeze(['CREATED', 'USERNAME_CHANG
 export type CredentialChangeKind = (typeof CREDENTIAL_CHANGE_KINDS)[number];
 
 /** 暗号化する項目（entropy の末尾）。 */
-export const CREDENTIAL_FIELDS = Object.freeze(['username', 'password'] as const);
+const CREDENTIAL_FIELDS = Object.freeze(['username', 'password'] as const);
 export type CredentialField = (typeof CREDENTIAL_FIELDS)[number];
 
 /** 暗号化の往復の確かめの結果（値は返さない）。 */

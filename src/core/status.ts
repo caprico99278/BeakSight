@@ -132,9 +132,10 @@ export const isFailedAuditStatus = (status: ViewportAuditStatus): boolean => sta
 
 /**
  * DUP: 表示の中身が点検した画面と同じなので始めなかったビューポートの理由か（途中で止まった理由ではない。ページの状態・未完了の理由の数・まだ見ていない数の
- * 判定の唯一の所）。
+ * 判定の唯一の所）。設計書 `2026-12-08-beaksight-sample-pages-design.md` 2.3: 同じ型の見本で代表したので始めなかったビューポートも同じ扱い。
  */
-export const isSameContentSkipReason = (reason: { readonly code: string }): boolean => reason.code === 'SAME_CONTENT_AS_EARLIER_PAGE';
+export const isSameContentSkipReason = (reason: { readonly code: string }): boolean =>
+  reason.code === 'SAME_CONTENT_AS_EARLIER_PAGE' || reason.code === 'SAME_TEMPLATE_AS_EARLIER_PAGE';
 
 /** DUP: 表示の中身が同じなので始めなかったビューポートか（`SKIPPED` で、理由が `isSameContentSkipReason`）。 */
 export const isSameContentSkippedViewport = (viewport: {

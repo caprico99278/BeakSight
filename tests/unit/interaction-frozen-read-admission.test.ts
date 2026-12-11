@@ -1,8 +1,9 @@
 import type { BrowserContext } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { guardFrozenReadOptionOf } from '../../src/browser/context-factory.js';
+import { interactionFreezeEventRecorded } from '../../src/interaction/isolated-auditor.js';
 import { admitsFrozenReads, installPassiveRequestGuard } from '../../src/safety/passive-request-guard.js';
-import { SafetyLedger } from '../../src/safety/safety-ledger.js';
+import { SafetyLedger, type SafetyLedgerSnapshot } from '../../src/safety/safety-ledger.js';
 import { SubmissionObservation } from '../../src/safety/submission-observation.js';
 
 const createSubmissionObservation = (): SubmissionObservation =>
@@ -31,5 +32,26 @@ describe('frozen reads in the Isolated Interaction Context', () => {
       admitFrozenReads: true,
       loginStage: { loginPostEndpoints: [], remainingPosts: 1 },
     } as never)).rejects.toThrow(/frozen read admission/u);
+  });
+
+  // DEF-318（設計書 2 章の 3）: 凍結で止めた要求（読み取りも、読み取りでない要求も）と WebSocket は、結果を止めの印にしない（観察できた変化で判定する。止めと記録は
+  // 今のまま）。印に残すのは、押下の効き目そのものを止めたもの（main frame の移動など）だけ。
+  it('does not let a frozen request or a frozen WebSocket decide the result, and keeps a stopped main frame move decisive', () => {
+    const snapshotOf = (record: (ledger: SafetyLedger) => void): SafetyLedgerSnapshot => {
+      const ledger = new SafetyLedger();
+      record(ledger);
+      return ledger.snapshot();
+    };
+    for (const method of ['GET', 'HEAD', 'POST', 'DELETE', 'OPTIONS']) {
+      expect(interactionFreezeEventRecorded(snapshotOf((ledger) => ledger.recordBlockedInteractionRequest({
+        method, url: 'https://api.example.test/rest/items', reason: 'INTERACTION_FROZEN',
+      })))).toBe(false);
+    }
+    expect(interactionFreezeEventRecorded(snapshotOf((ledger) => ledger.recordBlockedInteractionWebSocket({
+      url: 'wss://api.example.test/realtime', reason: 'INTERACTION_FROZEN',
+    })))).toBe(false);
+    expect(interactionFreezeEventRecorded(snapshotOf((ledger) => ledger.recordBlockedInteractionNavigation({
+      method: 'GET', url: 'https://app.example.test/next', reason: 'INTERACTION_FROZEN',
+    })))).toBe(true);
   });
 });

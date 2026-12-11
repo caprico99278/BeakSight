@@ -12,12 +12,13 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { wait as pause } from '../../src/core/deadline.js';
-import { EXIT_CODES, INTERRUPTED_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, INTERRUPTED_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import {
   createAuditJobManager,
@@ -28,13 +29,15 @@ import {
   type AuditJobTiming,
   type AuditWorkerForker,
 } from '../../src/control/job/audit-job-manager.js';
+import { AUDIT_JOB_UNOWNED_WORKER_STALE_AFTER_MS } from '../../src/control/job/job-records.js';
 import type { AuditJobView } from '../../src/control/job/job-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
 import { resolveControlDatabasePath } from '../../src/control/store/database-path.js';
 import { createProfile, retireProfile, saveProfileDisplaySettings } from '../../src/control/store/profile-store.js';
-import { WORKER_PROTOCOL_VERSION, targetConfigDigestOf } from '../../src/control/worker-protocol.js';
+import { WORKER_HEARTBEAT_INTERVAL_MS, WORKER_PROTOCOL_VERSION, targetConfigDigestOf } from '../../src/control/worker-protocol.js';
 import { isProcessRunning } from '../../src/core/process-lock.js';
 import { formatCompactUtcTimestamp } from '../../src/core/utc-timestamp.js';
+import { workerPresenceAddressOf } from '../../src/core/worker-presence.js';
 import { writeFakeWorker, type FakeWorker, type FakeWorkerMode } from '../helpers/fake-audit-worker.js';
 import { blockingAfterStartFork, createCountingFork } from '../helpers/worker-fork.js';
 import {
@@ -65,7 +68,6 @@ const OTHER_RUN_ID = 'RUN-20261009000999';
 /** ターゲット JSON の内容（親は、開始の直前にこのファイルの SHA-256 を求める。T24h-1 の M3）。 */
 const TARGET_CONFIG_TEXT = JSON.stringify({ target: { id: 'example' } });
 const PROFILE_ID = 'example-job';
-const TEST_TIMEOUT_MS = 60_000;
 /** 違反を受けた後、親がワーカーを止める処理を終えるのに十分な時間（ms。偽のワーカーが違反を送ってから）。 */
 const VIOLATION_SETTLE_MS = 1_000;
 
@@ -95,6 +97,8 @@ const managerWith = (
     readonly timing?: Partial<AuditJobTiming>;
     /** DEF-146: 結果の前に終わったワーカーの終わり方の受け手。 */
     readonly onUnexpectedWorkerExit?: AuditJobManagerOptions['onUnexpectedWorkerExit'];
+    /** 背後の処理の誤りの受け手。 */
+    readonly onBackgroundError?: AuditJobManagerOptions['onBackgroundError'];
     /** RB-2: ジョブの管理の時計。 */
     readonly now?: AuditJobManagerOptions['now'];
     /** PAR-b: 端末のメモリの読み取り（省略は、テストの補助の足りる値）。 */
@@ -109,6 +113,7 @@ const managerWith = (
     forkWorker: options.forkWorker ?? countingFork,
     ...(options.timing === undefined ? {} : { timing: options.timing }),
     ...(options.onUnexpectedWorkerExit === undefined ? {} : { onUnexpectedWorkerExit: options.onUnexpectedWorkerExit }),
+    ...(options.onBackgroundError === undefined ? {} : { onBackgroundError: options.onBackgroundError }),
     ...(options.now === undefined ? {} : { now: options.now }),
     ...(options.machineMemory === undefined ? {} : { machineMemory: options.machineMemory }),
   });
@@ -142,6 +147,13 @@ const deadProcessId = (): number => {
   expect(isProcessRunning(processId)).toBe(false);
   return processId;
 };
+
+/** Q24（D-08）: process の ID（`processId`）のワーカーの、偽の生存の印を持つ（閉じるまで）。 */
+const holdPresenceMarkOf = (processId: number): Promise<Server> => new Promise((resolveListen, rejectListen) => {
+  const server = createServer((socket) => socket.destroy());
+  server.once('error', rejectListen);
+  server.listen(workerPresenceAddressOf(processId), () => resolveListen(server));
+});
 
 async function startedJob(jobManager: AuditJobManager): Promise<AuditJobView> {
   const result = await jobManager.startAuditJob(START_REQUEST);
@@ -292,7 +304,7 @@ describe('audit jobs: one job at a time', () => {
     expect(jobManager.listAuditJobs()).toHaveLength(1);
     // 終わっていないジョブがある間は、次の開始も拒む。
     expect(await jobManager.startAuditJob(START_REQUEST)).toMatchObject({ ok: false, reason: 'JOB_ALREADY_ACTIVE' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('accepts the next start after the job ended, and passes the end of the previous worker on the clock of the job manager (RB-2)', async () => {
     const clockMs = Date.UTC(2030, 0, 1);
@@ -307,7 +319,7 @@ describe('audit jobs: one job at a time', () => {
     await waitForJob(jobManager, second.ok ? second.job.jobId : '', isJobEnded);
     const starts = worker.received().filter((message) => message['type'] === 'START');
     expect(starts.at(-1)?.['previousNavigationAtMs']).toBe(clockMs);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('allows only one job manager in a process', async () => {
     managerWith(fakeWorker('hold'));
@@ -414,7 +426,7 @@ describe('audit jobs: the messages of the worker', () => {
       profileName: PROFILE_ID,
     }]);
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // FM-2（設計書 `2026-10-19-beaksight-fewer-manual-steps-design.md` 2.2）: 表示の設定を切ったプロファイルのジョブは、`START` で表示しないと渡す。
   it('sends START with the display setting of the profile (not shown)', async () => {
@@ -425,7 +437,7 @@ describe('audit jobs: the messages of the worker', () => {
     await waitForJob(jobManager, job.jobId, isJobEnded);
     expect(worker.received().find((message) => message['type'] === 'START')?.['showJobBrowser']).toBe(false);
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // AS-b（設計書 `2026-10-19-beaksight-audit-send-policy-design.md` 2.1）: 監査の段の送信の扱いを切り替えたプロファイルの監査のジョブは、`START` でその扱いを渡す。
   // OP-I（I1）: 既定が通す側になったので、人が詳しい内容で選んだ読み取りだけを渡すことを確かめる。
@@ -439,7 +451,7 @@ describe('audit jobs: the messages of the worker', () => {
     expect(start?.['auditSendPolicy']).toBe('READ_ONLY');
     expect(start?.['showJobBrowser']).toBe(false);
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // DEF-084: 子が最後のメッセージを送ってから終わると、混雑の下で、親の `exit` が最後の `message`（`FINISHED`）より先に来ることがある。
   // `START` の直後に親をふさいで、その形を決まって作る。
@@ -457,7 +469,7 @@ describe('audit jobs: the messages of the worker', () => {
     });
     await expectWorkersExited(children, { requireExitEvent: true });
     expect(jobManager.runningWorkerCount()).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records FAILED with the reason the worker sent, and its exit code', async () => {
     const jobManager = managerWith(fakeWorker('fail'));
@@ -466,7 +478,7 @@ describe('audit jobs: the messages of the worker', () => {
 
     expect(await waitForJob(jobManager, job.jobId, (current) => current.exitCode !== null))
       .toMatchObject({ state: 'FAILED', failureReason: 'CONFIG_ERROR', exitCode: EXIT_CODES.CONFIG_ERROR });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each([
     ['a message in a wrong shape', 'malformed'],
@@ -478,7 +490,7 @@ describe('audit jobs: the messages of the worker', () => {
     expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'FAILED', failureReason: 'PROTOCOL_VIOLATION' });
     await expectWorkersExited(children, { requireExitEvent: true });
     expect(jobManager.runningWorkerCount()).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T24h-1 の M1: Run のディレクトリと Run の ID を結びつける。
   it.each([
@@ -493,7 +505,7 @@ describe('audit jobs: the messages of the worker', () => {
     expect(ended.runId).not.toBe(OTHER_RUN_ID);
     expect(ended.runDirectory).not.toBe(OTHER_RUN_ID);
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   // T24h-1 の M2: 違反の後も、ワーカーが終わるまでは同時に 1 つの枠を空けない。
   it('keeps the job active until the worker exits after a protocol violation', async () => {
@@ -524,7 +536,7 @@ describe('audit jobs: the messages of the worker', () => {
     expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'FAILED', failureReason: 'PROTOCOL_VIOLATION' });
     await expectWorkersExited(children, { requireExitEvent: true });
     expect(jobManager.runningWorkerCount()).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops the worker and records FAILED WORKER_NOT_READY when READY does not come', async () => {
     const jobManager = managerWith(fakeWorker('silent'));
@@ -532,7 +544,7 @@ describe('audit jobs: the messages of the worker', () => {
 
     expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'FAILED', failureReason: 'WORKER_NOT_READY' });
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops the worker and records INTERRUPTED WORKER_UNRESPONSIVE when HEARTBEAT stops', async () => {
     const jobManager = managerWith(fakeWorker('no-heartbeat'));
@@ -541,7 +553,7 @@ describe('audit jobs: the messages of the worker', () => {
 
     expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_UNRESPONSIVE' });
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records FAILED WORKER_START_FAILED when the worker file does not exist', async () => {
     const jobManager = managerWith({ path: join(workDirectory, 'missing-worker.mjs'), received: () => [] });
@@ -564,6 +576,8 @@ const DRAIN_TEST_LONG_WAIT_MS = 120_000;
 /**
  * テストが `message`・`exit`・`disconnect` を出す偽の子（DEF-084）。`connected` は、`disconnect()` を呼ぶまで真のまま（`exit` だけでは
  * 変わらない）。送られたメッセージを記録し、止める要求（`kill`）では何もしない。
+ * 送信は Node の `ChildProcess.send` と同じく、callback を渡せば結果（成功は null）を callback で、渡さなければ失敗だけを `'error'` で、どちらも
+ * 後から（`process.nextTick`）知らせる。
  */
 class ScriptedChild extends EventEmitter {
   readonly pid: number;
@@ -571,15 +585,27 @@ class ScriptedChild extends EventEmitter {
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
   readonly sent: unknown[] = [];
+  #dead = false;
 
   constructor(pid: number) {
     super();
     this.pid = pid;
   }
 
-  send(message: unknown): boolean {
+  send(message: unknown, callback?: (error: Error | null) => void): boolean {
     this.sent.push(message);
-    return true;
+    const failure = this.#dead ? Object.assign(new Error('write EPIPE'), { code: 'EPIPE', syscall: 'write' }) : null;
+    if (callback !== undefined) {
+      process.nextTick(callback, failure);
+    } else if (failure !== null) {
+      process.nextTick(() => this.emit('error', failure));
+    }
+    return failure === null;
+  }
+
+  /** process が落ちた（親はまだ `exit` も `disconnect` も受けていない）。以後の送信は EPIPE で失敗する。 */
+  die(): void {
+    this.#dead = true;
   }
 
   kill(): boolean {
@@ -618,6 +644,7 @@ const SCRIPTED_FINISHED = Object.freeze({
 async function startScriptedJob(
   timing: Partial<AuditJobTiming>,
   onUnexpectedWorkerExit?: AuditJobManagerOptions['onUnexpectedWorkerExit'],
+  onBackgroundError?: AuditJobManagerOptions['onBackgroundError'],
 ): Promise<{
   readonly jobManager: AuditJobManager;
   readonly job: AuditJobView;
@@ -633,6 +660,7 @@ async function startScriptedJob(
     },
     timing,
     ...(onUnexpectedWorkerExit === undefined ? {} : { onUnexpectedWorkerExit }),
+    ...(onBackgroundError === undefined ? {} : { onBackgroundError }),
   });
   const job = await startedJob(jobManager);
   return { jobManager, job, scripted };
@@ -665,7 +693,7 @@ describe('audit jobs: waiting for the last messages after the worker exits (DEF-
     if (next.ok) {
       await waitForJob(jobManager, next.job.jobId, isJobEnded);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records FINISHED when it arrives after the exit and before the limit', async () => {
     const { jobManager, job, scripted } = await startScriptedJob({ ipcDrainWaitMs: DRAIN_TEST_WAIT_MS });
@@ -680,7 +708,7 @@ describe('audit jobs: waiting for the last messages after the worker exits (DEF-
       state: 'FINISHED', runId: FAKE_RUN_ID, resultRunStatus: 'COMPLETE', exitCode: EXIT_CODES.COMPLETE, endKind: 'RAN', failureReason: null,
     });
     expect(jobManager.runningWorkerCount()).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it.each([
     ['the heartbeat limit', true, false],
@@ -707,7 +735,7 @@ describe('audit jobs: waiting for the last messages after the worker exits (DEF-
     expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED' });
     // 終わった process には、止める要求を送らない。
     expect(child?.sent.some((message) => (message as Readonly<Record<string, unknown>>)['type'] === 'STOP')).toBe(false);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops waiting when IPC is disconnected, and does not wait when it was already disconnected at the exit', async () => {
     const { jobManager, job, scripted } = await startScriptedJob({ ipcDrainWaitMs: DRAIN_TEST_LONG_WAIT_MS });
@@ -727,7 +755,7 @@ describe('audit jobs: waiting for the last messages after the worker exits (DEF-
     await pause(DRAIN_TEST_TIMER_LIMIT_MS);
     expect(jobManager.getAuditJob(next.jobId)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED' });
     expect(jobManager.runningWorkerCount()).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /** DEF-143 のテストの時間（ms）。途絶えの上限は短く、見張りの間隔はさらに短くする。 */
@@ -776,7 +804,7 @@ describe('audit jobs (DEF-143): the longer heartbeat limit of the finalizing sta
     expect(await endedWith(jobManager, job.jobId, child)).toMatchObject({
       state: 'FINISHED', runId: FAKE_RUN_ID, resultRunStatus: 'COMPLETE', exitCode: EXIT_CODES.COMPLETE, failureReason: null,
     });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops the worker as before when the heartbeats stop outside the finalizing stage', async () => {
     const { jobManager, job, scripted } = await startScriptedJob(finalizingTiming(FINALIZING_TEST_LONG_TIMEOUT_MS));
@@ -787,7 +815,7 @@ describe('audit jobs (DEF-143): the longer heartbeat limit of the finalizing sta
 
     child?.deliver(SCRIPTED_FINISHED);
     expect(await endedWith(jobManager, job.jobId, child)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_UNRESPONSIVE' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('stops the worker when the heartbeats stop longer than the limit of the finalizing stage', async () => {
     const { jobManager, job, scripted } = await startScriptedJob(finalizingTiming(FINALIZING_TEST_SHORT_TIMEOUT_MS));
@@ -799,7 +827,7 @@ describe('audit jobs (DEF-143): the longer heartbeat limit of the finalizing sta
 
     child?.deliver(SCRIPTED_FINISHED);
     expect(await endedWith(jobManager, job.jobId, child)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_UNRESPONSIVE' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('finds the end of the worker process in the finalizing stage as before', async () => {
     const { jobManager, job, scripted } = await startScriptedJob(finalizingTiming(FINALIZING_TEST_LONG_TIMEOUT_MS));
@@ -812,7 +840,7 @@ describe('audit jobs (DEF-143): the longer heartbeat limit of the finalizing sta
     expect(await waitForJob(jobManager, job.jobId, isJobEnded, { limitMs: FINALIZING_TEST_EXIT_LIMIT_MS }))
       .toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED' });
     expect(jobManager.runningWorkerCount()).toBe(0);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not trust RUN_FINALIZING before READY', async () => {
     const { jobManager, job, scripted } = await startScriptedJob(finalizingTiming(FINALIZING_TEST_LONG_TIMEOUT_MS));
@@ -820,7 +848,7 @@ describe('audit jobs (DEF-143): the longer heartbeat limit of the finalizing sta
     child?.deliver(SCRIPTED_RUN_FINALIZING);
 
     expect(await endedWith(jobManager, job.jobId, child)).toMatchObject({ state: 'FAILED', failureReason: 'PROTOCOL_VIOLATION' });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 /** DEF-143 の見張りの遅れのテストの時間（ms）。 */
@@ -876,7 +904,50 @@ describe('audit jobs (DEF-143): the watchdog after the parent itself was blocked
     expect(jobManager.getAuditJob(job.jobId)).toMatchObject({ state: 'RUNNING', finishedAt: null });
     child?.deliver(SCRIPTED_FINISHED);
     expect(await endedWith(jobManager, job.jobId, child)).toMatchObject({ state: 'FINISHED', resultRunStatus: 'COMPLETE' });
-  }, TEST_TIMEOUT_MS);
+  });
+});
+
+// Q23（D-09）: ワーカーの合図は毎回メモリの中の見張りに数えるが、管理データへの記録は、残ったワーカーの判定の時間の半分の間隔に間引く。間引いても、
+// 合図が届いている間の記録は、その判定の時間より古くならない（次の起動は、動いているワーカーを今どおり残ったものとみなす）。
+describe('audit jobs (Q23): the heartbeat record in the control data', () => {
+  it('records at most twice for ten heartbeats, and keeps the record within the limit of the leftover worker check', async () => {
+    let clockMs = Date.parse('2026-12-04T00:00:00Z');
+    const scripted: ScriptedChild[] = [];
+    const jobManager = managerWith(fakeWorker('finish'), {
+      forkWorker: () => {
+        const child = new ScriptedChild(deadProcessId());
+        scripted.push(child);
+        return child as unknown as ChildProcess;
+      },
+      timing: { unownedWorkerStaleAfterMs: AUDIT_JOB_UNOWNED_WORKER_STALE_AFTER_MS },
+      now: () => new Date(clockMs),
+    });
+    const job = await startedJob(jobManager);
+    const child = scripted[0];
+    child?.deliver(SCRIPTED_READY);
+    child?.deliver(SCRIPTED_RUN_STARTED);
+    const recordedAt = (): string | null => jobManager.getAuditJob(job.jobId)?.lastHeartbeatAt ?? null;
+    let previous = recordedAt();
+    let records = 0;
+    for (let heartbeat = 0; heartbeat < 10; heartbeat += 1) {
+      clockMs += WORKER_HEARTBEAT_INTERVAL_MS;
+      child?.deliver(SCRIPTED_HEARTBEAT);
+      const current = recordedAt();
+      records += current === previous ? 0 : 1;
+      previous = current;
+      // 次の合図が届く直前でも、記録は残ったワーカーの判定の時間の中にある。
+      const leftoverLimit = formatCompactUtcTimestamp(
+        new Date(clockMs + WORKER_HEARTBEAT_INTERVAL_MS - AUDIT_JOB_UNOWNED_WORKER_STALE_AFTER_MS),
+        'leftover worker limit',
+      );
+      expect(current !== null && current >= leftoverLimit).toBe(true);
+    }
+
+    expect(records).toBeGreaterThan(0);
+    expect(records).toBeLessThanOrEqual(2);
+    child?.deliver(SCRIPTED_FINISHED);
+    expect(await endedWith(jobManager, job.jobId, child)).toMatchObject({ state: 'FINISHED', resultRunStatus: 'COMPLETE' });
+  });
 });
 
 describe('audit jobs: stopping', () => {
@@ -895,7 +966,7 @@ describe('audit jobs: stopping', () => {
     await expectWorkersExited(children, { requireExitEvent: true });
     expect(jobManager.stopAuditJob(job.jobId)).toEqual({ ok: false, reason: 'JOB_NOT_ACTIVE' });
     expect(jobManager.stopAuditJob('missing-job')).toEqual({ ok: false, reason: 'JOB_NOT_FOUND' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('records INTERRUPTED WORKER_EXITED with the exit code 5 on a STOP with force', async () => {
     const jobManager = managerWith(fakeWorker('hold'));
@@ -906,7 +977,7 @@ describe('audit jobs: stopping', () => {
     expect(await waitForJob(jobManager, job.jobId, isJobEnded))
       .toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED', exitCode: INTERRUPTED_EXIT_CODE });
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('kills the worker and records INTERRUPTED STOP_TIMEOUT when it does not end after a STOP with force', async () => {
     const jobManager = managerWith(fakeWorker('ignore-stop'));
@@ -916,7 +987,7 @@ describe('audit jobs: stopping', () => {
     jobManager.stopAuditJob(job.jobId, { force: true });
     expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'STOP_TIMEOUT' });
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('does not start the Run when STOP comes before READY: it sends STOP instead of START', async () => {
     const worker = fakeWorker('hold');
@@ -927,24 +998,36 @@ describe('audit jobs: stopping', () => {
     expect(isJobEnded(await waitForJob(jobManager, job.jobId, isJobEnded))).toBe(true);
     expect(worker.received().map(({ type }) => type)).toEqual(['STOP']);
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('audit jobs: the start and the end of the UI server', () => {
   // T24h-6（再レビュー T24R2 の m1）: ほかの管理のジョブのワーカーがまだ動いている（process が動いていて、合図の記録が新しい）なら、中断に直さず、
   // 新しい開始を拒む。process が終わっているか、合図の記録が名前つきの時間より古い（process の ID の使い回しを含む）なら、中断に直す。
+  // Q24（D-08）: 合図を記録する画面のサーバが落ちた後も、ワーカーが生存の印（`worker-presence.ts`）を持つ間は、記録が古くても動いているとみなす。
   it.each([
-    ['a running worker with a fresh heartbeat', (): number => process.pid, 0, 'RUNNING'],
-    ['a running process with a stale heartbeat (a reused process id)', (): number => process.pid, CONTROL_JOB_TEST_TIMING.unownedWorkerStaleAfterMs * 4, 'INTERRUPTED'],
-    ['a dead worker with a fresh heartbeat', (): number => deadProcessId(), 0, 'INTERRUPTED'],
-  ] as const)('handles a job of another manager with %s', async (_name, pidOf, ageMs, expectedState) => {
+    ['a running worker with a fresh heartbeat', (): number => process.pid, 0, false, 'RUNNING'],
+    ['a running process with a stale heartbeat (a reused process id)', (): number => process.pid, CONTROL_JOB_TEST_TIMING.unownedWorkerStaleAfterMs * 4, false, 'INTERRUPTED'],
+    ['a running worker with its presence mark and a stale heartbeat (the UI server went down)', (): number => process.pid, CONTROL_JOB_TEST_TIMING.unownedWorkerStaleAfterMs * 4, true, 'RUNNING'],
+    ['a dead worker with a fresh heartbeat', (): number => deadProcessId(), 0, false, 'INTERRUPTED'],
+  ] as const)('handles a job of another manager with %s', async (_name, pidOf, ageMs, presenceMark, expectedState) => {
     const heartbeatAt = formatCompactUtcTimestamp(new Date(Date.now() - ageMs), 'test heartbeat');
+    const workerPid = pidOf();
     const raw = new DatabaseSync(resolveControlDatabasePath(workDirectory));
     // T26c: 版 4 のジョブの表は、種類（`job_kind`）を必ず書く。
     raw.prepare("INSERT INTO jobs (job_id, profile_id, profile_revision, state, start_new, created_at, worker_pid, last_heartbeat_at, job_kind) VALUES ('other-job', ?, ?, 'RUNNING', 0, ?, ?, ?, 'AUDIT')")
-      .run(PROFILE_ID, MIN_PROFILE_REVISION, heartbeatAt, pidOf(), heartbeatAt);
+      .run(PROFILE_ID, MIN_PROFILE_REVISION, heartbeatAt, workerPid, heartbeatAt);
     raw.close();
     const jobManager = managerWith(fakeWorker('hold'));
+    // 偽の生存の印（ワーカーの process の ID の名前の排他）を、この process が持つ。
+    const mark = presenceMark ? await holdPresenceMarkOf(workerPid) : null;
+    onTestFinished(() => new Promise<void>((resolveClose) => {
+      if (mark === null) {
+        resolveClose();
+      } else {
+        mark.close(() => resolveClose());
+      }
+    }));
 
     jobManager.recoverInterruptedJobs();
     expect(jobManager.getAuditJob('other-job')?.state).toBe(expectedState);
@@ -955,7 +1038,7 @@ describe('audit jobs: the start and the end of the UI server', () => {
     } else {
       expect(started.ok).toBe(true);
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('marks the jobs that a previous server left unfinished as INTERRUPTED SERVER_RESTARTED, and keeps its own', async () => {
     const raw = new DatabaseSync(resolveControlDatabasePath(workDirectory));
@@ -971,7 +1054,7 @@ describe('audit jobs: the start and the end of the UI server', () => {
     const job = await startedJob(jobManager);
     expect(jobManager.recoverInterruptedJobs()).toBe(0);
     expect(jobManager.getAuditJob(job.jobId)?.state).not.toBe('INTERRUPTED');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('sends STOP to the running job on shutdown, waits for its end, and refuses new starts', async () => {
     const jobManager = managerWith(fakeWorker('hold'));
@@ -982,7 +1065,7 @@ describe('audit jobs: the start and the end of the UI server', () => {
     expect(jobManager.getAuditJob(job.jobId)).toMatchObject({ state: 'FINISHED', resultRunStatus: 'PARTIAL' });
     await expectWorkersExited(children, { requireExitEvent: true });
     expect(await jobManager.startAuditJob(START_REQUEST)).toMatchObject({ ok: false, reason: 'INVALID_REQUEST' });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('kills the worker that does not end within the wait on shutdown, and records INTERRUPTED SERVER_SHUTDOWN', async () => {
     const jobManager = managerWith(fakeWorker('ignore-stop'));
@@ -992,7 +1075,7 @@ describe('audit jobs: the start and the end of the UI server', () => {
     expect(await jobManager.shutdownAuditJobs({ waitMs: CONTROL_JOB_TEST_TIMING.watchdogIntervalMs })).toEqual({ stopRequested: 1, killed: 1 });
     expect(jobManager.getAuditJob(job.jobId)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'SERVER_SHUTDOWN' });
     await expectWorkersExited(children, { requireExitEvent: true });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 // DEF-146: ワーカーが結果の前に終わった（落ちた）ときは、親が分かる終わり方（終了コード・シグナル）を受け手に 1 回だけ渡す（画面のサーバが記録のファイルに
@@ -1008,7 +1091,7 @@ describe('audit jobs (DEF-146): the end of a worker that exited before its resul
     child?.exit(3);
     expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED' });
     expect(exits).toEqual([{ jobId: job.jobId, jobKind: 'AUDIT', exitCode: 3, signal: null }]);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('passes the signal of a worker that was ended by a signal', async () => {
     const exits: unknown[] = [];
@@ -1019,7 +1102,34 @@ describe('audit jobs (DEF-146): the end of a worker that exited before its resul
     child?.exit(null, 'SIGKILL');
     await waitForJob(jobManager, job.jobId, isJobEnded);
     expect(exits).toEqual([{ jobId: job.jobId, jobKind: 'AUDIT', exitCode: null, signal: 'SIGKILL' }]);
-  }, TEST_TIMEOUT_MS);
+  });
+
+  // 落ちた直後（親がまだ `exit` を受けていない間）に送った STOP の失敗（EPIPE）は、起動の失敗ではない。後から来る `exit` で、落ちたときの記録にする。
+  it('records the exit of a worker that died before a message sent to it failed (EPIPE), not as a start failure', async () => {
+    const exits: unknown[] = [];
+    const errors: unknown[] = [];
+    const { jobManager, job, scripted } = await startScriptedJob(
+      { ipcDrainWaitMs: DRAIN_TEST_WAIT_MS },
+      (event) => exits.push(event),
+      (error) => errors.push(error),
+    );
+    const child = scripted[0];
+    child?.deliver(SCRIPTED_READY);
+    child?.deliver(SCRIPTED_RUN_STARTED);
+    child?.die();
+    expect(jobManager.stopAuditJob(job.jobId)).toMatchObject({ ok: true });
+    // 送信の失敗の知らせ（`process.nextTick`）が届き終わってから、`exit` を届ける。
+    await new Promise<void>((resolvePromise) => {
+      setImmediate(resolvePromise);
+    });
+    child?.disconnect();
+    child?.exit(3);
+
+    expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'INTERRUPTED', failureReason: 'WORKER_EXITED', exitCode: 3 });
+    expect(exits).toEqual([{ jobId: job.jobId, jobKind: 'AUDIT', exitCode: 3, signal: null }]);
+    // 送信の失敗は捨てずに、背後の処理の誤りとして渡す。
+    expect(errors).toEqual([expect.objectContaining({ code: 'EPIPE' })]);
+  });
 
   it('does not pass the end of a worker that sent its result', async () => {
     const exits: unknown[] = [];
@@ -1031,6 +1141,6 @@ describe('audit jobs (DEF-146): the end of a worker that exited before its resul
     endScripted(child);
     expect(await waitForJob(jobManager, job.jobId, isJobEnded)).toMatchObject({ state: 'FINISHED' });
     expect(exits).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });
 

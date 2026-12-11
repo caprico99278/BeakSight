@@ -26,8 +26,8 @@ import type {
   SitemapEvidence,
 } from '../../src/core/evidence-types.js';
 import { createEvidenceId, createFindingFingerprint, createFindingId, createPageId } from '../../src/core/ids.js';
-import { classifyUrl } from '../../src/crawl/admission-policy.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { classifyUrl } from '../../src/core/admission-policy.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 
 const TARGET_ID = 'cross-page-fixture-target';
 const ORIGIN = 'http://127.0.0.1:4173';
@@ -509,6 +509,21 @@ describe('evaluateCrossPageRules: titles', () => {
         domEvidenceId({ sequence: 1, path: '/a' }, 'mobile'),
       ]),
     );
+  });
+
+  // R12-U8: canonical のないページを含む組は URL で比べたと書き、canonical が違うとは書かない。
+  it('says the canonicals differ only when every compared page has a canonical', () => {
+    const messageOf = (canonicals: readonly (string | null)[]) => findingsOf(
+      evaluate(canonicals.map((canonical, index) => page({ sequence: index + 1, path: `/p${index}`, title: '案内', canonical }))),
+      'DUPLICATE_PAGE_TITLE',
+    )[0]?.message;
+
+    expect(messageOf(['/p0', '/p1'])).toContain('canonical の異なるほかの 1 ページ');
+    for (const canonicals of [[null, null], ['/p0', null]]) {
+      const message = messageOf(canonicals);
+      expect(message).toContain('URL で比べました');
+      expect(message).not.toContain('canonical の異なる');
+    }
   });
 
   it('does not report DUPLICATE_PAGE_TITLE for pages sharing a canonical, error pages, truncated or distinct titles', () => {

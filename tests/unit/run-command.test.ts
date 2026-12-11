@@ -18,8 +18,8 @@ import {
   CHROMIUM_PRELOADING_DISABLED_ARGS,
   CHROMIUM_SHARED_WORKERS_DISABLED_ARGS,
 } from '../../src/browser/chromium-launch.js';
-import { writeAuditRunOutputs } from '../../src/cli/audit-run.js';
-import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { writeAuditRunOutputs } from '../../src/orchestration/audit-run.js';
+import { EXIT_CODES, RUN_UNAVAILABLE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import { runNoticeLines } from '../../src/cli/output.js';
 import { finishAuditRun, PRODUCTION_RUN_DEPENDENCIES, runAuditCommand } from '../../src/cli/run-command.js';
 import {
@@ -35,9 +35,9 @@ import type { AuditRunResult, PageAuditResult, RunSummary } from '../../src/core
 import { deriveRunStatus } from '../../src/core/status.js';
 import type { RunCheckpoint } from '../../src/orchestration/run-checkpoint.js';
 import { RunCheckpointSession } from '../../src/orchestration/run-checkpoint-session.js';
+import { SITE_UNAVAILABLE_RECHECK_DELAYS_MS } from '../../src/orchestration/site-availability.js';
 import {
   RunResumeUnavailableError,
-  SITE_UNAVAILABLE_RECHECK_DELAYS_MS,
   type RunCoordinatorCheckpointConclusion,
   type RunCoordinatorDependencies,
   type RunNotice,
@@ -58,6 +58,8 @@ import { fakePersistentChromium } from '../helpers/fake-persistent-chromium.js';
 import { sampleRunCheckpoint, sampleRunCheckpointPage } from '../helpers/run-checkpoint-samples.js';
 import { captureCliOutput } from '../helpers/run-harness.js';
 import { createTestConfig } from '../helpers/test-config.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
+import { clockOf } from '../helpers/fake-clock.js';
 
 let workDirectory: string;
 
@@ -238,13 +240,11 @@ describe('runAuditCommand: the production run hands the confirmed Run to finishA
     const stdout = captureCliOutput();
     const stderr = captureCliOutput();
     const coordinatorDependencies: RunCoordinatorDependencies[] = [];
-    const clock = (): Date => new Date('2026-09-25T00:00:00.000Z');
-    const now = (): number => 0;
+    const clock = clockOf(() => new Date('2026-09-25T00:00:00.000Z'), () => 0);
 
     const code = await runAuditCommand(config, { stdout: stdout.output, stderr: stderr.output }, {
       launchBrowser: failingLaunch,
       clock,
-      now,
       createRunCoordinator: (dependencies) => {
         coordinatorDependencies.push(dependencies);
         // 保存のセッションを始めない偽の Run Coordinator なので、保存の終わり方は `NONE`（R5a。CLI は何もしない）。
@@ -254,7 +254,7 @@ describe('runAuditCommand: the production run hands the confirmed Run to finishA
 
     // Run Coordinator には、注入したものと、解決した出力先を渡す。
     expect(coordinatorDependencies).toHaveLength(1);
-    expect(coordinatorDependencies[0]).toMatchObject({ config, launchBrowser: failingLaunch, clock, now, outputDirectory });
+    expect(coordinatorDependencies[0]).toMatchObject({ config, launchBrowser: failingLaunch, clock, outputDirectory });
     // R5a（中断した Run の再開の設計書 4.7.1）: 保存のセッションも作って渡す。途中の Run がないので、再開の入力は渡さない。止める印も、
     // 注入していないので渡さない。
     expect(coordinatorDependencies[0]?.checkpointSession).toBeInstanceOf(RunCheckpointSession);
@@ -282,8 +282,7 @@ describe('runAuditCommand: the production run hands the confirmed Run to finishA
 
     const code = await runAuditCommand(config, { stdout: captureCliOutput().output, stderr: captureCliOutput().output }, {
       launchBrowser: failingLaunch,
-      clock: () => new Date('2026-09-25T00:00:01.000Z'),
-      now: () => 0,
+      clock: clockOf(() => new Date('2026-09-25T00:00:01.000Z'), () => 0),
       stopSignal: controller.signal,
       createRunCoordinator: (dependencies) => {
         coordinatorDependencies.push(dependencies);
@@ -313,8 +312,7 @@ describe('runAuditCommand: the production run hands the confirmed Run to finishA
 
     const code = await runAuditCommand(config, { stdout: stdout.output, stderr: stderr.output }, {
       launchBrowser: failingLaunch,
-      clock: () => new Date('2026-09-25T00:00:02.000Z'),
-      now: () => 0,
+      clock: clockOf(() => new Date('2026-09-25T00:00:02.000Z'), () => 0),
       createRunCoordinator: (dependencies) => ({
         run: async () => {
           dependencies.onNotice?.(notice);
@@ -396,8 +394,7 @@ describe('R5a: after the Run, the CLI follows the checkpoint conclusion of the R
     try {
       const code = await runAuditCommand(config, { stdout: stdout.output, stderr: stderr.output }, {
         launchBrowser: failingLaunch,
-        clock: () => new Date(),
-        now: () => Date.now(),
+        clock: SYSTEM_CLOCK,
         createRunCoordinator: (coordinatorDependencies: RunCoordinatorDependencies) => {
           const session = coordinatorDependencies.checkpointSession as RunCheckpointSession;
           expect(session).toBeInstanceOf(RunCheckpointSession);
@@ -461,7 +458,7 @@ describe('R5a: after the Run, the CLI follows the checkpoint conclusion of the R
     expect(fake.outcome?.code).toBe(EXIT_CODES.COMPLETE);
     expect(fake.finish).toHaveBeenCalledTimes(1);
     expect(fake.abandon).not.toHaveBeenCalled();
-    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['pages/PAGE-000001.json', 'state.json', 'state.prev.json']);
+    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['frontier.jsonl', 'pages/PAGE-000001.json', 'state.json', 'state.prev.json']);
     expect((await readState(fake.runDirectory)).state).toBe('STOPPED');
   });
 
@@ -472,7 +469,7 @@ describe('R5a: after the Run, the CLI follows the checkpoint conclusion of the R
     expect(fake.outcome?.stderr).toBe('');
     expect(fake.abandon).toHaveBeenCalledTimes(1);
     expect(fake.finish).not.toHaveBeenCalled();
-    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['pages/PAGE-000001.json', 'state.json']);
+    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['frontier.jsonl', 'pages/PAGE-000001.json', 'state.json']);
     expect((await readState(fake.runDirectory)).state).toBe('IN_PROGRESS');
   });
 
@@ -499,7 +496,7 @@ describe('R5a: after the Run, the CLI follows the checkpoint conclusion of the R
     expect(fake.abandon).toHaveBeenCalledTimes(1);
     expect(fake.abandon.mock.invocationCallOrder[0]).toBeGreaterThan(fake.finish.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY);
     // 片付けもしない（保存の状態は、最後に書けた IN_PROGRESS のまま）。
-    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['pages/PAGE-000001.json', 'state.json']);
+    expect(await checkpointFilesIn(fake.runDirectory)).toEqual(['frontier.jsonl', 'pages/PAGE-000001.json', 'state.json']);
   });
 
   it('warns on stderr with the path when the checkpoint files of the finished Run cannot be removed, and keeps the exit code', async () => {

@@ -1,5 +1,5 @@
 /**
- * T27d round 2（Task 27 の設計書の変更履歴「Blocker: T27d」の行の (1)）: ビルドした画面のサーバ（`apps/local-ui/dist`）の chunk の中の、成果物の
+ * T27d round 2（Task 27 の設計書の変更履歴「Blocker: T27d」の行の (1)）: ビルドした画面のサーバ（今の版）の chunk の中の、成果物の
  * スキーマの検証（`src/core/schema-validator.ts` の `validateArtifact`）が、スキーマのファイルを読めること。
  * - 画面のサーバは、発見のジョブの終わりに、ワーカーが書いた `discovery.json` を `validateArtifact('discovery')` で確かめる（ジョブの管理）。
  *   検証は chunk の場所から `../../schemas/` を読むので、ビルドの出力に、成果物のスキーマ（`schemas/*.schema.json`）と、それが参照する Control の
@@ -13,10 +13,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DISCOVERY_ARTIFACT_SCHEMA_VERSION } from '../../../src/discovery/discovery-result.js';
-import { REPO_ROOT } from './helpers/local-server';
-
-/** ビルドした画面の出力（`apps/local-ui/dist`）。 */
-const BUILT_UI_DIRECTORY = `${REPO_ROOT}/apps/local-ui/dist`;
+import { BUILT_UI_DIRECTORY } from './helpers/local-server';
 
 /** chunk の export の一覧の、検証の関数の項目（`validateArtifact as <名前>`）。 */
 const VALIDATE_ARTIFACT_EXPORT = /\bvalidateArtifact as ([A-Za-z_$][\w$]*)/u;

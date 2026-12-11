@@ -7,7 +7,8 @@
  * - 利用者が自分で止めたもの以外の、成功でない終わり方には、文がある。成功の終わり方には、文がない（`null`）。
  */
 import { describe, expect, it } from 'vitest';
-import { DISCOVERY_END_REASONS, READ_CHECK_END_REASONS } from '../../../src/control/discovery-view.js';
+import { DISCOVERY_END_REASONS } from '../../../src/discovery/discovery-result.js';
+import { READ_CHECK_END_REASONS } from '../../../src/discovery/read-check-evaluation.js';
 import { ENTRY_CHECK_END_REASONS } from '../../../src/control/entry-check.js';
 import { WORKER_OUTCOME_KINDS } from '../../../src/control/worker-protocol.js';
 import { INCOMPLETE_REASON_CODES, RUN_EXECUTION_END_REASONS, RUN_STATUSES } from '../../../src/core/contracts.js';

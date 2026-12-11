@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { AuditStageServiceRequests } from '../../src/browser/context-factory.js';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
@@ -29,8 +29,8 @@ import {
   type SpaAuthSite,
   type SpaSessionLossPage,
 } from '../helpers/spa-auth-site-fixture.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 const MAX_PAGES = 4;
 /** 移る先の path の表記（query は名前だけ。名前はログインの段の観察の記録と同じく並べる）。 */
 const LANDED_PATH = `${SPA_APP_PATHS.auth}?from&ticket`;
@@ -80,7 +80,7 @@ describe('DEF-138: the session loss evidence in run.json of an audit Run', () =>
     });
     const config: AuditConfig = { ...base, site: { startUrl: `${spa.appOrigin}${SPA_APP_PATHS.admin}`, allowedOrigins: [spa.appOrigin] } };
     const outcome = await executeAuditRun(config, {
-      launchBrowser: () => launchHeadlessChromium(), clock: () => new Date(), now: () => Date.now(), authentication,
+      launchBrowser: () => launchHeadlessChromium(), clock: SYSTEM_CLOCK, authentication,
     }, { startNew: true });
     if (outcome.kind !== 'RAN') {
       throw new Error(`the audit did not run: ${outcome.kind}`);
@@ -116,7 +116,7 @@ describe('DEF-138: the session loss evidence in run.json of an audit Run', () =>
     });
     expect(Array.isArray(loss?.blockedRequests)).toBe(true);
     expectNoValues(text, spa);
-  }, TEST_TIMEOUT_MS);
+  });
 
   // FIN-1（SD-2 の 2.4）: サーバのリダイレクトは、読む範囲の外でも Guard が止めずに届く（移った画面は点検しない）。行き着いた先は、移った後の URL で判定する。
   it('keeps the evidence of a page that the server redirects to the login page outside the audit range (it arrives), without values', async () => {
@@ -136,5 +136,5 @@ describe('DEF-138: the session loss evidence in run.json of an audit Run', () =>
     // 鍵は消えていない（読み込みの前と後で名前が同じ）。
     expect(loss?.storageKeyChange?.filter(({ storage, originKind }) => storage === 'LOCAL_STORAGE' && originKind === 'ALLOWED')).toEqual([]);
     expectNoValues(text, spa);
-  }, TEST_TIMEOUT_MS);
+  });
 });

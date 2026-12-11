@@ -1,5 +1,5 @@
 // BN-c の fix（発見事項 1）: 止めた要求の失敗の理由の一覧と判定は `src/core/blocked-by-client-failures.ts` の 1 か所に定義する
-// （LG-4: `src/browser/playwright-errors.ts` からの re-export は捨てた）。
+// （LG-4: `src/safety/playwright-errors.ts` からの re-export は捨てた）。
 // L4（サイトへの負荷の制御の設計書 4.5）: `route.abort('blockedbyclient')` で止めた要求の失敗の理由の、完全一致の閉じた一覧。
 // Chromium は、文書の要求では `net::ERR_BLOCKED_BY_CLIENT`、文書以外の要求では `net::ERR_BLOCKED_BY_CLIENT.Inspector` を報告する。
 import { describe, expect, it } from 'vitest';

@@ -48,7 +48,7 @@ import { wait as sleep } from '../../src/core/deadline.js';
 import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-words.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import type { DiscoveryCandidate } from '../../src/discovery/candidate-contracts.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
 import type { ReadCheckDefinition } from '../../src/discovery/read-check-contracts.js';
 import { probeDiscoveredSubmissions } from '../../src/interaction/submission-probe.js';
 import type { RunAuthentication } from '../../src/orchestration/authenticated-run.js';

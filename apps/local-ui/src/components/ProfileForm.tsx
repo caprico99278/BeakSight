@@ -1,5 +1,5 @@
 /**
- * プロファイルの登録・編集のフォーム（Task 23 設計書 4.7。TanStack Form）。
+ * プロファイルの登録・編集のフォーム（Task 23 設計書 4.7。F-15: ほかのフォームと同じく、値・誤り・送信中を React の状態で持つ）。
  * - 画面の側の確かめ（必須、名前の形）は補助だけ。保存の前に、サーバが Task 22 の検証を行い、誤りのコードを返す。
  * - 誤りは、項目ごとに日本語で出す（`PROFILE_VALIDATION_ERROR_DESCRIPTIONS`、`PROFILE_STORE_REJECTION_DESCRIPTIONS`、設定の誤りの説明）。
  * - T25e: 認証つきの読み取りの監査（認証の設定が要るモード）を選んだときは、保存した後に認証の設定を作ってから始めることを案内する。
@@ -23,7 +23,6 @@
  *   編集の画面（サイトの画面の詳しい内容の中）は今のまま（保存のボタンは、詳しい内容の中なので二次の見た目）。
  */
 import { useEffect, useState, type ReactNode } from 'react';
-import { useForm } from '@tanstack/react-form';
 import { useServerFn } from '@tanstack/react-start';
 import type { ConfigErrorKind } from '../../../../src/config/config-error.js';
 import {
@@ -70,16 +69,20 @@ import {
 } from '../display/labels';
 import { linesOf, textOfLines } from '../display/form-lines';
 import { profileDraftOf } from '../display/start-url-draft';
+import { settleServerFunction } from '../display/server-function-outcome';
 import { PROFILE_SAVE_GUARD_REJECTIONS, type ProfileSaveGuardRejection } from '../../../../src/control/auth/credential-destination.js';
 import {
   checkTargetConfigFn,
+  TARGET_CONFIG_AMBIGUOUS_REASON,
   TARGET_CONFIG_START_URL_MISMATCH_REASON,
   type ProfileChangeView,
   type ProfileCreateView,
   type ProfileTargetChoice,
+  type TargetConfigCheckView,
 } from '../server/profile-functions';
 import { FieldFrame } from './FieldFrame';
 import { Notice } from './Notice';
+import { RequestFailedNotice } from './RequestFailedNotice';
 
 /**
  * T43b: 対象の設定の選び方。MI-1: 作成の既定は `AUTO`（開始の URL から決める。同じサイトで開始の URL も同じ設定のファイルが 1 つあれば使い、同じ
@@ -204,16 +207,16 @@ export const formValuesOf = (profile: SiteProfile): ProfileFormValues => ({
  * `profile-combinations.ts` の `TEST_ORIGIN_MODES`。T43a fix round 1 で、認証の設定が要るモードでの代用をやめた）。公開のモードでは、この 2 つの欄を
  * 隠し、隠した欄の値は送らない（保存の検証は今のまま。Task 43 の設計書 4.1）。
  */
-export const usesTestEnvironmentFields = (mode: AuditMode): boolean => TEST_ORIGIN_MODES.includes(mode);
+const usesTestEnvironmentFields = (mode: AuditMode): boolean => TEST_ORIGIN_MODES.includes(mode);
 
 /** T34d: 承認したサービスの Origin の一覧を出すモードか（テスト環境の Origin の欄と同じ）。 */
-export const usesServiceOrigins = (mode: AuditMode): boolean => usesTestEnvironmentFields(mode);
+const usesServiceOrigins = (mode: AuditMode): boolean => usesTestEnvironmentFields(mode);
 
 /**
  * 確かめた記録の参照（MI-1 の作成では隔離の扱いの 2 択）を出すか（T43a fix round 1。設計者の判断 3）。モードではなく、環境で決める（公開のモードでも、
  * 環境がテスト環境なら出して送る）。判定は `profile-combinations.ts` の `environmentAcceptsEvidence`。
  */
-export const usesEvidenceField = (environment: EnvironmentKind): boolean => environmentAcceptsEvidence(environment);
+const usesEvidenceField = (environment: EnvironmentKind): boolean => environmentAcceptsEvidence(environment);
 
 /** 作成の画面か、編集の画面か。 */
 type FormKind = 'create' | 'edit';
@@ -382,6 +385,24 @@ const rejectionDisplayOf = (
   return { reason, text: PROFILE_STORE_REJECTION_DESCRIPTIONS[reason], fieldErrors, formErrors, candidates: [] };
 };
 
+/** 保存（作成・更新）を拒んだ結果。 */
+type ProfileSaveRejection = Extract<ProfileCreateView, { ok: false }>;
+
+/** 保存を拒んだ理由の閉じた一覧（保存の部品・画面のサーバの口・設定のファイルの作成のカタログの鍵と、設定のファイルを選んでもらう 2 つの理由）。 */
+const PROFILE_SAVE_REJECTION_CATALOGS: readonly Readonly<Record<string, unknown>>[] = Object.freeze([
+  PROFILE_STORE_REJECTION_DESCRIPTIONS,
+  PROFILE_SAVE_GUARD_REJECTION_DESCRIPTIONS,
+  TARGET_CONFIG_CREATION_FAILURE_DESCRIPTIONS,
+]);
+const TARGET_CONFIG_CHOICE_REASONS: readonly string[] = Object.freeze([TARGET_CONFIG_AMBIGUOUS_REASON, TARGET_CONFIG_START_URL_MISMATCH_REASON]);
+
+/** 保存の拒否か（理由が閉じた一覧の値。読み方は共通の部品 `settleServerFunction`。D-03）。 */
+const isProfileSaveRejection = (value: Readonly<Record<string, unknown>>): value is Readonly<Record<string, unknown>> & ProfileSaveRejection => {
+  const reason = value['reason'];
+  return typeof reason === 'string'
+    && (PROFILE_SAVE_REJECTION_CATALOGS.some((catalog) => Object.hasOwn(catalog, reason)) || TARGET_CONFIG_CHOICE_REASONS.includes(reason));
+};
+
 /** MI-F1: 画面のサーバの口の拒否の理由か。 */
 const isProfileSaveGuardRejection = (reason: string): reason is ProfileSaveGuardRejection =>
   (PROFILE_SAVE_GUARD_REJECTIONS as readonly string[]).includes(reason);
@@ -403,33 +424,52 @@ const createRejectionDisplayOf = (result: Extract<ProfileCreateView, { ok: false
     : rejectionDisplayOf(result.reason, result.errorCodes, result.configError, values, kind);
 };
 
-/** 選んだ設定のファイルの確かめ（既存の読み込みと検証の結果）。 */
+/** 設定のファイルの確かめで、ファイルを読めなかった・パスを受けなかった結果（`pathAccepted` を持つ）。 */
+type TargetConfigCheckRejection = Extract<TargetConfigCheckView, { ok: false }>;
+const isTargetConfigCheckRejection = (value: Readonly<Record<string, unknown>>): value is Readonly<Record<string, unknown>> & TargetConfigCheckRejection =>
+  typeof value['pathAccepted'] === 'boolean';
+
+/**
+ * 選んだ設定のファイルの確かめ（既存の読み込みと検証の結果）。D-03: 読み方は共通の部品（`settleServerFunction`）。要求が届かなかったときは、「確かめています」
+ * を残さず、失敗の 1 行を出す。
+ */
 function TargetConfigCheck({ path }: Readonly<{ path: string }>) {
   const check = useServerFn(checkTargetConfigFn);
   const [message, setMessage] = useState<{ readonly ok: boolean; readonly text: string } | null>(null);
+  const [requestFailed, setRequestFailed] = useState(false);
   useEffect(() => {
+    setRequestFailed(false);
     if (path === '') {
       setMessage(null);
       return undefined;
     }
     let cancelled = false;
     setMessage({ ok: true, text: LOCAL_UI_TEXT.profileForm.configChecking });
-    void check({ data: { targetConfigPath: path } }).then((result) => {
+    void settleServerFunction<Extract<TargetConfigCheckView, { ok: true }>, TargetConfigCheckRejection>(
+      check({ data: { targetConfigPath: path } }),
+      isTargetConfigCheckRejection,
+    ).then((outcome) => {
       if (cancelled) {
         return;
       }
-      if (result.ok) {
+      if (outcome.kind === 'REQUEST_FAILED') {
+        setMessage(null);
+        setRequestFailed(true);
+      } else if (outcome.kind === 'ACCEPTED') {
         setMessage({ ok: true, text: LOCAL_UI_TEXT.profileForm.configOk });
-      } else if (!result.pathAccepted) {
+      } else if (!outcome.rejection.pathAccepted) {
         setMessage({ ok: false, text: PROFILE_VALIDATION_ERROR_DESCRIPTIONS.PROFILE_TARGET_PATH_INVALID });
       } else {
-        setMessage({ ok: false, text: describeConfigError(result.configError) });
+        setMessage({ ok: false, text: describeConfigError(outcome.rejection.configError) });
       }
     });
     return () => {
       cancelled = true;
     };
   }, [path, check]);
+  if (requestFailed) {
+    return <RequestFailedNotice testId="profile-form-config-check-request-failed" />;
+  }
   if (message === null) {
     return null;
   }
@@ -467,33 +507,85 @@ export interface ProfileFormProps {
   readonly onReload: () => void;
 }
 
+/** 保存の前の、画面の側の確かめの誤り（欄ごとに 1 つ。補助だけ。保存の前にサーバが検証する）。 */
+type ClientErrors = Readonly<Partial<Record<FieldName, string>>>;
+
+/**
+ * 保存の前の、画面の側の確かめ（必須、名前の形、開始の URL の形）。作成は開始の URL だけ（拒否の知らせの中で既にあるファイルを選んだときは確かめない）、
+ * 編集は名前と設定のファイル。誤りの欄は、その欄を変えるか、その欄から離れると消える。
+ */
+const clientErrorsOf = (values: ProfileFormValues, kind: FormKind): ClientErrors => {
+  const text = LOCAL_UI_TEXT.profileForm;
+  if (kind === 'create') {
+    const problem = values.targetSource === 'EXISTING' ? null : startUrlProblemOf(values.startUrl);
+    return problem === null ? {} : { startUrl: TARGET_SITE_PROBLEM_DESCRIPTIONS[problem] };
+  }
+  const profileId = values.profileId.trim();
+  const profileIdError = profileId === '' ? text.required
+    : (PROFILE_ID_PATTERN.test(profileId) ? null : PROFILE_VALIDATION_ERROR_DESCRIPTIONS.PROFILE_ID_INVALID);
+  return {
+    ...(profileIdError === null ? {} : { profileId: profileIdError }),
+    ...(values.targetConfigPath === '' ? { targetConfigPath: text.required } : {}),
+  };
+};
+
 export function ProfileForm({ kind, initialValues, targetConfigCandidates, onSave, onSaved, onReload }: ProfileFormProps) {
   const text = LOCAL_UI_TEXT.profileForm;
   const creating = kind === 'create';
+  const [values, setValues] = useState<ProfileFormValues>(initialValues);
+  const [clientErrors, setClientErrors] = useState<ClientErrors>({});
+  const [submitting, setSubmitting] = useState(false);
   const [rejection, setRejection] = useState<RejectionDisplay | null>(null);
-  const form = useForm({
-    defaultValues: initialValues,
-    onSubmit: async ({ value }) => {
+  const [requestFailed, setRequestFailed] = useState(false);
+
+  /** 欄から離れたら、その欄の画面の側の誤りを消す。 */
+  const clearClientError = (field: FieldName): void => {
+    setClientErrors((current) => (current[field] === undefined ? current : { ...current, [field]: undefined }));
+  };
+  /** 欄の値を変える（その欄の画面の側の誤りも消す）。 */
+  const setField = <TField extends FieldName>(field: TField, value: ProfileFormValues[TField]): void => {
+    setValues((current) => ({ ...current, [field]: value }));
+    clearClientError(field);
+  };
+
+  const submit = async (): Promise<void> => {
+    const errors = clientErrorsOf(values, kind);
+    setClientErrors(errors);
+    if (Object.keys(errors).length > 0) {
+      return;
+    }
+    setSubmitting(true);
+    try {
       setRejection(null);
-      const result = await onSave(value);
-      if (result.ok) {
-        await onSaved(result);
-      } else {
-        setRejection(createRejectionDisplayOf(result, value, kind));
+      setRequestFailed(false);
+      // D-03: 保存の要求が届かなかったときも、何も出さずに消さない（失敗の 1 行。入れた値はフォームに残る）。
+      const outcome = await settleServerFunction<Extract<ProfileCreateView, { ok: true }>, ProfileSaveRejection>(onSave(values), isProfileSaveRejection);
+      switch (outcome.kind) {
+        case 'ACCEPTED':
+          await onSaved(outcome.result);
+          return;
+        case 'REJECTED':
+          setRejection(createRejectionDisplayOf(outcome.rejection, values, kind));
+          return;
+        default:
+          setRequestFailed(true);
       }
-    },
-  });
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   /** 監査モードを選ぶ（T43a fix round 1: 環境と認証の方式を、組み合わせの表の初めの値に合わせる。利用者は後から変えられる）。 */
   const chooseMode = (mode: AuditMode): void => {
-    form.setFieldValue('mode', mode);
-    const initial = defaultEnvironmentAndAuthOf(mode);
-    form.setFieldValue('environment', initial.environment);
-    form.setFieldValue('auth', initial.auth);
+    setValues((current) => ({ ...current, mode, ...defaultEnvironmentAndAuthOf(mode) }));
   };
 
   const serverErrorsOf = (field: FieldName): readonly string[] => rejection?.fieldErrors[field] ?? [];
-  const clientErrorsOf = (errors: readonly unknown[]): readonly string[] => errors.filter((error): error is string => typeof error === 'string');
+  const errorsOf = (field: FieldName): readonly string[] => {
+    const clientError = clientErrors[field];
+    return [...(clientError === undefined ? [] : [clientError]), ...serverErrorsOf(field)];
+  };
+  const logsIn = requiresAuthSetup(values.mode, values.auth);
 
   // ---------------------------------------------------------------------------------------------------------------
   // 欄（作成と編集で同じ部品を使う）
@@ -501,404 +593,297 @@ export function ProfileForm({ kind, initialValues, targetConfigCandidates, onSav
 
   /** 開始の URL（作成だけ。PL-1: 拒否の知らせの中で既にあるファイルを選んでも、入れた値は見えたまま）。 */
   const startUrlField = creating ? (
-    <form.Field
-      name="startUrl"
-      validators={{
-        onSubmit: ({ value, fieldApi }) => {
-          if (fieldApi.form.getFieldValue('targetSource') === 'EXISTING') {
-            return undefined;
-          }
-          const problem = startUrlProblemOf(value);
-          return problem === null ? undefined : TARGET_SITE_PROBLEM_DESCRIPTIONS[problem];
-        },
-      }}
-    >
-      {(field) => (
-        <FieldFrame label={text.startUrl} hint={text.startUrlHint} errors={[...clientErrorsOf(field.state.meta.errors), ...serverErrorsOf('startUrl')]}>
-          {({ id, describedBy, invalid }) => (
-            <input
-              id={id}
-              className="input"
-              name={field.name}
-              type="url"
-              value={field.state.value}
-              autoComplete="off"
-              spellCheck={false}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              onBlur={field.handleBlur}
-              onChange={(event) => field.handleChange(event.target.value)}
-            />
-          )}
-        </FieldFrame>
+    <FieldFrame label={text.startUrl} hint={text.startUrlHint} errors={errorsOf('startUrl')}>
+      {({ id, describedBy, invalid }) => (
+        <input
+          id={id}
+          className="input"
+          name="startUrl"
+          type="url"
+          value={values.startUrl}
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
+          onBlur={() => clearClientError('startUrl')}
+          onChange={(event) => setField('startUrl', event.target.value)}
+        />
       )}
-    </form.Field>
+    </FieldFrame>
   ) : null;
 
   /** MI-1: 使い方の 2 択（環境・監査モード・認証の方式を、組み合わせの表の初めの値にする）。 */
   const usageField = (
-    <form.Subscribe selector={(state) => state.values.mode}>
-      {(mode) => (
-        <fieldset className="field-group" data-testid="profile-usage">
-          <legend className="field-group-heading">{text.usage}</legend>
-          {PROFILE_USAGES.map((usage) => (
-            <label key={usage} className="choice">
-              <input type="radio" name="usage" value={usage} checked={mode === USAGE_MODES[usage]} onChange={() => chooseMode(USAGE_MODES[usage])} />
-              <span>{USAGE_LABELS[usage]}</span>
-            </label>
-          ))}
-        </fieldset>
-      )}
-    </form.Subscribe>
+    <fieldset className="field-group" data-testid="profile-usage">
+      <legend className="field-group-heading">{text.usage}</legend>
+      {PROFILE_USAGES.map((usage) => (
+        <label key={usage} className="choice">
+          <input type="radio" name="usage" value={usage} checked={values.mode === USAGE_MODES[usage]} onChange={() => chooseMode(USAGE_MODES[usage])} />
+          <span>{USAGE_LABELS[usage]}</span>
+        </label>
+      ))}
+    </fieldset>
   );
 
   /**
    * PL-1: 保存の拒否の知らせの中の、対象の設定の選択（同じサイトの設定のファイルが複数ある・別の開始のアドレスのものだけのとき）。候補のファイルを使うか、
    * 開始のアドレスから新しく作るかを選び、もう一度保存する（選び方の値は `targetSource`・`targetConfigPath`。送り方は `profileCreateInputOf`）。
    */
-  const targetChoiceField = (candidates: readonly string[]) => (
-    <form.Subscribe selector={(state) => (state.values.targetSource === 'EXISTING' ? state.values.targetConfigPath : state.values.targetSource)}>
-      {(chosen) => (
-        <fieldset className="field-group" data-testid="profile-target-choice">
-          <legend className="field-group-heading">{text.targetChoice}</legend>
-          {candidates.map((path) => (
-            <label key={path} className="choice">
-              <input
-                type="radio"
-                name={TARGET_CHOICE_INPUT_NAME}
-                value={path}
-                checked={chosen === path}
-                onChange={() => {
-                  form.setFieldValue('targetSource', 'EXISTING');
-                  form.setFieldValue('targetConfigPath', path);
-                }}
-              />
-              <span><code>{path}</code></span>
-            </label>
-          ))}
-          <label className="choice">
+  const targetChoiceField = (candidates: readonly string[]) => {
+    const chosen = values.targetSource === 'EXISTING' ? values.targetConfigPath : values.targetSource;
+    return (
+      <fieldset className="field-group" data-testid="profile-target-choice">
+        <legend className="field-group-heading">{text.targetChoice}</legend>
+        {candidates.map((path) => (
+          <label key={path} className="choice">
             <input
               type="radio"
               name={TARGET_CHOICE_INPUT_NAME}
-              value="NEW"
-              checked={chosen === 'NEW'}
-              onChange={() => {
-                form.setFieldValue('targetSource', 'NEW');
-                form.setFieldValue('targetConfigPath', '');
-              }}
+              value={path}
+              checked={chosen === path}
+              onChange={() => setValues((current) => ({ ...current, targetSource: 'EXISTING', targetConfigPath: path }))}
             />
-            <span>{text.targetSourceNew}</span>
+            <span><code>{path}</code></span>
           </label>
-        </fieldset>
-      )}
-    </form.Subscribe>
-  );
-
-  const evidenceInput = (
-    <form.Field name="environmentEvidenceRef">
-      {(field) => (
-        <FieldFrame
-          label={text.environmentEvidenceRef}
-          hint={text.environmentEvidenceRefHint}
-          errors={[...clientErrorsOf(field.state.meta.errors), ...serverErrorsOf('environmentEvidenceRef')]}
-        >
-          {({ id, describedBy, invalid }) => (
-            <input
-              id={id}
-              className="input"
-              name={field.name}
-              value={field.state.value}
-              autoComplete="off"
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              onBlur={field.handleBlur}
-              onChange={(event) => field.handleChange(event.target.value)}
-            />
-          )}
-        </FieldFrame>
-      )}
-    </form.Field>
-  );
+        ))}
+        <label className="choice">
+          <input
+            type="radio"
+            name={TARGET_CHOICE_INPUT_NAME}
+            value="NEW"
+            checked={chosen === 'NEW'}
+            onChange={() => setValues((current) => ({ ...current, targetSource: 'NEW', targetConfigPath: '' }))}
+          />
+          <span>{text.targetSourceNew}</span>
+        </label>
+      </fieldset>
+    );
+  };
 
   /** 編集の名前（読むだけ。保存した後は変えられない）。 */
   const profileIdField = (
-    <form.Field
-      name="profileId"
-      validators={{
-        onSubmit: ({ value }) => {
-          const trimmed = value.trim();
-          if (trimmed === '') {
-            return text.required;
-          }
-          return PROFILE_ID_PATTERN.test(trimmed) ? undefined : PROFILE_VALIDATION_ERROR_DESCRIPTIONS.PROFILE_ID_INVALID;
-        },
-      }}
-    >
-      {(field) => (
-        // DN-1: 編集のときは、見分けの印を画面に出す名前と取り違えないラベルにする（作成のときは今のまま）。
-        <FieldFrame label={creating ? text.profileId : text.profileIdFixed} hint={text.profileIdHint} errors={[...clientErrorsOf(field.state.meta.errors), ...serverErrorsOf('profileId')]}>
-          {({ id, describedBy, invalid }) => (
-            <input
-              id={id}
-              className="input"
-              name={field.name}
-              value={field.state.value}
-              readOnly
-              autoComplete="off"
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              onBlur={field.handleBlur}
-              onChange={(event) => field.handleChange(event.target.value)}
-            />
-          )}
-        </FieldFrame>
+    // DN-1: 編集のときは、見分けの印を画面に出す名前と取り違えないラベルにする（作成のときは今のまま）。
+    <FieldFrame label={creating ? text.profileId : text.profileIdFixed} hint={text.profileIdHint} errors={errorsOf('profileId')}>
+      {({ id, describedBy, invalid }) => (
+        <input
+          id={id}
+          className="input"
+          name="profileId"
+          value={values.profileId}
+          readOnly
+          autoComplete="off"
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
+          onBlur={() => clearClientError('profileId')}
+          onChange={(event) => setField('profileId', event.target.value)}
+        />
       )}
-    </form.Field>
+    </FieldFrame>
   );
 
   const targetConfigPathField = (
-    <form.Field
-      name="targetConfigPath"
-      validators={{
-        onSubmit: ({ value }) => (value === '' ? text.required : undefined),
-      }}
-    >
-      {(field) => (
-        <>
-          <FieldFrame
-            label={text.targetConfigPath}
-            hint={targetConfigCandidates.length === 0 ? text.noTargetConfigs : text.targetConfigPathHint}
-            errors={[...clientErrorsOf(field.state.meta.errors), ...serverErrorsOf('targetConfigPath')]}
+    <>
+      <FieldFrame
+        label={text.targetConfigPath}
+        hint={targetConfigCandidates.length === 0 ? text.noTargetConfigs : text.targetConfigPathHint}
+        errors={errorsOf('targetConfigPath')}
+      >
+        {({ id, describedBy, invalid }) => (
+          <select
+            id={id}
+            className="input"
+            name="targetConfigPath"
+            value={values.targetConfigPath}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            onBlur={() => clearClientError('targetConfigPath')}
+            onChange={(event) => setField('targetConfigPath', event.target.value)}
           >
-            {({ id, describedBy, invalid }) => (
-              <select
-                id={id}
-                className="input"
-                name={field.name}
-                value={field.state.value}
-                aria-describedby={describedBy}
-                aria-invalid={invalid}
-                onBlur={field.handleBlur}
-                onChange={(event) => field.handleChange(event.target.value)}
-              >
-                <option value="">{text.targetConfigPathPlaceholder}</option>
-                {[...new Set([...targetConfigCandidates, ...(field.state.value === '' ? [] : [field.state.value])])].sort().map((path) => (
-                  <option key={path} value={path}>{path}</option>
-                ))}
-              </select>
-            )}
-          </FieldFrame>
-          <TargetConfigCheck path={field.state.value} />
-        </>
-      )}
-    </form.Field>
+            <option value="">{text.targetConfigPathPlaceholder}</option>
+            {[...new Set([...targetConfigCandidates, ...(values.targetConfigPath === '' ? [] : [values.targetConfigPath])])].sort().map((path) => (
+              <option key={path} value={path}>{path}</option>
+            ))}
+          </select>
+        )}
+      </FieldFrame>
+      <TargetConfigCheck path={values.targetConfigPath} />
+    </>
   );
 
   const environmentField = (
-    <form.Field name="environment">
-      {(field) => (
-        <FieldFrame label={text.environment} errors={serverErrorsOf('environment')}>
-          {({ id, describedBy, invalid }) => (
-            <select
-              id={id}
-              className="input"
-              name={field.name}
-              value={field.state.value}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              onBlur={field.handleBlur}
-              onChange={(event) => field.handleChange(event.target.value as EnvironmentKind)}
-            >
-              {selectOptions(ENVIRONMENT_OPTIONS)}
-            </select>
-          )}
-        </FieldFrame>
+    <FieldFrame label={text.environment} errors={serverErrorsOf('environment')}>
+      {({ id, describedBy, invalid }) => (
+        <select
+          id={id}
+          className="input"
+          name="environment"
+          value={values.environment}
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
+          onChange={(event) => setField('environment', event.target.value as EnvironmentKind)}
+        >
+          {selectOptions(ENVIRONMENT_OPTIONS)}
+        </select>
       )}
-    </form.Field>
+    </FieldFrame>
   );
 
   const modeField = (
-    <form.Field name="mode">
-      {(field) => (
-        <>
-          <FieldFrame label={text.mode} errors={serverErrorsOf('mode')}>
-            {({ id, describedBy, invalid }) => (
-              <select
-                id={id}
-                className="input"
-                name={field.name}
-                value={field.state.value}
-                aria-describedby={describedBy}
-                aria-invalid={invalid}
-                onBlur={field.handleBlur}
-                onChange={(event) => chooseMode(event.target.value as AuditMode)}
-              >
-                {selectOptions(AUDIT_MODE_OPTIONS)}
-              </select>
-            )}
-          </FieldFrame>
-          {/* NL-3（NL-1 の申し送り）: 認証の方式を購読して決める（方式だけを変えたときも、注意書きが今の値に合う）。 */}
-          <form.Subscribe selector={(state) => requiresAuthSetup(state.values.mode, state.values.auth)}>
-            {(shown) => (shown ? (
-              <Notice kind="caution">
-                <p data-testid="profile-auth-setup-notice">{LOCAL_UI_AUTH_TEXT.profileFormNotice}</p>
-              </Notice>
-            ) : null)}
-          </form.Subscribe>
-        </>
-      )}
-    </form.Field>
+    <>
+      <FieldFrame label={text.mode} errors={serverErrorsOf('mode')}>
+        {({ id, describedBy, invalid }) => (
+          <select
+            id={id}
+            className="input"
+            name="mode"
+            value={values.mode}
+            aria-describedby={describedBy}
+            aria-invalid={invalid}
+            onChange={(event) => chooseMode(event.target.value as AuditMode)}
+          >
+            {selectOptions(AUDIT_MODE_OPTIONS)}
+          </select>
+        )}
+      </FieldFrame>
+      {/* NL-3（NL-1 の申し送り）: 認証の方式も見て決める（方式だけを変えたときも、注意書きが今の値に合う）。 */}
+      {logsIn ? (
+        <Notice kind="caution">
+          <p data-testid="profile-auth-setup-notice">{LOCAL_UI_AUTH_TEXT.profileFormNotice}</p>
+        </Notice>
+      ) : null}
+    </>
   );
 
   /** 編集の認証の方式（全部の方式。手動のログインへ戻す道に要る。自動ログインにする保存はサーバが拒む。MI-F1）。 */
   const authField = (
-    <form.Field name="auth">
-      {(field) => (
-        <FieldFrame label={text.auth} errors={serverErrorsOf('auth')}>
-          {({ id, describedBy, invalid }) => (
-            <select
-              id={id}
-              className="input"
-              name={field.name}
-              value={field.state.value}
-              aria-describedby={describedBy}
-              aria-invalid={invalid}
-              onBlur={field.handleBlur}
-              onChange={(event) => field.handleChange(event.target.value as AuthStrategy)}
-            >
-              {selectOptions(AUTH_STRATEGY_OPTIONS)}
-            </select>
-          )}
-        </FieldFrame>
+    <FieldFrame label={text.auth} errors={serverErrorsOf('auth')}>
+      {({ id, describedBy, invalid }) => (
+        <select
+          id={id}
+          className="input"
+          name="auth"
+          value={values.auth}
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
+          onChange={(event) => setField('auth', event.target.value as AuthStrategy)}
+        >
+          {selectOptions(AUTH_STRATEGY_OPTIONS)}
+        </select>
       )}
-    </form.Field>
+    </FieldFrame>
   );
 
   /** T43a（Task 43 の設計書 4.1）: テスト環境の Origin は、テスト環境の 2 つのモードだけ出す（公開のモードでは隠し、値は送らない）。 */
-  const testOriginsField = (
-    <form.Subscribe selector={(state) => state.values.mode}>
-      {(mode) => (usesTestEnvironmentFields(mode) ? (
-        <form.Field name="approvedTestOrigins">
-          {(field) => (
-            <FieldFrame label={text.approvedTestOrigins} hint={text.approvedTestOriginsHint} errors={serverErrorsOf('approvedTestOrigins')}>
-              {({ id, describedBy, invalid }) => (
-                <textarea
-                  id={id}
-                  className="input"
-                  name={field.name}
-                  value={field.state.value}
-                  aria-describedby={describedBy}
-                  aria-invalid={invalid}
-                  onBlur={field.handleBlur}
-                  onChange={(event) => field.handleChange(event.target.value)}
-                />
-              )}
-            </FieldFrame>
-          )}
-        </form.Field>
-      ) : null)}
-    </form.Subscribe>
-  );
+  const testOriginsField = usesTestEnvironmentFields(values.mode) ? (
+    <FieldFrame label={text.approvedTestOrigins} hint={text.approvedTestOriginsHint} errors={serverErrorsOf('approvedTestOrigins')}>
+      {({ id, describedBy, invalid }) => (
+        <textarea
+          id={id}
+          className="input"
+          name="approvedTestOrigins"
+          value={values.approvedTestOrigins}
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
+          onChange={(event) => setField('approvedTestOrigins', event.target.value)}
+        />
+      )}
+    </FieldFrame>
+  ) : null;
 
   /**
    * MI-1（設計書 4.2）: 編集の、承認したサービスの Origin（テスト環境の 2 つのモードだけ）。読むだけの一覧と「消す」だけ（足す欄はない。手動のログインの
    * 観察だけが足す）。消した結果は、保存したときに次の改訂になる。
    */
-  const serviceOriginsList = (
-    <form.Subscribe selector={(state) => (usesServiceOrigins(state.values.mode) ? state.values.approvedServiceOrigins : null)}>
-      {(originsText) => {
-        if (originsText === null) {
-          return null;
-        }
-        const scriptText = LOCAL_UI_SCRIPT_LOGIN_TEXT.profile;
-        const origins = linesOf(originsText);
-        const errors = serverErrorsOf('approvedServiceOrigins');
-        return (
-          <div className="field" data-testid="profile-service-origins">
-            <span className="field-label">{scriptText.approvedServiceOrigins}</span>
-            <span className="field-hint">{scriptText.approvedServiceOriginsHint}</span>
-            {origins.length === 0 ? <p data-testid="profile-service-origins-none">{scriptText.approvedServiceOriginsNone}</p> : (
-              <ul className="word-list">
-                {origins.map((origin) => (
-                  <li key={origin} data-testid="profile-service-origin">
-                    <code>{origin}</code>{' '}
-                    <button
-                      type="button"
-                      className="button"
-                      aria-label={scriptText.removeServiceOriginLabel(origin)}
-                      onClick={() => {
-                        setRejection(null);
-                        form.setFieldValue('approvedServiceOrigins', textOfLines(origins.filter((other) => other !== origin)));
-                      }}
-                    >
-                      {scriptText.removeServiceOrigin}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {errors.length > 0 ? <span className="field-error">{errors.join(' ')}</span> : null}
-          </div>
-        );
-      }}
-    </form.Subscribe>
-  );
+  const serviceOriginsList = (() => {
+    if (!usesServiceOrigins(values.mode)) {
+      return null;
+    }
+    const scriptText = LOCAL_UI_SCRIPT_LOGIN_TEXT.profile;
+    const origins = linesOf(values.approvedServiceOrigins);
+    const errors = serverErrorsOf('approvedServiceOrigins');
+    return (
+      <div className="field" data-testid="profile-service-origins">
+        <span className="field-label">{scriptText.approvedServiceOrigins}</span>
+        <span className="field-hint">{scriptText.approvedServiceOriginsHint}</span>
+        {origins.length === 0 ? <p data-testid="profile-service-origins-none">{scriptText.approvedServiceOriginsNone}</p> : (
+          <ul className="word-list">
+            {origins.map((origin) => (
+              <li key={origin} data-testid="profile-service-origin">
+                <code>{origin}</code>{' '}
+                <button
+                  type="button"
+                  className="button"
+                  aria-label={scriptText.removeServiceOriginLabel(origin)}
+                  onClick={() => {
+                    setRejection(null);
+                    setField('approvedServiceOrigins', textOfLines(origins.filter((other) => other !== origin)));
+                  }}
+                >
+                  {scriptText.removeServiceOrigin}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {errors.length > 0 ? <span className="field-error">{errors.join(' ')}</span> : null}
+      </div>
+    );
+  })();
 
   /** 編集の、確かめた記録の参照（T43a fix round 1。設計者の判断 3: 環境がテスト環境のときに出す。公開のモードでも出して送る）。 */
-  const editEvidenceField = (
-    <form.Subscribe selector={(state) => usesEvidenceField(state.values.environment)}>
-      {(shown) => (shown ? evidenceInput : null)}
-    </form.Subscribe>
-  );
+  const editEvidenceField = usesEvidenceField(values.environment) ? (
+    <FieldFrame label={text.environmentEvidenceRef} hint={text.environmentEvidenceRefHint} errors={serverErrorsOf('environmentEvidenceRef')}>
+      {({ id, describedBy, invalid }) => (
+        <input
+          id={id}
+          className="input"
+          name="environmentEvidenceRef"
+          value={values.environmentEvidenceRef}
+          autoComplete="off"
+          aria-describedby={describedBy}
+          aria-invalid={invalid}
+          onChange={(event) => setField('environmentEvidenceRef', event.target.value)}
+        />
+      )}
+    </FieldFrame>
+  ) : null;
 
   /** OP-1（D5）: 編集の「毎回手でログインする」の切り替え（ログインの設定を使うモードだけ）。 */
-  const manualLoginEveryTimeField = (
-    <form.Subscribe selector={(state) => requiresAuthSetup(state.values.mode, state.values.auth)}>
-      {(shown) => (shown ? (
-        <form.Field name="manualLoginEveryTime">
-          {(field) => (
-            <p className="field">
-              <label>
-                <input
-                  type="checkbox"
-                  name={field.name}
-                  checked={field.state.value}
-                  data-testid="profile-manual-login-every-time"
-                  aria-describedby="profile-manual-login-every-time-hint"
-                  onChange={(event) => field.handleChange(event.target.checked)}
-                />
-                {' '}
-                {text.manualLoginEveryTime}
-              </label>
-              <span className="field-hint" id="profile-manual-login-every-time-hint">{text.manualLoginEveryTimeHint}</span>
-            </p>
-          )}
-        </form.Field>
-      ) : null)}
-    </form.Subscribe>
-  );
+  const manualLoginEveryTimeField = logsIn ? (
+    <p className="field">
+      <label>
+        <input
+          type="checkbox"
+          name="manualLoginEveryTime"
+          checked={values.manualLoginEveryTime}
+          data-testid="profile-manual-login-every-time"
+          aria-describedby="profile-manual-login-every-time-hint"
+          onChange={(event) => setField('manualLoginEveryTime', event.target.checked)}
+        />
+        {' '}
+        {text.manualLoginEveryTime}
+      </label>
+      <span className="field-hint" id="profile-manual-login-every-time-hint">{text.manualLoginEveryTimeHint}</span>
+    </p>
+  ) : null;
 
   const saveButton: ReactNode = (
-    <form.Subscribe selector={(state) => [state.isSubmitting, requiresAuthSetup(state.values.mode, state.values.auth)] as const}>
-      {([isSubmitting, logsIn]) => (
-        <div className="field">
-          <div className="button-row">
-            {/* PL-1: 作成の保存は画面の主のボタン。編集の保存は、サイトの画面の詳しい内容の中なので二次の見た目（主のボタンは要点のパネルの 1 つ）。 */}
-            {/* OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1 の D11、4.1.3 の 3）と、その修正の 2 回目（設計者の判断「公開のサイトも点検を始める
-                1 つ」）: 作成の画面のボタンは、どちらの使い方でも「点検を始める」1 つ（保存 → 下調べ → 点検。`routes/profiles/new.tsx`）。説明は、ログインが要る
-                サイトのときだけ、ログインの文を含む。 */}
-            <button type="submit" className={creating ? 'button button--primary' : 'button'} disabled={isSubmitting}>
-              {isSubmitting ? text.saving : (creating ? text.saveAndCheckEntry : text.save)}
-            </button>
-          </div>
-          {creating ? (
-            <span className="field-hint" data-testid="profile-save-entry-check-note">
-              {logsIn ? text.saveAndCheckEntryNote : text.saveAndCheckEntryNotePublic}
-            </span>
-          ) : null}
-        </div>
-      )}
-    </form.Subscribe>
+    <div className="field">
+      <div className="button-row">
+        {/* PL-1: 作成の保存は画面の主のボタン。編集の保存は、サイトの画面の詳しい内容の中なので二次の見た目（主のボタンは要点のパネルの 1 つ）。 */}
+        {/* OP-1（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1 の D11、4.1.3 の 3）と、その修正の 2 回目（設計者の判断「公開のサイトも点検を始める
+            1 つ」）: 作成の画面のボタンは、どちらの使い方でも「点検を始める」1 つ（保存 → 下調べ → 点検。`routes/profiles/new.tsx`）。説明は、ログインが要る
+            サイトのときだけ、ログインの文を含む。 */}
+        <button type="submit" className={creating ? 'button button--primary' : 'button'} disabled={submitting}>
+          {submitting ? text.saving : (creating ? text.saveAndCheckEntry : text.save)}
+        </button>
+      </div>
+      {creating ? (
+        <span className="field-hint" data-testid="profile-save-entry-check-note">
+          {logsIn ? text.saveAndCheckEntryNote : text.saveAndCheckEntryNotePublic}
+        </span>
+      ) : null}
+    </div>
   );
 
   return (
@@ -913,14 +898,13 @@ export function ProfileForm({ kind, initialValues, targetConfigCandidates, onSav
         }
         setRejection(null);
         if (creating) {
-          form.setFieldValue('targetSource', initialValues.targetSource);
-          form.setFieldValue('targetConfigPath', initialValues.targetConfigPath);
+          setValues((current) => ({ ...current, targetSource: initialValues.targetSource, targetConfigPath: initialValues.targetConfigPath }));
         }
       }}
       onSubmit={(event) => {
         event.preventDefault();
         event.stopPropagation();
-        void form.handleSubmit();
+        void submit();
       }}
     >
       {rejection === null ? null : (
@@ -940,6 +924,7 @@ export function ProfileForm({ kind, initialValues, targetConfigCandidates, onSav
           ) : null}
         </Notice>
       )}
+      {requestFailed ? <RequestFailedNotice testId="profile-form-request-failed" /> : null}
 
       {creating ? (
         <>

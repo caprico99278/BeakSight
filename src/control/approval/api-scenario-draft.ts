@@ -76,7 +76,7 @@ export const DRAFT_PROBE_LEDGER_SCENARIO_ID = 'scenario-form-probe';
  * LU-7: 選べるかを確かめる一覧の行の更新の下書きの、行を選ぶ欄の形だけ正しい名前（確かめのためだけの台帳の事実の、実行のたびに違う値になる欄に入れる。
  * 本当の行を選ぶ欄は、保存のときに台帳の事実から選ぶ）。
  */
-export const DRAFT_PROBE_ROW_KEY_FIELD = 'scenario-form-probe-row-key';
+const DRAFT_PROBE_ROW_KEY_FIELD = 'scenario-form-probe-row-key';
 
 /** 更新の probe の記録の開き手（名前の有無によらない。更新でない・開き手のない記録は null）。 */
 const updateProbeOpenerOf = (probe: SubmissionProbeRecord): SubmissionProbeOpener | null =>

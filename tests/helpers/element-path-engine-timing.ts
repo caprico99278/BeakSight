@@ -8,7 +8,7 @@ import type { Browser } from 'playwright';
 import { afterAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import { composeInPage, type StandardReaders } from '../../src/browser/in-page-readers.js';
-import { elementHandleOf, readElementsInIsolatedWorld, type InPageElementsResult } from '../../src/discovery/isolated-read.js';
+import { elementHandleOf, readElementsInIsolatedWorld, type InPageElementsResult } from '../../src/browser/discovery/isolated-read.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { SPA_APP_PATHS, SPA_LOGIN_FIELDS, startSpaAuthSite } from './spa-auth-site-fixture.js';
 import { TEST_FACTORY_OPTIONS, createTestConfig } from './test-config.js';

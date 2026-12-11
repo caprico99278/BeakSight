@@ -12,7 +12,7 @@ import { wait } from '../../src/core/deadline.js';
 import { PROGRESS_WATCH_QUIET_LIMIT_MS } from '../../src/core/progress-watch.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
 import { READ_EVIDENCE_ARTIFACT_SCHEMA_VERSION } from '../../src/discovery/read-check-evaluation.js';
-import { watchedPageRead, type ReadWatchEnd } from '../../src/discovery/read-executor.js';
+import { watchedPageRead, type ReadWatchEnd } from '../../src/browser/discovery/read-executor.js';
 
 /** 前の期限（10 秒）を十分に超える時間（ms）。 */
 const LONG_READ_MS = 10 * 60_000;

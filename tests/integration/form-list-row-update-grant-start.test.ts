@@ -13,12 +13,11 @@ import { dirname, join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { approvalExternalFactsOf } from '../../src/control/approval-external-facts.js';
 import {
-  approveScenario,
   createScenario,
   readScenario,
-  readScenarioApprovalStatus,
   type ApprovalExternalFacts,
 } from '../../src/control/approval/scenario-store.js';
+import { approveForCheck } from '../../src/control/approval/update-autodraft.js';
 import { ACTION_RUN_SCHEMA_VERSION } from '../../src/control/actions/action-contracts.js';
 import { readWriteResult } from '../../src/control/actions/write-result-facts.js';
 import { FORM_NAVIGATION_SETUP_ITEMS } from '../helpers/auth-setup-samples.js';
@@ -27,7 +26,6 @@ import { MIN_PROFILE_REVISION } from '../../src/control/contracts.js';
 import { saveRuleSetAndAttach } from '../../src/control/data-rules/rule-store.js';
 import type { AuditJobManager } from '../../src/control/job/audit-job-manager.js';
 import { discoveryIndexEntryOf, recordDiscoveryCandidates } from '../../src/control/job/discovery-index-store.js';
-import { createStartingJob, recordLoginCheckFinished } from '../../src/control/job/job-store.js';
 import { createReadCheck } from '../../src/control/job/read-check-store.js';
 import { saveAuthSetup } from '../../src/control/store/auth-setup-store.js';
 import { closeControlDatabase, openControlDatabase, type ControlDatabase } from '../../src/control/store/control-database.js';
@@ -44,7 +42,7 @@ import {
   type DiscoveryDocument,
 } from '../../src/discovery/discovery-result.js';
 import { submissionProbeOpenerOf } from '../../src/discovery/submission-probe-contracts.js';
-import { chainWriteWorkerValues, runWriteChain, writeStagesOf } from '../helpers/chain-write-support.js';
+import { chainWriteWorkerValues, recordFinishedDiscoveryJob, runWriteChain, writeStagesOf } from '../helpers/chain-write-support.js';
 import { writeFakeWorker, type FakeWorker } from '../helpers/fake-audit-worker.js';
 import { seedWriteResultForTest } from '../helpers/write-result-fixtures.js';
 import { createCountingFork } from '../helpers/worker-fork.js';
@@ -199,11 +197,8 @@ const attachRules = (scenarioId: string, fieldRules: readonly FieldRuleInput[], 
 };
 
 const approve = (scenarioId: string, receiptId: string): void => {
-  const status = readScenarioApprovalStatus(database, scenarioId, facts, dateOfCompactUtcTimestamp(APPROVED_AT));
-  expect(approveScenario(database, {
-    scenarioId, expectedRevision: revisionOf(scenarioId), expectedApprovalDigest: status?.approvalDigest ?? '', receiptId, external: facts, at: APPROVED_AT,
-    confirmSideEffects: true,
-  })).toMatchObject({ ok: true });
+  // Q19b（D-02）: 承認は、一覧のチェックの保存と同じ口（人の規則は、推した規則に替えてから承認する）。
+  expect(approveForCheck(database, [scenarioId], facts, () => APPROVED_AT)).toEqual({ ok: true });
 };
 
 /** 台帳の登録のシナリオの、照合まで済んだ登録を 1 件作る。 */
@@ -225,10 +220,9 @@ const prepare = async (): Promise<void> => {
   writeFileSync(join(workDirectory, TEST_TARGET_PATH), TARGET_CONFIG_TEXT, 'utf8');
   expect(createProfile(database, testWriteProfile(PROFILE_ID, MIN_PROFILE_REVISION), { resolveContext: resolveTestContext }).ok).toBe(true);
   expect(saveAuthSetup(database, SETUP, { resolveContext: resolveTestContext })).toMatchObject({ ok: true });
-  expect(createStartingJob(database, {
-    jobId: DISCOVERY_JOB_ID, jobKind: 'DISCOVERY', profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, startNew: true, createdAt: DISCOVERED_AT,
-  }, () => null)).toEqual({ ok: true });
-  expect(recordLoginCheckFinished(database, DISCOVERY_JOB_ID, 0, DISCOVERED_AT)).toBe(true);
+  recordFinishedDiscoveryJob(database, {
+    profileId: PROFILE_ID, profileRevision: MIN_PROFILE_REVISION, outputDirectory: resolve(workDirectory, OUTPUT_DIRECTORY), document: DISCOVERY, at: DISCOVERED_AT,
+  });
   recordDiscoveryCandidates(database, {
     profileId: PROFILE_ID, jobId: DISCOVERY_JOB_ID, at: DISCOVERED_AT,
     entries: mergeDiscoveryCandidates([CREATE_CANDIDATE, SEARCH_CANDIDATE, ROW_FORM_CANDIDATE]).map(discoveryIndexEntryOf),

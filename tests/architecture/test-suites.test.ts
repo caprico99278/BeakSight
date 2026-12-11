@@ -3,7 +3,8 @@
  * - 組の一覧（`tests/suites.ts` の安全の一覧・CLI の回の一覧・重い組の一覧）のファイルが実在し、一覧の中で重ならない。
  * - CLI の回の一覧は安全の一覧の内にあり、安全の一覧と重い組の一覧は重ならない。重い組は結合のファイルだけ。
  * - `tests/` のテストのファイルは、どれもルートの Vitest の設定の project のちょうど 1 つに入る（どの組にも入らずに流れないファイルがない）。
- *   結合のファイルは、重い組の一覧にあれば `heavy`、なければ `integration` に入る。
+ *   結合のファイルは、重い組の一覧にあれば `heavy`、なければ `integration` に入る。T04: ただし CLI の回の一覧のファイルだけは、`test:full` の
+ *   ルートの回で `cli` の project（CLI の Chromium。結合と同じ組・並列の数）にも入る。
  * - npm の scripts は、テストのファイルの一覧と、CLI の回の環境変数を書き写さない（一覧と環境変数は起動の部品が `tests/suites.ts` から読む）。
  * - CLI の回の環境変数は、テストの既定の Chromium の切り替えの口（`tests/helpers/chromium.ts`）と同じ名前と値。
  * - TS-a の発見事項 2・TS-b: テストの回を切り替える環境変数（CLI の回と全部の組）の名前は、`tests/helpers/test-run-environment.ts` にだけ書く
@@ -19,8 +20,8 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { posix } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { TestProjectConfiguration } from 'vitest/config';
-import vitestConfig from '../../vitest.config.js';
-import * as chromiumHelpers from '../helpers/chromium.js';
+import vitestConfig, { CLI_PROJECT } from '../../vitest.config.js';
+import { BOTH_CHROMIUM_RUN_LABELS, chromiumRunsOf, CLI_CHROMIUM_RUN_LABEL, TEST_DEFAULT_CHROMIUM_RUN_LABEL } from '../helpers/chromium-runs.js';
 import { roundsOf, TEST_ROUNDS, type TestRoundsName } from '../helpers/test-rounds.js';
 import {
   BOTH_CHROMIUM_ENVIRONMENT_VARIABLE,
@@ -28,14 +29,18 @@ import {
   BOTH_CHROMIUM_SELECTION,
   CLI_CHROMIUM_RUN_ENVIRONMENT,
   CLI_CHROMIUM_SELECTION,
+  CLI_PROJECT_ENVIRONMENT_VARIABLE,
+  CLI_PROJECT_RUN_ENVIRONMENT,
+  CLI_PROJECT_SELECTION,
   FULL_TEST_TIER,
   FULL_TEST_TIER_RUN_ENVIRONMENT,
   isBothChromiumSelected,
+  isCliProjectSelected,
   isFullTestTier,
   TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE,
   TEST_TIER_ENVIRONMENT_VARIABLE,
 } from '../helpers/test-run-environment.js';
-import { findNamedImports, readLfTextFile, readLfTypeScriptFilesUnder, scanSource } from './source-scan.js';
+import { countDefinitions, findModuleReferences, findNamedImports, readLfTextFile, readLfTypeScriptFilesUnder, scanSource } from './source-scan.js';
 import {
   analyzeTestSide,
   cliChromiumMembersOf,
@@ -50,6 +55,7 @@ import {
   BOTH_CHROMIUM_LEAK_CHECK_FILES,
   CHROMIUM_UPGRADE_TEST_FILES,
   CLI_CHROMIUM_TEST_FILES,
+  CLI_PROJECT_NAME,
   CONTRACT_PATH_TEST_FILES,
   CONTRACT_PORT_TEST_FILES,
   HEAVY_PROJECT_NAME,
@@ -62,18 +68,36 @@ import {
   SLOW_LONG_TEST_FILES,
   SLOW_TEST_FILES,
   SLOW_UI_SERVER_TEST_FILES,
+  UNIT_ISOLATED_PROJECT_NAME,
+  UNIT_ISOLATED_TEST_FILES,
+  UNIT_PROJECT_INCLUDE,
   UNIT_PROJECT_NAME,
 } from '../suites.js';
 
-/** project の名前・読むファイル・除くファイル・並列の数・組の順。 */
+/** project の名前・環境変数・読むファイル・除くファイル・並列の数・組の順。 */
 interface ProjectShape {
   readonly name: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
   readonly include: readonly string[];
   readonly exclude: readonly string[];
   readonly maxWorkers: number | string | undefined;
   readonly groupOrder: number | undefined;
   readonly globalSetup: readonly string[];
+  readonly isolate: boolean | undefined;
 }
+
+/** T04: モジュールの差し替え（`vi.mock`・`vi.doMock`）。共有したモジュールには効かないので、そのファイルは unit-isolated の project で流す。 */
+const MODULE_REPLACEMENT_CALL = /\bvi\s*\.\s*(?:mock|doMock)\s*\(/u;
+/** T04: テストの Chromium を起こす、`tests/helpers/chromium.ts` の口。 */
+const TEST_CHROMIUM_LAUNCH_NAMES: readonly string[] = Object.freeze([
+  'useHeadlessChromium',
+  'launchHeadlessChromium',
+  'launchTestDefaultChromium',
+  'launchCliChromium',
+  'launchCliChromiumWithoutExternalLaunchBlock',
+  'BOTH_CHROMIUM_LAUNCHERS',
+  'DEFAULT_CHROMIUM_LAUNCHERS',
+]);
 
 function projectShapeOf(project: TestProjectConfiguration): ProjectShape {
   if (typeof project !== 'object' || project instanceof Promise) {
@@ -85,15 +109,20 @@ function projectShapeOf(project: TestProjectConfiguration): ProjectShape {
   }
   return {
     name: test.name,
+    env: test.env ?? {},
     include: test.include ?? [],
     exclude: test.exclude ?? [],
     maxWorkers: test.maxWorkers,
     groupOrder: test.sequence?.groupOrder,
     globalSetup: test.globalSetup === undefined ? [] : [test.globalSetup].flat(),
+    isolate: test.isolate,
   };
 }
 
-const PROJECTS: readonly ProjectShape[] = (vitestConfig.test?.projects ?? []).map(projectShapeOf);
+/** ルートの設定の project。T04: `test:full` のルートの回だけが足す `cli` の project は、`PROJECTS` から除き、`CLI_PROJECT_SHAPE` で見る。 */
+const CONFIGURED_PROJECTS: readonly ProjectShape[] = (vitestConfig.test?.projects ?? []).map(projectShapeOf);
+const PROJECTS: readonly ProjectShape[] = CONFIGURED_PROJECTS.filter((project) => project.name !== CLI_PROJECT_NAME);
+const CLI_PROJECT_SHAPE: ProjectShape = projectShapeOf(CLI_PROJECT);
 
 /** `tests/` の下のテストのファイル（`/` の区切りの、リポジトリの root からの相対のパス）。 */
 const TEST_FILES: readonly string[] = (readdirSync('tests', { recursive: true, encoding: 'utf8' }) as string[])
@@ -112,6 +141,14 @@ function projectsOf(file: string): string[] {
 function duplicatesOf(list: readonly string[]): string[] {
   return list.filter((item, index) => list.indexOf(item) !== index);
 }
+
+/** テストの既定の Chromium の切り替えの口と、2 つの Chromium の組の入口。 */
+const CHROMIUM_HELPER_FILE = 'tests/helpers/chromium.ts';
+
+/** `code` が `specifier` から公開し直す（`export { … } from '<specifier>'`）項目。 */
+const reExportedNamesOf = (code: string, specifier: string): string[] => findModuleReferences(code)
+  .filter(({ form, statement, specifier: target }) => form === 'static' && statement?.keyword === 'export' && target === specifier)
+  .flatMap(({ namedBindings }) => namedBindings);
 
 const LISTS: readonly (readonly [string, readonly string[]])[] = [
   ['SAFETY_TEST_FILES', SAFETY_TEST_FILES],
@@ -137,9 +174,11 @@ describe('TS-a: the test suite lists in tests/suites.ts', () => {
 
   it('the CLI run environment is the switch of the test default Chromium', () => {
     expect(CLI_CHROMIUM_RUN_ENVIRONMENT).toEqual({ [TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE]: CLI_CHROMIUM_SELECTION });
-    // テストの既定の Chromium の切り替えの口は、同じ 1 か所の名前と値を読む（書き写さない）。
-    expect(chromiumHelpers.TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE).toBe(TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE);
-    expect(chromiumHelpers.CLI_CHROMIUM_SELECTION).toBe(CLI_CHROMIUM_SELECTION);
+    // テストの既定の Chromium の切り替えの口は、同じ 1 か所の名前と値を公開し直す（書き写さない。Q31: 口は Playwright を読むので、取り込まずに本文で見る）。
+    const names = ['CLI_CHROMIUM_SELECTION', 'TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE'];
+    const chromiumHelper = scanSource(readLfTextFile(CHROMIUM_HELPER_FILE)).code;
+    expect(reExportedNamesOf(chromiumHelper, './test-run-environment.js')).toEqual(expect.arrayContaining(names));
+    expect(names.filter((name) => countDefinitions(chromiumHelper, name) > 0)).toEqual([]);
   });
 });
 
@@ -152,7 +191,7 @@ const RUN_SUITE_FILE = 'tests/run-suite.mjs';
 const literalsOf = (content: string): readonly string[] => scanSource(content).literals;
 
 describe('TS-b: the environment variables of the test runs are written in one place', () => {
-  const names = [TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE, TEST_TIER_ENVIRONMENT_VARIABLE, BOTH_CHROMIUM_ENVIRONMENT_VARIABLE];
+  const names = [TEST_DEFAULT_CHROMIUM_ENVIRONMENT_VARIABLE, TEST_TIER_ENVIRONMENT_VARIABLE, BOTH_CHROMIUM_ENVIRONMENT_VARIABLE, CLI_PROJECT_ENVIRONMENT_VARIABLE];
   const copiesIn = (files: readonly { readonly path: string; readonly content: string }[]): string[] => files
     .filter(({ path }) => path !== TEST_RUN_ENVIRONMENT_FILE)
     .flatMap(({ path, content }) => names.filter((name) => literalsOf(content).some((literal) => literal.includes(name))).map((name) => `${path}: ${name}`));
@@ -182,6 +221,18 @@ describe('TS-b: the environment variables of the test runs are written in one pl
     expect(findNamedImports(launcher).filter(({ names }) => names.includes('FULL_TEST_TIER_RUN_ENVIRONMENT')).map(({ specifier }) => specifier))
       .toEqual(['./helpers/test-run-environment.ts']);
     expect(launcher).toMatch(/\bfull\s*:\s*withEnvironment\(\s*FULL_TEST_TIER_RUN_ENVIRONMENT\s*,/u);
+  });
+
+  // T04: `full` は、CLI の回の一覧を別の回でなく、ルートの回の `cli` の project で流す。CLI の project を足す環境変数は、ほかの回では外す。
+  it('the full suite runs the CLI list in the root run through the cli project, and the other runs drop the cli project (T04)', () => {
+    const launcher = scanSource(readLfTextFile(RUN_SUITE_FILE)).code;
+    const start = launcher.indexOf('full:');
+    const runs = launcher.slice(start, launcher.indexOf('\n  ]),', start)).split('\n').map((line) => line.trim()).filter((line) => /^(\{|CLI_RUN\b)/u.test(line));
+    expect(runs).toEqual([
+      expect.stringMatching(/^\{\s*id:\s*'root',.*args:\s*\[\],\s*environment:\s*CLI_PROJECT_RUN_ENVIRONMENT\s*\},$/u),
+      expect.stringMatching(/^\{\s*id:\s*'ui',/u),
+    ]);
+    expect(launcher).toMatch(/\.\.\.Object\.keys\(CLI_PROJECT_RUN_ENVIRONMENT\)\]\)\s*\{\s*delete merged\[name\];/u);
   });
 });
 
@@ -355,7 +406,7 @@ describe('TEST-SLIM H0: the two Chromium runs are only for the safety leak check
   // SLIM-B0: 2 つの Chromium の組は、入口（`chromiumRunsOf`・`BOTH_CHROMIUM_LAUNCHERS`）を通す（遅い組と区切りでは CLI の起動の設定の 1 つだけになる）。
   it('every two Chromium list (in a test file or exported by a helper module) goes through the entry', () => {
     const outside = [...TEST_SIDE_CODE]
-      .filter(([path]) => path !== 'tests/helpers/chromium.ts')
+      .filter(([path]) => path !== CHROMIUM_HELPER_FILE)
       .filter(([, code]) => twoChromiumListsOutsideEntry(code).length > 0)
       .map(([path]) => path);
     expect(outside).toEqual([]);
@@ -375,9 +426,13 @@ describe('TEST-SLIM H0: the two Chromium runs are only for the safety leak check
     expect(isBothChromiumSelected(BOTH_CHROMIUM_RUN_ENVIRONMENT)).toBe(true);
     expect(isBothChromiumSelected({})).toBe(false);
     expect(isBothChromiumSelected({ [BOTH_CHROMIUM_ENVIRONMENT_VARIABLE]: 'BOTH' })).toBe(false);
-    expect(chromiumHelpers.chromiumRunsOf(['default', 'cli'] as const)).toEqual(isBothChromiumSelected() ? ['default', 'cli'] : ['cli']);
-    expect(chromiumHelpers.BOTH_CHROMIUM_LAUNCHERS.map(([label]) => label))
-      .toEqual(isBothChromiumSelected() ? ['the default test Chromium', chromiumHelpers.CLI_CHROMIUM_RUN_LABEL] : [chromiumHelpers.CLI_CHROMIUM_RUN_LABEL]);
+    expect(chromiumRunsOf(['default', 'cli'] as const)).toEqual(isBothChromiumSelected() ? ['default', 'cli'] : ['cli']);
+    expect(BOTH_CHROMIUM_RUN_LABELS).toEqual(isBothChromiumSelected() ? [TEST_DEFAULT_CHROMIUM_RUN_LABEL, CLI_CHROMIUM_RUN_LABEL] : [CLI_CHROMIUM_RUN_LABEL]);
+    // Q31: 起動の組は Playwright を読むので取り込まず、本文で見る。組は回の名前の一覧から作り、入口の部品を読むのは口だけ（テストと補助は口から読む）。
+    const chromiumHelper = scanSource(readLfTextFile(CHROMIUM_HELPER_FILE)).code;
+    expect(chromiumHelper).toMatch(/^export const BOTH_CHROMIUM_LAUNCHERS\b[^=]*=\s*Object\.freeze\(\s*BOTH_CHROMIUM_RUN_LABELS\.map\(/mu);
+    expect(reExportedNamesOf(chromiumHelper, './chromium-runs.js')).toEqual(expect.arrayContaining(['chromiumRunsOf', 'CLI_CHROMIUM_RUN_LABEL']));
+    expect([...TEST_SIDE_CODE].filter(([path, code]) => path !== CHROMIUM_HELPER_FILE && code.includes('chromium-runs.js')).map(([path]) => path)).toEqual([]);
   });
 
   it('the launcher spreads both Chromium only in the safety suite and in related --with-safety and --both-chromium', () => {
@@ -459,7 +514,7 @@ describe('SLIM-1: the component test ledger and the covers marks', () => {
   it('names existing components and test files, without duplicates', () => {
     const components = COMPONENT_TEST_LEDGER.map(({ component }) => component);
     expect(duplicatesOf(components)).toEqual([]);
-    expect(components.filter((component) => !existsSync(component) || !/^(?:src|apps\/local-ui\/src|schemas)\//u.test(component))).toEqual([]);
+    expect(components.filter((component) => !existsSync(component) || !/^(?:(?:src|apps\/local-ui\/src|schemas|tools|\.claude\/hooks)\/|(?:BeakSight\.cmd|beaksight\.sh)$)/u.test(component))).toEqual([]);
     expect(COMPONENT_TEST_LEDGER.filter(({ tests }) => tests.length === 0 || duplicatesOf(tests).length > 0 || tests.some((test) => !isTestFilePath(test))))
       .toEqual([]);
   });
@@ -482,14 +537,51 @@ describe('SLIM-1: the component test ledger and the covers marks', () => {
 });
 
 describe('TS-a: the Vitest projects of the root config', () => {
-  it('has the unit, integration and heavy projects', () => {
-    expect(PROJECTS.map((project) => project.name).sort()).toEqual([HEAVY_PROJECT_NAME, INTEGRATION_PROJECT_NAME, UNIT_PROJECT_NAME].sort());
+  it('has the unit, unit-isolated, integration and heavy projects', () => {
+    expect(PROJECTS.map((project) => project.name).sort())
+      .toEqual([HEAVY_PROJECT_NAME, INTEGRATION_PROJECT_NAME, UNIT_ISOLATED_PROJECT_NAME, UNIT_PROJECT_NAME].sort());
+  });
+
+  // T04: 単体の系は、続けて流すファイルの間でモジュールを共有する（isolate: false）。共有できないファイルだけを、同じ組・同じ並列の数の
+  // unit-isolated の project で、ファイルごとに別のプロセスで流す。一覧は、条件（vi.mock・vi.doMock か、テストの Chromium の起動の口）と両向きに一致する。
+  it('runs only the files that replace modules or launch the test Chromium in the unit-isolated project (T04)', () => {
+    const byName = new Map(PROJECTS.map((project) => [project.name, project]));
+    const unit = byName.get(UNIT_PROJECT_NAME);
+    const isolated = byName.get(UNIT_ISOLATED_PROJECT_NAME);
+    expect([unit?.isolate, isolated?.isolate]).toEqual([false, undefined]);
+    expect([isolated?.groupOrder, isolated?.maxWorkers]).toEqual([unit?.groupOrder, unit?.maxWorkers]);
+    const unitFiles = new Set(TEST_FILES.filter((file) => matchesAny(file, UNIT_PROJECT_INCLUDE)));
+    const needsIsolation = scannedTestFiles()
+      .filter(({ path, code }) => unitFiles.has(path) && (MODULE_REPLACEMENT_CALL.test(code) || TEST_CHROMIUM_LAUNCH_NAMES.some((name) => importsChromiumHelper(code, name))))
+      .map(({ path }) => path)
+      .sort();
+    expect([...UNIT_ISOLATED_TEST_FILES].sort()).toEqual(needsIsolation);
+  });
+
+  it('detects a module replacement (control)', () => {
+    expect(MODULE_REPLACEMENT_CALL.test("vi.mock('../../src/a.js', () => ({}));")).toBe(true);
+    expect(MODULE_REPLACEMENT_CALL.test("vi.doMock('node:fs/promises', async () => ({}));")).toBe(true);
+    expect(MODULE_REPLACEMENT_CALL.test("vi.spyOn(chromium, 'launchPersistentContext');")).toBe(false);
   });
 
   it('puts every test file under tests/ in exactly one project', () => {
     expect(TEST_FILES.length).toBeGreaterThan(0);
     const outside = TEST_FILES.map((file) => ({ file, projects: projectsOf(file) })).filter(({ projects }) => projects.length !== 1);
     expect(outside).toEqual([]);
+  });
+
+  // T04: 2 つ目の project に入ってよいのは、CLI の回の一覧のファイルの `cli` の project だけ（その回だけ CLI の Chromium で 2 回目を流す）。
+  it('puts only the CLI list also in the cli project, with the CLI environment in the integration group (T04)', () => {
+    const inCli = TEST_FILES.filter((file) => matchesAny(file, CLI_PROJECT_SHAPE.include) && !matchesAny(file, CLI_PROJECT_SHAPE.exclude));
+    expect(inCli).toEqual([...CLI_CHROMIUM_TEST_FILES].sort());
+    expect(CLI_PROJECT_SHAPE.name).toBe(CLI_PROJECT_NAME);
+    expect(CLI_PROJECT_SHAPE.env).toEqual(CLI_CHROMIUM_RUN_ENVIRONMENT);
+    const integration = PROJECTS.find((project) => project.name === INTEGRATION_PROJECT_NAME);
+    expect([CLI_PROJECT_SHAPE.maxWorkers, CLI_PROJECT_SHAPE.groupOrder, CLI_PROJECT_SHAPE.globalSetup])
+      .toEqual([integration?.maxWorkers, integration?.groupOrder, integration?.globalSetup]);
+    expect(CONFIGURED_PROJECTS.some((project) => project.name === CLI_PROJECT_NAME)).toBe(isCliProjectSelected());
+    expect(CLI_PROJECT_RUN_ENVIRONMENT).toEqual({ [CLI_PROJECT_ENVIRONMENT_VARIABLE]: CLI_PROJECT_SELECTION });
+    expect(isCliProjectSelected({})).toBe(false);
   });
 
   it('puts the heavy files in the heavy project and the other integration files in the integration project', () => {
@@ -513,6 +605,7 @@ describe('TS-a: the Vitest projects of the root config', () => {
     expect(setupsOf(INTEGRATION_PROJECT_NAME).some((path) => path.endsWith('shared-temporary-build-setup.ts'))).toBe(true);
     expect(setupsOf(HEAVY_PROJECT_NAME)).toEqual(setupsOf(INTEGRATION_PROJECT_NAME));
     expect(setupsOf(UNIT_PROJECT_NAME)).toEqual([]);
+    expect(setupsOf(UNIT_ISOLATED_PROJECT_NAME)).toEqual([]);
   });
 });
 
@@ -548,12 +641,25 @@ describe('TS-a: the npm scripts do not copy the suite lists', () => {
   });
 
   it('the suite scripts read the projects or the launcher', () => {
-    expect(scripts['test:fast']).toBe(`vitest run --project ${UNIT_PROJECT_NAME}`);
+    expect(scripts['test:fast']).toBe(`vitest run --project ${UNIT_PROJECT_NAME} --project ${UNIT_ISOLATED_PROJECT_NAME}`);
     expect(scripts['test:integration']).toBe(`vitest run --project ${INTEGRATION_PROJECT_NAME}`);
     expect(scripts['test:heavy']).toBe(`vitest run --project ${HEAVY_PROJECT_NAME}`);
     expect(scripts['test:safety']).toBe('node tests/run-suite.mjs safety');
     expect(scripts['test:full']).toBe('node tests/run-suite.mjs full');
+    expect(scripts['test:preship']).toBe('node tests/run-suite.mjs preship');
     expect(scripts['verify']).toContain('npm run test:full');
     expect(scripts['verify:all']).toContain('npm run verify');
+  });
+
+  it('the preship suite runs the fast group, the safety list, the CLI run and the built product in this order, one browser at a time (Q44)', () => {
+    const launcher = scanSource(readLfTextFile(RUN_SUITE_FILE)).code;
+    const start = launcher.indexOf('preship:');
+    const runs = launcher.slice(start, launcher.indexOf('\n  ],', start)).split('\n').map((line) => line.trim()).filter((line) => line.startsWith('{'));
+    expect(runs).toEqual([
+      expect.stringMatching(/^\{\s*id:\s*'unit',.*args:\s*\['--project',\s*UNIT_PROJECT_NAME,\s*'--project',\s*UNIT_ISOLATED_PROJECT_NAME\]/u),
+      '{ ...SAFETY_DEFAULT_RUN, args: [...SAFETY_DEFAULT_RUN.args, ONE_BROWSER_AT_A_TIME] },',
+      '{ ...CLI_RUN, args: [...CLI_RUN.args, ONE_BROWSER_AT_A_TIME] },',
+      expect.stringMatching(/^\{\s*id:\s*'built-product',.*args:\s*\[\.\.\.SLOW_BUILT_PRODUCT_TEST_FILES,\s*ONE_BROWSER_AT_A_TIME\]/u),
+    ]);
   });
 });

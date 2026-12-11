@@ -28,12 +28,12 @@ import {
   MAX_RELATION_SIDE_VALUES,
   personValueOf,
   planRuleSet,
+  type EvaluationRuleSet,
   type EvaluationScenario,
   type FieldPlan,
   type RuleSetPlan,
 } from './field-evaluation.js';
 import { genericValueSampleOf, multiplyDecimalIntegers } from './generic-values.js';
-import type { RuleSetRevision } from './rule-contracts.js';
 
 /** 照合の READ の期待が、実行のたびに変わる値と比べない理由（許可の発行を拒む理由の一覧の要素）。 */
 export const READ_VERIFICATION_NOT_VARYING = 'READ_VERIFICATION_NOT_VARYING' satisfies ExecutionGrantRejectionReason;
@@ -122,7 +122,7 @@ type VaryingScenario = EvaluationScenario & Pick<ScenarioRevision, 'verification
  * 規則の集まりが別のシナリオ・候補が違うときの `RangeError` は `planRuleSet` と同じ（対象の外のシナリオでは判定しないので投げない）。
  */
 export const readVerificationVaryingRejectionOf = (
-  ruleSet: RuleSetRevision,
+  ruleSet: EvaluationRuleSet,
   scenario: VaryingScenario,
   candidate: DiscoveryCandidate,
   /** OP-REV6 の I-1: 照合の READ の定義の画面の path（画面の path の定義でなければ null）。一覧の画面なら、実行のたびに違う値になる欄で判定する。 */

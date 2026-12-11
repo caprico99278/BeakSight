@@ -13,7 +13,7 @@
 //   名前は同じ行の間で足し合わせる。資格情報を含む要求は、今どおり行を作らない（T36R-fix。Guard が行にする前に止める）。
 import { saturatingIncrement } from '../core/saturating-count.js';
 import { redactValueLikePathSegments } from '../core/url-path-redaction.js';
-import { canonicalHttpOriginOf } from '../crawl/normalize-url.js';
+import { canonicalHttpOriginOf } from '../core/normalize-url.js';
 import { loginObservedQueryOf, mergeLoginObservedQuery, type LoginObservedQuery } from '../discovery/login-observation.js';
 import { LOGIN_CREDENTIAL_BLOCK_REASON } from './login-credential-guard.js';
 import { SCRIPT_LOGIN_BLOCK_REASONS, type ScriptLoginBlockReason, type RequestResourceType } from './request-policy.js';

@@ -28,7 +28,6 @@ import {
 } from '../../src/control/credentials/dpapi-protector.js';
 
 const IS_WINDOWS = process.platform === 'win32';
-const TEST_TIMEOUT_MS = 60_000;
 const FULL_CONTROL = 2_032_127;
 const CONTAINER_AND_OBJECT_INHERIT = 3;
 const NO_INHERITANCE_FLAGS = 0;
@@ -170,7 +169,7 @@ describe.skipIf(!IS_WINDOWS)('T26a: real DPAPI and icacls (Windows only; skipped
       expect(raw.includes(Buffer.from(Buffer.from(username, 'utf8').toString('base64')))).toBe(false);
     }
     expect(await store.checkProtection()).toBe('AVAILABLE');
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('restricts the folder and the files to the current user only (inheritance removed, owner checked)', async () => {
     const root = temporaryRoot();
@@ -187,7 +186,7 @@ describe.skipIf(!IS_WINDOWS)('T26a: real DPAPI and icacls (Windows only; skipped
     expect(file.rules.length).toBeGreaterThan(0);
     expect(file.rules.every((rule) => rule.sid === folder.user && rule.type === 'Allow')).toBe(true);
     expect(file.rules).toContainEqual({ sid: folder.user, type: 'Allow', rights: FULL_CONTROL, inheritance: NO_INHERITANCE_FLAGS, inherited: true });
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('OP-L L2: restricts a new folder under a root whose inherited rules hold generic rights (like a repository folder), and saves', async () => {
     // リポジトリのフォルダのような、継承の多い ACL を一時の根に付ける。Authenticated Users の、中へだけ受け継ぐ汎用の権限（GR,GE）は、
@@ -205,7 +204,7 @@ describe.skipIf(!IS_WINDOWS)('T26a: real DPAPI and icacls (Windows only; skipped
     expect(folder.protectedRules).toBe(true);
     expect(folder.rules).toEqual([{ sid: folder.user, type: 'Allow', rights: FULL_CONTROL, inheritance: CONTAINER_AND_OBJECT_INHERIT, inherited: false }]);
     expect(await store.remove(PROFILE_ID)).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('cannot decrypt with another entropy: another profile, swapped fields, another origin', async () => {
     const protector = createDpapiCredentialProtector();
@@ -234,7 +233,7 @@ describe.skipIf(!IS_WINDOWS)('T26a: real DPAPI and icacls (Windows only; skipped
     expect(await caught(store.decrypt(PROFILE_ID, ORIGIN))).toBeInstanceOf(CredentialProtectionError);
     writeFileSync(credentialFilePathFor(store.directory, PROFILE_ID), JSON.stringify({ ...original, loginOrigin: OTHER_ORIGIN }));
     expect(await caught(store.decrypt(PROFILE_ID, OTHER_ORIGIN))).toBeInstanceOf(CredentialProtectionError);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('a partial change copies the other cipher text as is and re-encrypts only the selected value', async () => {
     const root = temporaryRoot();
@@ -250,7 +249,7 @@ describe.skipIf(!IS_WINDOWS)('T26a: real DPAPI and icacls (Windows only; skipped
     expect(metadata).toMatchObject({ credentialRevision: 2, lastChangeKind: 'PASSWORD_CHANGED' });
     const decrypted = await store.decrypt(PROFILE_ID, ORIGIN);
     expect(decrypted.username === username && decrypted.password === password).toBe(true);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the old file when another handle holds it open during the replacement', async () => {
     const root = temporaryRoot();
@@ -273,7 +272,7 @@ describe.skipIf(!IS_WINDOWS)('T26a: real DPAPI and icacls (Windows only; skipped
     // 閉じた後は置き換えられる。
     await store.change({ profileId: PROFILE_ID, loginOrigin: ORIGIN, password: marker() });
     expect((await store.readMetadata(PROFILE_ID))?.credentialRevision).toBe(2);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('puts no value into the command line of the PowerShell child process (read through Win32_Process)', async () => {
     const commandLines: string[] = [];
@@ -304,7 +303,7 @@ describe.skipIf(!IS_WINDOWS)('T26a: real DPAPI and icacls (Windows only; skipped
         expect(text.includes(secret)).toBe(false);
       }
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('removes the temporary files left in the folder', async () => {
     const root = temporaryRoot();
@@ -315,5 +314,5 @@ describe.skipIf(!IS_WINDOWS)('T26a: real DPAPI and icacls (Windows only; skipped
     expect(readdirSync(store.directory)).toEqual([`${PROFILE_ID}${CREDENTIAL_FILE_SUFFIX}`]);
     expect(await store.remove(PROFILE_ID)).toBe(true);
     expect(readdirSync(store.directory)).toEqual([]);
-  }, TEST_TIMEOUT_MS);
+  });
 });

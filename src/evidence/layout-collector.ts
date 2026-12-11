@@ -8,7 +8,7 @@ import {
 } from '../browser/main-frame-load.js';
 import { pageFailureReason } from '../browser/page-failure.js';
 import type { Viewport } from '../config/types.js';
-import { awaitBeforeDeadline } from '../core/deadline.js';
+import { awaitBeforeDeadline, pastDeadline } from '../core/deadline.js';
 import { safeErrorMessage } from '../core/errors.js';
 import {
   FIXED_ELEMENT_POSITIONS,
@@ -18,8 +18,6 @@ import {
   type ClippedTextEvidence,
   type ClippedTextStyleEvidence,
   type FixedElementEvidence,
-  type FixedElementPosition,
-  type FixedHeadingOverlapEvidence,
   type HorizontalClipAncestorKind,
   type IntendedClippingKind,
   type KeyActionElementEvidence,
@@ -55,10 +53,28 @@ import {
   MAX_SELECTOR_DEPTH,
 } from '../core/limits.js';
 import { VISIBILITY_CHECK_OPTIONS } from '../core/visibility.js';
+import { layoutClipReader, type LayoutClip } from './layout-reader/clip.js';
+import { layoutDomReader, type LayoutDom } from './layout-reader/dom.js';
+import { layoutHitTestReader } from './layout-reader/hit-test.js';
+import { layoutOverlapsReader } from './layout-reader/overlaps.js';
+import type {
+  ObservedElement,
+  OutsideCandidate,
+  RawClippedTextEvidence,
+  RawElementOverlapEvidence,
+  RawFixedElementEvidence,
+  RawFixedHeadingOverlapEvidence,
+  RawKeyActionElement,
+  RawLayoutElementEvidence,
+  RawOverlapHitLayer,
+  RawOverlapHitTest,
+} from './layout-reader/raw-layout.js';
+import { layoutTextClipReader, type LayoutTextClip } from './layout-reader/text-clip.js';
 import { composeInPage, FRONT_WINDOW_MIN_VIEWPORT_RATIO, type StandardReaders } from '../browser/in-page-readers.js';
 import { paintsOwnSurfaceOf, type OwnSurfaceFacts } from '../core/own-surface.js';
 import { readInParts } from '../core/read-in-parts.js';
 import { readStateMark, stateMarkTargetSelectorsOf } from './state-mark.js';
+import type { Clock } from '../core/clock.js';
 
 export const LAYOUT_THRESHOLDS = Object.freeze({
   stressViewportHeight: 900,
@@ -190,56 +206,9 @@ export interface LayoutCollectionOptions {
    * 見放さない段階なので、ページが応答しないときに戻る守りは、この期限だけである（外すかは、呼び出し側の設計で決める）。
    */
   readonly deadlineAtMs?: number;
+  /** Q18: 期限を読む時計（テストだけが差し込む）。省略すると本物の時計。 */
+  readonly clock?: Pick<Clock, 'now'> | undefined;
 }
-
-type RawLayoutElementEvidence = Omit<LayoutElementEvidence, 'area'>;
-
-/** AUD-3b: ブラウザが返す hit-test の点の要素の事実（描く面があるかは、Node の側で `paintsOwnSurfaceOf` が決める）。 */
-interface RawOverlapHitLayer extends Omit<OverlapHitLayerEvidence, 'paintsOwnSurface'> {
-  readonly surface: Omit<OwnSurfaceFacts, 'replacedContent'>;
-  /** 要素そのものが中身を描く種類（画像・埋め込み・入力の欄など）か。 */
-  readonly replaced: boolean;
-}
-
-interface RawOverlapHitPoint extends Omit<OverlapHitPointEvidence, 'layers'> {
-  readonly layers: readonly RawOverlapHitLayer[];
-}
-
-/** AUD-3b: ブラウザが返す hit-test の事実。 */
-interface RawOverlapHitTest extends Omit<OverlapHitTestEvidence, 'points' | 'overlay'> {
-  readonly points: readonly RawOverlapHitPoint[];
-  readonly overlay: RawOverlapHitLayer;
-}
-
-interface RawElementOverlapEvidence {
-  readonly first: RawLayoutElementEvidence;
-  readonly second: RawLayoutElementEvidence;
-  readonly intersection: RectangleEvidence & { readonly area: number };
-  readonly truncated: boolean;
-  readonly hitTest?: RawOverlapHitTest;
-  readonly coveredScrollContainer?: ScrollContainerEvidence;
-  readonly lineOverlap?: LineOverlapEvidence;
-  readonly placement?: OverlapPlacementEvidence;
-}
-
-type RawFixedHeadingOverlapEvidence = Omit<FixedHeadingOverlapEvidence, 'hitTest'> & { readonly hitTest?: RawOverlapHitTest };
-
-interface RawFixedElementEvidence extends RawLayoutElementEvidence {
-  readonly truncated: boolean;
-  /** DEF-204: 描く面の判定に読む事実（判定は `src/core/own-surface.ts` の `paintsOwnSurfaceOf`）。 */
-  readonly surface: OwnSurfaceFacts;
-  readonly pointerEvents: string;
-  readonly hitTest?: RawOverlapHitTest;
-}
-
-/**
- * BS-2: ブラウザが返す押せる要素の事実（行き先は絶対の URL のまま。Node の側で scheme とホストだけにし、主要な行動の候補だけを残し、文字の電話番号と
- * メールアドレスを伏せる）。
- */
-type RawKeyActionElement = Omit<KeyActionElementEvidence, 'hrefScheme' | 'hrefHost'> & { readonly href: string | null };
-
-/** AUD-4a: ブラウザが返す見切れの候補（区分と行数の省略の数は Node の側で導く）。 */
-type RawClippedTextEvidence = Omit<ClippedTextEvidence, 'lineClampCount' | 'intendedClipping'>;
 
 /** COV-6: ページの中の 1 回の読み取りで返す走査の印（`omitted*Count` は返さない。数は、この回に返した候補の分だけ）。 */
 type RawLayoutTruncation = Pick<
@@ -278,8 +247,10 @@ export interface PassiveStressSession {
 export type PassiveStressSessionFactory = (viewport: Viewport) => Promise<PassiveStressSession>;
 
 export interface StressLayoutOptions {
-  /** すべての幅の収集の期限（`Date.now()` の絶対時刻）。 */
+  /** すべての幅の収集の期限（時計 `clock` の絶対時刻）。 */
   readonly deadlineAtMs: number;
+  /** Q18: 期限を読む時計（テストだけが差し込む）。省略すると本物の時計。 */
+  readonly clock?: Pick<Clock, 'now'> | undefined;
   /**
    * 各幅の読み込み（`page.goto`）の前、その幅のセッションを作る直前に呼ぶ（DEF-209: 待つ間に、空の page の窓を出さない）、ページの読み込みの間隔の待ち（サイトへの負荷の制御の設計書 4.1。Page Auditor は
    * `NavigationPacer` の `beforeNavigation` を渡す）。待った時間（ms）を返す。返った時間の分だけ、`deadlineAtMs` を延ばし、
@@ -911,7 +882,7 @@ function freezeKeyActionElement(raw: RawKeyActionElement, name: string): readonl
   })];
 }
 
-interface LayoutEvaluationArgument {
+export interface LayoutEvaluationArgument {
   readonly thresholds: typeof LAYOUT_THRESHOLDS;
   readonly visibilityOptions: typeof VISIBILITY_CHECK_OPTIONS;
   readonly kindSelectors: typeof LAYOUT_ELEMENT_KIND_SELECTORS;
@@ -929,561 +900,35 @@ interface LayoutEvaluationArgument {
   readonly keyActionSelector: string;
 }
 
+/** COV-6: 一覧を読むか（読み終えていないか）と、一覧の中の番号がこの回に返す範囲にあるか（ページの中の読み取りの部品が共有する）。 */
+export interface LayoutListWindow {
+  readonly wants: (name: keyof LayoutPartCursor) => boolean;
+  readonly inPart: (name: keyof LayoutPartCursor, index: number) => boolean;
+}
+
 /**
- * ブラウザ内で、ジオメトリの事実を1回の走査で集める。
- * COV-6: 候補は件数の上限で打ち切らない。一覧ごとに、続きの位置（`cursor`）から `partSize` 件だけの selector などを作って返し、次に読む位置を
- * `next` で返す（兄弟の順番は親ごとに1回だけ数える。要素数に比例する作業量）。重なりは、すべての組を比べる（比べる組の数で打ち切らない）。
- * 読み終えた一覧（`cursor` が `null`）は、その作業を省く。候補の中のテキストと子孫の走査も、数で打ち切らない。
- * 呼び出し側の期限があり、それを過ぎたら走査を止め、それまでに集めた事実と理由を返す（期限がなければ止めない）。
- * 部品（`R`）を `composeInPage` で組み込んで `page.evaluate` に渡すため、この関数の外にあるものを参照しない。
+ * ブラウザ内の文書の要素を 1 回だけ走査し、はみ出し・大きさ 0 の操作要素・見切れ・押せる要素の一覧と、重なりと固定の物の候補を集める（A-07 で
+ * `collectLayoutReader` から分けた。ページの中で走るので、この関数の外にあるものを参照しない）。COV-6: 候補は件数の上限で打ち切らず、一覧ごとに、
+ * 続きの位置からの `partSize` 件だけを作る。期限を過ぎたら走査を止める。
  */
-function collectLayoutReader(R: StandardReaders, {
-  thresholds,
-  visibilityOptions,
-  kindSelectors,
-  fixedPositions,
-  horizontalClipByOverflow,
-  scanDeadlineAtMs,
-  cursor,
-  partSize,
-  keyActionSelector,
-}: LayoutEvaluationArgument): RawLayoutPart {
-  // COV-6: 一覧を読むか（読み終えていないか）と、一覧の中の番号がこの回に返す範囲にあるか。
-  const wants = (name: keyof LayoutPartCursor): boolean => cursor[name] !== null;
-  const inPart = (name: keyof LayoutPartCursor, index: number): boolean => {
-    const start = cursor[name];
-    return start !== null && index >= start && index < start + partSize;
-  };
-  /** COV-6: 番号で数える一覧の、次に読む位置（この回に返した分の後に、まだ候補が残っていればその番号。なければ null）。 */
-  const nextOf = (name: keyof LayoutPartCursor, total: number, returned: number): number | null => {
-    const start = cursor[name];
-    return start !== null && returned > 0 && start + returned < total ? start + returned : null;
-  };
-  const wantsObservedElements = wants('fixedHeadingOverlaps') || wants('elementOverlaps') || wants('fixedElements');
-  // DOM clobbering（DEF-072・DEF-073）: form の中の名前つきの入力の欄は form の、名前つきの img・form などは `document` の、同じ名前の
-  // プロパティとメソッドを隠す（`<input name="matches">`、`<img name="body">` など）。form になりうる要素（文書のすべての要素と、その祖先・子孫・
-  // 兄弟）と `document` の標準のプロパティとメソッドは、標準の prototype の getter とメソッドで読む（`src/evidence/dom-collector.ts` の
-  // `collectDomEvidence` と同じ読み方。getter は部品の `standardGetter`。`src/browser/in-page-readers.ts`。CC-068）。
-  // html・body は、名前つきの子でプロパティが隠れないので、そのまま読む。
+function layoutCandidatesReader(
+  R: StandardReaders,
+  dom: LayoutDom,
+  clip: LayoutClip,
+  textClip: LayoutTextClip,
+  list: LayoutListWindow,
+  deadlinePassed: () => boolean,
+  { thresholds, visibilityOptions, keyActionSelector }: Pick<LayoutEvaluationArgument, 'thresholds' | 'visibilityOptions' | 'keyActionSelector'>,
+) {
   const { standardGetter } = R;
-  const parentElementOf = standardGetter<HTMLElement | null>(Node.prototype, 'parentElement');
-  const childrenOf = standardGetter<HTMLCollection>(Element.prototype, 'children');
-  const tagNameOf = standardGetter<string>(Element.prototype, 'tagName');
-  const idOf = standardGetter<string>(Element.prototype, 'id');
-  const clientLeftOf = standardGetter<number>(Element.prototype, 'clientLeft');
-  const clientTopOf = standardGetter<number>(Element.prototype, 'clientTop');
-  const clientWidthOf = standardGetter<number>(Element.prototype, 'clientWidth');
-  const clientHeightOf = standardGetter<number>(Element.prototype, 'clientHeight');
-  const scrollWidthOf = standardGetter<number>(Element.prototype, 'scrollWidth');
-  const scrollHeightOf = standardGetter<number>(Element.prototype, 'scrollHeight');
-  const hiddenOf = standardGetter<boolean | string>(HTMLElement.prototype, 'hidden');
-  const innerTextOf = standardGetter<string>(HTMLElement.prototype, 'innerText');
-  /**
-   * EV-4: 見切れの候補の表示の値。閉じた選択の部品（`multiple` でなく `size` が 1 以下の `select`）は、選んだ選択肢の文字（innerText は全部の選択肢を
-   * つなげた文字になるため）。ほかは innerText。
-   */
-  const displayedTextOf = (element: HTMLElement): string => {
-    if (element instanceof HTMLSelectElement && !standardGetter<boolean>(HTMLSelectElement.prototype, 'multiple')(element)
-      && standardGetter<number>(HTMLSelectElement.prototype, 'size')(element) <= 1) {
-      const [selected] = Array.from(standardGetter<HTMLCollectionOf<HTMLOptionElement>>(HTMLSelectElement.prototype, 'selectedOptions')(element));
-      return selected === undefined ? '' : standardGetter<string>(HTMLOptionElement.prototype, 'label')(selected);
-    }
-    return innerTextOf(element);
-  };
-  const getAttributeOf = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
-  const matchesOf = (element: Element, selectors: string): boolean => Element.prototype.matches.call(element, selectors);
-  const containsOf = (node: Node, other: Node): boolean => Node.prototype.contains.call(node, other);
-  const checkVisibilityOf = (element: Element, options: CheckVisibilityOptions): boolean => (
-    Element.prototype.checkVisibility.call(element, options)
-  );
-  const boundingClientRectOf = (element: Element): DOMRect => Element.prototype.getBoundingClientRect.call(element);
-  const clientRectsOf = (element: Element): DOMRectList => Element.prototype.getClientRects.call(element);
-  const documentElement = standardGetter<HTMLElement>(Document.prototype, 'documentElement')(document);
-  const documentBody = standardGetter<HTMLElement | null>(Document.prototype, 'body')(document);
-  const scrollingElement = standardGetter<Element | null>(Document.prototype, 'scrollingElement')(document);
-  const createTreeWalker = (root: Node, whatToShow: number): TreeWalker => (
-    Document.prototype.createTreeWalker.call(document, root, whatToShow)
-  );
-  const createRange = (): Range => Document.prototype.createRange.call(document);
-
-  const actualViewport = { width: window.innerWidth, height: window.innerHeight };
-  // 文書のスクロール位置（`ScrollPosition` の定義）。`scrollingElement` ではない body のスクロール量を含める。
-  const scrollingRoot = scrollingElement ?? documentElement;
-  const separateScrollBody = documentBody !== null && documentBody !== scrollingRoot ? documentBody : null;
-  const scrollPosition = {
-    scrollX: window.scrollX + (separateScrollBody?.scrollLeft ?? 0),
-    scrollY: window.scrollY + (separateScrollBody?.scrollTop ?? 0),
-  };
-  let incompleteReason: 'DEADLINE_EXCEEDED' | null = null;
-  const deadlinePassed = (): boolean => {
-    if (incompleteReason === null && scanDeadlineAtMs !== null && Date.now() >= scanDeadlineAtMs) {
-      incompleteReason = 'DEADLINE_EXCEEDED';
-    }
-    return incompleteReason !== null;
-  };
-  const normalize = (value: string): string => value.replace(/\s+/gu, ' ').trim();
-  // 同じ親の子の `nth-of-type` の番号を、親ごとに1回だけ数えて覚える。
-  const nthOfTypeIndexes = new Map<Element, number>();
-  const nthOfType = (element: Element): number => {
-    const known = nthOfTypeIndexes.get(element);
-    if (known !== undefined) {
-      return known;
-    }
-    const parent = parentElementOf(element);
-    if (parent === null) {
-      return 1;
-    }
-    const counts = new Map<string, number>();
-    for (const child of childrenOf(parent)) {
-      const childTagName = tagNameOf(child);
-      const next = (counts.get(childTagName) ?? 0) + 1;
-      counts.set(childTagName, next);
-      nthOfTypeIndexes.set(child, next);
-    }
-    return nthOfTypeIndexes.get(element) ?? 1;
-  };
-  const selectorFor = (element: Element): { selector: string; truncated: boolean } => {
-    let selector: string;
-    const id = idOf(element);
-    if (id.length > 0) {
-      selector = `#${CSS.escape(id)}`;
-    } else {
-      const segments: string[] = [];
-      let current: Element | null = element;
-      while (
-        current !== null
-        && current !== documentElement
-        && segments.length < thresholds.maxSelectorDepth
-      ) {
-        segments.unshift(`${tagNameOf(current).toLowerCase()}:nth-of-type(${nthOfType(current)})`);
-        current = parentElementOf(current);
-      }
-      selector = segments.join(' > ');
-    }
-    // LZ-2: セレクタの長さの上限（前は `MAX_SELECTOR_LENGTH`）は置かない。切り詰めない。
-    return { selector, truncated: false };
-  };
-  const rectFor = (element: Element): RectangleEvidence => {
-    const rect = boundingClientRectOf(element);
-    return {
-      x: rect.x,
-      y: rect.y,
-      top: rect.top,
-      right: rect.right,
-      bottom: rect.bottom,
-      left: rect.left,
-      width: rect.width,
-      height: rect.height,
-    };
-  };
-  // 可視判定は checkVisibility だけで行う（設計書 foundation-corrections 5.5）。
-  // 大きさが0であること（rect）と aria-hidden は、可視判定に含めず、別の項目として記録する。
-  const visibilityFor = (
-    element: Element,
-    style: CSSStyleDeclaration,
-    visible: boolean,
-    clippedToZeroArea: boolean,
-  ): VisibilityEvidence => ({
-    visible,
-    display: style.display,
-    visibility: style.visibility,
-    opacity: Number.parseFloat(style.opacity),
-    hiddenAttribute: element instanceof HTMLElement ? hiddenOf(element) !== false : false,
-    ariaHidden: getAttributeOf(element, 'aria-hidden') === 'true',
-    clientRectCount: clientRectsOf(element).length,
-    clippedToZeroArea,
-  });
-  // DEF-205: 要素自身の `clip`・`clip-path` で、描く面が 0 になるか（`VisibilityEvidence.clippedToZeroArea`）。読めない書き方は偽（今までどおり数える）。
-  // 長さは px と %（% は箱の幅・高さに対する割合）だけを読む。
-  const lengthPx = (token: string, reference: number): number | null => {
-    const match = /^(-?\d*\.?\d+(?:e[+-]?\d+)?)(px|%)$/u.exec(token);
-    if (match === null) {
-      return token === '0' ? 0 : null;
-    }
-    const value = Number.parseFloat(match[1] ?? '');
-    return match[2] === '%' ? (value * reference) / 100 : value;
-  };
-  const functionArguments = (value: string, name: string): string | null => {
-    const trimmed = value.trim().toLowerCase();
-    if (!trimmed.startsWith(`${name}(`)) {
-      return null;
-    }
-    const close = trimmed.indexOf(')');
-    return close < 0 ? null : trimmed.slice(name.length + 1, close);
-  };
-  const ownClipLeavesNoArea = (element: Element, style: CSSStyleDeclaration): boolean => {
-    const clip = style.clip.trim().toLowerCase();
-    const clipPath = style.clipPath.trim().toLowerCase();
-    const clipApplies = clip !== '' && clip !== 'auto' && (style.position === 'absolute' || style.position === 'fixed');
-    if (!clipApplies && (clipPath === '' || clipPath === 'none')) {
-      return false;
-    }
-    const box = boundingClientRectOf(element);
-    if (clipApplies) {
-      // `rect(上, 右, 下, 左)`。`auto` は、上と左は 0、右は幅、下は高さ。
-      const parts = (functionArguments(clip, 'rect') ?? '').split(/[\s,]+/u).filter((part) => part.length > 0);
-      if (parts.length === 4) {
-        const edge = (index: number, auto: number): number | null => {
-          const part = parts[index] ?? '';
-          return part === 'auto' ? auto : lengthPx(part, 0);
-        };
-        const [top, right, bottom, left] = [edge(0, 0), edge(1, box.width), edge(2, box.height), edge(3, 0)];
-        if (top !== null && right !== null && bottom !== null && left !== null && (right - left <= 0 || bottom - top <= 0)) {
-          return true;
-        }
-      }
-    }
-    const inset = functionArguments(clipPath, 'inset');
-    if (inset !== null) {
-      const parts = (inset.split(' round ')[0] ?? '').split(/\s+/u).filter((part) => part.length > 0);
-      if (parts.length < 1 || parts.length > 4) {
-        return false;
-      }
-      // 1〜4 個の値を、上・右・下・左に広げる（CSS の margin と同じ）。
-      const [a, b = a, c = a, d = b] = parts as [string, string?, string?, string?];
-      const top = lengthPx(a, box.height);
-      const right = lengthPx(b ?? '', box.width);
-      const bottom = lengthPx(c ?? '', box.height);
-      const left = lengthPx(d ?? '', box.width);
-      return top !== null && right !== null && bottom !== null && left !== null
-        && (top + bottom >= box.height || left + right >= box.width);
-    }
-    // 半径は、値が 0 のときだけ面が 0（% の基準を 1 にして、0 でない % を 0 にしない）。
-    const circle = functionArguments(clipPath, 'circle');
-    if (circle !== null) {
-      const radius = (circle.split(' at ')[0] ?? '').trim();
-      return radius !== '' && lengthPx(radius, 1) === 0;
-    }
-    const ellipse = functionArguments(clipPath, 'ellipse');
-    if (ellipse !== null) {
-      const radii = (ellipse.split(' at ')[0] ?? '').trim().split(/\s+/u).filter((part) => part.length > 0);
-      return radii.length === 2 && radii.some((radius) => lengthPx(radius, 1) === 0);
-    }
-    return false;
-  };
-  const kindOf = (element: Element): LayoutElementKind => {
-    for (const [kind, selector] of kindSelectors) {
-      if (matchesOf(element, selector)) {
-        return kind;
-      }
-    }
-    return 'other';
-  };
-  const isFixedOrSticky = (position: string): boolean => (fixedPositions as readonly string[]).includes(position);
-  const intersectsViewport = (rect: RectangleEvidence): boolean => (
-    Math.min(rect.right, actualViewport.width) - Math.max(rect.left, 0)
-      > thresholds.minViewportIntersectionDimensionPx
-    && Math.min(rect.bottom, actualViewport.height) - Math.max(rect.top, 0)
-      > thresholds.minViewportIntersectionDimensionPx
-  );
-  const intersectionOf = (
-    first: RectangleEvidence,
-    second: RectangleEvidence,
-  ): (RectangleEvidence & { area: number }) | null => {
-    const left = Math.max(first.left, second.left);
-    const top = Math.max(first.top, second.top);
-    const right = Math.min(first.right, second.right);
-    const bottom = Math.min(first.bottom, second.bottom);
-    const width = Math.max(0, right - left);
-    const height = Math.max(0, bottom - top);
-    const area = width * height;
-    return area >= thresholds.minOcclusionAreaPx2
-      ? { x: left, y: top, top, right, bottom, left, width, height, area }
-      : null;
-  };
-
-  // 祖先の overflow による切り取り（R4 の M3、RT12 の I1）。切り取りうる祖先の決まりは、部品 `R.clippingAncestorsOf` の 1 か所（TII: 対象まで動かして撮る
-  // 部品と共有する。段数では打ち切らない）。
-  const horizontalClipOf = (overflow: string): Exclude<HorizontalClipAncestorKind, 'NONE'> | undefined => (
-    Object.hasOwn(horizontalClipByOverflow, overflow)
-      ? horizontalClipByOverflow[overflow as keyof typeof horizontalClipByOverflow]
-      : undefined
-  );
-  const clippingOverflows = new Set<string>(Object.keys(horizontalClipByOverflow));
-  const clippingAncestorsOf = R.clippingAncestorsOf;
-  // 重なりの候補を集めるときに、祖先で切り取った後に見える部分が残るかを確かめる（R4 の M3）。
-  const hasVisibleAreaAfterAncestorClip = (element: Element, style: CSSStyleDeclaration, rect: RectangleEvidence): boolean => {
-    let { left, top, right, bottom } = rect;
-    const remains = (): boolean => (
-      right - left > thresholds.maxZeroSizeDimensionPx && bottom - top > thresholds.maxZeroSizeDimensionPx
-    );
-    for (const [ancestor, ancestorStyle] of clippingAncestorsOf(element, style)) {
-      const box = boundingClientRectOf(ancestor);
-      const boxLeft = box.left + clientLeftOf(ancestor);
-      const boxTop = box.top + clientTopOf(ancestor);
-      if (clippingOverflows.has(ancestorStyle.overflowX)) {
-        left = Math.max(left, boxLeft);
-        right = Math.min(right, boxLeft + clientWidthOf(ancestor));
-      }
-      if (clippingOverflows.has(ancestorStyle.overflowY)) {
-        top = Math.max(top, boxTop);
-        bottom = Math.min(bottom, boxTop + clientHeightOf(ancestor));
-      }
-      if (!remains()) {
-        return false;
-      }
-    }
-    return remains();
-  };
-  // ビューポートの横方向の overflow（設計書 5.1.2、RT12c）。CSS Overflow の仕様に従い、html の `overflow` が両方向とも
-  // `visible` なら body の値が、そうでなければ html の値が、ビューポートに伝わる。`visible` は `NONE` にする。
-  const rootStyle = window.getComputedStyle(documentElement);
-  const bodyStyle = documentBody instanceof HTMLBodyElement ? window.getComputedStyle(documentBody) : null;
-  const bodyPropagatesToViewport = bodyStyle !== null
-    && rootStyle.overflowX === 'visible'
-    && rootStyle.overflowY === 'visible';
-  const viewportHorizontalClip: HorizontalClipAncestorKind = horizontalClipOf(
-    (bodyPropagatesToViewport ? bodyStyle : rootStyle).overflowX,
-  ) ?? 'NONE';
-  // 祖先としての html・body の横方向の切り取り。ビューポートが切り取るか、ビューポートに伝わらない body の
-  // `overflow-x` が `hidden`・`clip` なら、はみ出した部分は切り取られる。
-  // `auto`・`scroll` は、ビューポートのスクロールと同じなので、切り取りに数えない（文書の横のはみ出しとして扱う）。
-  const documentRootHorizontalClip: HorizontalClipAncestorKind = viewportHorizontalClip === 'CLIPPED'
-    || (bodyStyle !== null && !bodyPropagatesToViewport && horizontalClipOf(bodyStyle.overflowX) === 'CLIPPED')
-    ? 'CLIPPED'
-    : 'NONE';
-  // 横方向に最も近い、overflow-x が visible 以外の祖先の種類（設計書 5.1.2）。
-  const horizontalClipAncestorOf = (element: Element, style: CSSStyleDeclaration): HorizontalClipAncestorKind => {
-    if (style.position === 'fixed') {
-      return 'NONE';
-    }
-    for (const [, ancestorStyle] of clippingAncestorsOf(element, style)) {
-      const kind = horizontalClipOf(ancestorStyle.overflowX);
-      if (kind !== undefined) {
-        return kind;
-      }
-      if (ancestorStyle.position === 'fixed') {
-        return 'NONE';
-      }
-    }
-    return documentRootHorizontalClip;
-  };
-  const hasText = (value: string | null): boolean => value !== null && /\S/u.test(value);
-  // 子孫のテキストが、要素の箱（padding box）で切り取られているか（設計書 5.1.2、RT12 の I2、RT12r の N1）。
-  // 縦方向: 行の矩形はフォントの内容領域の高さを持ち、行の高さと一致しないので、箱の外に出た量が行の高さの一定の割合を超える行だけを数える。
-  // 横方向: このずれがないので、箱の外に出た量が、文字の少しの張り出しとして許す固定の値を超える行を数える（RT12d の発見事項2）。
-  // どちらの方向も、箱の片側ずつに出た量を比べ、両側の量を合計しない（RT12r2 の I1）。
-  // 見えない要素（`VISIBILITY_CHECK_OPTIONS` の `checkVisibility` が偽の要素）の中のテキストは、判定に使わない（RT12r2 の M1）。
-  // S-06: 文字とこの箱の間にスクロールできる祖先があれば、文字の行ではなく、その祖先（いちばん外側）の箱で判定する。祖先の箱が箱に収まれば、内側のスクロールで
-  // 見えるので数えない。はみ出せば、その祖先を「内側のスクロール領域の端が箱で切れる」領域として返す（`cutScrollRegions`）。
-  const textLineClipOf = (
-    element: HTMLElement,
-    rect: RectangleEvidence,
-    widthClipped: boolean,
-    heightClipped: boolean,
-  ): { readonly clipped: boolean; readonly cutScrollRegions: readonly Element[] } => {
-    const left = rect.left + clientLeftOf(element);
-    const top = rect.top + clientTopOf(element);
-    const right = left + clientWidthOf(element);
-    const bottom = top + clientHeightOf(element);
-    const epsilon = thresholds.geometryEpsilonPx;
-    const minOutsideRatio = thresholds.clippedTextLineMinOutsideRatio;
-    const maxIgnoredHorizontalOverflow = thresholds.clippedTextLineMaxIgnoredHorizontalOverflowPx;
-    /** 行の [start, end) が、箱の [boxStart, boxEnd) の始まりの側か終わりの側の外に、limit を超えて出ているか（片側ずつ比べる）。 */
-    const sticksOutBeyond = (start: number, end: number, boxStart: number, boxEnd: number, limit: number): boolean => (
-      boxStart - start > limit || end - boxEnd > limit
-    );
-    // 要素から箱までの間（箱は含まない）の、いちばん外側のスクロールできる祖先（なければ null）。祖先ごとに 1 回だけ調べる。
-    const outermostScrollers = new Map<Element, Element | null>([[element, null]]);
-    const outermostScrollerOf = (node: Element | null): Element | null => {
-      if (node === null) {
-        return null;
-      }
-      const known = outermostScrollers.get(node);
-      if (known !== undefined) {
-        return known;
-      }
-      const outer = outermostScrollerOf(parentElementOf(node));
-      const found = outer ?? (R.isScrollableBox(node) ? node : null);
-      outermostScrollers.set(node, found);
-      return found;
-    };
-    // スクロールできる祖先ごとの判定（箱からはみ出すか）。はみ出す祖先は、見つけた順に `cutScrollRegions` に入れる。
-    const scrollerVerdicts = new Map<Element, boolean>();
-    const cutScrollRegions: Element[] = [];
-    const scrollerSticksOut = (scroller: Element): boolean => {
-      const known = scrollerVerdicts.get(scroller);
-      if (known !== undefined) {
-        return known;
-      }
-      const box = boundingClientRectOf(scroller);
-      const overlapsHorizontally = Math.min(box.right, right) - Math.max(box.left, left) > epsilon;
-      const sticksOut = overlapsHorizontally && (
-        (heightClipped && sticksOutBeyond(box.top, box.bottom, top, bottom, epsilon))
-        || (widthClipped && sticksOutBeyond(box.left, box.right, left, right, maxIgnoredHorizontalOverflow))
-      );
-      scrollerVerdicts.set(scroller, sticksOut);
-      if (sticksOut) {
-        cutScrollRegions.push(scroller);
-      }
-      return sticksOut;
-    };
-    const walker = createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    const range = createRange();
-    // 箱の中に見える行があったか。箱の上か下に丸ごと出た行があったか（見える行が見つかるまで、判定を保留する）。
-    let visibleLineFound = false;
-    let lineWhollyAboveOrBelow = false;
-    let clipped = false;
-    // COV-6: テキストのノードの数で打ち切らない（打ち切ると、見切れを見落とす）。期限を過ぎたら、この回の走査ごと止める（`PARTIAL`）。
-    for (let node = walker.nextNode(); node !== null && !deadlinePassed(); node = walker.nextNode()) {
-      const textParent = parentElementOf(node);
-      if (!hasText(node.nodeValue) || (textParent !== null && !checkVisibilityOf(textParent, visibilityOptions))) {
-        continue;
-      }
-      const scroller = outermostScrollerOf(textParent);
-      if (scroller !== null) {
-        scrollerSticksOut(scroller);
-        continue;
-      }
-      // 箱の文字切れが決まった後は、はみ出すスクロールの領域だけを探し続ける（取りこぼさない）。
-      if (clipped) {
-        continue;
-      }
-      range.selectNodeContents(node);
-      for (const line of range.getClientRects()) {
-        const overlapsHorizontally = Math.min(line.right, right) - Math.max(line.left, left) > epsilon;
-        const overlapsVertically = Math.min(line.bottom, bottom) - Math.max(line.top, top) > epsilon;
-        if (overlapsHorizontally && overlapsVertically) {
-          if (
-            (widthClipped && sticksOutBeyond(line.left, line.right, left, right, maxIgnoredHorizontalOverflow))
-            || (heightClipped
-              && sticksOutBeyond(line.top, line.bottom, top, bottom, (line.bottom - line.top) * minOutsideRatio))
-          ) {
-            clipped = true;
-            break;
-          }
-          visibleLineFound = true;
-        } else if (heightClipped && overlapsHorizontally && !overlapsVertically) {
-          lineWhollyAboveOrBelow = true;
-        }
-        if (visibleLineFound && lineWhollyAboveOrBelow) {
-          clipped = true;
-          break;
-        }
-      }
-    }
-    return { clipped, cutScrollRegions };
-  };
-  // 子孫に、可視で大きさのある要素があるか（設計書 5.1.2、RT12 の I3）。幅か高さが 1 px 以下の子孫（visually hidden）は数えない（RT12r の N5）。
-  // 文書の左か上の外に丸ごと置かれた子孫（文書の座標で、右端か下端が 0 以下のもの。`left:-9999px` など）も数えない（RT12r2 の M2）。
-  // ただし、候補自身が文書の外にある場合は、そうした子孫も数える（RT12r3 の m1）。`translate3d` で文書の外へ動かした
-  // カルーセルのスライドの中のリンクを、誤って報告しないためである。候補が文書の外にあるとは、文書の座標で、
-  // 「左端が負で、かつ右端が 0 以下」か「上端が負で、かつ下端が 0 以下」であることをいう（設計書 5.1.2）。
-  // 幅か高さが 0 の候補が文書の端（0）にある場合は、文書の中とみなす。
-  const renderedDescendantOf = (
-    element: Element,
-    style: CSSStyleDeclaration,
-    rect: RectangleEvidence,
-  ): { readonly rendered: boolean } => {
-    // 大きさが0の方向を、要素自身が overflow で切り取るなら、子孫は見えない。
-    if (
-      (clippingOverflows.has(style.overflowX) && rect.width <= thresholds.maxZeroSizeDimensionPx)
-      || (clippingOverflows.has(style.overflowY) && rect.height <= thresholds.maxZeroSizeDimensionPx)
-    ) {
-      return { rendered: false };
-    }
-    const candidateOutsideDocument = (
-      rect.left + scrollPosition.scrollX < 0 && rect.right + scrollPosition.scrollX <= 0
-    ) || (
-      rect.top + scrollPosition.scrollY < 0 && rect.bottom + scrollPosition.scrollY <= 0
-    );
-    const walker = createTreeWalker(element, NodeFilter.SHOW_ELEMENT);
-    // COV-6: 子孫の数で打ち切らない（打ち切ると、描画された子孫のある操作要素を、大きさ0として誤って報告する）。期限を過ぎたら、この回の走査ごと止める。
-    for (let node = walker.nextNode(); node !== null && !deadlinePassed(); node = walker.nextNode()) {
-      const descendant = node as Element;
-      if (!checkVisibilityOf(descendant, visibilityOptions)) {
-        continue;
-      }
-      const box = boundingClientRectOf(descendant);
-      if (
-        box.width > thresholds.maxUnrenderedDescendantDimensionPx
-        && box.height > thresholds.maxUnrenderedDescendantDimensionPx
-        && (
-          candidateOutsideDocument
-          || (box.right + scrollPosition.scrollX > 0 && box.bottom + scrollPosition.scrollY > 0)
-        )
-      ) {
-        return { rendered: true };
-      }
-    }
-    return { rendered: false };
-  };
-
-  // AUD-4a: 閉じた折りたたみ。`aria-expanded="false"` の操作要素の `aria-controls` が指す id（空白で区切る）を、1回だけ集める。
-  const collapsedControlledIds = new Set<string>();
-  if (wants('clippedText')) {
-    for (const control of Element.prototype.querySelectorAll.call(documentElement, '[aria-expanded="false"][aria-controls]')) {
-      for (const id of (getAttributeOf(control, 'aria-controls') ?? '').split(/\s+/u)) {
-        if (id.length > 0) {
-          collapsedControlledIds.add(id);
-        }
-      }
-    }
-  }
-  /** AUD-4a: 要素か祖先の id を、閉じた折りたたみの操作要素が指すか。 */
-  const collapsedByControlOf = (element: Element): boolean => {
-    if (collapsedControlledIds.size === 0) {
-      return false;
-    }
-    for (let current: Element | null = element; current !== null && current !== documentElement; current = parentElementOf(current)) {
-      const id = idOf(current);
-      if (id.length > 0 && collapsedControlledIds.has(id)) {
-        return true;
-      }
-    }
-    return false;
-  };
-  /**
-   * AUD-4a: 行の高さ（px）。`line-height` の計算値が px ならその値。`normal` などは、箱の中の最初のテキストの行の矩形の高さ
-   * （`normal` の行の箱はフォントの内容領域の高さになる）。テキストのノードは、最初の文字のあるノードまで見る。求められなければ null。
-   */
-  const lineHeightOf = (element: HTMLElement, style: CSSStyleDeclaration): number | null => {
-    const declared = /^(\d*\.?\d+)px$/u.exec(style.lineHeight);
-    if (declared !== null) {
-      return Number.parseFloat(declared[1] ?? '');
-    }
-    const walker = createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    const range = createRange();
-    for (let node = walker.nextNode(); node !== null && !deadlinePassed(); node = walker.nextNode()) {
-      if (!hasText(node.nodeValue)) {
-        continue;
-      }
-      range.selectNodeContents(node);
-      const [firstLine] = range.getClientRects();
-      if (firstLine !== undefined && firstLine.height > 0) {
-        return firstLine.height;
-      }
-    }
-    return null;
-  };
-  /** AUD-4a: 箱の中に見える行の数（内容の高さ ÷ 行の高さ。端数を残す）。 */
-  const visibleLineCountOf = (element: HTMLElement, style: CSSStyleDeclaration, lineHeightPx: number | null): number | null => {
-    if (lineHeightPx === null || lineHeightPx <= 0) {
-      return null;
-    }
-    const contentHeight = clientHeightOf(element)
-      - (Number.parseFloat(style.paddingTop) || 0)
-      - (Number.parseFloat(style.paddingBottom) || 0);
-    return Math.max(0, contentHeight) / lineHeightPx;
-  };
-
-  interface ObservedElement {
-    readonly element: Element;
-    readonly order: number;
-    readonly rect: RectangleEvidence;
-    readonly style: CSSStyleDeclaration;
-    readonly visibility: VisibilityEvidence;
-    readonly kind: LayoutElementKind;
-    readonly fixed: boolean;
-    readonly fixedOrStickyAncestor: boolean;
-  }
-
-  /** この回に返すはみ出しの候補と、その要素（一覧の中の祖先の番号を、最後に求めるため）。 */
-  interface OutsideCandidate {
-    readonly element: Element;
-    readonly evidence: Omit<OutsideViewportEvidence, 'nearestListedAncestorIndex'>;
-  }
-
+  const {
+    parentElementOf, tagNameOf, clientWidthOf, clientHeightOf, scrollWidthOf, scrollHeightOf, innerTextOf, getAttributeOf, matchesOf,
+    checkVisibilityOf, documentBody, actualViewport, normalize, selectorFor, rectFor, visibilityFor, kindOf, isFixedOrSticky,
+  } = dom;
+  const { ownClipLeavesNoArea, clippingOverflows, hasVisibleAreaAfterAncestorClip, horizontalClipAncestorOf, renderedDescendantOf } = clip;
+  const { displayedTextOf, textLineClipOf, collapsedByControlOf, lineHeightOf, visibleLineCountOf } = textClip;
+  const { wants, inPart } = list;
+  const wantsObservedElements = wants('fixedHeadingOverlaps') || wants('elementOverlaps') || wants('fixedElements');
   const allElements = documentBody === null ? [] : [...documentBody.querySelectorAll('*')];
   // COV-6: はみ出しの候補は、件数の上限で打ち切らず、文書の順にすべてを一覧にする（この回には続きの位置からの分だけを返す）。
   // 一覧の中の祖先の番号を求めるため、すべての候補の要素と、一覧の中の番号を覚える。
@@ -1707,372 +1152,61 @@ function collectLayoutReader(R: StandardReaders, {
       primaryElements.push(observed);
     }
   }
-
-  // COV-6: 重なりの走査は、比べる組の数で打ち切らない（ユーザーの判断で上限を撤廃した）。すべての組を比べ、見つけた重なりに番号を振り、
-  // この回は続きの位置（`cursor`）の番号から `partSize` 件だけを返す（受け渡しの大きさを抑える分け方だけ）。
-  const related = (first: Element, second: Element): boolean => (
-    first === second || containsOf(first, second) || containsOf(second, first)
-  );
-
-  // AUD-3b（整理の文書 `2026-11-09-beaksight-audit-precision-triage.md` の AUD-3b・3c）: 固定要素の重なりの hit-test の事実。ページの中を読むだけ（要求も
-  // 読み込みも足さない）。区分は Node の側（`src/audit/fixed-overlap-classes.ts`）が決める。
-  const elementsFromPointOf = (x: number, y: number): Element[] => Document.prototype.elementsFromPoint.call(document, x, y);
-  /** 要素と祖先の `opacity` の積。 */
-  const effectiveOpacityOf = (element: Element): number => {
-    let opacity = 1;
-    for (let current: Element | null = element; current !== null; current = parentElementOf(current)) {
-      const value = Number.parseFloat(window.getComputedStyle(current).opacity);
-      if (Number.isFinite(value)) {
-        opacity *= value;
-      }
-    }
-    return opacity;
+  return {
+    outsideIndexes, outsideInPart, zeroSizeInteractive, zeroSizeInteractiveCount, clippedText, clippedTextCount, headings, fixedCandidates,
+    primaryElements, keyActionElements, keyActionElementCount,
   };
-  /** 点の要素と、覆う要素・覆われる要素との関係（覆われる要素の側を先に見る）。 */
-  const hitRelationOf = (element: Element, overlay: Element, covered: Element | null): RawOverlapHitLayer['relation'] => {
-    if (covered !== null && element === covered) {
-      return 'COVERED';
-    }
-    if (covered !== null && containsOf(covered, element)) {
-      return 'COVERED_DESCENDANT';
-    }
-    if (element === overlay) {
-      return 'OVERLAY';
-    }
-    return containsOf(overlay, element) ? 'OVERLAY_DESCENDANT' : 'OTHER';
-  };
-  const hitLayerOf = (element: Element, relation: RawOverlapHitLayer['relation']): RawOverlapHitLayer => {
-    const style = window.getComputedStyle(element);
-    return {
-      selector: selectorFor(element).selector,
-      relation,
-      position: style.position,
-      zIndex: style.zIndex,
-      pointerEvents: style.pointerEvents,
-      effectiveOpacity: effectiveOpacityOf(element),
-      visibility: style.visibility,
-      backgroundColor: style.backgroundColor,
-      hasBackgroundImage: style.backgroundImage.trim().toLowerCase() !== 'none',
-      surface: R.ownSurfaceFactsOf(element, style, thresholds.maxOwnTextNodeScan),
-      replaced: matchesOf(element, thresholds.replacedContentSelector),
-    };
-  };
-  /** 交わり（ビューポートの中の部分）の中心と、内側に寄せた四隅（EV-2: 点の作り方は部品 `R.hitPointsOf` の 1 か所）。 */
-  const hitPointsOf = (area: RectangleEvidence): (readonly [number, number])[] =>
-    R.hitPointsOf(area, actualViewport.width, actualViewport.height, thresholds.hitTestPointInsetPx);
-  // AUD-2（設計書 `2026-11-19-beaksight-audit-result-review-fixes-design.md` 5.1）: 見えているモーダルの小窓と暗転の要素（判定は部品の 1 か所。初めて要るときに 1 回読む）。
-  let modalDialogs: { readonly dialog: Element; readonly backdrop: Element | null }[] | null = null;
-  let frontWindows: Element[] | null = null;
-  /**
-   * 覆う要素か祖先が、開いたモーダル（`dialog` の showModal・`aria-modal="true"`）か。AUD-2: 覆う要素が、見えているモーダルの小窓か、その中か、その暗転の要素なら
-   * `openModal`。覆われる要素が、その小窓の中にあれば `coveredInside`（小窓の中が塞がる形）。
-   */
-  const modalOf = (overlay: Element, covered: Element | null): RawOverlapHitTest['modal'] => {
-    modalDialogs ??= R.openModalDialogs();
-    const owner = modalDialogs.find(({ dialog, backdrop }) => overlay === backdrop || overlay === dialog || containsOf(dialog, overlay));
-    // RVP-2: モーダルの小窓でないときは、前面の窓（判定は部品の 1 か所。初めて要るときに 1 回読む）か、その中の要素かを見る。
-    frontWindows ??= R.frontWindows(thresholds.frontWindowMinViewportRatio);
-    const front = owner === undefined ? frontWindows.find((candidate) => overlay === candidate || containsOf(candidate, overlay)) : undefined;
-    const inside = owner?.dialog ?? front;
-    const coveredInside = inside !== undefined && covered !== null && (covered === inside || containsOf(inside, covered));
-    return {
-      ...ancestorModalOf(overlay),
-      ...(owner === undefined ? {} : { openModal: true as const }),
-      ...(coveredInside ? { coveredInside: true as const } : {}),
-      ...(front === undefined ? {} : { frontWindow: true as const }),
-    };
-  };
-  /** 覆う要素か祖先が、開いたモーダル（`dialog` の showModal・`aria-modal="true"`）か。 */
-  const ancestorModalOf = (overlay: Element): { dialogModal: boolean; ariaModal: boolean } => {
-    let dialogModal = false;
-    let ariaModal = false;
-    for (let current: Element | null = overlay; current !== null; current = parentElementOf(current)) {
-      if (tagNameOf(current) === 'DIALOG') {
-        try {
-          dialogModal ||= matchesOf(current, ':modal');
-        } catch {
-          // `:modal` を読めないブラウザでは、モーダルでないものとして扱う（覆いとして数える側）。
-        }
-      }
-      ariaModal ||= getAttributeOf(current, 'aria-modal') === 'true';
-    }
-    return { dialogModal, ariaModal };
-  };
-  /**
-   * 覆う要素（`overlay`）の hit-test。覆われる要素（`covered`）があれば、点ごとに、最前面から覆われる要素（かその子孫）の手前までの要素を読む。
-   * なければ（固定要素だけ）、最前面から、覆う要素の層でも祖先でもない最初の要素（下にある内容）の手前までを読む。覆う要素の祖先は読まない。
-   */
-  const hitTestOf = (overlay: Element, covered: Element | null, area: RectangleEvidence): RawOverlapHitTest => ({
-    target: covered === null ? 'BENEATH' : 'COVERED',
-    points: hitPointsOf(area).map(([x, y]) => {
-      const stack = elementsFromPointOf(x, y);
-      const layers: RawOverlapHitLayer[] = [];
-      let targetSelector: string | null = null;
-      for (const element of stack) {
-        const relation = hitRelationOf(element, overlay, covered);
-        if (relation === 'COVERED' || relation === 'COVERED_DESCENDANT') {
-          targetSelector = selectorFor(covered ?? element).selector;
-          break;
-        }
-        if (relation === 'OTHER' && containsOf(element, overlay)) {
-          continue;
-        }
-        if (covered === null && relation === 'OTHER') {
-          targetSelector = selectorFor(element).selector;
-          break;
-        }
-        layers.push(hitLayerOf(element, relation));
-      }
-      const top = stack[0];
-      return {
-        x,
-        y,
-        topRelation: top === undefined ? null : hitRelationOf(top, overlay, covered),
-        layers,
-        targetFound: targetSelector !== null,
-        targetSelector,
-      };
-    }),
-    overlay: hitLayerOf(overlay, 'OVERLAY'),
-    modal: modalOf(overlay, covered),
-  });
+}
 
-  // EV-1（設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.1）: 覆われる側のいちばん近い、縦にスクロールできる祖先（祖先の見つけ方は部品
-  // `R.scrollAncestorsOf`）。なければ `undefined`（Evidence に項目を足さない）。
-  const scrollContainerFieldOf = (element: Element): { coveredScrollContainer?: ScrollContainerEvidence } => {
-    // REV-SD2 の M-1: 縦に動かせる祖先は、`overflow-y` が auto・scroll・overlay のものだけ（横だけ auto で縦が hidden の祖先は、利用者が縦に動かせない）。
-    const container = R.scrollAncestorsOf(element).find((node) => ['auto', 'scroll', 'overlay'].includes(window.getComputedStyle(node).overflowY)
-      && scrollHeightOf(node) > clientHeightOf(node));
-    if (container === undefined) {
-      return {};
-    }
-    return {
-      coveredScrollContainer: {
-        selector: selectorFor(container).selector,
-        rect: rectFor(container),
-        scrollTop: standardGetter<number>(Element.prototype, 'scrollTop')(container),
-        scrollRangeY: Math.max(0, scrollHeightOf(container) - clientHeightOf(container)),
-      },
-    };
+/** ページの中の読み取りの部品（`composeInPage` で `collectLayoutReader` に組み込む。名前で `R.<名前>` として呼ぶ）。 */
+const LAYOUT_READER_PARTS = {
+  layoutDom: layoutDomReader,
+  layoutClip: layoutClipReader,
+  layoutTextClip: layoutTextClipReader,
+  layoutCandidates: layoutCandidatesReader,
+  layoutHitTest: layoutHitTestReader,
+  layoutOverlaps: layoutOverlapsReader,
+};
+
+/**
+ * ブラウザ内で、ジオメトリの事実を1回の走査で集める。
+ * COV-6: 候補は件数の上限で打ち切らない。一覧ごとに、続きの位置（`cursor`）から `partSize` 件だけの selector などを作って返し、次に読む位置を
+ * `next` で返す（兄弟の順番は親ごとに1回だけ数える。要素数に比例する作業量）。重なりは、すべての組を比べる（比べる組の数で打ち切らない）。
+ * 読み終えた一覧（`cursor` が `null`）は、その作業を省く。候補の中のテキストと子孫の走査も、数で打ち切らない。
+ * 呼び出し側の期限があり、それを過ぎたら走査を止め、それまでに集めた事実と理由を返す（期限がなければ止めない）。
+ * 部品（`R`）を `composeInPage` で組み込んで `page.evaluate` に渡すため、この関数の外にあるものを参照しない。A-07: 関心ごとの読み取りは、部品に足した
+ * 関数（`LAYOUT_READER_PARTS`）で、この順に作る（DOM の読み方 → 切り取り → 見切れの文字 → 要素の走査 → hit-test → 重なりと固定の物）。
+ */
+function collectLayoutReader(R: StandardReaders & typeof LAYOUT_READER_PARTS, input: LayoutEvaluationArgument): RawLayoutPart {
+  const { scanDeadlineAtMs, cursor, partSize } = input;
+  // COV-6: 一覧を読むか（読み終えていないか）と、一覧の中の番号がこの回に返す範囲にあるか。
+  const wants = (name: keyof LayoutPartCursor): boolean => cursor[name] !== null;
+  const inPart = (name: keyof LayoutPartCursor, index: number): boolean => {
+    const start = cursor[name];
+    return start !== null && index >= start && index < start + partSize;
   };
-  // EV-1: どちらも固定要素でない組の、行ごとの矩形（`getClientRects`）の重なりと、ビューポートの中の交わりの中心の点で、両方が hit-test に出るか。
-  const lineOverlapOf = (first: Element, second: Element): LineOverlapEvidence => {
-    let area = 0;
-    let pointCount = 0;
-    let bothHitPointCount = 0;
-    const isOrInside = (owner: Element, element: Element): boolean => element === owner || containsOf(owner, element);
-    for (const firstLine of clientRectsOf(first)) {
-      for (const secondLine of clientRectsOf(second)) {
-        const left = Math.max(firstLine.left, secondLine.left);
-        const right = Math.min(firstLine.right, secondLine.right);
-        const top = Math.max(firstLine.top, secondLine.top);
-        const bottom = Math.min(firstLine.bottom, secondLine.bottom);
-        if (right <= left || bottom <= top) {
-          continue;
-        }
-        area += (right - left) * (bottom - top);
-        const x = (left + right) / 2;
-        const y = (top + bottom) / 2;
-        if (x < 0 || y < 0 || x >= actualViewport.width || y >= actualViewport.height) {
-          continue;
-        }
-        pointCount += 1;
-        const stack = elementsFromPointOf(x, y);
-        if (stack.some((element) => isOrInside(first, element)) && stack.some((element) => isOrInside(second, element))) {
-          bothHitPointCount += 1;
-        }
-      }
-    }
-    return { area, pointCount, bothHitPointCount };
+  /** COV-6: 番号で数える一覧の、次に読む位置（この回に返した分の後に、まだ候補が残っていればその番号。なければ null）。 */
+  const nextOf = (name: keyof LayoutPartCursor, total: number, returned: number): number | null => {
+    const start = cursor[name];
+    return start !== null && returned > 0 && start + returned < total ? start + returned : null;
   };
-
-  const fixedHeadingOverlaps: RawFixedHeadingOverlapEvidence[] = [];
-  let fixedHeadingOverlapCount = 0;
-  if (wants('fixedHeadingOverlaps')) {
-    fixedHeadingScan:
-    for (const overlay of fixedCandidates) {
-      for (const heading of headings) {
-        if (deadlinePassed()) {
-          break fixedHeadingScan;
-        }
-        if (
-          related(overlay.element, heading.element)
-          || !intersectsViewport(overlay.rect)
-          || !intersectsViewport(heading.rect)
-        ) {
-          continue;
-        }
-        const intersection = intersectionOf(overlay.rect, heading.rect);
-        if (intersection === null) {
-          continue;
-        }
-        const index = fixedHeadingOverlapCount;
-        fixedHeadingOverlapCount += 1;
-        if (!inPart('fixedHeadingOverlaps', index)) {
-          continue;
-        }
-        const overlaySelector = selectorFor(overlay.element);
-        const headingSelector = selectorFor(heading.element);
-        fixedHeadingOverlaps.push({
-          overlaySelector: overlaySelector.selector,
-          headingSelector: headingSelector.selector,
-          overlayRect: overlay.rect,
-          headingRect: heading.rect,
-          overlayVisibility: overlay.visibility,
-          headingVisibility: heading.visibility,
-          overlayPosition: overlay.style.position as FixedElementPosition,
-          overlayZIndex: overlay.style.zIndex,
-          overlayOverflowX: overlay.style.overflowX,
-          overlayOverflowY: overlay.style.overflowY,
-          headingPosition: heading.style.position,
-          headingZIndex: heading.style.zIndex,
-          headingOverflowX: heading.style.overflowX,
-          headingOverflowY: heading.style.overflowY,
-          intersection,
-          truncated: overlaySelector.truncated || headingSelector.truncated,
-          hitTest: hitTestOf(overlay.element, heading.element, intersection),
-          ...scrollContainerFieldOf(heading.element),
-        });
-      }
+  const list: LayoutListWindow = { wants, inPart };
+  const dom = R.layoutDom(R, input);
+  let incompleteReason: 'DEADLINE_EXCEEDED' | null = null;
+  const deadlinePassed = (): boolean => {
+    if (incompleteReason === null && scanDeadlineAtMs !== null && Date.now() >= scanDeadlineAtMs) {
+      incompleteReason = 'DEADLINE_EXCEEDED';
     }
-  }
-
-  const elementFacts = (
-    observed: ObservedElement,
-    selector: string,
-  ): RawLayoutElementEvidence => ({
-    selector,
-    kind: observed.kind,
-    rect: observed.rect,
-    visibility: observed.visibility,
-    position: observed.style.position,
-    zIndex: observed.style.zIndex,
-    overflowX: observed.style.overflowX,
-    overflowY: observed.style.overflowY,
-    fixedOrStickyAncestor: observed.fixedOrStickyAncestor,
-  });
-  // AUD-5（設計書 `2026-11-19-beaksight-audit-result-review-fixes-design.md` 8.1）: 重なりの組の片方の置き方（読むだけ）。位置指定の要素は、自分から
-  // もう片方と共通の祖先の手前までで探す。押せる祖先は、主要要素の種類の selector のボタンかリンク（自分を除く）。
-  const isPositionedContainer = (style: CSSStyleDeclaration): boolean =>
-    ['absolute', 'fixed', 'sticky'].includes(style.position) || (style.position === 'relative' && style.zIndex !== 'auto');
-  const sidePlacementOf = (element: Element, other: Element): { side: OverlapSidePlacementEvidence; truncated: boolean } => {
-    const otherChain = new Set<Element>();
-    for (let current: Element | null = other; current !== null; current = parentElementOf(current)) {
-      otherChain.add(current);
-    }
-    let positionedInSharedContainer = false;
-    for (let current: Element | null = element; current !== null && !otherChain.has(current); current = parentElementOf(current)) {
-      positionedInSharedContainer ||= isPositionedContainer(window.getComputedStyle(current));
-    }
-    for (let current = parentElementOf(element); current !== null; current = parentElementOf(current)) {
-      const kind = kindOf(current);
-      if (kind === 'button' || kind === 'link') {
-        const { selector, truncated } = selectorFor(current);
-        return { side: { positionedInSharedContainer, controlAncestorSelector: selector }, truncated };
-      }
-    }
-    return { side: { positionedInSharedContainer, controlAncestorSelector: null }, truncated: false };
+    return incompleteReason !== null;
   };
-
-  const elementOverlaps: RawElementOverlapEvidence[] = [];
-  let elementOverlapCount = 0;
-  const recordOverlap = (first: ObservedElement, second: ObservedElement): void => {
-    if (related(first.element, second.element)) {
-      return;
-    }
-    const intersection = intersectionOf(first.rect, second.rect);
-    if (intersection === null) {
-      return;
-    }
-    const index = elementOverlapCount;
-    elementOverlapCount += 1;
-    if (!inPart('elementOverlaps', index)) {
-      return;
-    }
-    const [earlier, later] = first.order < second.order ? [first, second] : [second, first];
-    const earlierSelector = selectorFor(earlier.element);
-    const laterSelector = selectorFor(later.element);
-    // AUD-3b: 片方だけが固定要素の組は、固定要素を覆う側として hit-test を読む。
-    const fixedSide = first.fixed === second.fixed ? null : first.fixed ? first : second;
-    const otherSide = fixedSide === first ? second : first;
-    // AUD-5: どちらも固定要素でない組だけ、片方ごとの置き方を読む。
-    const placement = fixedSide === null
-      ? [sidePlacementOf(earlier.element, later.element), sidePlacementOf(later.element, earlier.element)] as const
-      : null;
-    elementOverlaps.push({
-      first: elementFacts(earlier, earlierSelector.selector),
-      second: elementFacts(later, laterSelector.selector),
-      intersection,
-      truncated: earlierSelector.truncated || laterSelector.truncated || (placement?.some(({ truncated }) => truncated) ?? false),
-      ...(fixedSide === null
-        ? {
-          lineOverlap: lineOverlapOf(first.element, second.element),
-          ...(placement === null ? {} : { placement: { first: placement[0].side, second: placement[1].side } }),
-        }
-        : { hitTest: hitTestOf(fixedSide.element, otherSide.element, intersection), ...scrollContainerFieldOf(otherSide.element) }),
-    });
-  };
-
-  if (wants('elementOverlaps')) {
-    // 固定要素を含む組を先に調べる。どちらもビューポートと交わる組に限る。
-    const primaryInViewport = primaryElements.filter((observed) => intersectsViewport(observed.rect));
-    const fixedPrimaryInViewport = primaryInViewport.filter((observed) => observed.fixed);
-    let pairsStopped = false;
-    fixedPairScan:
-    for (const overlay of fixedPrimaryInViewport) {
-      for (const other of primaryInViewport) {
-        if (other.fixed && other.order <= overlay.order) {
-          continue;
-        }
-        if (deadlinePassed()) {
-          pairsStopped = true;
-          break fixedPairScan;
-        }
-        recordOverlap(overlay, other);
-      }
-    }
-
-    // 固定要素でない主要要素どうしは、上端の順に並べ、縦に重なる組だけを比べる。
-    const staticPrimary = primaryElements
-      .filter((observed) => !observed.fixed)
-      .sort((first, second) => first.rect.top - second.rect.top || first.order - second.order);
-    if (!pairsStopped) {
-      staticPairScan:
-      for (const [index, current] of staticPrimary.entries()) {
-        for (let next = index + 1; next < staticPrimary.length; next += 1) {
-          const candidate = staticPrimary[next];
-          if (candidate === undefined || candidate.rect.top >= current.rect.bottom) {
-            break;
-          }
-          if (deadlinePassed()) {
-            break staticPairScan;
-          }
-          recordOverlap(current, candidate);
-        }
-      }
-    }
-  }
-
-  // DEF-204（設計書 `2026-11-06-beaksight-notification-overlay-design.md` 3.5）: 固定要素そのものが描く面の事実（判定は Node の側の
-  // `paintsOwnSurfaceOf`）。読む項目は `OwnSurfaceFacts`（`src/core/own-surface.ts`）。種類（画像など）は Node の側で足す。
-  // CC-129: 読み方は部品（`R.ownSurfaceFactsOf`）。計算値は、走査で取った要素の `style` から読む。
-  const surfaceOf = (element: Element, style: CSSStyleDeclaration): Omit<OwnSurfaceFacts, 'replacedContent'> =>
-    R.ownSurfaceFactsOf(element, style, thresholds.maxOwnTextNodeScan);
-  const fixedPrimary = wants('fixedElements') ? primaryElements.filter((observed) => observed.fixed) : [];
-  const fixedStart = cursor.fixedElements ?? 0;
-  const fixedElements: RawFixedElementEvidence[] = fixedPrimary
-    .slice(fixedStart, fixedStart + partSize)
-    .map((observed) => {
-      const { selector, truncated } = selectorFor(observed.element);
-      return {
-        ...elementFacts(observed, selector),
-        truncated,
-        surface: { ...surfaceOf(observed.element, observed.style), replacedContent: false },
-        pointerEvents: observed.style.pointerEvents,
-        // AUD-3b: 要素の面（ビューポートの中の部分）の上の点で、下にある内容を描画と押下で妨げるかの事実。
-        hitTest: hitTestOf(observed.element, null, observed.rect),
-      };
-    });
+  const clip = R.layoutClip(R, dom, deadlinePassed, input);
+  const textClip = R.layoutTextClip(R, dom, deadlinePassed, wants('clippedText'), input);
+  const candidates = R.layoutCandidates(R, dom, clip, textClip, list, deadlinePassed, input);
+  const hit = R.layoutHitTest(R, dom, input);
+  const overlaps = R.layoutOverlaps(R, dom, hit, list, deadlinePassed, candidates, input);
+  const { parentElementOf, actualViewport, scrollPosition } = dom;
+  const { outsideIndexes, outsideInPart, zeroSizeInteractive, clippedText, keyActionElements } = candidates;
+  const { fixedHeadingOverlaps, elementOverlaps, fixedElements } = overlaps;
 
   // 一覧の中の、最も近い祖先の番号（設計書 5.1.2。番号は、ページの中のすべての候補の中の番号）。この回に返す要素ごとに、親の方向へたどって探す。
   const boxesOutsideViewport: OutsideViewportEvidence[] = outsideInPart.map(({ element, evidence }) => {
@@ -2086,8 +1220,8 @@ function collectLayoutReader(R: StandardReaders, {
     }
     return { ...evidence, nearestListedAncestorIndex };
   });
-  const root = documentElement;
-  const body = documentBody;
+  const root = dom.documentElement;
+  const body = dom.documentBody;
   const documentElementScrollWidth = root?.scrollWidth ?? 0;
   const bodyScrollWidth = body?.scrollWidth ?? 0;
   return {
@@ -2107,7 +1241,7 @@ function collectLayoutReader(R: StandardReaders, {
         0,
         Math.max(documentElementScrollWidth, bodyScrollWidth) - actualViewport.width,
       ),
-      viewportHorizontalClip,
+      viewportHorizontalClip: clip.viewportHorizontalClip,
     },
     boxesOutsideViewport,
     zeroSizeInteractive,
@@ -2118,12 +1252,12 @@ function collectLayoutReader(R: StandardReaders, {
     keyActionElements,
     next: {
       boxesOutsideViewport: nextOf('boxesOutsideViewport', outsideIndexes.size, outsideInPart.length),
-      zeroSizeInteractive: nextOf('zeroSizeInteractive', zeroSizeInteractiveCount, zeroSizeInteractive.length),
-      clippedText: nextOf('clippedText', clippedTextCount, clippedText.length),
-      fixedHeadingOverlaps: nextOf('fixedHeadingOverlaps', fixedHeadingOverlapCount, fixedHeadingOverlaps.length),
-      elementOverlaps: nextOf('elementOverlaps', elementOverlapCount, elementOverlaps.length),
-      fixedElements: nextOf('fixedElements', fixedPrimary.length, fixedElements.length),
-      keyActionElements: nextOf('keyActionElements', keyActionElementCount, keyActionElements.length),
+      zeroSizeInteractive: nextOf('zeroSizeInteractive', candidates.zeroSizeInteractiveCount, zeroSizeInteractive.length),
+      clippedText: nextOf('clippedText', candidates.clippedTextCount, clippedText.length),
+      fixedHeadingOverlaps: nextOf('fixedHeadingOverlaps', overlaps.fixedHeadingOverlapCount, fixedHeadingOverlaps.length),
+      elementOverlaps: nextOf('elementOverlaps', overlaps.elementOverlapCount, elementOverlaps.length),
+      fixedElements: nextOf('fixedElements', overlaps.fixedElementCount, fixedElements.length),
+      keyActionElements: nextOf('keyActionElements', candidates.keyActionElementCount, keyActionElements.length),
     },
     // COV-6: 比べる組・テキストのノード・子孫の要素の数で打ち切らないので、印は常に偽と 0（古い記録と同じ形を保つ）。
     truncation: {
@@ -2134,7 +1268,7 @@ function collectLayoutReader(R: StandardReaders, {
     incompleteReason,
   };
 }
-const collectLayoutInPage = composeInPage(collectLayoutReader);
+const collectLayoutInPage = composeInPage(collectLayoutReader, LAYOUT_READER_PARTS);
 
 const DEADLINE_EXCEEDED_WITHOUT_LAYOUT: LayoutCollectionResult = Object.freeze({
   status: 'PARTIAL',
@@ -2155,19 +1289,19 @@ export async function collectLayoutEvidence(
 ): Promise<LayoutCollectionResult> {
   positiveFiniteDimension(viewport.width, 'Layout viewport width');
   positiveFiniteDimension(viewport.height, 'Layout viewport height');
-  const { deadlineAtMs } = options;
+  const { deadlineAtMs, clock } = options;
   if (deadlineAtMs !== undefined && !Number.isFinite(deadlineAtMs)) {
     throw new Error('Layout collection deadline must be finite');
   }
   const viewportSnapshot = Object.freeze({ width: viewport.width, height: viewport.height });
-  if (deadlineAtMs !== undefined && Date.now() >= deadlineAtMs) {
+  if (pastDeadline(deadlineAtMs, clock)) {
     return DEADLINE_EXCEEDED_WITHOUT_LAYOUT;
   }
   // COV-6: 候補は件数の上限で打ち切らず、`LAYOUT_COLLECTION_PART_SIZE` 件ずつ、続きの位置から読み直す（`readInParts`）。進み続けている間は
   // 最後まで読む。呼び出し側の期限があり、ある回がそれを過ぎたら、それまでの回の事実で `PARTIAL` にする（最初の回なら、事実なし）。
   let incompleteReason: BrowserLayoutIncompleteReason | null = null;
   const parts = await readInParts<LayoutPartCursor, RawLayoutPart | null>(FIRST_LAYOUT_PART_CURSOR, async (cursor) => {
-    if (deadlineAtMs !== undefined && Date.now() >= deadlineAtMs) {
+    if (pastDeadline(deadlineAtMs, clock)) {
       incompleteReason = 'DEADLINE_EXCEEDED';
       return { part: null, next: null };
     }
@@ -2187,7 +1321,7 @@ export async function collectLayoutEvidence(
         (value) => ({ status: 'FULFILLED', value }) as const,
         (reason: unknown) => ({ status: 'REJECTED', reason }) as const,
       )
-      : await awaitBeforeDeadline(reading, deadlineAtMs);
+      : await awaitBeforeDeadline(reading, deadlineAtMs, clock);
     if (evaluated.status === 'DEADLINE_EXCEEDED') {
       incompleteReason = 'DEADLINE_EXCEEDED';
       return { part: null, next: null };
@@ -2217,7 +1351,7 @@ export async function collectLayoutEvidence(
   // 期限を優先する。比べる組の上限に達した場合も COMPLETE にしない（R4 の M2）。
   const reason: LayoutIncompleteReason | null = incompleteReason
     ?? (evidence.truncation.overlapComparisonLimitReached ? 'LAYOUT_COMPARISON_LIMIT_REACHED' : null);
-  const marked = await withStateMark(page, evidence, deadlineAtMs);
+  const marked = await withStateMark(page, evidence, deadlineAtMs, clock);
   return reason === null
     ? Object.freeze({ status: 'COMPLETE', layout: marked })
     : Object.freeze({ status: 'PARTIAL', reason, layout: marked });
@@ -2227,11 +1361,16 @@ export async function collectLayoutEvidence(
  * AUD-4（設計書 `2026-11-19-beaksight-audit-result-review-fixes-design.md` 7.2 の 1）: 読み終えた layout に、状態の印（`readStateMark`）を足す。layout の対象の
  * selector ごとの祖先のスクロールできる箱も読む。読めなかったとき・期限を過ぎたときは、印なしの layout のまま（layout の結果は変えない）。
  */
-async function withStateMark(page: Page, layout: LayoutEvidence, deadlineAtMs: number | undefined): Promise<LayoutEvidence> {
-  if (deadlineAtMs !== undefined && Date.now() >= deadlineAtMs) {
+async function withStateMark(
+  page: Page,
+  layout: LayoutEvidence,
+  deadlineAtMs: number | undefined,
+  clock: Pick<Clock, 'now'> | undefined,
+): Promise<LayoutEvidence> {
+  if (pastDeadline(deadlineAtMs, clock)) {
     return layout;
   }
-  const read = await awaitBeforeDeadline(readStateMark(page, { selectors: stateMarkTargetSelectorsOf(layout), read: 'SCROLL_BOXES' }), deadlineAtMs);
+  const read = await awaitBeforeDeadline(readStateMark(page, { selectors: stateMarkTargetSelectorsOf(layout), read: 'SCROLL_BOXES' }), deadlineAtMs, clock);
   return read.status === 'FULFILLED' ? Object.freeze({ ...layout, stateMark: read.value }) : layout;
 }
 
@@ -2274,7 +1413,7 @@ export async function collectStressLayout(
   let { deadlineAtMs } = options;
   const results: StressLayoutEvidence[] = [];
   for (const width of widths) {
-    if (Date.now() >= deadlineAtMs) {
+    if (pastDeadline(deadlineAtMs, options.clock)) {
       results.push(failedWidth(width, 'NOT_STARTED', 'DEADLINE_EXCEEDED', undefined));
       continue;
     }
@@ -2416,7 +1555,7 @@ async function loadStressWidth(
   try {
     // DEF-129: BeakSight 自身の読み込みであることを Guard に知らせる（ページが始めた読み込みの数を数え直す）。
     announceOwnMainFrameNavigation(page);
-    navigated = await awaitBeforeDeadline(page.goto(url, { waitUntil: 'load' }), deadlineAtMs);
+    navigated = await awaitBeforeDeadline(page.goto(url, { waitUntil: 'load' }), deadlineAtMs, options.clock);
     if (tracker !== null && afterNavigation !== undefined) {
       afterNavigation(observeMainFrameLoad(tracker, navigated));
     }
@@ -2438,7 +1577,7 @@ async function measureStressWidth(page: Page, viewport: Viewport, deadlineAtMs: 
   const { width } = viewport;
   // T44 P1-5: 最初の読み込みと同じ落ち着きの待ちの後に測る（後から描く画面のデータを見る）。
   await options.settleBeforeLayout(page, deadlineAtMs);
-  const collected = await collectLayoutEvidence(page, viewport, { deadlineAtMs });
+  const collected = await collectLayoutEvidence(page, viewport, { deadlineAtMs, clock: options.clock });
   // AUD-3d: layout を読んだ直後に、その幅の画像を撮る口を呼ぶ（読めなかった幅では呼ばない）。
   if (collected.layout !== null && options.afterLayout !== undefined) {
     await options.afterLayout(page, width, collected.layout);

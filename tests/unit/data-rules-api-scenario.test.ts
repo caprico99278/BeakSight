@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import type { ScenarioRevision } from '../../src/control/approval/scenario-contracts.js';
 import { validateScenarioDraft } from '../../src/control/approval/scenario-policy.js';
 import { evaluateRuleSet } from '../../src/control/data-rules/field-evaluation.js';
-import { jsonValueOf } from '../../src/control/data-rules/json-value.js';
+import { jsonValueOf } from '../../src/core/json-value.js';
 import { RULE_CONFLICT_DETAILS, type FieldRelation, type FieldRule, type RuleProblem } from '../../src/control/data-rules/rule-contracts.js';
 import { generateScenarioData, type ScenarioDataInput } from '../../src/control/data-rules/scenario-data.js';
 import { apiRequestShapeOf, type ApiRequestShape } from '../../src/core/api-request-shape.js';

@@ -29,6 +29,7 @@ import { createGateFactory, QUIET_PERIOD_MS } from '../helpers/gate-harness.js';
 import { startLoopbackHttpServer } from '../helpers/loopback-server.js';
 import { closePassiveResources } from '../helpers/passive-cleanup.js';
 import { fastRunConfig, runWithCoordinator } from '../helpers/run-harness.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
 
 /** 本文のない 4xx・5xx の応答を、Chromium が描かずに読み込みを失敗にしたときの理由。 */
 const HTTP_RESPONSE_CODE_FAILURE = 'net::ERR_HTTP_RESPONSE_CODE_FAILURE';
@@ -36,8 +37,6 @@ const HTTP_RESPONSE_CODE_FAILURE = 'net::ERR_HTTP_RESPONSE_CODE_FAILURE';
 const INVALID_AUTH_CREDENTIALS = 'net::ERR_INVALID_AUTH_CREDENTIALS';
 /** 本文の途中の切断の理由（DEF-029 で、ネットワークの層の失敗の一覧に加えたもの）。 */
 const BODY_CUT_FAILURES: readonly string[] = ['net::ERR_CONTENT_LENGTH_MISMATCH', 'net::ERR_INCOMPLETE_CHUNKED_ENCODING'];
-/** Run Coordinator のテストの上限（ms）。 */
-const RUN_TEST_TIMEOUT_MS = 120_000;
 
 const START_PATH = '/';
 const START_HTML = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Start</title></head>'
@@ -403,6 +402,7 @@ describe('DEF-029: Run Coordinator on a site whose robots.txt is an empty 404', 
     workDirectories.push(outputDirectory);
 
     const result = await runWithCoordinator({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       config: fastRunConfig(server.origin, START_PATH, { audit: { interactions: false } }),
       launchBrowser: launchRunBrowser,
       outputDirectory,
@@ -422,5 +422,5 @@ describe('DEF-029: Run Coordinator on a site whose robots.txt is an empty 404', 
       ['SITEMAP_XML', 'NOT_FOUND', STATUS.notFound],
     ]);
     expect(getCount(server, PATHS.robots)).toBe(1);
-  }, RUN_TEST_TIMEOUT_MS);
+  });
 });

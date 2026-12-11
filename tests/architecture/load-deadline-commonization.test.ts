@@ -6,7 +6,7 @@
  *   - (a′) PRE42-CC の組 7（CC-045 のテストの側）: テスト（`tests/**`、画面のテスト `apps/local-ui/tests/**`）も、`page.goto` を終わり方で
  *     包む補助を書き直さず、`settleMainFrameLoad` を使う（`main-frame-load.test.ts` の `settleGoto` の戻りを止める）。Gate のファイル
  *     （`tests/architecture/**`）は、見本の文字列を持つので見ない。テストのファイルは、文字列 `FULFILLED` と `goto` で絞ってから走査する。
- * - (b) CCX-7b: 引数に `Date.now() +` がある `Math.min(` の呼び出し（「期限と、今から timeout 後の早い方」の計算）は、期限の部品の
+ * - (b) CCX-7b: 引数に `Date.now() +`（Q18: 時計の `clock.now() +` も）がある `Math.min(` の呼び出し（「期限と、今から timeout 後の早い方」の計算）は、期限の部品の
  *   owner（`src/core/deadline.ts` の `deadlineWithinTimeoutAtMs`）だけに書く。意味の違うものが残る場合は、理由つきの除外の一覧に載せる
  *   （今は除外はない）。
  * - (c) PRE42-CC 組 G（テストの `wait`・`sleep`）: テスト（`tests/**`、画面のテスト `apps/local-ui/tests/**`。Gate のファイルを除く）は、時間の後に
@@ -20,6 +20,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_GATE_MS,
+  exportedNamesOf,
   findCallSites,
   judgeWithFileExceptions,
   loadSourceFiles,
@@ -56,8 +57,8 @@ const FULFILLED_GOTO_PATTERNS: readonly RegExp[] = [
 const findFulfilledGotoWrappers = (source: ScannedSource): readonly string[] =>
   FULFILLED_GOTO_PATTERNS.flatMap((pattern) => [...source.code.matchAll(pattern)].map((match) => match[0].replace(/\s+/gu, ' ').trim()));
 
-/** (b) 引数に `Date.now() +` がある `Math.min(` の呼び出しの引数（`bare`。コメントと文字列の中を除く）。 */
-const NOW_PLUS = /\bDate\s*\.\s*now\s*\(\s*\)\s*\+/u;
+/** (b) 引数に `Date.now() +`・`clock.now() +`（Q18: 時計で読む形も）がある `Math.min(` の呼び出しの引数（`bare`。コメントと文字列の中を除く）。 */
+const NOW_PLUS = /[\w$]\s*\.\s*now\s*\(\s*\)\s*\+/u;
 const findMinOfNowPlus = (source: ScannedSource): readonly string[] =>
   findCallSites(source.bare, 'Math.min')
     .filter((site) => NOW_PLUS.test(site.argumentText))
@@ -136,12 +137,14 @@ describe('CCX-7 detectors', () => {
       'const f = Math.max(0, deadlineAtMs - Date.now());',
       '// Math.min(deadlineAtMs, Date.now() + timeoutMs)',
       "const g = 'Math.min(deadlineAtMs, Date.now() + timeoutMs)';",
+      'const h = Math.min(deadlineAtMs, clock.now() + timeoutMs);',
     ].join('\n'));
 
     expect(findMinOfNowPlus(file)).toEqual([
       'Math.min(deadlineAtMs, Date.now() + timeoutMs)',
       'Math.min(Date.now() + INTERVAL_MS, windowEndsAtMs)',
       'Math.min(deadlineAtMs, Date.now() + timeoutMs,)',
+      'Math.min(deadlineAtMs, clock.now() + timeoutMs)',
     ]);
   });
 
@@ -192,7 +195,7 @@ describe('CCX-7 detectors', () => {
 describe('PRE42-CC group G Gate: the tests read wait from src/core/deadline.ts', () => {
   it('(c) no test defines its own wait helper, besides the closed exceptions', () => {
     const stopwatch = startCpuStopwatch();
-    expect(SOURCE_FILES.find((file) => file.path === DEADLINE_OWNER)?.bare ?? '').toMatch(/\bexport\s+function\s+wait\s*\(/u);
+    expect(exportedNamesOf(SOURCE_FILES.find((file) => file.path === DEADLINE_OWNER)?.bare ?? '')).toContain('wait');
     expect(WAIT_TEST_FILES.length).toBeGreaterThan(0);
     const { found, unusedExceptions } = judgeWithFileExceptions(WAIT_TEST_FILES, findWaitDefinitions, WAIT_DEFINITION_EXCEPTIONS);
     expect(found).toEqual([]);
@@ -229,7 +232,7 @@ describe('CCX-7 Gate: the main frame load settlement and the deadline within a t
     const owner = SOURCE_FILES.find((file) => file.path === DEADLINE_OWNER);
 
     expect(found.filter((entry) => !MIN_OF_NOW_PLUS_EXCLUSIONS.has(entry))).toEqual([]);
-    expect(owner?.bare ?? '').toMatch(/\bexport\s+function\s+deadlineWithinTimeoutAtMs\s*\(/u);
+    expect(exportedNamesOf(owner?.bare ?? '')).toContain('deadlineWithinTimeoutAtMs');
   });
 
   it('(b) every exclusion is still used, so that stale exclusions do not hide new calculations', () => {

@@ -1,4 +1,4 @@
-// T27e（Task 27 の設計書 4.5）: READ の結果のページの構造の読み取り（`src/discovery/read-executor.ts` の `readPageStructure`。1 回の
+// T27e（Task 27 の設計書 4.5）: READ の結果のページの構造の読み取り（`src/browser/discovery/read-executor.ts` の `readPageStructure`。1 回の
 // `page.evaluate`、標準の prototype の getter）を、本物の Chromium（headless だけ）の、ネットワークのないページ（`setContent`）で確かめる。
 // - 主な領域: `main` がちょうど 1 つならそれ、なければ（2 つ以上も）`body`。`nav`・`header`・`footer`・`aside` の中の構造は数えない。
 // - 表: ほかの表の中の表は数えず、`tbody` の `td` を持つ `tr` を行とする（見出しの行、`thead` の行は数えない）。一覧: ほかの一覧と表の中のものは
@@ -8,7 +8,7 @@
 // サーバは使わない（ページは `setContent` で作る）。
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readPageStructure } from '../../src/discovery/read-executor.js';
+import { readPageStructure } from '../../src/browser/discovery/read-executor.js';
 import type { ReadPageStructure } from '../../src/discovery/read-check-evaluation.js';
 import { DEFAULT_CHROMIUM_LAUNCHERS } from '../helpers/chromium.js';
 

@@ -10,7 +10,7 @@ import type { Browser } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AuditRunResult, PageAuditResult } from '../../src/core/contracts.js';
 import { createPageId } from '../../src/core/ids.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { JAPANESE_TEXT, auditRun, dom, edgeCaseAuditRun, finding, idOf, interaction, page as pageResult, screenshot } from '../helpers/audit-run-fixture.js';
 import { launchHeadlessChromium } from '../helpers/chromium.js';
@@ -94,6 +94,6 @@ describe('the audit report HTML: accessibility (PL-R)', () => {
       } finally {
         await context.close();
       }
-    }, TEST_TIMEOUT_MS);
+    });
   });
 });

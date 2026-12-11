@@ -476,6 +476,24 @@
         "aiAction": {
           "description": "Optional (AIW 4): the press made an AI request (a destination path with an AI word, or a streaming answer), so the probe keeps the candidate as an AI action: it is not pressed again, it is not a create or update candidate, and the search check leaves out the triggers that press it. Absent otherwise and in the probes written before AIW.",
           "const": true
+        },
+        "unrelatedRequestCount": {
+          "description": "Optional (DEF-444): the non-read requests seen in the press window that the probe left out of the result as unrelated to the press (an endpoint that also sent without a press, or a destination that is neither the site Origin nor an approved one beside a request to an approved one). Not counted in nonReadRequestCount. Only when 1 or more. Absent in the probes written before DEF-444.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "cover": {
+          "description": "Optional (DEF-445): the kind of the cover over a target that the hit-test before the press found covered (COVERED_BY_OTHER). position: the fixed or sticky element (or ancestor) in front; fullScreen: that element covers the whole viewport; role: the first role met on the front element or its ancestors; front: the front element is an ancestor of the target or the body; beforeFirstPress: the hit-test before the first press in the document (UNKNOWN when the target was not in the queue then). Never a value, a text or a name. Absent when unread and in the probes written before DEF-445.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["position", "fullScreen", "role", "front", "beforeFirstPress"],
+          "properties": {
+            "position": { "enum": ["FIXED", "STICKY", "OTHER"] },
+            "fullScreen": { "type": "boolean" },
+            "role": { "enum": ["TOP_LAYER_DIALOG", "ARIA_MODAL", "DIALOG", "ARIA_BUSY", "PROGRESSBAR", "NONE"] },
+            "front": { "enum": ["TARGET_ANCESTOR", "BODY", "OTHER"] },
+            "beforeFirstPress": { "enum": ["REACHABLE", "COVERED", "UNKNOWN"] }
+          }
         }
       },
       "allOf": [

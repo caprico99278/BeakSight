@@ -203,8 +203,9 @@ describe('page settling and controlled scrolling', () => {
   });
 
   it('switches once to the body when the body grows larger than the traversed document before completion (R\'2 I-1)', async () => {
-    // R'2 の I-1 の再現条件: html{height:100%;overflow:hidden} body{height:100%;overflow:auto} で、10px の div が 150ms 後に
-    // 5000px になる。最初は文書だけが余白の分スクロールできるので文書をたどるが、完了と判定する前に測り直すと body のほうが
+    // R'2 の I-1 の再現条件: html{height:100%;overflow:hidden} body{height:100%;overflow:auto} で、10px の div が、文書が最初に
+    // scroll した後に 5000px になる（DEF-116: 読み込みからの時間では伸ばさない）。最初は文書だけが余白の分スクロールできるので
+    // 文書をたどるが、完了と判定する前に測り直すと body のほうが
     // 大きいので、1回だけ body に切り替えて最下部までたどる。伸びる前に完了と判定しないよう、安定を待つ時間を長くする。
     const page = await openFixturePage('/body-scroll-late-growth.html');
 
@@ -220,6 +221,12 @@ describe('page settling and controlled scrolling', () => {
       windowScrollY: window.scrollY,
     }));
 
+    // 前提: 最初の測りでは、まだ伸びておらず、文書だけが余白の分スクロールできるので文書を選ぶ（伸びが最初の測りより前に起きると、
+    // 最初から body を選び、切り替えが起きない。DEF-116）。
+    expect(result.observations[0], JSON.stringify(result.observations[0])).toMatchObject({
+      scrollTarget: 'SCROLLING_ELEMENT',
+      bodyScrollRange: 0,
+    });
     expect(fixtureState.grown).toBe('true');
     expect(result.status, JSON.stringify(result.finalSnapshot)).toBe('COMPLETE');
     expect(result.reason).toBe('BOTTOM_AND_HEIGHT_STABLE');

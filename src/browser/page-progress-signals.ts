@@ -1,7 +1,7 @@
 // L0 進みの見張り（設計書 `2026-11-09-beaksight-remove-limits-design.md` 5 の 1）の、ページの自発の変化の印を付ける部品。見張り（`src/core/progress-watch.ts`）の
 // 口（`ProgressSignals`）に、次の印を付ける。ページに何もしない（読み込みを足さない・押さない）。
 // - ページの通信（`PAGE_NETWORK`）: Playwright の page の要求の事象（`request`・`response`・`requestfinished`・`requestfailed`）を受けるたび。
-// - 画面の変化（`DOM_CHANGE`）: isolated world（`src/discovery/isolated-read.ts` の `readInIsolatedWorld`。ページの JS からは見えない）に DOM の変化を
+// - 画面の変化（`DOM_CHANGE`）: isolated world（`src/browser/discovery/isolated-read.ts` の `readInIsolatedWorld`。ページの JS からは見えない）に DOM の変化を
 //   数える MutationObserver を置き、間隔（`PAGE_PROGRESS_DOM_POLL_INTERVAL_MS`）ごとに数を読む。数が変わっていれば印を付ける。読み取りが返っただけでは
 //   印を付けない（段の中身の進みではない）。ページの main thread が止まっていると読み取りが返らないので、印が付かない（固まったページは「応答しなかった」に
 //   なる）。数え始めの読み取り（文書が変わった後の 1 回目を含む）は、変化に数えない。
@@ -11,7 +11,8 @@ import type { Page } from 'playwright';
 import { wait } from '../core/deadline.js';
 import { PRODUCTION_OBSERVATION_WINDOWS } from '../core/observation-windows.js';
 import { PROGRESS_WATCH_QUIET_LIMIT_MS, type ProgressSignals } from '../core/progress-watch.js';
-import { readInIsolatedWorld } from '../discovery/isolated-read.js';
+import { readInIsolatedWorld } from './discovery/isolated-read.js';
+import { SYSTEM_CLOCK } from '../core/clock.js';
 
 /** 画面の変化の数を読む間隔（ms。RB-2: 観察の窓の一式の `watch.domPollIntervalMs`）。 */
 export const PAGE_PROGRESS_DOM_POLL_INTERVAL_MS = PRODUCTION_OBSERVATION_WINDOWS.watch.domPollIntervalMs;
@@ -81,7 +82,7 @@ export function attachPageProgressSignals(
   const poll = async (): Promise<void> => {
     let previous: number | null = null;
     while (!detached && !page.isClosed()) {
-      const read = await readInIsolatedWorld(page, readMutationCountInPage, key, Date.now() + readTimeoutMs);
+      const read = await readInIsolatedWorld(page, readMutationCountInPage, key, SYSTEM_CLOCK.now() + readTimeoutMs);
       if (detached) {
         return;
       }

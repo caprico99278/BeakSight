@@ -51,9 +51,9 @@ const COMPOSED_FILES: readonly string[] = [
   'src/browser/login-form-submitter.ts',
   'src/browser/page-settling.ts',
   'src/browser/write-form-submitter.ts',
-  'src/crawl/discover-links.ts',
-  'src/discovery/probe.ts',
-  'src/discovery/read-executor.ts',
+  'src/browser/discover-links.ts',
+  'src/browser/discovery/probe.ts',
+  'src/browser/discovery/read-executor.ts',
   'src/evidence/dom-collector.ts',
   'src/evidence/layout-collector.ts',
   'src/interaction/discover-candidates.ts',
@@ -67,13 +67,13 @@ const OWN_SHADOW_ROOT_WALKERS: Readonly<Record<string, string>> = Object.freeze(
   // スクロールの容器を、shadow root の中の子を light DOM の子より先に、深さ優先でたどる（要素ごとの高さを読み、上限の数に含める）。
   'src/browser/controlled-scroll.ts': 'depth-first scroll container walk (shadow children before light children)',
   // form と候補のボタンの読み取り（要素の位置と、shadow root の host への移りを、要素ごとに見る）。
-  'src/discovery/probe.ts': 'per-element candidate probe walk with the shadow host chain',
+  'src/browser/discovery/probe.ts': 'per-element candidate probe walk with the shadow host chain',
   // DOM の Evidence の木（子の node・slot の割り当てを、要素ごとに写す）。
   'src/evidence/dom-collector.ts': 'DOM Evidence tree with slots',
 });
 
 /** (c) link の取り出し（getter がないときは shadow root を飛ばす根の取り出しを使う）。 */
-const LINK_EXTRACTION_FILE = 'src/crawl/discover-links.ts';
+const LINK_EXTRACTION_FILE = 'src/browser/discover-links.ts';
 
 /** (c) `shadowRoot` の getter を名前で取り出す文字列（`'shadowRoot'`。`code` に当てる）を書いた行（`<path>:<行> <行の本文>`）。 */
 const SHADOW_ROOT_GETTER_NAME = /(['"`])shadowRoot\1/u;

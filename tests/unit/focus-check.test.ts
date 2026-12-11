@@ -8,7 +8,7 @@ import type { FocusCheckItemEvidence } from '../../src/core/evidence-types.js';
 import { createFindingId } from '../../src/core/ids.js';
 import { CHATGPT_BUNDLE_GUIDE_TEXT, FOCUSED_CONTROL_HIDDEN_TEXT } from '../../src/presentation/messages.js';
 import { createChatGptBundle } from '../../src/report/chatgpt-bundle.js';
-import { renderHtmlReport } from '../../src/report/html-report.js';
+import { renderHtmlReport } from '../helpers/html-report-text.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
 import { PAGE_1, auditRun, finding, metadata, page, record } from '../helpers/audit-run-fixture.js';
 

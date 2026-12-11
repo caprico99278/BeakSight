@@ -14,9 +14,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BrowserContextFactory } from '../../src/browser/context-factory.js';
 import type { PageAuditOutcome } from '../../src/core/contracts.js';
 import { wait } from '../../src/core/deadline.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { MODAL_DIALOG_OPENED_CHANGED_FIELD } from '../../src/evidence/interaction-collector.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
@@ -24,6 +24,8 @@ import { BOTH_CHROMIUM_LAUNCHERS, testContextsOf, useSharedRunBrowser, withoutBr
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 /** 全部の後に、遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
@@ -104,6 +106,7 @@ async function auditPage(browser: Browser, path: string): Promise<{ readonly out
   const root = await mkdtemp(join(tmpdir(), 'beaksight-modal-open-'));
   try {
     const auditor = new PageAuditor({
+      observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       contextFactory: new BrowserContextFactory(browser, config, () => {
         const ledger = new SafetyLedger();
         ledgers.push(ledger);
@@ -111,8 +114,7 @@ async function auditPage(browser: Browser, path: string): Promise<{ readonly out
       }, { ...TEST_FACTORY_OPTIONS, navigationPacer, ...auditSendOptionsOf(config, []) }),
       config,
       allocator,
-      clock: () => new Date(),
-      now: () => Date.now(),
+      clock: SYSTEM_CLOCK,
       screenshotRootDirectory: root,
       navigationPacer,
       safetyViolationRecorded: () => false,
@@ -135,9 +137,15 @@ const interactionsOf = (outcome: PageAuditOutcome) => outcome.result.evidence.fl
 /** 主の読み込みの数（ビューポートごとに 1 回。確かめ直しと開いた状態の読み取りは読み込みでない）。 */
 const mainLoadsOf = (outcome: PageAuditOutcome): number => outcome.result.evidence
   .filter((record) => record.type === 'dom' && record.capture?.phase !== 'recheck' && record.capture?.phase !== 'opened-state').length;
-/** 届いた要求が、画面の読み込み（主の読み込みと、押下ごとの使い捨ての Context の 1 回）だけか。 */
+/**
+ * 使い捨ての Context で読み込み直した押下か。DEF-314（Passive の記録だけで押さないと決まる見えない候補は読み込み直さない）と DEF-317（同じ Run で結果の決まった
+ * 候補は使い回す。`reusedFrom`）の記録は、読み込みを送らない。この画面の組で Passive の記録だけで決まるのは、見えない候補（`NOT_VISIBLE`）だけ。
+ */
+const reloadedForPress = (payload: ReturnType<typeof interactionsOf>[number]): boolean =>
+  payload.reusedFrom === undefined && !(payload.status === 'REJECTED_UNSAFE' && payload.reason === 'NOT_VISIBLE');
+/** 届いた要求が、画面の読み込み（主の読み込みと、読み込み直した押下ごとの使い捨ての Context の 1 回）だけか。 */
 const onlyLoads = (path: string, outcome: PageAuditOutcome): readonly string[] =>
-  Array.from({ length: mainLoadsOf(outcome) + interactionsOf(outcome).length }, () => `GET ${path}`);
+  Array.from({ length: mainLoadsOf(outcome) + interactionsOf(outcome).filter(reloadedForPress).length }, () => `GET ${path}`);
 
 describe.each(BOTH_CHROMIUM_LAUNCHERS)('AUD-2: presses around modal dialogs (%s)', (_name, launch) => {
   const sharedBrowser = useSharedRunBrowser(launch);

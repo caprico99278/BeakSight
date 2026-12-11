@@ -30,14 +30,15 @@
  *   加えて、どの書き手でも、記録した要求の URL（network の Evidence・resource timing・Safety の止めた記録）の query のすべての値・値に見える path の区切り・
  *   fragment の値・userinfo を、同じ 1 か所で伏せる（`redactRecordedRequestUrlsInValue`）。
  */
-import { lstat, mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { evidenceOfType } from '../audit/rule-helpers.js';
 import {
   CHECKPOINT_ARTIFACT_DIRECTORY,
   CHECKPOINT_PAGES_ARTIFACT_DIRECTORY,
   DISCOVERY_ARTIFACT_FILE_NAME,
+  DISCOVERY_CHECKPOINT_JOURNAL_RELATIVE_PATH,
   DISCOVERY_CHECKPOINT_RELATIVE_PATH,
   ENTRY_CHECK_ARTIFACT_FILE_NAME,
   PAGES_ARTIFACT_DIRECTORY,
@@ -61,7 +62,7 @@ import {
   runArtifactDirectory,
   type CheckpointArtifactFile,
 } from '../core/artifact-layout.js';
-import { artifactJsonObjectChunks, serializeArtifactJson } from '../core/artifact-json.js';
+import { artifactJsonBytes, artifactJsonObjectChunks, serializeArtifactJson } from '../core/artifact-json.js';
 import { runOnlyFindingsByPageFindingIds } from '../core/audit-artifact-findings.js';
 import { decodeCheckpointPageRecord, encodeCheckpointPageRecord, encodePageRecord } from '../core/page-record-codec.js';
 import type {
@@ -78,13 +79,15 @@ import type {
   ViewportProfile,
 } from '../core/contracts.js';
 import { wait } from '../core/deadline.js';
+import { inspectRealArtifactEntry, isInsideDirectory } from '../core/contained-artifact-file.js';
 import { errorCodeOf, errorMessageOrString, safeErrorMessage } from '../core/errors.js';
 import { isRecord } from '../core/guards.js';
-import { isPageId, isRunId } from '../core/ids.js';
+import { createSha256Accumulator, createSha256FingerprintOfBytes, isPageId, isRunId, type Sha256Accumulator } from '../core/ids.js';
+import { replayCheckpointJournal, type CheckpointJournalLine, type CheckpointJournalPosition } from '../core/checkpoint-journal.js';
 import { deepFreeze } from '../core/immutable.js';
 import { jsonPointerOf } from '../core/json-pointer.js';
 import { renameWithRetry } from '../core/rename-retry.js';
-import { forEachRunPage, isRunPageStoreValue, type RunPages } from '../core/run-page-store.js';
+import { forEachRunPage, isRunPageStoreValue, ZLIB_RUN_PAGE_CODEC, type RunPages, type RunPageStore } from '../core/run-page-store.js';
 import {
   schemaValidationResultAt,
   validateArtifact,
@@ -97,16 +100,21 @@ import { isTemporaryFileName, temporaryPathFor } from '../core/temporary-file-na
 import { compareCodeUnits } from '../core/text.js';
 import {
   createRecordedRequestUrlRedactionTableBuilder,
+  createRepeatedUrlSecretRedaction,
+  isRecordedRequestUrlRedactionMaterial,
+  recordedRequestUrlRedactionMaterialOf,
   redactRecordedRequestUrlsByTable,
   redactRecordedRequestUrlsInValue,
   redactUrlSecretsInValue,
+  type RecordedRequestUrlRedactionMaterial,
   type RecordedRequestUrlRedactionOptions,
   type RecordedRequestUrlRedactionTable,
 } from '../safety/redact.js';
-import { reportSummaryBytesOf, type ReportSummaryDocument } from './report-summary.js';
+import { forEachPageArtifactInWorkers, pageArtifactWorkerCountOf, type WrittenPageArtifact } from './page-artifact-workers.js';
+import type { ReportSummaryDocument } from './report-summary.js';
 
 /** audit.json の `schemaVersion`（`schemas/audit.schema.json`）。 */
-export const AUDIT_ARTIFACT_SCHEMA_VERSION = 'audit-schema/2.0';
+const AUDIT_ARTIFACT_SCHEMA_VERSION = 'audit-schema/2.0';
 
 // ---------------------------------------------------------------------------------------------------------------
 // 再試行の前の試行の Evidence と、可視テキスト
@@ -156,12 +164,77 @@ export const visibleTextSourceOf = (
 };
 
 // ---------------------------------------------------------------------------------------------------------------
+// writeRun の 2 回目の 1 ページの処理（Q51a。メインのスレッドと worker の両方が使う。ファイルは書かない）
+// ---------------------------------------------------------------------------------------------------------------
+
+/** 2 回目の伏せ字の決まり（この書き手の設定と、1 回目に Run 全体から作った表。worker に写して渡せる値だけ）。 */
+export interface RunPartRedaction {
+  readonly table: RecordedRequestUrlRedactionTable;
+  /** `ArtifactWriterOptions.urlSecretRedaction`。 */
+  readonly urlSecretRedaction: boolean;
+  /** `ArtifactWriterOptions.serviceOrigins`。 */
+  readonly serviceOrigins: readonly string[];
+}
+
+/** 1 ページの処理に要る値（伏せ字の決まりと、伏せた Run の再試行の記録。可視テキストの選び方が見る）。 */
+export interface PageArtifactContext extends RunPartRedaction {
+  readonly retries: RunSummary['retries'];
+}
+
+/** 1 ページの書く中身（`preparePageArtifact` の結果）。 */
+export interface PreparedPageArtifact {
+  /** 伏せたページ（メモリの形）。 */
+  readonly page: PageAuditResult;
+  /** page.json のバイト列（`serializeArtifactJson` の文字列の UTF-8）。 */
+  readonly pageJson: Uint8Array;
+  /** visible-text.txt のバイト列（改行は LF にした UTF-8）。書かないページは `null`。 */
+  readonly visibleText: Uint8Array | null;
+  /** page.json の値を `page` のスキーマで確かめた誤り（合えば空）。 */
+  readonly errors: readonly string[];
+}
+
+const utf8Encoder = new TextEncoder();
+
+/**
+ * 記録した要求の URL を表で伏せ（`redactRecordedRequestUrlsByTable`）、`urlSecretRedaction` が真なら、すべての文字列の URL の秘密に見える名前の値も伏せた写し
+ * （`#outgoing` を部分ごとに行う形。MEM-1。部分ごとの結果を元の位置に戻すと、Run 全体を `#outgoing` に通した結果と同じ）。
+ */
+const redactRunPart = <TValue>(value: TValue, redaction: RunPartRedaction): TValue => {
+  const byTable = redactRecordedRequestUrlsByTable(value, redaction.table);
+  return redaction.urlSecretRedaction ? redactUrlSecretsInValue(byTable, { serviceOrigins: redaction.serviceOrigins }) : byTable;
+};
+
+/**
+ * 1 ページを伏せ、ディスクの形（REC-3）にして `page` のスキーマで確かめ、書く中身（page.json と visible-text.txt のバイト列）を作る（`writeRun` の 2 回目。
+ * Q51a: 置き場所の Run では worker の中で行う）。例外は、そのまま伝える。入力は変えない。
+ */
+export async function preparePageArtifact(input: PageAuditResult, context: PageArtifactContext): Promise<PreparedPageArtifact> {
+  const page = redactRunPart(input, context);
+  const record = encodePageRecord(page);
+  const validation = await validateArtifact('page', record);
+  // 可視テキストの選び方は、Run の再試行の記録だけを見る（導き直しで変わらない）。
+  const visibleText = visibleTextOf(context, page);
+  return {
+    page,
+    pageJson: utf8Encoder.encode(serializeArtifactJson(record)),
+    visibleText: visibleText === null ? null : utf8Encoder.encode(toLf(visibleText)),
+    errors: validationErrorsOf(validation),
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // 書き出しの型
 // ---------------------------------------------------------------------------------------------------------------
 
 export interface WriteRunOptions {
   /** 出力先の根のディレクトリ（`RunCoordinator` の `outputDirectory` と同じ）。Run のディレクトリは、この下の `<runId>`。 */
   readonly outputDirectory: string;
+  /**
+   * Q51b（DEF-427）: 伏せたページを、書いた順に 1 つずつ受ける関数を作るもの（省略は渡さない）。伏せた Run（ページの一覧は空）を受けて、ページを受ける関数を
+   * 返す。ページは、戻り値の `result.pages` を `forEachRunPage` でなめたときと同じ値（置き場所なら、入れた本体を戻した値）を、同じ順に渡す（表示用モデルを、
+   * この回で組み立てるため）。
+   */
+  readonly pageVisitor?: ((run: AuditRunResult) => (page: PageAuditResult) => void) | undefined;
 }
 
 /** スキーマに合わなかった artifact。 */
@@ -200,7 +273,7 @@ export interface RunPresentationFiles {
   readonly reportHtml?: string | Iterable<string>;
   /**
    * PL-R（plain UI の設計書 14 章、13 章の 13）: 報告の小さなまとめ（`report-summary.json`。`reportSummaryDocumentOf` で、報告と同じ表示用モデルから作ったもの）。
-   * 成果物の JSON の書式（`reportSummaryBytesOf`）で書く。
+   * 成果物の JSON の書式（`artifactJsonBytes`）で書く。
    */
   readonly reportSummary?: ReportSummaryDocument;
   /**
@@ -275,6 +348,11 @@ export class ArtifactWriteError extends Error {
 export interface CheckpointStateShape {
   readonly runId: RunId;
   readonly completedPageIds: readonly PageId[];
+  /**
+   * Q41（設計書 4.3.3）: 巡回の記録を journal（`checkpoint/frontier.jsonl`）に置いた保存の、journal の位置。読むときは、journal をこの位置まで読み直した値を
+   * `frontier` に入れる（この欄は残す。再開の最初の保存が、ここから足す）。
+   */
+  readonly frontierJournal?: CheckpointJournalPosition;
 }
 
 /**
@@ -299,7 +377,7 @@ export interface CheckpointConsistencyChecks<TState extends CheckpointStateShape
  * - `state`: `checkpoint/state.json`
  * - `prev`: `checkpoint/state.prev.json`（`state.json` が使えない場合に使う。設計書 4.3）
  */
-export const CHECKPOINT_READ_SOURCES = Object.freeze(['state', 'prev'] as const);
+const CHECKPOINT_READ_SOURCES = Object.freeze(['state', 'prev'] as const);
 export type CheckpointReadSource = (typeof CHECKPOINT_READ_SOURCES)[number];
 
 const CHECKPOINT_READ_SOURCE_FILES = Object.freeze({
@@ -404,6 +482,8 @@ export interface ArtifactWriterOptions {
 const FINISHED_RUN_REMOVED_CHECKPOINT_FILES = Object.freeze([
   Object.freeze({ relativePath: CHECKPOINT_PAGES_ARTIFACT_DIRECTORY, kind: 'directory' }),
   Object.freeze({ relativePath: checkpointArtifactRelativePath('previousState'), kind: 'file' }),
+  // Q41（設計書 4.3.3）: 最後の `FINISHED` の `state.json` は、巡回の記録を丸ごと持つので、journal はページの保存と同じく使わない。
+  Object.freeze({ relativePath: checkpointArtifactRelativePath('frontierJournal'), kind: 'file' }),
 ] as const);
 
 /** ディレクトリの `fsync` ができない環境（`process.platform` の値。設計書 4.3）。 */
@@ -552,12 +632,6 @@ async function writeAndSync(handle: CheckpointFileHandle, data: string): Promise
   await handle.close();
 }
 
-/** `path` が、`directory` の中（`directory` そのものを除く）にあるか（どちらも絶対パス）。 */
-const isInsideDirectory = (directory: string, path: string): boolean => {
-  const fromDirectory = relative(directory, path);
-  return fromDirectory.length > 0 && fromDirectory !== '..' && !fromDirectory.startsWith(`..${sep}`) && !isAbsolute(fromDirectory);
-};
-
 type CheckpointJsonReading = { readonly ok: true; readonly value: unknown } | { readonly ok: false; readonly reason: string };
 
 /**
@@ -627,6 +701,58 @@ const runDirectoryNameProblem = (runDirectory: string, runId: RunId): string | n
 };
 
 /**
+ * Q41: journal（`path`）の、位置（`position`）までのハッシュ（読んだ保存の位置から足すとき。再開の最初の保存の 1 回だけ）。位置より短い・要約が違うなら `Error`。
+ */
+async function journalPrefixHash(path: string, position: CheckpointJournalPosition): Promise<Sha256Accumulator> {
+  const bytes = await readFile(path);
+  if (bytes.byteLength < position.length) {
+    throw new Error('the frontier journal is shorter than the position to append at');
+  }
+  const prefix = createSha256Accumulator().append(bytes.subarray(0, position.length));
+  if (prefix.sha256 !== position.sha256) {
+    throw new Error('the frontier journal does not match the position to append at');
+  }
+  return prefix;
+}
+
+/**
+ * Q41（設計書 4.3.3）: journal（`relativePath`）を、状態の保存の示す位置（`position`）まで読み直した値（`replayCheckpointJournal`）。例外を投げずに、使えない理由を
+ * 返す（ない・読めない・位置より短い・位置までの中身の要約が違う・行が JSON でない・行の形が違う。理由に中身を入れない）。位置より後ろの行は読まない。
+ */
+async function readCheckpointJournal(runDirectory: string, relativePath: string, position: CheckpointJournalPosition): Promise<CheckpointJsonReading> {
+  let bytes: Buffer;
+  try {
+    bytes = await readFile(artifactFilePath(runDirectory, relativePath));
+  } catch (error) {
+    const code = errorCodeOf(error);
+    return { ok: false, reason: code === 'ENOENT' ? 'does not exist' : `could not be read (${code ?? 'unknown error'})` };
+  }
+  if (bytes.byteLength < position.length) {
+    return { ok: false, reason: `is shorter (${String(bytes.byteLength)} bytes) than the length the state points at (${String(position.length)} bytes)` };
+  }
+  const prefix = bytes.subarray(0, position.length);
+  if (createSha256FingerprintOfBytes(prefix) !== position.sha256) {
+    return { ok: false, reason: 'does not match the digest the state points at' };
+  }
+  const text = prefix.toString('utf8');
+  if (text.length > 0 && !text.endsWith('\n')) {
+    return { ok: false, reason: 'does not end at a line break at the length the state points at' };
+  }
+  let lines: unknown[];
+  try {
+    lines = text.split('\n').slice(0, -1).map((line) => JSON.parse(line) as unknown);
+  } catch {
+    // `SyntaxError` のメッセージは、ファイルの中身の一部を含むことがあるので、理由に入れない。
+    return { ok: false, reason: 'has a line that is not valid JSON' };
+  }
+  try {
+    return { ok: true, value: replayCheckpointJournal(lines) };
+  } catch (error) {
+    return { ok: false, reason: `cannot be replayed: ${safeErrorMessage(error)}` };
+  }
+}
+
+/**
  * 状態の保存の1つのファイル（`source`）を、読んで確かめる（設計書 4.2、4.3、4.7.1）。読む → `JSON.parse` → スキーマ（`checkpoint`）→
  * Run の ID が Run のディレクトリの名前と同じ → `checkState`。使えなければ、そのファイルと理由を返す。ページの保存は読まない
  * （`readCheckpoint` と `readCheckpointState` の共通の部分。Run の ID の確かめは、ここだけで行う）。
@@ -641,10 +767,25 @@ async function readCheckpointStateSource<TState extends CheckpointStateShape>(
   if (!stateReading.ok) {
     return sourceFailure(source, statePath, stateReading.reason);
   }
-  const state = asSchemaValidated<TState>(stateReading.value);
+  let state = asSchemaValidated<TState>(stateReading.value);
   const runIdProblem = runDirectoryNameProblem(runDirectory, state.runId);
   if (runIdProblem !== null) {
     return sourceFailure(source, statePath, runIdProblem);
+  }
+  if (state.frontierJournal !== undefined) {
+    // Q41（設計書 4.3.3）: 巡回の記録は、journal をこの保存の位置まで読み直して作る（合わなければ、この保存は使えない。次の候補に移る）。
+    const journalPath = checkpointArtifactRelativePath('frontierJournal');
+    const journal = await readCheckpointJournal(runDirectory, journalPath, state.frontierJournal);
+    if (!journal.ok) {
+      return sourceFailure(source, journalPath, journal.reason);
+    }
+    const { frontierJournal, ...stored } = stateReading.value as Readonly<Record<string, unknown>>;
+    const whole = { ...stored, frontier: journal.value };
+    const validation = await validateArtifact('checkpoint', whole);
+    if (!validation.ok) {
+      return sourceFailure(source, journalPath, `does not rebuild a state that matches the schema checkpoint: ${validation.errors.join('; ')}`);
+    }
+    state = asSchemaValidated<TState>({ ...whole, frontierJournal });
   }
   const stateProblem = consistencyProblem(() => checkState(state));
   return stateProblem === null ? { ok: true, value: state } : sourceFailure(source, statePath, stateProblem);
@@ -825,10 +966,9 @@ function assertWritableRun(result: AuditRunResult<RunPages>, options: WriteRunOp
 
 /**
  * ページの ID が、パスに使える形（`isPageId` と、安全なパスの区切り）で、ほかのページ（`pageIds`。見たページの ID を足していく）と重ならないことを確かめる
- * （MEM-3d: `writeRun` の 1 回目に、ページを 1 つずつ確かめる。書く前に例外を投げる）。
+ * （MEM-3d: `writeRun` の 1 回目に、ページを 1 つずつ確かめる。書く前に例外を投げる。Q51b: 置き場所のページは、置き場所が持つ ID を確かめる）。
  */
-function assertWritablePageId(page: unknown, pageIds: Set<string>): void {
-  const pageId: unknown = isRecord(page) ? page['pageId'] : undefined;
+function assertWritablePageId(pageId: unknown, pageIds: Set<string>): void {
   if (!isPageId(pageId) || !isPortableArtifactPathSegment(pageId)) {
     throw new RangeError(`page ID does not have the shape of a page ID: ${JSON.stringify(pageId)}`);
   }
@@ -836,6 +976,15 @@ function assertWritablePageId(page: unknown, pageIds: Set<string>): void {
     throw new RangeError(`page ID is used by more than one page: ${pageId}`);
   }
   pageIds.add(pageId);
+}
+
+/**
+ * Q51b（DEF-427）: 置き場所の `index` 番目のページの、伏せ字の表の材料。置き場所が注記に材料を持てば、それ（ページの確定のときに、入れた本体を戻した値から
+ * 作ったもの）を使い、持たなければ本体を戻して作る（どちらも、戻した本体から作った材料で同じ）。
+ */
+async function redactionMaterialOfStoredPage(pages: RunPageStore<unknown>, index: number): Promise<RecordedRequestUrlRedactionMaterial> {
+  const annotation = pages.annotation(index);
+  return isRecordedRequestUrlRedactionMaterial(annotation) ? annotation : recordedRequestUrlRedactionMaterialOf(await pages.decode(index));
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -851,6 +1000,10 @@ export class ArtifactWriter {
   readonly #urlSecretRedaction: boolean;
   /** T35c: 承認したサービスの Origin（`ArtifactWriterOptions.serviceOrigins`）。 */
   readonly #serviceOrigins: readonly string[];
+  /** Q15（総合監査 C-02）: 保存の状態（`writeCheckpointState`）の、文字列ごとの結果を覚える伏せ字（ページごとの保存で、巡回の URL を伏せ直さない）。 */
+  readonly #checkpointStateUrlSecrets: <TValue>(value: TValue) => TValue;
+  /** Q41: この書き手が返した journal の位置ごとの、その長さまでのハッシュ（次に足すときは、足した分だけを加える）。 */
+  readonly #journalHashes = new WeakMap<CheckpointJournalPosition, Sha256Accumulator>();
   /**
    * この ArtifactWriter の名前の変更（差し替えたファイルの操作の `rename` を、待ち `#wait` で `renameWithRetry` に通したもの）。最後の
    * artifact の書き出し、保存の書き出し、`state.json` から `state.prev.json` への移し替えは、すべてこれを使う。
@@ -900,33 +1053,34 @@ export class ArtifactWriter {
     this.#wait = retryWait;
     this.#urlSecretRedaction = urlSecretRedaction;
     this.#serviceOrigins = Object.freeze([...serviceOrigins]);
+    this.#checkpointStateUrlSecrets = createRepeatedUrlSecretRedaction({ serviceOrigins: this.#serviceOrigins });
   }
 
   /**
    * Run のディレクトリに書く値（T25f）。記録した要求の URL の値を伏せ（T44g）、`urlSecretRedaction` が真（既定）なら、伏せ字の owner の
    * `redactUrlSecretsInValue` も通した写し。書き出しの関数は、値を受けたら最初にここを通す（伏せ字を通す場所を、この 1 か所にする。`writeRun` だけは、
-   * 同じ段をページごとに行う `#outgoingPart` を通す。MEM-1）。
+   * 同じ段を部分ごとに行う `redactRunPart` を通す。MEM-1）。
    */
-  #outgoing<TValue>(value: TValue, requestUrlRedaction: RecordedRequestUrlRedactionOptions = {}): TValue {
+  #outgoing<TValue>(
+    value: TValue,
+    requestUrlRedaction: RecordedRequestUrlRedactionOptions = {},
+    redactUrlSecrets: <TPart>(part: TPart) => TPart = this.#redactUrlSecrets,
+  ): TValue {
     // T44g（P4-1。案 2）: 公開の監査と認証つきの Run の両方で、記録した要求の URL の値を伏せ（構造を知る段）、すべての文字列の URL の秘密に見える名前の値を
     // 伏せる（名前で伏せる段）。判定は、この前（伏せる前の値）で終わっている。T44R の C-1: 記録した要求の URL と同じ値を持つほかの文字列も伏せる（値で照らす段。
     // `matchValues`）。再開の保存の状態（巡回の待ち行列の URL）は、identity を変えないよう、値で照らす段を行わない（呼び出し側が偽を渡す）。T44R3 の M-2:
     // 再開の保存のページは、巡回が知っている URL（`keptUrls`）を照らさない（呼び出し側が渡す）。
-    return this.#urlSecretsRedacted(redactRecordedRequestUrlsInValue(value, requestUrlRedaction));
-  }
-
-  /**
-   * MEM-1（DEF-266）: `#outgoing` を部分ごとに行う形（`writeRun`）。記録した要求の URL は、1 回目に Run 全体から作った表（`table`）で伏せる。部分ごとの結果を
-   * 元の位置に戻すと、Run 全体を `#outgoing` に通した結果と同じ。
-   */
-  #outgoingPart<TValue>(value: TValue, table: RecordedRequestUrlRedactionTable): TValue {
-    return this.#urlSecretsRedacted(redactRecordedRequestUrlsByTable(value, table));
+    // Q15: 保存の状態は、文字列ごとの結果を覚える伏せ字（`#checkpointStateUrlSecrets`）を渡す（結果は同じ）。
+    return this.#urlSecretsRedacted(redactRecordedRequestUrlsInValue(value, requestUrlRedaction), redactUrlSecrets);
   }
 
   /** `urlSecretRedaction` が真（既定）なら、すべての文字列の URL の秘密に見える名前の値を伏せた写し（名前で伏せる段）。 */
-  #urlSecretsRedacted<TValue>(value: TValue): TValue {
-    return this.#urlSecretRedaction ? redactUrlSecretsInValue(value, { serviceOrigins: this.#serviceOrigins }) : value;
+  #urlSecretsRedacted<TValue>(value: TValue, redactUrlSecrets: <TPart>(part: TPart) => TPart = this.#redactUrlSecrets): TValue {
+    return this.#urlSecretRedaction ? redactUrlSecrets(value) : value;
   }
+
+  /** 名前で伏せる段の 1 回分（`redactUrlSecretsInValue`。承認したサービスの Origin を渡す）。 */
+  readonly #redactUrlSecrets = <TValue>(value: TValue): TValue => redactUrlSecretsInValue(value, { serviceOrigins: this.#serviceOrigins });
 
   /**
    * MEM-1（DEF-266）: 断片（`chunks`）を順に書き足したファイルを、ほかの artifact と同じ書き方（同じディレクトリの一時ファイルに書いてから、名前を変える。
@@ -952,9 +1106,13 @@ export class ArtifactWriter {
    *
    * MEM-1（DEF-266）: Run 全体を 1 つの文字列や写しにせず、ページごとに伏せて、確かめて、書く。
    * 1. 伏せ字の 1 回目: ページの一覧を空にした Run と、各ページを順に見て、Run 全体の照らす表を作る（`recordedRequestUrlRedactionTableOf`。部分の写しは捨てる）。
-   * 2. ページごとに、表で伏せ（`#outgoingPart`）、page.json を `validateArtifact` で確かめ、ページのファイル（page.json、visible-text.txt）を書く。
+   *    Q51b（DEF-427）: 置き場所のページは、置き場所の注記（ページの確定のときに作った材料。`recordedRequestUrlRedactionMaterialOf`）を足し、本体を戻さない。
+   *    注記のないページだけ、本体を戻して材料を作る（どちらも同じ材料）。
+   * 2. ページごとに、表で伏せ、page.json を `validateArtifact` で確かめ（`preparePageArtifact`）、ページのファイル（page.json、visible-text.txt）を書く。
    *    visible-text.txt を書かないページで、前の回（中断した Run の、途中で止めた回）の visible-text.txt が残っていれば消す（中断した Run の再開の
-   *    設計書 4.5）。伏せたページは、戻り値の Run のために持つ（1 つの写し）。
+   *    設計書 4.5）。伏せたページは、戻り値の Run のために持つ（1 つの写し）。Q51a（DEF-427）: 既定の書式の置き場所の Run は、ページの処理を worker に
+   *    分け（`forEachPageArtifactInWorkers`。本数は `pageArtifactWorkerCountOf`）、ファイルはページの順にこのスレッドで書く。書くバイト列は同じ。
+   *    Q51b（DEF-427）: `options.pageVisitor` があれば、伏せたページを書いた順に渡す（worker が先のページを処理する間に、表示用モデルを組み立てるため）。
    * 3. run.json と、audit.json の最上位の Finding を確かめる。audit.json の誤りは、Finding の誤りを audit.json の中の位置に置いたもの
    *    （`schemaValidationResultAt`。まるごと確かめた誤りと同じ）。REC-2: audit.json は目録なので、run とページの誤りは run.json と page.json の誤りだけ。
    * 4. どれかがスキーマに合わない場合は、`statusInput.requiredArtifactsValid` を偽にし、Run の理由に `REQUIRED_ARTIFACT_INVALID`
@@ -962,9 +1120,9 @@ export class ArtifactWriter {
    * 5. run.json を書き、audit.json（目録: run.json のパス・ページの page.json のパス・Run だけの Finding）を断片に分けて書き足す（`auditArtifactChunks`。
    *    バイト列は 1 つの文字列の形と同じ）。スキーマに合わない JSON も書く。どのファイルも、一時ファイルと rename で書く。
    *
-   * MEM-3d（DEF-266）: ページは、配列でも置き場所（`RunPageStore`）でもよい。`forEachRunPage` で 2 回だけなめる（1 回目は表とページの ID の確かめ、2 回目は
-   * 伏せて書く）。戻り値の `pages` は、入力と同じ形（置き場所は、
-   * 入力を写した置き場所に伏せた本体を `replace` で入れたもの。要約は入力のまま）。全ページの写しを同時に持たない（配列の入力では、今どおり伏せたページの配列）。
+   * MEM-3d（DEF-266）: ページは、配列でも置き場所（`RunPageStore`）でもよい。`forEachRunPage` で 2 回までなめる（1 回目は表とページの ID の確かめ、2 回目は
+   * 伏せて書く。Q51b: 置き場所のページが注記を持てば、1 回目は戻さない）。戻り値の `pages` は、入力と同じ形（置き場所は、
+   * 入力を写した置き場所に伏せた本体を入れたもの。要約は入力のまま）。全ページの写しを同時に持たない（配列の入力では、今どおり伏せたページの配列）。
    *
    * 入力は変えない（伏せ字の段が写しを作る。入力の Run は Run Coordinator が深く凍結した値）。戻り値の `result` は深く凍結する。入出力の失敗は
    * `ArtifactWriteError` を投げる。Run Status の入力がない Run と、パスに使えない ID（`runId`、`pageId`）、重なった `pageId` は、書く前に例外を投げる。
@@ -976,12 +1134,21 @@ export class ArtifactWriter {
     const tableBuilder = createRecordedRequestUrlRedactionTableBuilder();
     tableBuilder.add(withoutPages);
     const pageIds = new Set<string>();
-    await forEachRunPage(result.pages, (page) => {
-      assertWritablePageId(page, pageIds);
-      tableBuilder.add(page);
-    });
-    const table = tableBuilder.table();
-    const source: AuditRunResult = this.#outgoingPart(withoutPages, table);
+    const inputPages: RunPages = result.pages;
+    if (isRunPageStoreValue(inputPages)) {
+      // Q51b（DEF-427）: 置き場所のページは、ページの確定のときに作った材料（注記）を足す（本体を戻さない）。注記のないページだけ、戻して作る。
+      for (let index = 0; index < inputPages.length; index += 1) {
+        assertWritablePageId(inputPages.pageId(index), pageIds);
+        tableBuilder.addMaterial(await redactionMaterialOfStoredPage(inputPages, index));
+      }
+    } else {
+      for (const page of inputPages) {
+        assertWritablePageId(isRecord(page) ? page['pageId'] : undefined, pageIds);
+        tableBuilder.add(page);
+      }
+    }
+    const redaction: RunPartRedaction = { table: tableBuilder.table(), urlSecretRedaction: this.#urlSecretRedaction, serviceOrigins: this.#serviceOrigins };
+    const source: AuditRunResult = redactRunPart(withoutPages, redaction);
     const runDirectory = runArtifactDirectory(options.outputDirectory, source.run.runId);
     try {
       await mkdir(runDirectory, { recursive: true });
@@ -989,44 +1156,68 @@ export class ArtifactWriter {
       throw new ArtifactWriteError(runDirectory, error);
     }
     const files: string[] = [];
-    const write = async (relativePath: string, data: string): Promise<void> => {
+    const write = async (relativePath: string, data: string | Uint8Array): Promise<void> => {
       await writeFileAtomically(artifactFilePath(runDirectory, relativePath), data, this.#rename);
       files.push(relativePath);
     };
 
     // 2. ページごとに、伏せて、確かめて、書く。MEM-3d: 伏せたページは、配列の入力なら配列に、置き場所の入力なら、入力を写した置き場所（圧縮した本体を
-    //    共有する。入力は変えない）に `replace` で戻す。
+    //    共有する。入力は変えない）に戻す。
     const storedPages = isRunPageStoreValue(result.pages) ? result.pages.ordered(Array.from({ length: result.pages.length }, (_unused, index) => index)) : null;
+    const context: PageArtifactContext = { ...redaction, retries: source.run.retries };
     const pages: PageAuditResult[] = [];
     const writtenPagePaths: string[] = [];
     const pageFindingIds = new Set<string>();
     const pageChecks: CheckedArtifact[] = [];
-    await forEachRunPage(result.pages, async (input, index) => {
-      const page = this.#outgoingPart(input, table);
-      const pagePath = pageArtifactRelativePath(page.pageId, 'page');
-      // REC-3: 伏せた後の値を、ディスクの形（`page-schema/2.0`）にして確かめて書く（メモリの形は変えない）。
-      const record = encodePageRecord(page);
-      const validation = await validateArtifact('page', record);
-      pageChecks.push(checkedArtifactOf('page', pagePath, page.pageId, validationErrorsOf(validation)));
-      await write(pagePath, serializeArtifactJson(record));
-      // 可視テキストの選び方は、Run の再試行の記録だけを見る（導き直しで変わらない）。
-      const visibleText = visibleTextOf(source.run, page);
+    // Q51b（DEF-427）: 伏せたページを受ける関数（戻り値の `result.pages` をなめたときと同じ値を渡す。置き場所は、入れた本体を戻す）。
+    const visitPage = options.pageVisitor?.(source) ?? null;
+    const visitStoredPage = async (index: number): Promise<void> => {
+      if (visitPage !== null && storedPages !== null) {
+        visitPage(await storedPages.decode(index));
+      }
+    };
+    // ファイルは、ページの順に、このスレッドで書く（書いた順・誤りの伝え方・途中の失敗で後のページを書かないことは、worker で作っても同じ）。
+    const writePage = async ({ pageId, pageJson, visibleText, errors, findingIds }: WrittenPageArtifact): Promise<void> => {
+      const pagePath = pageArtifactRelativePath(pageId, 'page');
+      pageChecks.push(checkedArtifactOf('page', pagePath, pageId, errors));
+      await write(pagePath, pageJson);
       if (visibleText !== null) {
-        await write(pageArtifactRelativePath(page.pageId, 'visibleText'), toLf(visibleText));
+        await write(pageArtifactRelativePath(pageId, 'visibleText'), visibleText);
       } else {
         // 前の回（中断した Run の、途中で止めた回）の `visible-text.txt` が残っていれば消す（中断した Run の再開の設計書 4.5）。
-        await removeFileIfPresent(artifactFilePath(runDirectory, pageArtifactRelativePath(page.pageId, 'visibleText')));
+        await removeFileIfPresent(artifactFilePath(runDirectory, pageArtifactRelativePath(pageId, 'visibleText')));
       }
       writtenPagePaths.push(pagePath);
-      for (const { findingId } of page.findings) {
+      for (const findingId of findingIds) {
         pageFindingIds.add(findingId);
       }
-      if (storedPages === null) {
-        pages.push(page);
-      } else {
-        await storedPages.replace(index, page);
-      }
-    });
+    };
+    // Q51a（DEF-427）: 既定の書式の置き場所は、ページの処理（戻す・伏せる・確かめる・文字列にする・伏せたページを圧縮する）を worker に分ける。伏せたページの
+    // 圧縮した本体は worker が同じ回で作るので、このスレッドで文字列にして圧縮し直さない。
+    const workerCount = storedPages !== null && storedPages.codec === ZLIB_RUN_PAGE_CODEC
+      ? pageArtifactWorkerCountOf(storedPages.length, storedPages.storedByteLength())
+      : 0;
+    if (storedPages !== null && workerCount > 1) {
+      await forEachPageArtifactInWorkers(storedPages, context, workerCount, async (prepared, index) => {
+        await writePage(prepared);
+        storedPages.replaceEncoded(index, prepared.body);
+        await visitStoredPage(index);
+      });
+    } else {
+      await forEachRunPage(result.pages, async (input, index) => {
+        const prepared = await preparePageArtifact(input, context);
+        const { page } = prepared;
+        await writePage({ ...prepared, pageId: page.pageId, findingIds: page.findings.map(({ findingId }) => findingId) });
+        if (storedPages === null) {
+          pages.push(page);
+          visitPage?.(page);
+        } else {
+          // 伏せた本体は注記を持たない（注記は、入力の置き場所の材料。Q51b）。
+          storedPages.replaceEncoded(index, await storedPages.codec.encode(page));
+          await visitStoredPage(index);
+        }
+      });
+    }
 
     // 3. run.json と audit.json の確かめ。
     const runOnlyFindings = runOnlyFindingsByPageFindingIds(source.findings, pageFindingIds);
@@ -1122,7 +1313,7 @@ export class ArtifactWriter {
     if (files.reportSummary !== undefined) {
       await writeFileAtomically(
         artifactFilePath(written.runDirectory, REPORT_SUMMARY_ARTIFACT_FILE_NAME),
-        reportSummaryBytesOf(files.reportSummary),
+        artifactJsonBytes(files.reportSummary),
         this.#rename,
       );
       writtenFiles.push(REPORT_SUMMARY_ARTIFACT_FILE_NAME);
@@ -1188,7 +1379,7 @@ export class ArtifactWriter {
    * DEF-200（設計書 `2026-11-04-beaksight-login-session-design.md` 3.4 の 9）: 操作さがしの続きのための状態の保存を、Run のディレクトリの
    * `checkpoint/discovery-state.json` に書く。書き方は `writeDiscovery` と同じ（URL の伏せ字の 1 か所 `#outgoing` を通してから `discovery-checkpoint` のスキーマで
    * 検証し、合わなければ何も書かずに `ArtifactWriteError`。一時ファイルに書いて名前を変える）。値は発見の成果物と同じ範囲の事実だけ（資格情報・token・入れた値を
-   * 持たない）。
+   * 持たない）。Q54a: 待ち行列などを journal に置く保存は、先に `appendDiscoveryCheckpointJournal` で行を足し、その位置（`journal`）を持つ値をここで書く。
    */
   async writeDiscoveryCheckpoint<TDocument extends object>(runDirectory: string, document: TDocument): Promise<string> {
     return this.#writeJobDocument('writeDiscoveryCheckpoint', 'discovery-checkpoint', DISCOVERY_CHECKPOINT_RELATIVE_PATH, runDirectory, document);
@@ -1196,7 +1387,8 @@ export class ArtifactWriter {
 
   /**
    * DEF-200: 操作さがしの続きのための状態の保存を読み、`discovery-checkpoint` のスキーマで確かめる（例外を投げない。ない・読めない・JSON でない・形が違うなら
-   * `null`）。Run・ジョブ・認証の設定・ターゲット設定の一致は、呼ぶ側（`src/worker/discovery-run.ts`）が確かめる。結果は深く凍結する。
+   * `null`）。Run・ジョブ・認証の設定・ターゲット設定の一致は、呼ぶ側（`src/worker/discovery-run.ts`）が確かめる。結果は深く凍結する。Q54a: journal を使う
+   * 保存（`discovery-checkpoint-schema/3.0`）は、journal を読み直した値を入れた全体（と `journal`）を返す。全体を書いた前の版（2.0）は、そのまま返す。
    */
   async readDiscoveryCheckpoint(runDirectory: string): Promise<unknown> {
     assertRunDirectory(runDirectory, 'readDiscoveryCheckpoint');
@@ -1206,7 +1398,21 @@ export class ArtifactWriter {
     } catch {
       return null;
     }
-    return (await validateArtifact('discovery-checkpoint', value)).ok ? deepFreeze(value) : null;
+    if (!(await validateArtifact('discovery-checkpoint', value)).ok) {
+      return null;
+    }
+    if (!isRecord(value) || value['journal'] === undefined) {
+      return deepFreeze(value);
+    }
+    // Q54a（C-12。設計書 4.3.3 と同じ読み方）: 待ち行列などは、journal を状態の保存の位置まで読み直して作る（短い・要約が違う・読み直せないなら使えない）。
+    // 作り直した値の全体を、全体を書いた保存と同じスキーマで確かめ、位置（`journal`）を添えて返す（続きの最初の保存が、ここから足す）。
+    const { journal, ...stored } = value;
+    const replayed = await readCheckpointJournal(runDirectory, DISCOVERY_CHECKPOINT_JOURNAL_RELATIVE_PATH, journal as CheckpointJournalPosition);
+    if (!replayed.ok || !isRecord(replayed.value)) {
+      return null;
+    }
+    const whole = { ...replayed.value, ...stored };
+    return (await validateArtifact('discovery-checkpoint', whole)).ok ? deepFreeze({ ...whole, journal }) : null;
   }
 
   /**
@@ -1341,6 +1547,85 @@ export class ArtifactWriter {
   }
 
   /**
+   * Q41（設計書 4.3.3）: 巡回の記録の journal（`checkpoint/frontier.jsonl`）に、1 回の保存の行（`lines`。`src/core/checkpoint-journal.ts` の形。作るのは
+   * 呼び出し側で、ここは中身を知らない）を足し、`fsync` で確定して、足した後の位置を返す。状態の保存（`writeCheckpointState`）の前に呼ぶ。
+   * - `from` は足す前の位置（前に書けた状態の保存の位置。`null` は journal の始まり）。journal を `from` の長さに切り詰めてから足す（状態の保存を置き換える
+   *   前に終わった前の回の、余った行を消す。再開した実行の最初の保存も同じ）。この書き手が返した位置なら、そのハッシュに足した分だけを加える（journal の
+   *   全部を読み直さない）。ほかの位置（読んだ保存の位置）なら、journal の先頭からその長さまでを読み直して、要約が合うことを確かめてから足す。
+   * - 行は、状態の保存と同じ伏せ字（`#outgoing`）を通して 1 行の JSON にし、読み戻した並びを `checkpoint-journal` のスキーマで確かめる。
+   * どの失敗も（スキーマに合わない、要約が合わない、入出力）、`ArtifactWriteError`。スキーマに合わなければ、何も書かない。
+   */
+  async appendCheckpointJournal(
+    runDirectory: string,
+    from: CheckpointJournalPosition | null,
+    lines: readonly CheckpointJournalLine[],
+  ): Promise<CheckpointJournalPosition> {
+    assertRunDirectory(runDirectory, 'appendCheckpointJournal');
+    if (!Array.isArray(lines)) {
+      throw new TypeError('ArtifactWriter.appendCheckpointJournal requires the list of journal lines');
+    }
+    const path = artifactFilePath(runDirectory, checkpointArtifactRelativePath('frontierJournal'));
+    return this.#appendJournal(path, 'checkpoint-journal', from, this.#outgoing(lines, { matchValues: false }, this.#checkpointStateUrlSecrets));
+  }
+
+  /**
+   * Q54a（C-12）: 操作さがしの状態の保存の journal（`checkpoint/discovery-state.jsonl`）に、1 回の保存の行を足して確定し、足した後の位置を返す。決まりは
+   * `appendCheckpointJournal` と同じ（`from` の長さに切り詰めてから足す。状態の保存（`writeDiscoveryCheckpoint`）の前に呼ぶ）。行は、状態の保存と同じ伏せ字
+   * （`writeDiscoveryCheckpoint` と同じ `#outgoing`）を通し、`discovery-checkpoint-journal` のスキーマで確かめる。どの失敗も `ArtifactWriteError`。
+   */
+  async appendDiscoveryCheckpointJournal(
+    runDirectory: string,
+    from: CheckpointJournalPosition | null,
+    lines: readonly CheckpointJournalLine[],
+  ): Promise<CheckpointJournalPosition> {
+    assertRunDirectory(runDirectory, 'appendDiscoveryCheckpointJournal');
+    if (!Array.isArray(lines)) {
+      throw new TypeError('ArtifactWriter.appendDiscoveryCheckpointJournal requires the list of journal lines');
+    }
+    const path = artifactFilePath(runDirectory, DISCOVERY_CHECKPOINT_JOURNAL_RELATIVE_PATH);
+    return this.#appendJournal(path, 'discovery-checkpoint-journal', from, this.#outgoing(lines));
+  }
+
+  /** Q41・Q54a: 伏せた行（`lines`）を 1 行ずつの JSON にしてスキーマ（`schema`）で確かめ、journal（`path`）を `from` に切り詰めて足し、`fsync` して位置を返す。 */
+  async #appendJournal(
+    path: string,
+    schema: 'checkpoint-journal' | 'discovery-checkpoint-journal',
+    from: CheckpointJournalPosition | null,
+    lines: readonly CheckpointJournalLine[],
+  ): Promise<CheckpointJournalPosition> {
+    const texts = lines.map((line) => JSON.stringify(line));
+    let written: unknown;
+    try {
+      written = JSON.parse(`[${texts.join(',')}]`);
+    } catch (error) {
+      throw new ArtifactWriteError(path, error);
+    }
+    const validation = await validateArtifact(schema, written);
+    if (!validation.ok) {
+      throw new ArtifactWriteError(path, new Error(`the lines do not match the schema ${schema}: ${validation.errors.join('; ')}`));
+    }
+    const bytes = Buffer.from(texts.map((text) => `${text}\n`).join(''), 'utf8');
+    try {
+      await mkdir(dirname(path), { recursive: true });
+      const base = from === null ? createSha256Accumulator() : this.#journalHashes.get(from) ?? await journalPrefixHash(path, from);
+      const handle = await open(path, from === null ? 'w' : 'r+');
+      try {
+        await handle.truncate(base.byteLength);
+        await handle.write(bytes, 0, bytes.byteLength, base.byteLength);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      const appended = base.append(bytes);
+      const position: CheckpointJournalPosition = Object.freeze({ length: appended.byteLength, sha256: appended.sha256 });
+      this.#journalHashes.set(position, appended);
+      return position;
+    } catch (error) {
+      throw new ArtifactWriteError(path, error);
+    }
+  }
+
+  /**
    * 状態の保存（R2 の `createRunCheckpoint` の値）を、`checkpoint/state.json` に書く（設計書 4.1、4.3）。
    * 値を `checkpoint` のスキーマで検証し、合わなければ何も書かずに（今の `state.json` も動かさずに）`ArtifactWriteError` を投げる。
    * 合えば、次の順に書く。
@@ -1355,7 +1640,7 @@ export class ArtifactWriter {
     assertRunDirectory(runDirectory, 'writeCheckpointState');
     const path = artifactFilePath(runDirectory, checkpointArtifactRelativePath('state'));
     const previousPath = artifactFilePath(runDirectory, checkpointArtifactRelativePath('previousState'));
-    const data = await checkpointJson('checkpoint', path, this.#outgoing(state, { matchValues: false }));
+    const data = await checkpointJson('checkpoint', path, this.#outgoing(state, { matchValues: false }, this.#checkpointStateUrlSecrets));
     await this.#writeFileDurably(path, data, async () => {
       try {
         await this.#rename(path, previousPath);
@@ -1592,13 +1877,13 @@ export class ArtifactWriter {
 /**
  * Run のディレクトリ（`root`。絶対パス）の中のディレクトリ（`relativeDirectory`。`null` は Run のディレクトリそのもの）の中身を、
  * 名前の順に返す。ない場合と、途中のどれかの区切り（例: `checkpoint/pages` の `checkpoint`）を含めて、リンク（symlink、junction）か、
- * ディレクトリでない場合は、空の一覧にする（リンクをたどらない。`lstat` は最後の区切りのリンクしか見分けないので、区切りごとに確かめる）。
+ * ディレクトリでない場合は、空の一覧にする（リンクの判定は読む側と共用の `inspectRealArtifactEntry`。A-10）。
  * 読めないほかの失敗は `ArtifactWriteError` を投げる。
  */
 async function listRealDirectory(root: string, relativeDirectory: string | null): Promise<readonly Dirent[]> {
   const path = relativeDirectory === null ? root : artifactFilePath(root, relativeDirectory);
   try {
-    if (relativeDirectory !== null && !(await hasRealDirectorySegments(root, relativeDirectory))) {
+    if (relativeDirectory !== null && (await inspectRealArtifactEntry(root, relativeDirectory)).kind !== 'DIRECTORY') {
       return [];
     }
     const entries = await readdir(path, { withFileTypes: true });
@@ -1612,37 +1897,13 @@ async function listRealDirectory(root: string, relativeDirectory: string | null)
 }
 
 /**
- * Run のディレクトリ（`root`）からの相対パス（`relativeDirectory`。区切りは `/`）の、どの区切りも、リンク（symlink、junction）でない
- * ディレクトリか（`lstat` は最後の区切りのリンクしか見分けないので、区切りごとに確かめる）。区切りがない場合は、`lstat` の `ENOENT` を
- * そのまま投げる（呼び出し側が、ないものとして扱う）。
- */
-async function hasRealDirectorySegments(root: string, relativeDirectory: string): Promise<boolean> {
-  const segments = relativeDirectory.split('/');
-  for (let count = 1; count <= segments.length; count += 1) {
-    if (!(await lstat(artifactFilePath(root, segments.slice(0, count).join('/')))).isDirectory()) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
  * Run のディレクトリ（`root`）からの相対パス（`relativePath`）に、リンクをたどらずに、その種類（`kind`）のものがあるか。親の区切りも、
- * どれもリンクでないディレクトリでなければならない。ない場合は偽。調べられないほかの失敗は `ArtifactWriteError` を投げる。
+ * どれもリンクでないディレクトリでなければならない（`inspectRealArtifactEntry`）。ない場合は偽。調べられないほかの失敗は `ArtifactWriteError` を投げる。
  */
 async function isRealEntry(root: string, relativePath: string, kind: 'directory' | 'file'): Promise<boolean> {
-  const separator = relativePath.lastIndexOf('/');
-  const path = artifactFilePath(root, relativePath);
   try {
-    if (separator > 0 && !(await hasRealDirectorySegments(root, relativePath.slice(0, separator)))) {
-      return false;
-    }
-    const entry = await lstat(path);
-    return kind === 'directory' ? entry.isDirectory() : entry.isFile();
+    return (await inspectRealArtifactEntry(root, relativePath)).kind === (kind === 'directory' ? 'DIRECTORY' : 'FILE');
   } catch (error) {
-    if (errorCodeOf(error) === 'ENOENT') {
-      return false;
-    }
-    throw new ArtifactWriteError(path, error);
+    throw new ArtifactWriteError(artifactFilePath(root, relativePath), error);
   }
 }

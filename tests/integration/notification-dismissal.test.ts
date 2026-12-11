@@ -17,13 +17,13 @@ import { BEFORE_HIDE_SCREENSHOT_DIRECTORY } from '../../src/core/artifact-layout
 import type { EvidenceRecordFor, PageAuditOutcome } from '../../src/core/contracts.js';
 import { wait } from '../../src/core/deadline.js';
 import type { NotificationOverlayEvidence } from '../../src/core/evidence-types.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { BROWSER_DEFAULT_FAVICON_PATH } from '../../src/safety/request-policy.js';
-import { executeAuditRun } from '../../src/cli/audit-run.js';
+import { executeAuditRun } from '../../src/orchestration/audit-run.js';
 import { EVIDENCE_SUFFICIENCY_TEXT, NOTIFICATION_OVERLAY_TEXT } from '../../src/presentation/messages.js';
 import { launchTestDefaultChromium, useHeadlessChromium } from '../helpers/chromium.js';
 import { fastRunConfig, findTextOccurrences, readRunArtifactFiles } from '../helpers/run-harness.js';
@@ -31,8 +31,10 @@ import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loo
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { countRgbPixels } from '../helpers/png-pixels.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { PRODUCTION_OBSERVATION_WINDOWS, type ObservationWindows } from '../../src/core/observation-windows.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 180_000;
 /** 閉じた後に遅れて届く要求を待つ時間（ms）。 */
 const LATE_REQUEST_WAIT_MS = 1_000;
 /** 通知の枠の背景の色（写しの中で数える。ほかの所に使わない色）。 */
@@ -302,7 +304,12 @@ interface AuditSession {
   readonly close: () => Promise<void>;
 }
 
-async function openAuditSession(options: { readonly sessionLostPathPrefix?: string } = {}): Promise<AuditSession> {
+/**
+ * 1 つの Page Auditor を開く。観察の窓は、テストの短い一式（`TEST_SHORT_AUDIT_OBSERVATION_WINDOWS`）。閉じる押下の後に遅れて動く枠（遅れ 300〜1,500ms）を確かめる場面は、
+ * 遅れを押す期間（`notification.dismissWaitMs`）の中に置くために本番の一式を渡す（短い一式では、遅れが押す期間の外に出て、場面の意味が変わる）。
+ */
+async function openAuditSession(options: { readonly sessionLostPathPrefix?: string; readonly observationWindows?: ObservationWindows } = {}): Promise<AuditSession> {
+  const observationWindows = options.observationWindows ?? TEST_SHORT_AUDIT_OBSERVATION_WINDOWS;
   const screenshotRootDirectory = await mkdtemp(join(tmpdir(), 'beaksight-notification-'));
   const config = createTestConfig(server.origin, '/notice/1', {
     crawl: { minNavigationIntervalMs: 200 },
@@ -313,12 +320,12 @@ async function openAuditSession(options: { readonly sessionLostPathPrefix?: stri
   const allocator = new IdAllocator();
   const auditor = new PageAuditor({
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), {
-      ...TEST_FACTORY_OPTIONS, navigationPacer, ...auditSendOptionsOf(config, []),
+      ...TEST_FACTORY_OPTIONS, navigationPacer, ...auditSendOptionsOf(config, []), observationWindows,
     }),
+    observationWindows,
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory,
     navigationPacer,
     safetyViolationRecorded: () => false,
@@ -383,7 +390,7 @@ describe('NO-2: the new Rules show in the report without changing the report cod
         output: { directory: outputDirectory },
       });
       const outcome = await executeAuditRun(config, {
-        launchBrowser: () => launchTestDefaultChromium(), clock: () => new Date(), now: () => Date.now(),
+        launchBrowser: () => launchTestDefaultChromium(), clock: SYSTEM_CLOCK, observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
       }, { startNew: true }, {});
       expect(outcome.kind).toBe('RAN');
       if (outcome.kind !== 'RAN') return;
@@ -400,7 +407,7 @@ describe('NO-2: the new Rules show in the report without changing the report cod
     } finally {
       await rm(outputDirectory, { recursive: true, force: true });
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('NO-2: closing notification frames before the audit', () => {
@@ -436,7 +443,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('reports and hides a frame that stays after the press and a large frame without a close button', async () => {
     const session = await openAuditSession();
@@ -468,7 +475,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 1: presses the close button of a full modal too, and AUD-2: reports a full modal that stays after the press but keeps it open', async () => {
     const session = await openAuditSession();
@@ -494,7 +501,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('AUD-2: audits a modal dialog without a close word open, does not report its blocked background, and reports a cover inside the dialog', async () => {
     const session = await openAuditSession();
@@ -531,7 +538,7 @@ describe('NO-2: closing notification frames before the audit', () => {
   });
 
   it('RB-14a (X11): lets the move of a close press reach the site, and does not measure the moved page (PARTIAL with the reason)', async () => {
-    const session = await openAuditSession();
+    const session = await openAuditSession({ observationWindows: PRODUCTION_OBSERVATION_WINDOWS });
     try {
       for (const [path, moved] of [['/move', 'GET /moved'], ['/late-submit', 'POST /api/late-form'], ['/detach', 'GET /moved'], ['/reload', null]] as const) {
         requests.length = 0;
@@ -548,7 +555,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('RB-14a (X11): sends of a close press go to the current rules, and a send with a credential in the URL does not reach the site', async () => {
     const session = await openAuditSession();
@@ -567,7 +574,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   // RB-9: 押す名前とリンクの見分け（fix round 2 の I-1〜I-5・M-3、fix round 3 の R-I1、fix round 4 の N-I2）は、notification-overlay の結合の読み取りの
   // 場面と、見分けの単体で確かめる。押した後の輪（fix round 2 の I-7、fix round 6）は、偽の口の単体（notification-dismissal-steps）で確かめる。
@@ -576,7 +583,7 @@ describe('NO-2: closing notification frames before the audit', () => {
   // 押さないことは `destructive-action-guard` が確かめる。
   // SD-2（設計書 `2026-11-16-beaksight-action-based-delete-guard-design.md` 2.4）: 許可の外への main frame の移動は届く（止めない）。移った画面は測らない。
   it('fix round 3 (R-C1, R-I4): a late move to another Origin arrives and popups are stopped without violations, and the page is not measured', async () => {
-    const session = await openAuditSession();
+    const session = await openAuditSession({ observationWindows: PRODUCTION_OBSERVATION_WINDOWS });
     try {
       for (const path of ['/later-move-other', '/popup'] as const) {
         requests.length = 0;
@@ -594,7 +601,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 3 (R-M1, R-M3): moves in the same document are not counted, and a close button in a dialog form is pressed without sends', async () => {
     const session = await openAuditSession();
@@ -615,10 +622,10 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 4 (N-I1): a late move to the login page in the press period is judged as the end of the session', async () => {
-    const session = await openAuditSession({ sessionLostPathPrefix: '/login' });
+    const session = await openAuditSession({ sessionLostPathPrefix: '/login', observationWindows: PRODUCTION_OBSERVATION_WINDOWS });
     try {
       const { outcome } = await session.audit('/later-login');
       await wait(LATE_REQUEST_WAIT_MS);
@@ -627,10 +634,10 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 5 (F4-M2): a late move to the login page of another Origin in the press period is not judged as the end of the session', async () => {
-    const session = await openAuditSession({ sessionLostPathPrefix: '/login' });
+    const session = await openAuditSession({ sessionLostPathPrefix: '/login', observationWindows: PRODUCTION_OBSERVATION_WINDOWS });
     try {
       otherRequests.length = 0;
       const { outcome } = await session.audit('/later-other-login');
@@ -642,7 +649,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 5 (F4-I1): does not press the sending buttons in a dialog form, and does not count them as moves', async () => {
     const session = await openAuditSession();
@@ -662,7 +669,7 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('fix round 7 (F5-I1): decides a dialog form by the method the browser decides, not by the attribute text', async () => {
     const session = await openAuditSession();
@@ -682,5 +689,5 @@ describe('NO-2: closing notification frames before the audit', () => {
     } finally {
       await session.close();
     }
-  }, TEST_TIMEOUT_MS);
+  });
 });

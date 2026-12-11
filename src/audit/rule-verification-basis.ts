@@ -5,7 +5,9 @@
  *   表と Rule の一覧の一致（書き漏れと余分）は `tests/unit/rule-verification.test.ts` が確かめる（このファイルは Rule の一覧を import しない。表示用モデルが
  *   import できるようにするため。`RULE_CATALOG` を読めるのは登録先と Rule Engine だけ。ARCH07。先例は `rule-block-sensitivity.ts`）。
  * - 指摘ごとの判定（欠けがあれば `UNVERIFIED`）は、表示用モデル（`src/report/view-model.ts`）が 1 回だけ行う。このファイルは表だけ。
+ * - R12-U2: Rule ごとの「BeakSight では取れない情報」の表（`RULE_UNAVAILABLE_INFORMATION_TABLE`）も、ここに持つ。
  */
+import { UNAVAILABLE_INFORMATION_CODES, type UnavailableInformationCode } from '../presentation/messages.js';
 
 /**
  * 検証の根拠の閉じた一覧（弱い順）。
@@ -121,3 +123,30 @@ export function ruleVerificationBasisOf(ruleId: string): RuleVerificationBasis {
     ?? BY_PREFIX.find((entry) => entry.ruleIdPrefix !== undefined && ruleId.startsWith(entry.ruleIdPrefix))?.basis
     ?? UNLISTED_RULE_VERIFICATION_BASIS;
 }
+
+const [SUBMISSION_RESULT, PUBLISHING_HISTORY, EDITOR_SOURCE, MEASUREMENT_VARIANCE] = UNAVAILABLE_INFORMATION_CODES;
+
+/** R12-U2: 表の行（Rule の一覧に、同じ 1 つの符号を付ける）。 */
+const unavailable = (ruleIds: readonly string[], code: UnavailableInformationCode): readonly (readonly [string, readonly UnavailableInformationCode[]])[] =>
+  ruleIds.map((ruleId) => [ruleId, Object.freeze([code])] as const);
+
+/**
+ * R12-U2: 指摘の ruleId ごとの、BeakSight では取れない情報の符号（符号の閉じた一覧と文は表示カタログの `UNAVAILABLE_INFORMATION_CODES`）。鍵は指摘の
+ * ruleId（axe の Rule は、接頭辞の後に大文字にした axe のルール ID）。表にない ruleId は、取れない情報を持たない（今までの指摘の形のまま）。
+ * - 送信の後の結果: 送り先の空の form の指摘（公開の監査では送信しない）。
+ * - 公開・移動・移行の履歴: 行き先のページの 4xx・内部リンクの切れ・題名の重なり（サイトの管理の画面は見ない）。
+ * - 編集の画面の書式・部品の生成元: 見出しの規則と同じ id（公開された HTML だけを見る）。
+ * - 計測のばらつき: 性能の規則（1 回だけ測る。`SINGLE_MEASUREMENT` と同じ事実で、確信度は重ねて下げない）。
+ */
+export const RULE_UNAVAILABLE_INFORMATION_TABLE: ReadonlyMap<string, readonly UnavailableInformationCode[]> = new Map([
+  ...unavailable(['FORM_WITHOUT_ACTION'], SUBMISSION_RESULT),
+  ...unavailable(['HTTP_4XX', 'BROKEN_INTERNAL_LINK', 'DUPLICATE_PAGE_TITLE'], PUBLISHING_HISTORY),
+  ...unavailable(['A11Y_HEADING_ORDER', 'A11Y_EMPTY_HEADING', 'A11Y_PAGE_HAS_HEADING_ONE', 'DUPLICATE_ELEMENT_ID'], EDITOR_SOURCE),
+  ...unavailable(['POOR_LCP', 'POOR_FCP', 'POOR_CLS', 'POOR_TTFB', 'POOR_INP'], MEASUREMENT_VARIANCE),
+]);
+
+const NO_UNAVAILABLE_INFORMATION: readonly UnavailableInformationCode[] = Object.freeze([]);
+
+/** R12-U2: 指摘の ruleId の、BeakSight では取れない情報の符号（表になければ空）。 */
+export const ruleUnavailableInformationOf = (ruleId: string): readonly UnavailableInformationCode[] =>
+  RULE_UNAVAILABLE_INFORMATION_TABLE.get(ruleId) ?? NO_UNAVAILABLE_INFORMATION;

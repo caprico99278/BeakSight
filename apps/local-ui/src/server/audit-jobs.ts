@@ -1,16 +1,16 @@
 /**
  * 画面のサーバの監査のジョブの管理（Task 24 の設計書 3 章、4.4。T24f）。サーバだけで使う。
  * - 画面のサーバの process の中に、`createAuditJobManager` を 1 つだけ作って使い回す（管理データの接続 `control-store` と同じ形）。
- *   データの根とワーカーの入口は `local-ui-runtime` が決める（本番は、リポジトリの root と `<root>/dist/worker/audit-worker.js`。`npm run build`
+ *   データの根とワーカーの入口は `local-ui-runtime` が決める（本番は、リポジトリの root と、起動のときの今の版の `worker/audit-worker.js`。`npm run build`
  *   の出力。`npm run ui` は、ビルドしてから起動する）。ワーカーの cwd はデータの根。
  * - ターゲット設定の読み直し（開始の直前の検証し直し）は、プロファイルの画面と同じ `loadConfig` の形（`loadTargetContext`）。
  * - 作るとき（最初に使うとき）に、前の画面のサーバで終わっていなかったジョブの行を中断に直す（`recoverInterruptedJobs`）。本番の起動の部品と
- *   開発のサーバは、待ち受けの前（開発のサーバは待ち受けを始めたとき）に `prepareLocalUiAuditJobs` を呼ぶ。
+ *   開発のサーバは、待ち受けを始めたとき（Q24（D-07）: port の使用中で止まるときは呼ばない）に `prepareLocalUiAuditJobs` を呼ぶ。
  * - 終わり（本番の起動の部品の SIGINT・SIGTERM と、開発のサーバの終わり）に `shutdownLocalUiAuditJobs` を呼ぶ（名前つきの時間だけ待つ）。
  * - 背後の処理の誤りは、画面のサーバを落とさずに、コンソールに日本語の見出しと英語の詳細を出す。
  * - 画面のサーバは同時に 1 つだけ（独立レビュー T24R の C1、DEF-061。T24h-4）: ジョブの管理を作るときに、管理データの中の管理のロックを取る。
  *   ほかの画面のサーバ（本番と開発、`--port` の違いを含む）が動いていれば、管理を作らず（前のジョブの行も直さず）、起動の部品に日本語の説明を
- *   返す（`prepareLocalUiAuditJobs`）。起動の部品は、待ち受けずに終了コード 1 で止まる。
+ *   返す（`prepareLocalUiAuditJobs`）。起動の部品は、待ち受けを閉じて終了コード 1 で止まる。
  * - T26e: ジョブの管理には、資格情報の画面と同じ資格情報のファイルの部品を渡す（`credential-runtime.ts`。書くのは画面のサーバだけ）。
  */
 import { join } from 'node:path';
@@ -38,8 +38,8 @@ let state: { readonly manager: AuditJobManager; readonly recovered: number } | n
 /** 終わりの後始末を始めた（その後は、ジョブの管理を作り直さない）。 */
 let shutDown = false;
 
-/** 監査のワーカーの入口（絶対パス。本番は `<root>/dist/worker/audit-worker.js`。RB-7: `local-ui-runtime` の 1 か所から読む）。 */
-export const localUiWorkerPath = (): string => localUiRuntimeOptions().workerPath;
+/** 監査のワーカーの入口（絶対パス。本番は起動のときの今の版。RB-7: `local-ui-runtime` の 1 か所から読む）。 */
+const localUiWorkerPath = (): string => localUiRuntimeOptions().workerPath;
 
 /** 起動のときの準備の結果。作れなければ（ほかの画面のサーバが動いている）、コンソールに出す行。 */
 export type LocalUiAuditJobsPreparation =
@@ -54,10 +54,15 @@ const create = (port: number | null): { readonly manager: AuditJobManager; reado
   if (shutDown) {
     throw new Error('the audit job manager of the local UI server is shut down');
   }
+  const { workerVersions } = localUiRuntimeOptions();
   const manager = createAuditJobManager({
     database: localUiStore(),
     repositoryRoot: join(localUiRepositoryRoot()),
     workerPath: localUiWorkerPath(),
+    // PERF-09 G5（設計書 `2026-11-26-beaksight-perf-09-lane-governor-design.md` 7 章の 1）: 操作のさがしの 2 本目のログインを入れる（ユーザーの判断）。
+    discoveryLaneLogin: true,
+    // SWAP-2 束 C1: 新しい作業を、条件を満たせば新しい版で始める（組み立てた画面のサーバだけ）。
+    ...(workerVersions === undefined ? {} : { workerVersions }),
     resolveContext: async (targetConfigPath) => (await loadTargetContext(targetConfigPath)).context,
     onBackgroundError: (error) => {
       console.error(LOCAL_UI_JOB_CONSOLE_TEXT.backgroundError, errorMessageOrString(error));

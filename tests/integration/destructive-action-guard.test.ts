@@ -19,12 +19,12 @@ import { DEFAULT_EXCLUDED_URL_WORDS } from '../../src/core/default-excluded-url-
 import { wait } from '../../src/core/deadline.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
-import { discoverPageCandidates } from '../../src/discovery/discover-page.js';
+import { discoverPageCandidates } from '../../src/browser/discovery/discover-page.js';
 import { auditInteraction } from '../../src/interaction/isolated-auditor.js';
 import { discoverInteractionCandidates } from '../../src/interaction/discover-candidates.js';
 import { dismissNotificationFrames } from '../../src/interaction/notification-overlay.js';
 import { probeDiscoveredSubmissions } from '../../src/interaction/submission-probe.js';
-import { auditSendOptionsOf } from '../../src/orchestration/audit-send-options.js';
+import { auditSendOptionsOf } from '../../src/browser/audit-send-options.js';
 import { AuditStageMonitor } from '../../src/safety/passive-request-guard.js';
 import { SafetyLedger } from '../../src/safety/safety-ledger.js';
 import { BOTH_CHROMIUM_LAUNCHERS, useSharedRunBrowser } from '../helpers/chromium.js';
@@ -240,11 +240,13 @@ describe.each(BOTH_CHROMIUM_LAUNCHERS)('SD-1: destructive actions are judged bef
       deadlineAtMs: Date.now() + GATE_INTERACTION_TIMING.overallMs,
     });
     await settleLateDeliveries(LATE_REQUEST_WAIT_MS, server);
-    // 押すと、凍結の中で Guard が書き込みの POST を止めて記録する（押した証拠。BLOCKED_BY_SAFETY）。押さなければ理由のコードが残り、止めた記録はない。
+    // 押すと、凍結の中で Guard が書き込みの POST を止めて記録する（押した証拠）。DEF-318（設計書 2 章の 3）: 止めた要求は結果の止めの印にしない（押下の結果は
+    // 観察した変化で決まる）。押さなければ理由のコードが残り、止めた記録はない。
     const blockedPress = result.safety.blockedInteractionRequests.some(({ url }) => new URL(url).pathname === `/api/press-${id}`);
-    expect([result.status, result.reason, blockedPress]).toEqual(expected
-      ? ['BLOCKED_BY_SAFETY', 'SAFETY_FREEZE_BLOCKED', true]
-      : ['REJECTED_UNSAFE', 'DESTRUCTIVE_ACTION_SKIPPED', false]);
+    expect([result.status === 'REJECTED_UNSAFE' ? result.reason : 'PRESSED', blockedPress]).toEqual(expected
+      ? ['PRESSED', true]
+      : ['DESTRUCTIVE_ACTION_SKIPPED', false]);
+    expect(result.status).not.toBe('BLOCKED_BY_SAFETY');
     // サーバ: 押さなかったボタンの合図（読み取りの GET）は届かない。読み取りでない要求は、どの場面でも届かない（押したボタンの POST は凍結で止まる）。
     if (!expected) {
       expect(requests.filter((line) => line.startsWith('GET /beacon'))).toEqual([]);

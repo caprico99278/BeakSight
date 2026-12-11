@@ -48,9 +48,9 @@ import type {
 import type { LOCAL_UI_FRAME_TEXT } from '../../../../src/presentation/messages.js';
 import type { LOCAL_UI_JOB_SUMMARY_TEXT } from '../../../../src/presentation/messages.js';
 import type { AuditPrimaryStartKind, JobSummaryActiveResult, JobSummaryFinishedResult } from '../server/audit-job-functions';
-import type { JobSummaryChainStage } from './job-summary-values';
+import type { JobSummaryChainStage } from '../shared/job-summary-values';
 import type { LOCAL_UI_AUDIT_TEXT } from '../../../../src/presentation/messages.js';
-import type { NoticeKind } from '../components/Notice';
+import type { NoticeKind } from './notice-kind';
 import type { AutomatedLoginResult, AutomatedLoginSubmission } from '../../../../src/control/auth/automated-login-results.js';
 import type { CredentialChangeKind } from '../../../../src/control/credentials/credential-store.js';
 import type { AuditMode, AuthStrategy, EnvironmentKind, ProfileValidationErrorCode } from '../../../../src/control/contracts.js';
@@ -81,7 +81,7 @@ import type {
 } from '../../../../src/control/discovery-view.js';
 import type { DiscoveryIndexDrift } from '../../../../src/control/job/discovery-index-store.js';
 import type { ReadCheckDefinitionRejectionReason } from '../../../../src/control/read-check-policy.js';
-import type { AuthSetupFreshness, AuthSetupStoreRejectionReason } from '../../../../src/control/store/auth-setup-store.js';
+import type { AuthSetupFreshness } from '../../../../src/control/store/auth-setup-store.js';
 import type { LoginTransport } from '../../../../src/control/auth/auth-setup-contracts.js';
 import type { ProfileStatus } from '../../../../src/control/store/profile-records.js';
 import type {
@@ -167,7 +167,7 @@ import type {
 import type { SCENARIO_DRAFT_REJECTION_DESCRIPTIONS, SCENARIO_REQUEST_REJECTION_DESCRIPTIONS } from '../../../../src/presentation/messages.js';
 import type { CredentialRequestRejectionReason } from '../server/credential-errors';
 import type { ScenarioRequestLocalRejectionReason } from '../server/scenario-facts';
-import type { ScenarioDisplayState } from './scenarios';
+import type { ScenarioDisplayState } from '../shared/scenarios';
 import type { ProfileAction, ProfileNextStep, ProfileStageKind } from './next-steps';
 import type { LOCAL_UI_NEXT_STEP_TEXT } from '../../../../src/presentation/messages.js';
 import type {
@@ -196,6 +196,8 @@ import type {
   TargetCrawlLimitField,
   TargetCrawlLimitProblemCode,
   TargetCrawlLimitsChangeFailure,
+  TargetCrawlSamplingChoice,
+  TargetCrawlSamplingProblemCode,
   TargetSiteProblem,
 } from '../../../../src/config/target-config-draft.js';
 import type { IncompleteReasonCode, RunExecutionEndReason, RunStatus, SessionLostDetail } from '../../../../src/core/contracts.js';
@@ -210,9 +212,10 @@ import type {
   TARGET_CONFIG_CREATION_FAILURE_DESCRIPTIONS,
   TARGET_CRAWL_LIMIT_PROBLEM_DESCRIPTIONS,
   TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS,
+  TARGET_CRAWL_SAMPLING_PROBLEM_DESCRIPTIONS,
   TARGET_SITE_PROBLEM_DESCRIPTIONS,
 } from '../../../../src/presentation/messages.js';
-import type { InputRuleState } from './data-rules';
+import type { InputRuleState } from '../shared/data-rules';
 import type { CredentialEnvironmentState } from '../server/credential-runtime';
 import type { AuditJobLoginConfirmRejectionReason } from '../../../../src/control/job/audit-job-manager.js';
 import type { AuditJobAutomatedLoginUnavailableReason, AuditJobLoginAutoRegistrationSkipReason } from '../../../../src/control/job/job-store.js';
@@ -231,8 +234,9 @@ import type { AutomatedLoginSetupRejectionReason, AutomatedLoginSetupRollback } 
 // FM2e: 自動ログインにする画面の文言（型だけ。理由と戻しの一覧の網羅）。
 import type { LOCAL_UI_AUTOMATED_LOGIN_SETUP_TEXT } from '../../../../src/presentation/messages.js';
 import type { LOCAL_UI_UNUSABLE_PROFILE_TEXT, LOCAL_UI_WRITE_SCREENS_TEXT } from '../../../../src/presentation/messages.js';
-import type { WriteScreenCheckRejection, WriteScreenRowState } from '../server/write-screen-functions';
-import type { InspectionWriteOutcome, WriteScreenNotCheckableKind, WriteScreenUpdateState } from './write-screen-values';
+import type { WriteScreenCheckRejection } from '../server/write-screen-functions';
+import type { WriteScreenRowState } from '../../../../src/control/approval-view.js';
+import type { InspectionWriteOutcome, WriteScreenNotCheckableKind, WriteScreenUpdateState } from '../shared/write-screen-values';
 import type { UnusableProfileReason } from '../../../../src/control/unusable-profile.js';
 // MI-3: 入口の確かめの後の認証の設定の状態の一覧（型だけ）。
 import type { EntryCheckAuthSetupState } from '../../../../src/control/auth/auth-setup-proposal.js';
@@ -286,6 +290,13 @@ export type TargetCrawlLimitsChangeFailureDescriptionsCoverEveryReason = AssertT
   SameKeys<TargetCrawlLimitsChangeFailure, keyof typeof TARGET_CRAWL_LIMITS_CHANGE_FAILURE_DESCRIPTIONS>
 >;
 export type CrawlLimitFieldLabelsCoverEveryField = AssertTrue<SameKeys<TargetCrawlLimitField, keyof typeof LOCAL_UI_CRAWL_LIMITS_TEXT.fields>>;
+// S1b: 似た画面の読み方の選択肢と、場所の欄の誤りのすべてに、文言がある。
+export type CrawlSamplingChoiceLabelsCoverEveryChoice = AssertTrue<
+  SameKeys<TargetCrawlSamplingChoice, keyof typeof LOCAL_UI_CRAWL_LIMITS_TEXT.sampling.choices>
+>;
+export type TargetCrawlSamplingProblemDescriptionsCoverEveryCode = AssertTrue<
+  SameKeys<TargetCrawlSamplingProblemCode, keyof typeof TARGET_CRAWL_SAMPLING_PROBLEM_DESCRIPTIONS>
+>;
 
 // T44e（Task 44 の設計書 P2-7）: ジョブの画面の「次にできること」は、終わり方と Run の状態のすべてにある（成功は `null`）。
 type JobNextSteps = typeof LOCAL_UI_JOB_NEXT_STEPS;
@@ -544,7 +555,7 @@ export type AutomatedLoginSetupTextCoversEveryRollback = AssertTrue<
 // OP-3（設計書 `2026-10-27-beaksight-one-pass-flow-design.md` 4.1 の D6・D7'）: 「書き込みにも使う」の確認のダイアログと文言はなくした（切り替えは、一覧の
 // チェックの保存が中で行い、拒んだときは `LOCAL_UI_WRITE_SCREENS_TEXT.rejections.MODE_SWITCH_FAILED` の 1 行を出す）。
 // OP-2 の修正の 2 回目（判断 2・R1）: サイトの画面の一覧の、試せない行の理由の種類と、更新の 1 行の状態と、行の状態と、保存を拒む理由のすべてに文言がある（値の
-// 一覧は `src/display/write-screen-values.ts` と `src/server/write-screen-functions.ts`）。
+// 一覧は `src/shared/write-screen-values.ts` と `src/server/write-screen-functions.ts`）。
 export type WriteScreensTextCoversEveryNotCheckableKind = AssertTrue<
   SameKeys<WriteScreenNotCheckableKind, keyof typeof LOCAL_UI_WRITE_SCREENS_TEXT.notCheckable>
 >;
@@ -567,7 +578,7 @@ export type UnusableProfileTextCoversEveryReason = AssertTrue<
   SameKeys<UnusableProfileReason, keyof typeof LOCAL_UI_UNUSABLE_PROFILE_TEXT.reasons>
 >;
 // PL-V（設計書 `2026-10-26-beaksight-plain-ui-design.md` 13 章の 6）: 知らせの種類のすべてに、見出しがないときに出す種類の語がある（種類の一覧は
-// `components/Notice.tsx` の `NoticeKind`）。
+// `display/notice-kind.ts` の `NoticeKind`）。
 export type NoticeKindTextCoversEveryKind = AssertTrue<SameKeys<NoticeKind, keyof typeof LOCAL_UI_FRAME_TEXT.noticeKinds>>;
 // PL-W（設計書 `2026-10-26-beaksight-plain-ui-design.md` 3 章の 2・4）: 要求の種類のすべてに、画面の日本語の名前がある（値の一覧は
 // `src/control/worker-protocol.ts` の `WORKER_REQUEST_RESOURCE_TYPES`）。
@@ -580,7 +591,7 @@ export type JobSummaryTextCoversEveryActiveResult = AssertTrue<
   SameKeys<Exclude<JobSummaryActiveResult, 'STOPPING'>, keyof typeof LOCAL_UI_JOB_SUMMARY_TEXT.active>
 >;
 export type JobSummaryTextCoversEveryFinishedResult = AssertTrue<SameKeys<JobSummaryFinishedResult, keyof typeof LOCAL_UI_JOB_SUMMARY_TEXT.finished>>;
-// OP-G2（OP-G の指示書の 6）: 点検の画面にとどまる間の今の段のすべてに、結果の 1 行の文言がある（値の一覧は `display/job-summary-values.ts` の
+// OP-G2（OP-G の指示書の 6）: 点検の画面にとどまる間の今の段のすべてに、結果の 1 行の文言がある（値の一覧は `shared/job-summary-values.ts` の
 // `JOB_SUMMARY_CHAIN_STAGES`）。
 export type JobSummaryTextCoversEveryChainStage = AssertTrue<SameKeys<JobSummaryChainStage, keyof typeof LOCAL_UI_JOB_SUMMARY_TEXT.chainStage>>;
 // OP-H: 今の段の一覧の、段の値は、IPC の契約の読み取りの段と書き込みの段のちょうど全部（`NEXT` は段と段の間）。

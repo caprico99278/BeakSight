@@ -15,7 +15,7 @@ import type { AuditConfig } from '../../src/config/types.js';
 import type { AuditRunResult, PageAuditResult } from '../../src/core/contracts.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor } from '../../src/orchestration/page-auditor.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
@@ -25,8 +25,9 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
-const TEST_TIMEOUT_MS = 5 * 60_000;
 const SECRET_VALUE = 'abcdef0123456789';
 /** 遅いデータの画面: データの要求を始めるまでの待ちと、サーバが応答を返すまでの時間（LCP・FCP が poor の境界を超える長さ）。 */
 const SLOW_START_MS = 1_500;
@@ -150,11 +151,11 @@ const auditPages = async (origin: string, paths: readonly string[], approvedServ
   });
   const allocator = new IdAllocator();
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     // 画像を撮らない設定なので、ディレクトリには書かない。
     screenshotRootDirectory: join(tmpdir(), 'beaksight-http-error-context-unused'),
     navigationPacer: createTestNavigationPacer(config),
@@ -218,7 +219,7 @@ describe('AUD-7: the context of the HTTP error responses', () => {
     expect(model.summary.httpErrorsNotCounted.responses).toEqual(expect.arrayContaining([
       expect.objectContaining({ pageId: recovered.pageId, viewport: 'desktop', status: 401, recovered: true, retryStatuses: [200], errorDisplay: 'NOT_SHOWN' }),
     ]));
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('turns the 401 of the approved service origin into COLLECTION_CAUSED (DEF-206)', async () => {
     const origin = await startSite();
@@ -232,7 +233,7 @@ describe('AUD-7: the context of the HTTP error responses', () => {
     const view = model.findings.find(({ finding: value }) => value.findingId === finding?.findingId);
     expect(view?.beaksightBlockRelation).toMatchObject({ relation: 'POSSIBLE', reason: 'APPROVED_SERVICE_UNAUTHORIZED' });
     expect(view?.verification.httpError?.errorClass).toBe('COLLECTION_CAUSED');
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-6b: the link checks from the facts of the crawl', () => {
@@ -256,7 +257,7 @@ describe('AUD-6b: the link checks from the facts of the crawl', () => {
     });
     expect(byHref.get('/unread')).toMatchObject({ status: 'UNVERIFIED', unverified: { reason: 'TARGET_NOT_AUDITED' } });
     expect(linkChecks.counts).toMatchObject({ navigated: 1, unverified: 1 });
-  }, TEST_TIMEOUT_MS);
+  });
 });
 
 describe('AUD-6c: the observation scope of the performance values', () => {
@@ -269,6 +270,10 @@ describe('AUD-6c: the observation scope of the performance values', () => {
     const performance = slow.evidence.find((record) => record.type === 'performance' && record.viewport === 'desktop');
     expect(performance?.type === 'performance' ? performance.payload.webVitals?.INP.status : undefined).toBe('NOT_OBSERVED');
     expect(performance?.type === 'performance' ? performance.payload.operationsBeforeMeasurement : undefined).toEqual({ scrolled: true, notificationFramePressed: false });
+    // R12-U5: 測った条件（新しい Context の初回の 1 回）と、スクロールの前に読んだ CLS とその位置を残す。
+    expect(performance?.type === 'performance' ? performance.payload.measurementConditions : undefined)
+      .toEqual({ cacheState: 'EMPTY_CACHE_FIRST_LOAD', measurementCount: 1 });
+    expect(performance?.type === 'performance' ? performance.payload.scrollPositionBeforeScroll : undefined).toEqual({ x: 0, y: 0 });
     const observedForMs = performance?.type === 'performance' ? performance.payload.observedForMs : undefined;
     expect(observedForMs).toBeGreaterThan(SLOW_START_MS + SLOW_RESPONSE_MS);
 
@@ -277,5 +282,6 @@ describe('AUD-6c: the observation scope of the performance values', () => {
     expect(observation?.breakdown?.firstDataRequest?.url).toBe(`${origin}/api/slow`);
     expect(observation?.breakdown?.waitUntilFirstDataRequestMs).toBeGreaterThanOrEqual(SLOW_START_MS);
     expect(observation?.breakdown?.firstDataRequest?.communicationMs).toBeGreaterThanOrEqual(SLOW_RESPONSE_MS - 100);
-  }, TEST_TIMEOUT_MS);
+    expect(observation?.breakdown?.firstDataRequestStatus).toBe('OBSERVED');
+  });
 });

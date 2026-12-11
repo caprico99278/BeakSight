@@ -23,7 +23,7 @@ import { composeInPage, type StandardReaders } from '../browser/in-page-readers.
 import { MAX_CREDENTIAL_VALUE_LENGTH } from '../control/credentials/credential-store.js';
 import type { WorkerLoginStageBlockedRequests } from '../control/worker-protocol.js';
 import { redactValueLikePathSegments } from '../core/url-path-redaction.js';
-import { isOriginInAllowedOrigins } from '../crawl/normalize-url.js';
+import { isOriginInAllowedOrigins } from '../core/normalize-url.js';
 import {
   MIN_COMPARABLE_CREDENTIAL_LENGTH,
   NO_COOKIES,
@@ -40,17 +40,7 @@ export const CAPTURE_WORLD_NAME = 'beaksight-login-capture';
 /** isolated world にだけ見える binding の名前。 */
 const CAPTURE_BINDING_NAME = 'beaksightLoginCapture';
 /** 写す読み取りでない要求の数の上限（超えた要求は写さない）。 */
-export const MAX_CAPTURE_REQUESTS = 50;
-
-/** この部品が送る CDP の命令（閉じた一覧）。 */
-export const LOGIN_CAPTURE_CDP_COMMANDS = Object.freeze([
-  'Runtime.enable',
-  'Runtime.addBinding',
-  'Page.getFrameTree',
-  'Page.createIsolatedWorld',
-  'Page.addScriptToEvaluateOnNewDocument',
-  'Runtime.evaluate',
-] as const);
+const MAX_CAPTURE_REQUESTS = 50;
 
 /** 読み取りの script の入力（binding の名前と、ユーザー名の欄の type）。 */
 interface CaptureInput {

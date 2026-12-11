@@ -20,6 +20,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MAX_GATE_MS,
+  exportedNamesOf,
   readTypeScriptFilesUnder,
   scanFile,
   sourceFileOf,
@@ -155,7 +156,7 @@ describe('Gate: the architecture gates use the shared gate helpers of source-sca
 
   it('(c) only child-process-policy.ts defines the list of the files that may refer to node:child_process', () => {
     const policy = GATE_FILES.find(({ path }) => path === CHILD_PROCESS_POLICY);
-    expect(policy?.content ?? '').toMatch(/^export const CHILD_PROCESS_RUNTIME_FILES\b/mu);
+    expect(exportedNamesOf(policy?.content ?? '')).toContain('CHILD_PROCESS_RUNTIME_FILES');
     for (const user of ['credential-boundary.test.ts', 'write-stage-boundary.test.ts']) {
       expect(GATE_FILES.find(({ path }) => path === `${ARCHITECTURE_DIRECTORY}/${user}`)?.code ?? '', user)
         .toMatch(/\bCHILD_PROCESS_RUNTIME_FILES\b/u);

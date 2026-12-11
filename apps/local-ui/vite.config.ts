@@ -20,6 +20,7 @@ import { tanstackStart } from '@tanstack/react-start/plugin/vite';
 import viteReact from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { AUDIT_JOB_SHUTDOWN_WAIT_MS } from '../../src/control/job/job-records.js';
+import { BUILDS_DIRECTORY_NAME } from '../../src/core/build-versions.js';
 import { formatCount, formatDuration } from '../../src/presentation/format.js';
 import {
   LOCAL_UI_CONSOLE_TEXT,
@@ -38,9 +39,6 @@ const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url)).replaceAll('
 
 /** 依存のパッケージの実際の置き場所（`node_modules`。symlink の先の実際のパス）。`/@fs/` で配ってよい範囲に入れる。 */
 const NODE_MODULES_DIRECTORY = dirname(dirname(createRequire(import.meta.url).resolve('vite/package.json'))).replaceAll('\\', '/');
-
-/** ビルドの出力のフォルダ。 */
-const DISTRIBUTION_DIRECTORY = `${APP_ROOT}dist`;
 
 /** Vite 8.2.4 の `server.fs.deny` の既定の一覧（設定すると置き換わるため書き写す）。 */
 const VITE_DEFAULT_FS_DENY = ['.env', '.env.*', '*.{crt,pem,key,p12,pfx,cer,der}', '.npmrc', '.yarnrc.yml', '**/.git/**'] as const;
@@ -68,11 +66,14 @@ export default defineConfig({
     }),
     tanstackStart(),
     viteReact(),
-    controlSchemasPlugin(REPO_ROOT, DISTRIBUTION_DIRECTORY),
+    controlSchemasPlugin(REPO_ROOT),
   ],
   server: {
     host: '127.0.0.1',
     strictPort: true,
+    // SWAP-1: 画面の版の置き場を監視しない（監視が組み立ての途中のフォルダを開くと、Windows では版の名前への変更が EPERM で失敗する）。Vite の既定の無視の
+    // 一覧に足し合わされる。
+    watch: { ignored: [`**/apps/local-ui/${BUILDS_DIRECTORY_NAME}/**`] },
     fs: {
       strict: true,
       allow: [APP_ROOT, ...UI_IMPORTED_SRC_DIRECTORIES.map((directory) => `${REPO_ROOT}/${directory}`), NODE_MODULES_DIRECTORY],

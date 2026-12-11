@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { IncompleteReasonCode, PageAuditStatus } from '../../src/core/contracts.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { createPageId } from '../../src/core/ids.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import {
   CrawlFrontier,
   type CrawlFrontierRestoreOptions,

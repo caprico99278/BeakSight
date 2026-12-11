@@ -16,45 +16,69 @@
  *   （`AUDIT_RESULT`）にし、「点検を始める」を二次のボタンにする。点検を終えたばかりで移ってきたとき（`arrived=auto`。点検かまとめて実行の作業から）は、
  *   `profileStageAfterAuditArrivalOf` で、どの段でも「結果を見る」を主のボタンにし、元の主のボタン（次の段の操作）を二次のボタンに、元の二次のボタンを
  *   詳しい内容に移す（ボタンは増やさない。移ってきたかは画面の search にしかないので、画面がこの 1 つの部品を呼ぶ）。
- * - 保存の後の次の手順（`nextStepAfter`。ほかの画面の `NextStepLinks`）: 手順の値は 4 つのまま（ログインの確かめの画面の後の段にも使う）。ログインの確かめは、
- *   どのプロファイルでも使わない手順（流れから外した）。
+ * - 保存の後の次の手順（`nextStepAfter`。ほかの画面の `NextStepLinks`）。Q55: どのプロファイルでも使わなかったログインの確かめの手順は外した（始める口を
+ *   製品から外した）。
+ * - DEF-424: ID とパスワードを登録する・直す必要があるかは、開始の確かめの理由（`CREDENTIAL_FIX_REASONS`。判定の owner は `auditStartCheckOf`）だけで決める。
+ *   サイトの画面の段（`CREDENTIAL_FIX`）、保存の後の次の手順、開始できない理由の欄（`StartReasonDetails`）が、同じ集まりを使う。
  * - 文言は `messages.ts` の `LOCAL_UI_NEXT_STEP_TEXT`（網羅は `catalog-coverage.ts`）。
  */
 import type { EntryCheckAuthSetupState } from '../../../../src/control/auth/auth-setup-proposal.js';
 import type { AuditMode, AuthStrategy } from '../../../../src/control/contracts.js';
 import { ACTIVE_PROFILE_STATUS, type ProfileStatus } from '../../../../src/control/store/profile-records.js';
+import type { AuditJobStartRejectionReason } from '../../../../src/core/audit-job-start-rejection-reasons.js';
 import { FINISHED_CHAIN_STATE, RUNNING_CHAIN_STATE, type ChainState } from '../../../../src/core/stage-chain-states.js';
 import { formatInteger } from '../../../../src/presentation/format.js';
 import { LOCAL_UI_JOB_SUMMARY_TEXT } from '../../../../src/presentation/messages.js';
 import type { JobSummaryFinishedResult } from '../server/audit-job-functions';
 import type { AutoDraftPreviewView } from '../server/scenario-autodraft-functions';
 import type { AuditStartBlocker } from '../server/audit-start-check';
-import { isExecutableProfile, usesAuthSetup, usesAutomatedLogin, usesDiscovery, usesScenarios } from './labels';
+import { isExecutableProfile, usesAuthSetup, usesAutomatedLogin, usesDiscovery } from './labels';
 
 /** 保存の後の次の手順（閉じた一覧。並べる順）。 */
-export const PROFILE_NEXT_STEPS = Object.freeze(['AUTH_SETUP', 'CREDENTIAL', 'LOGIN_CHECK', 'AUDIT_START'] as const);
+export const PROFILE_NEXT_STEPS = Object.freeze(['AUTH_SETUP', 'CREDENTIAL', 'AUDIT_START'] as const);
 export type ProfileNextStep = (typeof PROFILE_NEXT_STEPS)[number];
 
 /**
- * その手順を、このモードと認証の方式のプロファイルで使うか（`execution-policy.ts` の行の判定）。PL-1: ログインの確かめは流れから外した（判断 1。点検の
- * 最初の自動ログインが確かめを兼ねる）ので、どのプロファイルでも使わない。
+ * DEF-424: 自動ログインの ID とパスワードを登録する・直す必要がある、開始の確かめの理由（集まりはここ 1 か所。ID とパスワードがないか、今のログインの画面と
+ * 合わない）。
  */
-const profileNextStepApplies = (step: ProfileNextStep, mode: AuditMode, auth: AuthStrategy): boolean => {
+const CREDENTIAL_FIX_REASONS: ReadonlySet<AuditJobStartRejectionReason> = new Set(['CREDENTIAL_MISSING', 'CREDENTIAL_STALE']);
+
+/** DEF-424: その開始の確かめの理由が、ID とパスワードを登録する・直す必要があるものか（始められるなら `null`）。 */
+export const isCredentialFixReason = (reason: AuditJobStartRejectionReason | null): boolean =>
+  reason !== null && CREDENTIAL_FIX_REASONS.has(reason);
+
+/**
+ * その手順を、このモードと認証の方式のプロファイルで使うか（`execution-policy.ts` の行の判定）。DEF-424: 開始の確かめの理由を渡したときは、ID とパスワードの手順を、その理由が
+ * ID とパスワードを直す必要があるときだけ使う（省けば、自動ログインのサイトでいつも使う）。
+ */
+const profileNextStepApplies = (
+  step: ProfileNextStep,
+  mode: AuditMode,
+  auth: AuthStrategy,
+  auditStartBlocker: AuditStartBlocker | null | undefined,
+): boolean => {
   switch (step) {
     case 'AUTH_SETUP':
       return usesAuthSetup(mode, auth);
     case 'CREDENTIAL':
-      return usesAutomatedLogin(mode, auth);
-    case 'LOGIN_CHECK':
-      return false;
+      return usesAutomatedLogin(mode, auth) && (auditStartBlocker === undefined || isCredentialFixReason(auditStartBlocker));
     case 'AUDIT_START':
       return isExecutableProfile(mode, auth);
   }
 };
 
-/** その手順の次に使う手順（なければ `null`。保存の後の次の手順のリンクに使う）。 */
-export const nextStepAfter = (step: ProfileNextStep, mode: AuditMode, auth: AuthStrategy): ProfileNextStep | null =>
-  PROFILE_NEXT_STEPS.slice(PROFILE_NEXT_STEPS.indexOf(step) + 1).find((next) => profileNextStepApplies(next, mode, auth)) ?? null;
+/**
+ * その手順の次に使う手順（なければ `null`。保存の後の次の手順のリンクに使う）。DEF-424: `auditStartBlocker` は、開始の確かめの理由（始められるなら `null`。
+ * 省略できる）。
+ */
+export const nextStepAfter = (
+  step: ProfileNextStep,
+  mode: AuditMode,
+  auth: AuthStrategy,
+  auditStartBlocker?: AuditStartBlocker | null,
+): ProfileNextStep | null =>
+  PROFILE_NEXT_STEPS.slice(PROFILE_NEXT_STEPS.indexOf(step) + 1).find((next) => profileNextStepApplies(next, mode, auth, auditStartBlocker)) ?? null;
 
 /**
  * サイトの画面の段（閉じた一覧。要点の文の鍵）。
@@ -154,6 +178,10 @@ const stageOf = (stage: ProfileStageKind, primary: ProfileAction | null, seconda
 
 /** 始められない理由があるときの段（なければ `null`）。 */
 const blockedStageOf = (facts: ProfileStageFacts): Omit<ProfileStage, 'laterOffers'> | null => {
+  // DEF-424: ID とパスワードを直す理由の集まりは `CREDENTIAL_FIX_REASONS` の 1 か所（保存の後の次の手順と同じ）。
+  if (isCredentialFixReason(facts.auditStartBlocker)) {
+    return stageOf('CREDENTIAL_FIX', 'CREDENTIAL');
+  }
   switch (facts.auditStartBlocker) {
     case null:
       return null;
@@ -164,9 +192,6 @@ const blockedStageOf = (facts: ProfileStageFacts): Omit<ProfileStage, 'laterOffe
     case 'AUTH_SETUP_STALE':
     case 'AUTH_SETUP_INVALID':
       return stageOf('AUTH_SETUP_FIX', 'AUTH_SETUP');
-    case 'CREDENTIAL_MISSING':
-    case 'CREDENTIAL_STALE':
-      return stageOf('CREDENTIAL_FIX', 'CREDENTIAL');
     case 'AUTO_LOGIN_RATE_LIMITED':
       // OP-G（指示書の 4）: 間隔の待ちの間も、最新の点検の報告があれば「結果を見る」を主のボタンにする（始められる時刻は要点の 1 行）。
       return stageOf('AUTO_LOGIN_WAIT', facts.lastAudit?.report === true ? 'AUDIT_RESULT' : null);

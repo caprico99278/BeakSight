@@ -16,7 +16,7 @@ import { artifactFilePath } from '../../src/core/artifact-layout.js';
 import type { PageAuditOutcome } from '../../src/core/contracts.js';
 import type { NormalizedHttpUrlEvidence } from '../../src/core/evidence-types.js';
 import { validateArtifact } from '../../src/core/schema-validator.js';
-import { normalizeUrl } from '../../src/crawl/normalize-url.js';
+import { normalizeUrl } from '../../src/core/normalize-url.js';
 import { captureScreenshots } from '../../src/evidence/screenshot-collector.js';
 import { IdAllocator } from '../../src/orchestration/id-allocator.js';
 import { PageAuditor, type PageAuditorDependencies } from '../../src/orchestration/page-auditor.js';
@@ -25,9 +25,10 @@ import { testContextsOf, useHeadlessChromium } from '../helpers/chromium.js';
 import { startLoopbackHttpServer, type LoopbackHttpServer } from '../helpers/loopback-server.js';
 import { createTestNavigationPacer } from '../helpers/navigation-pacer.js';
 import { createTestConfig, TEST_FACTORY_OPTIONS, type TestConfigOverrides } from '../helpers/test-config.js';
+import { TEST_SHORT_AUDIT_OBSERVATION_WINDOWS } from '../helpers/test-waits.js';
+import { SYSTEM_CLOCK } from '../../src/core/clock.js';
 
 const QUIET_LIMIT_MS = 4_000;
-const TEST_TIMEOUT_MS = 3 * 60_000;
 
 const PAGES: Readonly<Record<string, string>> = Object.freeze({
   '/plain': '<!doctype html><html lang="en"><head><title>plain</title></head><body><main><h1>plain</h1><p>text</p></main></body></html>',
@@ -98,11 +99,11 @@ const createAuditor = async (
   const root = await mkdtemp(join(tmpdir(), 'beaksight-collector-watch-'));
   temporaryDirectories.push(root);
   const auditor = new PageAuditor({
+    observationWindows: TEST_SHORT_AUDIT_OBSERVATION_WINDOWS,
     contextFactory: new BrowserContextFactory(browser, config, () => new SafetyLedger(), TEST_FACTORY_OPTIONS),
     config,
     allocator,
-    clock: () => new Date(),
-    now: () => Date.now(),
+    clock: SYSTEM_CLOCK,
     screenshotRootDirectory: root,
     navigationPacer: createTestNavigationPacer(config),
     safetyViolationRecorded: () => false,
@@ -157,7 +158,7 @@ describe('L1b: one progress watch for a stage and its collector, keeping the rec
       });
     }
     await expectPageSchema(outcome);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('L9: keeps the partial scroll record of a page that freezes while scrolling, with one watch reason', async () => {
     const { origin } = await startServer();
@@ -176,7 +177,7 @@ describe('L1b: one progress watch for a stage and its collector, keeping the rec
       expect(scroll[0]?.observations.length, viewport).toBeGreaterThan(0);
     }
     await expectPageSchema(outcome);
-  }, TEST_TIMEOUT_MS);
+  });
 
   it('keeps the viewport capture and its file when the full-page capture never returns, with one watch reason', async () => {
     const { origin } = await startServer();
@@ -195,5 +196,5 @@ describe('L1b: one progress watch for a stage and its collector, keeping the rec
       await expect(access(artifactFilePath(root, screenshots[0]?.relativePath ?? ''))).resolves.toBeUndefined();
     }
     await expectPageSchema(outcome);
-  }, TEST_TIMEOUT_MS);
+  });
 });

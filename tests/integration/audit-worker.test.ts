@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureServer, type FixtureServer } from '../../fixtures/server.js';
-import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/cli/exit-codes.js';
+import { EXIT_CODES, FAILURE_EXIT_CODE } from '../../src/core/exit-codes.js';
 import {
   WORKER_PROTOCOL_VERSION,
   WORKER_START_TIMEOUT_MS,
@@ -231,7 +231,7 @@ describe('audit worker in a child process (Task 24 design 4.2, 4.3)', () => {
     expect(run.runStatus).toBe('PARTIAL');
     expect(run.executions.map(({ endReason }) => endReason)).toEqual(['STOPPED_BY_SIGNAL']);
     await expectNoProcessLeft(worker, chromium);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('sends FAILED PROTOCOL_VIOLATION for a START in a wrong shape, and exits with 1 without auditing', async () => {
     server.resetCounters();
@@ -248,7 +248,7 @@ describe('audit worker in a child process (Task 24 design 4.2, 4.3)', () => {
     expect(typesOf(worker)).toEqual(['READY', 'FAILED']);
     expect(existsSync(outputDirectory)).toBe(false);
     expect(server.getCounters().get).toBe(0);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   // T24h-1 の M3: 親が検証した後にターゲット JSON が変わったら（SHA-256 が違えば）、監査を始めない。
   it('sends FAILED CONFIG_CHANGED and exits with the code of the configuration error when the target configuration changed', async () => {
@@ -268,7 +268,7 @@ describe('audit worker in a child process (Task 24 design 4.2, 4.3)', () => {
     expect(typesOf(worker)).toEqual(['READY', 'FAILED']);
     expect(existsSync(outputDirectory)).toBe(false);
     expect(server.getCounters().get).toBe(0);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('sends FAILED PROTOCOL_VIOLATION for a target path that is not accepted, without reading it', async () => {
     const worker = startWorker();
@@ -279,7 +279,7 @@ describe('audit worker in a child process (Task 24 design 4.2, 4.3)', () => {
 
     expect(failed).toMatchObject({ type: 'FAILED', reason: 'PROTOCOL_VIOLATION' });
     expect(exit).toEqual({ code: FAILURE_EXIT_CODE, signal: null });
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('sends FAILED START_TIMEOUT and exits with 1 when START does not come', async () => {
     const worker = startWorker();
@@ -289,7 +289,7 @@ describe('audit worker in a child process (Task 24 design 4.2, 4.3)', () => {
     expect(failed).toMatchObject({ type: 'FAILED', reason: 'START_TIMEOUT' });
     expect(exit).toEqual({ code: FAILURE_EXIT_CODE, signal: null });
     expect(typesOf(worker)).toEqual(['READY', 'FAILED']);
-  }, SUITE_TIMEOUT_MS);
+  });
 
   it('does nothing and exits with a non-zero code without IPC', async () => {
     const worker = startWorker({ ipc: false });
@@ -300,5 +300,5 @@ describe('audit worker in a child process (Task 24 design 4.2, 4.3)', () => {
     expect(worker.messages).toEqual([]);
     // 出力先も作らない（作業のディレクトリには、ターゲット JSON と、前の場面の出力先だけがある）。
     expect((await readdir(workDirectory)).filter((name) => !name.endsWith('-output'))).toEqual(['config']);
-  }, SUITE_TIMEOUT_MS);
+  });
 });

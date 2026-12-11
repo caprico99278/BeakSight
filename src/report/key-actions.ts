@@ -36,7 +36,7 @@ import { dataFreePathOfUrl } from '../discovery/fingerprint.js';
 import type { EvidenceLocationView } from './view-model.js';
 
 /** 押せないかを確かめた証拠の有無（`PRESS_BLOCKED_OBSERVED`: 動かして測り直し、末尾でも押下を覆いが受けると分かった。`NOT_CHECKED`: 確かめていない）。 */
-export const KEY_ACTION_PRESS_CHECKS = Object.freeze(['PRESS_BLOCKED_OBSERVED', 'NOT_CHECKED'] as const);
+const KEY_ACTION_PRESS_CHECKS = Object.freeze(['PRESS_BLOCKED_OBSERVED', 'NOT_CHECKED'] as const);
 export type KeyActionPressCheck = (typeof KEY_ACTION_PRESS_CHECKS)[number];
 
 /** 位置の割合の小数の桁。 */
@@ -73,7 +73,7 @@ export interface KeyActionView {
  * AUDR2: ページの高さの元（`DOCUMENT`: 文書。`INNER_SCROLL_CONTAINER`: 文書がスクロールしないので、scroll の記録のいちばん大きな内側のスクロールの入れ物。
  * `UNKNOWN`: 文書がスクロールせず、内側の入れ物の記録もないので分からない）。
  */
-export const KEY_ACTION_PAGE_HEIGHT_BASES = Object.freeze(['DOCUMENT', 'INNER_SCROLL_CONTAINER', 'UNKNOWN'] as const);
+const KEY_ACTION_PAGE_HEIGHT_BASES = Object.freeze(['DOCUMENT', 'INNER_SCROLL_CONTAINER', 'UNKNOWN'] as const);
 export type KeyActionPageHeightBasis = (typeof KEY_ACTION_PAGE_HEIGHT_BASES)[number];
 
 /** ページ × ビューポートの一覧の 1 行（候補がなければ `actions` は空。「ない」とは限らない）。 */

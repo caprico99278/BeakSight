@@ -137,7 +137,7 @@ export function dataQuietnessOf(data: DataActivity): DataQuietness {
 /**
  * DEF-283 の C（設計者の判断 2026-11-16。判定はここだけ）: 動き（中身の進み・まだ届いていない口の途中の要求の組の変わり）が最後にあった時刻から、開いた要求の
  * 静まりの長さ（`openDataRequestQuietMs`）が過ぎたか。過ぎたら、まだ届いていない要求が残っていても、進みが止まったとみなす（送り続ける画面・答えない長い要求で、
- * 見張りまで待たない）。DEF-290: 発見の前の落ち着きの待ち（`src/discovery/settle.ts`）も、この判定を使う。
+ * 見張りまで待たない）。DEF-290: 発見の前の落ち着きの待ち（`src/browser/discovery/settle.ts`）も、この判定を使う。
  */
 export const progressStoppedOf = (lastMovedAtMs: number, nowMs: number, openDataRequestQuietMs: number | undefined): boolean =>
   nowMs - lastMovedAtMs >= openDataRequestQuietOf(openDataRequestQuietMs);
@@ -269,11 +269,11 @@ function readDocumentSettlingStateReader(R: StandardReaders, visibilityOptions: 
 const readDocumentSettlingStateInPage = composeInPage(readDocumentSettlingStateReader);
 
 /** 本物の口（Playwright の page）。 */
-export const pageSettlingPortOf = (page: Page): PageSettlingPort => Object.freeze({
+const pageSettlingPortOf = (page: Page): PageSettlingPort => Object.freeze({
   isClosed: () => page.isClosed(),
   failureReason: () => pageFailureReason(page),
   waitForDomContentLoaded: (deadlineAtMs: number) => awaitBeforeDeadline(
-    page.waitForLoadState('domcontentloaded', { timeout: Math.max(1, deadlineAtMs - Date.now()) }),
+    page.waitForLoadState('domcontentloaded', { timeout: Math.max(1, deadlineAtMs - SYSTEM_CLOCK.now()) }),
     deadlineAtMs,
   ),
   readDocumentState: (deadlineAtMs: number) => awaitBeforeDeadline(page.evaluate(readDocumentSettlingStateInPage, VISIBILITY_CHECK_OPTIONS), deadlineAtMs),
@@ -444,7 +444,9 @@ export async function waitForPageSettledWith(
     if (remainingMs <= 0) {
       break;
     }
-    await clock.sleep(Math.min(pollIntervalMs, remainingMs));
+    // P22: 窓の終わりが次の見回りより前に来るなら、そこで見る（窓の終わりから見回り 1 周ぶん遅れて決めない）。過ぎた後は今の間隔で見回る。
+    const untilWindowEndMs = stableSinceMs === undefined ? Infinity : stableSinceMs + stableWindowMs - clock.now();
+    await clock.sleep(Math.min(pollIntervalMs, remainingMs, untilWindowEndMs > 0 ? untilWindowEndMs : Infinity));
   }
 
   return partial('DEADLINE_EXCEEDED', observations, loadPhases);

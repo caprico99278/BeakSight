@@ -4,7 +4,8 @@
 // 通す部品は本物の factory と Guard、fixture（`startSpaAuthSite`）。Chromium はテストの既定の headless だけ（TEST-SLIM）。
 import type { Browser } from 'playwright';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { BrowserContextFactory } from '../../src/browser/context-factory.js';
+import { BrowserContextFactory, type BrowserContextFactoryOptions } from '../../src/browser/context-factory.js';
+import { WorkContextFactory } from '../../src/browser/work-context-factory.js';
 import type { AuditConfig } from '../../src/config/types.js';
 import { filterAuthenticatedState } from '../../src/control/auth/authenticated-state.js';
 import { createServiceRequestBudget } from '../../src/crawl/service-request-budget.js';
@@ -48,15 +49,19 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T35c: the factory notices of the logi
     await browser?.close();
   });
 
-  /** 管理画面を 1 回読み、Context を閉じる（閉じるときに factory が状態を読み直す）。知らせの数を返す。 */
-  const loadAdminOnce = async (options: SpaAuthSiteOptions, waitState: 'loaded' | 'error') => {
+  /** fixture を始め、認証つきの factory を作る（知らせを数える）。`extra` は Ledger の factory と factory の指定の足し。 */
+  const startFactory = async (
+    options: SpaAuthSiteOptions,
+    extra: { readonly createLedger?: () => SafetyLedger; readonly navigationPacer?: BrowserContextFactoryOptions['navigationPacer'] } = {},
+  ) => {
     spa = await startSpaAuthSite(options);
     const site = spa;
     site.addMember('既存花子');
     const base = fastRunConfig(site.appOrigin, SPA_APP_PATHS.admin);
     const config: AuditConfig = { ...base, site: { startUrl: `${site.appOrigin}${SPA_APP_PATHS.admin}`, allowedOrigins: [site.appOrigin] } };
     const notices = { keyLost: 0, unauthorized: 0 };
-    const factory = new BrowserContextFactory(browser, config, () => new SafetyLedger(), {
+    const factory = new BrowserContextFactory(browser, config, extra.createLedger ?? (() => new SafetyLedger()), {
+      ...(extra.navigationPacer === undefined ? {} : { navigationPacer: extra.navigationPacer }),
       ...TEST_FACTORY_OPTIONS,
       authentication: {
         initialState: { cookies: [], origins: [{ origin: site.appOrigin, localStorage: [{ name: SPA_AUTH_STORAGE_KEY, value: site.issueStoredSession() }] }] },
@@ -74,6 +79,12 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T35c: the factory notices of the logi
       onServiceUnauthorizedResponse: () => { notices.unauthorized += 1; },
     });
     factories.push(factory);
+    return { factory, site, config, notices };
+  };
+
+  /** 管理画面を 1 回読み、Context を閉じる（閉じるときに factory が状態を読み直す）。知らせの数を返す。 */
+  const loadAdminOnce = async (options: SpaAuthSiteOptions, waitState: 'loaded' | 'error') => {
+    const { factory, site, config, notices } = await startFactory(options);
     const context = await factory.createPassiveContext(config.viewports.primaryDesktop);
     const page = await factory.createPassivePage(context);
     await page.goto(`${site.appOrigin}${SPA_APP_PATHS.admin}`);
@@ -122,5 +133,42 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('T35c: the factory notices of the logi
 
   it('notices the 401 response of the service origin even when the page does not read its body', async () => {
     expect((await loadAdminOnce({ tokenLifetimeMs: EXPIRED_TOKEN_LIFETIME_MS }, 'error')).unauthorized).toBe(1);
+  }, TEST_TIMEOUT_MS);
+
+  // PERF-03 S5（設計書 `2026-11-25-beaksight-perf-02-03-parallel-page-audit-design.md` 3 章）: 2 つの作業の包みを交互に動かしても、Ledger・401・送った時刻の
+  // レーンが混ざらない。Run 全体の Ledger の配列と 401 の数は 1 つのまま。包みを使わない Context は今と同じ（レーンなしで記録し、どの作業にも入らない）。
+  it('keeps the Ledgers, the 401 responses and the sent lanes of two alternating works apart', async () => {
+    const runLedgers: SafetyLedger[] = [];
+    const sentLanes: (number | undefined)[][] = [];
+    const { factory, site, config, notices } = await startFactory({ tokenLifetimeMs: EXPIRED_TOKEN_LIFETIME_MS }, {
+      createLedger: () => {
+        const ledger = new SafetyLedger();
+        runLedgers.push(ledger);
+        return ledger;
+      },
+      navigationPacer: { recordDocumentRequestSent: (...lane: [number?]) => { sentLanes.push(lane); } },
+    });
+    const workA = new WorkContextFactory(factory, 1);
+    const workB = new WorkContextFactory(factory, 2);
+    const viewport = config.viewports.primaryDesktop;
+    const contextA = await workA.createPassiveContext(viewport);
+    const contextB = await workB.createPassiveContext(viewport);
+    const pageA = await factory.createPassivePage(contextA);
+    const pageB = await factory.createPassivePage(contextB);
+    await pageB.goto(`${site.appOrigin}${SPA_APP_PATHS.script}`);
+    await pageA.goto(`${site.appOrigin}${SPA_APP_PATHS.admin}`);
+    await pageA.locator(`#${SPA_STATE_ELEMENTS.members}[data-state="error"]`).waitFor({ state: 'attached', timeout: UI_TIMEOUT_MS });
+    await pageB.goto(`${site.appOrigin}${SPA_APP_PATHS.script}`);
+    const direct = await factory.createPassiveContext(viewport);
+    await (await factory.createPassivePage(direct)).goto(`${site.appOrigin}${SPA_APP_PATHS.script}`);
+
+    expect(workA.safetyLedgers()).toEqual([factory.getSafetyLedger(contextA)]);
+    expect(workB.safetyLedgers()).toEqual([factory.getSafetyLedger(contextB)]);
+    expect(runLedgers).toEqual([factory.getSafetyLedger(contextA), factory.getSafetyLedger(contextB), factory.getSafetyLedger(direct)]);
+    expect([workA.serviceUnauthorizedResponseCount(), workB.serviceUnauthorizedResponseCount(), notices.unauthorized]).toEqual([1, 0, 1]);
+    // 1 回の読み込みを Guard の 2 つの層が知らせるので、続く同じレーンは 1 つにまとめて比べる（レーンなしは `-`）。
+    const lanes = sentLanes.map((lane) => (lane.length === 0 ? '-' : String(lane[0])));
+    expect(lanes.filter((lane, index) => lane !== lanes[index - 1])).toEqual(['2', '1', '2', '-']);
+    await Promise.all([contextA, contextB, direct].map((context) => factory.closePassiveContext(context)));
   }, TEST_TIMEOUT_MS);
 });

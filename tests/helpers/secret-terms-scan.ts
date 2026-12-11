@@ -28,6 +28,19 @@ export const FAKE_LIST_CONTENT = `﻿# 架空の一覧（テスト用）\r\n\r\n
 /** 注釈の行にだけある語（当たってはいけない）。 */
 export const FAKE_COMMENT_ONLY_TERM = 'zz注釈の中の語zz';
 
+/** 架空の日本語の語の cp932（Windows PowerShell 5.1 の `Set-Content` の既定）のバイト列。 */
+export const FAKE_JAPANESE_TERM_CP932 = Buffer.from([0x8b, 0xd6, 0x8e, 0x7e, 0x82, 0xcc, 0x8c, 0xea, 0x82, 0xcc, 0x97, 0xe1]);
+
+/** BOM つきの UTF-16LE（Windows PowerShell 5.1 の `Out-File` の既定）のバイト列。 */
+export function utf16leWithBom(text: string): Buffer {
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, 'utf16le')]);
+}
+
+/** BOM つきの UTF-16BE のバイト列。 */
+export function utf16beWithBom(text: string): Buffer {
+  return Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, 'utf16le').swap16()]);
+}
+
 /** 一時のフォルダ。 */
 export async function createWorkDirectory(prefix: string): Promise<string> {
   return mkdtemp(join(tmpdir(), `beaksight-secret-terms-${prefix}-`));
@@ -41,6 +54,13 @@ export async function removeWorkDirectory(directory: string): Promise<void> {
 export async function writeFakeList(directory: string): Promise<string> {
   const path = join(directory, 'fake-secret-terms.txt');
   await writeFile(path, FAKE_LIST_CONTENT, 'utf8');
+  return path;
+}
+
+/** 架空の一覧を、渡したバイト列のまま書いて、その path を返す（文字コードや形の違う一覧を作るため）。 */
+export async function writeListBytes(directory: string, name: string, bytes: Buffer): Promise<string> {
+  const path = join(directory, name);
+  await writeFile(path, bytes);
   return path;
 }
 
@@ -59,7 +79,7 @@ export function isolatedEnvironment(listPath: string, emptyConfigPath: string): 
 export function runNode(
   script: string,
   args: readonly string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; input?: string },
+  options: { cwd: string; env: NodeJS.ProcessEnv; input?: string | Buffer },
 ): SpawnSyncReturns<string> {
   return spawnSync(process.execPath, [script, ...args], {
     cwd: options.cwd,
@@ -82,9 +102,9 @@ export function runGit(cwd: string, env: NodeJS.ProcessEnv, args: readonly strin
   return result.stdout.trim();
 }
 
-/** 出力に架空の語そのもの（大文字と小文字を問わない）が出ていないこと。 */
+/** 出力に架空の語そのもの（大文字と小文字、全角と半角を問わない）が出ていないこと。 */
 export function containsFakeTerm(output: string): boolean {
-  const lower = output.toLowerCase();
+  const lower = output.normalize('NFKC').toLowerCase();
   return [FAKE_ASCII_TERM, FAKE_JAPANESE_TERM, FAKE_COMMENT_ONLY_TERM].some((term) => lower.includes(term.toLowerCase()));
 }
 
@@ -140,6 +160,8 @@ export function importCommits(cwd: string, env: NodeJS.ProcessEnv, marksPath: st
 export interface ClaudeHookDecision {
   readonly denied: boolean;
   readonly reason: string;
+  /** 止めずに利用者へ知らせる注意（Claude Code の hook の共通の欄 `systemMessage`）。ないときは空。 */
+  readonly systemMessage: string;
   /** フックの標準出力と標準エラーの全部（語が出ていないことの確かめに使う）。 */
   readonly raw: string;
 }
@@ -153,11 +175,15 @@ export function runClaudeHook(env: NodeJS.ProcessEnv, toolName: string, toolInpu
   });
   if (result.status !== 0) throw new Error(`hook failed: ${result.stderr}`);
   const raw = result.stdout + result.stderr;
-  if (result.stdout === '') return { denied: false, reason: '', raw };
-  const output = JSON.parse(result.stdout) as { hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string } };
+  if (result.stdout === '') return { denied: false, reason: '', systemMessage: '', raw };
+  const output = JSON.parse(result.stdout) as {
+    hookSpecificOutput?: { permissionDecision: string; permissionDecisionReason: string };
+    systemMessage?: string;
+  };
   return {
-    denied: output.hookSpecificOutput.permissionDecision === 'deny',
-    reason: output.hookSpecificOutput.permissionDecisionReason,
+    denied: output.hookSpecificOutput?.permissionDecision === 'deny',
+    reason: output.hookSpecificOutput?.permissionDecisionReason ?? '',
+    systemMessage: output.systemMessage ?? '',
     raw,
   };
 }
