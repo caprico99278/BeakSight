@@ -12,8 +12,14 @@ import type { CollectionState } from './viewport-state.js';
 /** accessibility の段の入力。 */
 export type AccessibilityStageTarget = Pick<CollectionState, 'view' | 'attempt' | 'record' | 'reasons'>;
 
-/** 性能の段の入力（測る前に BeakSight がページにした操作と、scroll の段の前に読んだ LCP を含む）。 */
-export type PerformanceStageTarget = Pick<CollectionState, 'view' | 'attempt' | 'record' | 'reasons' | 'network' | 'scrolled' | 'notification' | 'lcpBeforeScroll'>;
+/** 性能の段の入力（測る前に BeakSight がページにした操作と、scroll の段の前に読んだ値を含む）。 */
+export type PerformanceStageTarget = Pick<CollectionState, 'view' | 'attempt' | 'record' | 'reasons' | 'network' | 'scrolled' | 'notification' | 'beforeScroll' | 'freshContext'>;
+
+/**
+ * R12-U5: 測った条件。Page Auditor は、ページとビューポートごとに新しい Context（空のキャッシュ）で読み込み、性能を 1 回だけ測る（測り直さない）。
+ * Context を共有して読んだ（`freshContext` が偽の）ときは、条件を記録しない。
+ */
+const MEASUREMENT_CONDITIONS = Object.freeze({ cacheState: 'EMPTY_CACHE_FIRST_LOAD', measurementCount: 1 } as const);
 
 /** axe を流して記録する。AUD-2d・2e: 集めた結果を返す（確かめ直しで、1 回目と同じ設定の axe を流し直すか決め、比べたルールを記録するため）。集めなければ `null`。 */
 export async function collectAccessibilityStage(target: AccessibilityStageTarget): Promise<EvidencePayloadByType['accessibility'] | null> {
@@ -37,8 +43,13 @@ export async function collectPerformanceStage(target: PerformanceStageTarget): P
     const watch = { progress: signalsOf(signals) };
     // AUD-6c: 測る前に BeakSight がページにした操作（scroll の段と、通知の枠の閉じるボタンの押下）を、性能の記録に残す。
     const operationsBeforeMeasurement = { scrolled: target.scrolled, notificationFramePressed: (target.notification.overlay?.pressCount ?? 0) > 0 };
-    // EV-1: scroll の段の前に読んだ LCP を、判定に使う値として渡す。
-    return view.collectPerformance(await network.snapshot({ watch }), { watch, operationsBeforeMeasurement, lcpBeforeScroll: target.lcpBeforeScroll });
+    // EV-1: scroll の段の前に読んだ LCP を、判定に使う値として渡す（R12-U5: CLS とスクロールの位置は、記録に残すだけ）。
+    return view.collectPerformance(await network.snapshot({ watch }), {
+      watch,
+      operationsBeforeMeasurement,
+      beforeScroll: target.beforeScroll,
+      measurementConditions: target.freshContext ? MEASUREMENT_CONDITIONS : undefined,
+    });
   }, true, undefined, true);
   if (performance.ok) {
     record('performance', performance.value);

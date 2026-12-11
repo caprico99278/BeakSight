@@ -112,7 +112,7 @@ export function playwrightAuditLoadPortsOf(
       collectLayoutEvidence: bind(collectors.collectLayoutEvidence),
       collectAccessibilityEvidence: bind(collectors.collectAccessibilityEvidence),
       collectPerformance: bind(collectors.performance.collect.bind(collectors.performance)),
-      readLcpBeforeScroll: bind(collectors.performance.readLcpBeforeScroll.bind(collectors.performance)),
+      readBeforeScroll: bind(collectors.performance.readBeforeScroll.bind(collectors.performance)),
       captureScreenshots: bind(collectors.captureScreenshots),
       captureViewportScreenshot: bind(collectors.captureViewportScreenshot),
       collectFocusChecks: bind(collectors.collectFocusChecks),

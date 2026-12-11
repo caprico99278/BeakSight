@@ -12,6 +12,7 @@ import {
 } from '../../src/audit/layout-rules.js';
 import type { AuditRule, FindingDraft, PageRuleInput } from '../../src/audit/rule.js';
 import { RuleEngine } from '../../src/audit/rule-engine.js';
+import { PERFORMANCE_RULES } from '../../src/audit/performance-rules.js';
 import type { EvidenceRecord, ViewportProfile } from '../../src/core/contracts.js';
 import type {
   CLSAttributionEvidence,
@@ -1078,6 +1079,16 @@ describe('DYNAMIC_LAYOUT_SHIFT', () => {
       performanceRecord(notObservedVital(), 4),
     ];
     expect(evaluate('DYNAMIC_LAYOUT_SHIFT', records)).toEqual([]);
+  });
+
+  it('R12-U5: 同じ記録の POOR_CLS と結ばれ、1 回だけの測りの印を持つ', () => {
+    const record = performanceRecord(observedVital(0.3, { largestShiftTarget: '#late-banner', largestShiftValue: 0.18 }));
+    const [shift] = evaluate('DYNAMIC_LAYOUT_SHIFT', [record]);
+    const [poorCls] = PERFORMANCE_RULES.find(({ ruleId }) => ruleId === 'POOR_CLS')?.evaluate(input([record])) ?? [];
+    const keyOf = (draft: FindingDraft | undefined, name: string) => draft?.linkKeys?.find((key) => key.name === name)?.value;
+    expect(keyOf(shift, 'findingClass')).toBe('SINGLE_MEASUREMENT');
+    expect(keyOf(shift, 'layoutShift')).toBeDefined();
+    expect(keyOf(shift, 'layoutShift')).toBe(keyOf(poorCls, 'layoutShift'));
   });
 });
 

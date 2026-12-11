@@ -270,6 +270,10 @@ describe('AUD-6c: the observation scope of the performance values', () => {
     const performance = slow.evidence.find((record) => record.type === 'performance' && record.viewport === 'desktop');
     expect(performance?.type === 'performance' ? performance.payload.webVitals?.INP.status : undefined).toBe('NOT_OBSERVED');
     expect(performance?.type === 'performance' ? performance.payload.operationsBeforeMeasurement : undefined).toEqual({ scrolled: true, notificationFramePressed: false });
+    // R12-U5: 測った条件（新しい Context の初回の 1 回）と、スクロールの前に読んだ CLS とその位置を残す。
+    expect(performance?.type === 'performance' ? performance.payload.measurementConditions : undefined)
+      .toEqual({ cacheState: 'EMPTY_CACHE_FIRST_LOAD', measurementCount: 1 });
+    expect(performance?.type === 'performance' ? performance.payload.scrollPositionBeforeScroll : undefined).toEqual({ x: 0, y: 0 });
     const observedForMs = performance?.type === 'performance' ? performance.payload.observedForMs : undefined;
     expect(observedForMs).toBeGreaterThan(SLOW_START_MS + SLOW_RESPONSE_MS);
 
@@ -278,5 +282,6 @@ describe('AUD-6c: the observation scope of the performance values', () => {
     expect(observation?.breakdown?.firstDataRequest?.url).toBe(`${origin}/api/slow`);
     expect(observation?.breakdown?.waitUntilFirstDataRequestMs).toBeGreaterThanOrEqual(SLOW_START_MS);
     expect(observation?.breakdown?.firstDataRequest?.communicationMs).toBeGreaterThanOrEqual(SLOW_RESPONSE_MS - 100);
+    expect(observation?.breakdown?.firstDataRequestStatus).toBe('OBSERVED');
   });
 });

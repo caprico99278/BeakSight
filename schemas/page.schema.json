@@ -2240,7 +2240,57 @@
         "largestShiftTarget": { "type": "string" },
         "largestShiftTime": { "type": "number" },
         "largestShiftValue": { "type": "number" },
-        "loadState": { "type": "string" }
+        "loadState": { "type": "string" },
+        "shifts": { "type": "array", "items": { "$ref": "#/$defs/layoutShift" } }
+      }
+    },
+    "performanceScrollPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y"],
+      "properties": { "x": { "type": "number" }, "y": { "type": "number" } }
+    },
+    "performanceMeasurementConditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cacheState", "measurementCount"],
+      "properties": {
+        "cacheState": { "const": "EMPTY_CACHE_FIRST_LOAD" },
+        "measurementCount": { "const": 1 }
+      }
+    },
+    "layoutShiftRect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 }
+      }
+    },
+    "layoutShift": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startTime", "value", "hadRecentInput", "sourceCount", "sources"],
+      "properties": {
+        "startTime": { "type": "number", "minimum": 0 },
+        "value": { "type": "number", "minimum": 0 },
+        "hadRecentInput": { "type": "boolean" },
+        "sourceCount": { "type": "integer", "minimum": 0 },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["previousRect", "currentRect"],
+            "properties": {
+              "previousRect": { "$ref": "#/$defs/layoutShiftRect" },
+              "currentRect": { "$ref": "#/$defs/layoutShiftRect" }
+            }
+          }
+        }
       }
     },
     "lcpAttribution": {
@@ -2253,7 +2303,34 @@
         "timeToFirstByte": { "type": "number" },
         "resourceLoadDelay": { "type": "number" },
         "resourceLoadDuration": { "type": "number" },
-        "elementRenderDelay": { "type": "number" }
+        "elementRenderDelay": { "type": "number" },
+        "elementTag": { "type": "string" },
+        "elementSize": { "type": "number", "minimum": 0 },
+        "renderTime": { "type": "number", "minimum": 0 },
+        "resourceTransferSize": { "type": "number", "minimum": 0 },
+        "resourceDeliveryType": { "type": "string" }
+      }
+    },
+    "fcpAttribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "timeToFirstByte": { "type": "number", "minimum": 0 },
+        "firstByteToFCP": { "type": "number", "minimum": 0 },
+        "loadState": { "type": "string" }
+      }
+    },
+    "ttfbAttribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [],
+      "properties": {
+        "waitingDuration": { "type": "number", "minimum": 0 },
+        "cacheDuration": { "type": "number", "minimum": 0 },
+        "dnsDuration": { "type": "number", "minimum": 0 },
+        "connectionDuration": { "type": "number", "minimum": 0 },
+        "requestDuration": { "type": "number", "minimum": 0 }
       }
     },
     "inpAttribution": {
@@ -2345,7 +2422,7 @@
                     }
                   ]
                 },
-                "attribution": { "type": "null" }
+                "attribution": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/fcpAttribution" }] }
               }
             },
             {
@@ -2474,7 +2551,7 @@
                     }
                   ]
                 },
-                "attribution": { "type": "null" }
+                "attribution": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/ttfbAttribution" }] }
               }
             },
             {
@@ -2538,7 +2615,16 @@
         "transferSize": { "type": "number", "minimum": 0 },
         "encodedBodySize": { "type": "number", "minimum": 0 },
         "decodedBodySize": { "type": "number", "minimum": 0 },
-        "serverTiming": { "type": "array", "items": { "$ref": "#/$defs/serverTiming" } }
+        "serverTiming": { "type": "array", "items": { "$ref": "#/$defs/serverTiming" } },
+        "fetchStart": { "type": "number", "minimum": 0 },
+        "redirectStart": { "type": "number", "minimum": 0 },
+        "redirectEnd": { "type": "number", "minimum": 0 },
+        "domainLookupStart": { "type": "number", "minimum": 0 },
+        "domainLookupEnd": { "type": "number", "minimum": 0 },
+        "connectStart": { "type": "number", "minimum": 0 },
+        "connectEnd": { "type": "number", "minimum": 0 },
+        "secureConnectionStart": { "type": "number", "minimum": 0 },
+        "requestStart": { "type": "number", "minimum": 0 }
       }
     },
     "resourceTiming": {
@@ -2776,7 +2862,10 @@
             },
             "observedForMs": { "type": ["number", "null"], "minimum": 0 },
             "operationsBeforeMeasurement": { "$ref": "#/$defs/performanceOperations" },
-            "lcpBeforeScroll": { "$ref": "#/$defs/webVitals/properties/LCP" }
+            "lcpBeforeScroll": { "$ref": "#/$defs/webVitals/properties/LCP" },
+            "clsBeforeScroll": { "$ref": "#/$defs/webVitals/properties/CLS" },
+            "scrollPositionBeforeScroll": { "$ref": "#/$defs/performanceScrollPosition" },
+            "measurementConditions": { "$ref": "#/$defs/performanceMeasurementConditions" }
           }
         },
         {
@@ -2929,7 +3018,10 @@
             },
             "observedForMs": { "type": ["number", "null"], "minimum": 0 },
             "operationsBeforeMeasurement": { "$ref": "#/$defs/performanceOperations" },
-            "lcpBeforeScroll": { "$ref": "#/$defs/webVitals/properties/LCP" }
+            "lcpBeforeScroll": { "$ref": "#/$defs/webVitals/properties/LCP" },
+            "clsBeforeScroll": { "$ref": "#/$defs/webVitals/properties/CLS" },
+            "scrollPositionBeforeScroll": { "$ref": "#/$defs/performanceScrollPosition" },
+            "measurementConditions": { "$ref": "#/$defs/performanceMeasurementConditions" }
           }
         }
       ]

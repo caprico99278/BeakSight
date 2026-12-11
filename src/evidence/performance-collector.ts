@@ -4,13 +4,18 @@ import type { BrowserContext, Page } from 'playwright';
 import { awaitBeforeDeadline, completeBeforeDeadline, pastDeadline } from '../core/deadline.js';
 import type {
   CLSAttributionEvidence,
+  FCPAttributionEvidence,
   HeaderEvidence,
   INPAttributionEvidence,
+  LayoutShiftEvidence,
+  LayoutShiftRectEvidence,
+  LayoutShiftSourceEvidence,
   LCPAttributionEvidence,
   NavigationTimingEvidence,
   NetworkEvidence,
   PerformanceEvidence,
   PerformanceEvidenceFacts,
+  PerformanceMeasurementConditions,
   PerformanceOperationsEvidence,
   PerformanceTruncationEvidence,
   ResourceCategory,
@@ -27,6 +32,7 @@ import type {
   TelemetryHeaderDirection,
   TelemetryHeaderEvidence,
   TelemetryMatchingBasis,
+  TTFBAttributionEvidence,
   UnobservedWebVitalStatus,
   WebVitalEvidence,
   WebVitalsEvidence,
@@ -93,8 +99,20 @@ export interface PerformanceCollectionOptions {
   readonly watch?: CollectorWatchOptions | undefined;
   /** AUD-6c: 測る前に BeakSight がページにした操作（記録に `operationsBeforeMeasurement` として残す。省略は記録しない）。 */
   readonly operationsBeforeMeasurement?: PerformanceOperationsEvidence | undefined;
-  /** EV-1: scroll の段の前に読んだ LCP（`readLcpBeforeScroll`。記録に `lcpBeforeScroll` として残す。省略は記録しない）。 */
-  readonly lcpBeforeScroll?: Readonly<WebVitalEvidence<LCPAttributionEvidence>> | undefined;
+  /**
+   * EV-1・R12-U5: scroll の段の前に読んだ値（`readBeforeScroll`。記録に `lcpBeforeScroll`・`clsBeforeScroll`・`scrollPositionBeforeScroll` として残す。
+   * 省略した欄は記録しない）。
+   */
+  readonly beforeScroll?: PerformanceBeforeScroll | undefined;
+  /** R12-U5: 測った条件（記録に `measurementConditions` として残す。省略は記録しない）。 */
+  readonly measurementConditions?: PerformanceMeasurementConditions | undefined;
+}
+
+/** EV-1・R12-U5: scroll の段の前に、ページの中の状態から読んだ値（読めなかった欄はない）。 */
+export interface PerformanceBeforeScroll {
+  readonly lcp?: Readonly<WebVitalEvidence<LCPAttributionEvidence>>;
+  readonly cls?: Readonly<WebVitalEvidence<CLSAttributionEvidence>>;
+  readonly scrollPosition?: Readonly<{ readonly x: number; readonly y: number }>;
 }
 
 // Network Evidence の同期的な射影の途中で期限を過ぎたことを表す。
@@ -223,12 +241,20 @@ function initializePerformanceState(
   const nonnegative = (value: unknown): number | undefined => (
     typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined
   );
-  const attributionFor = (name: string, value: unknown): Record<string, string | number> | null => {
+  // R12-U5: layout shift の矩形を写す（読めない値は `undefined`）。
+  const rectOf = (value: unknown): Record<string, number> | undefined => {
+    if (typeof value !== 'object' || value === null) return undefined;
+    const rect = value as Record<string, unknown>;
+    const numbers = [rect.x, rect.y, rect.width, rect.height];
+    if (!numbers.every((number) => typeof number === 'number' && Number.isFinite(number))) return undefined;
+    return { x: rect.x as number, y: rect.y as number, width: rect.width as number, height: rect.height as number };
+  };
+  const attributionFor = (name: string, value: unknown, entries: unknown): Record<string, unknown> | null => {
     if (typeof value !== 'object' || value === null) {
       return null;
     }
     const source = value as Record<string, unknown>;
-    const output: Record<string, string | number> = {};
+    const output: Record<string, unknown> = {};
     const copyString = (key: string): void => {
       const normalized = stringOf(source[key]);
       if (normalized !== undefined) output[key] = normalized;
@@ -242,6 +268,28 @@ function initializePerformanceState(
       copyNumber('largestShiftTime');
       copyNumber('largestShiftValue');
       copyString('loadState');
+      // R12-U5: CLS の値を作った layout shift（web-vitals がもう持つ `entries`）の時刻・値・入力の印・source の新旧の矩形。
+      if (Array.isArray(entries)) {
+        output.shifts = entries.flatMap((entry: unknown) => {
+          if (typeof entry !== 'object' || entry === null) return [];
+          const shift = entry as Record<string, unknown>;
+          // 形の違う項目は写さない（1 件の違いで Web Vitals の全部を不正なデータにしないため）。
+          if (nonnegative(shift.startTime) === undefined || nonnegative(shift.value) === undefined || typeof shift.hadRecentInput !== 'boolean') return [];
+          const sources = Array.isArray(shift.sources) ? shift.sources as unknown[] : [];
+          return [{
+            startTime: shift.startTime,
+            value: shift.value,
+            hadRecentInput: shift.hadRecentInput,
+            sourceCount: sources.length,
+            sources: sources.flatMap((item: unknown) => {
+              const layoutSource = typeof item === 'object' && item !== null ? item as Record<string, unknown> : {};
+              const previousRect = rectOf(layoutSource.previousRect);
+              const currentRect = rectOf(layoutSource.currentRect);
+              return previousRect === undefined || currentRect === undefined ? [] : [{ previousRect, currentRect }];
+            }),
+          }];
+        });
+      }
     } else if (name === 'LCP') {
       copyString('target');
       // 設計者の判断 2026-11-11: URL は切り詰めない。
@@ -250,6 +298,35 @@ function initializePerformanceState(
       copyNumber('resourceLoadDelay');
       copyNumber('resourceLoadDuration');
       copyNumber('elementRenderDelay');
+      // R12-U5: LCP の要素の種類・大きさ・描画の時刻と、資源の転送量・届き方（web-vitals がもう持つ項目）。
+      const lcpEntry = typeof source.lcpEntry === 'object' && source.lcpEntry !== null ? source.lcpEntry as Record<string, unknown> : {};
+      const element = lcpEntry.element as { readonly tagName?: unknown } | null | undefined;
+      if (typeof element?.tagName === 'string') output.elementTag = element.tagName.toLowerCase();
+      const size = nonnegative(lcpEntry.size);
+      if (size !== undefined) output.elementSize = size;
+      const renderTime = nonnegative(lcpEntry.renderTime);
+      if (renderTime !== undefined && renderTime > 0) output.renderTime = renderTime;
+      const resourceEntry = typeof source.lcpResourceEntry === 'object' && source.lcpResourceEntry !== null
+        ? source.lcpResourceEntry as Record<string, unknown>
+        : {};
+      const transferSize = nonnegative(resourceEntry.transferSize);
+      if (transferSize !== undefined) output.resourceTransferSize = transferSize;
+      const deliveryType = stringOf(resourceEntry.deliveryType);
+      if (deliveryType !== undefined) output.resourceDeliveryType = deliveryType;
+    } else if (name === 'FCP') {
+      // R12-U5: 文書の項目があるときだけ、web-vitals は内訳を計算する（ないときの 0 は取れていない値なので写さない）。
+      if (typeof source.navigationEntry !== 'object' || source.navigationEntry === null) return null;
+      copyNumber('timeToFirstByte');
+      copyNumber('firstByteToFCP');
+      copyString('loadState');
+    } else if (name === 'TTFB') {
+      // R12-U5: 同じく、Navigation Timing の項目があるときだけ写す。
+      if (typeof PerformanceNavigationTiming !== 'function' || !(source.navigationEntry instanceof PerformanceNavigationTiming)) return null;
+      copyNumber('waitingDuration');
+      copyNumber('cacheDuration');
+      copyNumber('dnsDuration');
+      copyNumber('connectionDuration');
+      copyNumber('requestDuration');
     } else if (name === 'INP') {
       copyString('interactionTarget');
       copyNumber('interactionTime');
@@ -281,9 +358,7 @@ function initializePerformanceState(
       navigationType: typeof candidate.navigationType === 'string' && navigationTypes.has(candidate.navigationType)
         ? candidate.navigationType
         : null,
-      attribution: name === 'CLS' || name === 'LCP' || name === 'INP'
-        ? attributionFor(name, candidate.attribution)
-        : null,
+      attribution: attributionFor(name, candidate.attribution, candidate.entries),
     };
   };
   const register = (name: keyof typeof support, callbackName: string): void => {
@@ -402,7 +477,7 @@ function wholeString(value: unknown): string | null {
 }
 
 /** 設計者の判断 2026-11-11: URL の欄を、切り詰めずに写す（あれば）。 */
-function copyOptionalWholeString(source: Record<string, unknown>, target: Record<string, string | number>, key: string): void {
+function copyOptionalWholeString(source: Record<string, unknown>, target: Record<string, unknown>, key: string): void {
   if (!(key in source)) return;
   const value = wholeString(source[key]);
   if (value !== null) target[key] = value;
@@ -411,7 +486,7 @@ function copyOptionalWholeString(source: Record<string, unknown>, target: Record
 
 function copyOptionalNumber(
   source: Record<string, unknown>,
-  target: Record<string, string | number>,
+  target: Record<string, unknown>,
   key: string,
   validation: ValidationState,
 ): void {
@@ -424,20 +499,74 @@ function copyOptionalNumber(
   target[key] = value;
 }
 
+/** R12-U5: layout shift の矩形（x・y は負もありうる。幅と高さは 0 以上）。形が違えば不正なデータ。 */
+function normalizeLayoutShiftRect(value: unknown, validation: ValidationState): Readonly<LayoutShiftRectEvidence> | null {
+  const rect = record(value);
+  const finite = (number: unknown): number | null => (typeof number === 'number' && Number.isFinite(number) ? number : null);
+  const x = finite(rect?.x);
+  const y = finite(rect?.y);
+  const width = nonnegative(rect?.width);
+  const height = nonnegative(rect?.height);
+  if (x === null || y === null || width === null || height === null) {
+    validation.invalid = true;
+    return null;
+  }
+  return Object.freeze({ x, y, width, height });
+}
+
+/** R12-U5: CLS の値を作った layout shift の一覧を写す。形が違えば不正なデータ。 */
+function normalizeLayoutShifts(value: unknown, validation: ValidationState): readonly Readonly<LayoutShiftEvidence>[] {
+  if (!Array.isArray(value)) {
+    validation.invalid = true;
+    return Object.freeze([]);
+  }
+  const shifts: LayoutShiftEvidence[] = [];
+  for (const candidate of value) {
+    const shift = record(candidate);
+    const startTime = nonnegative(shift?.startTime);
+    const shiftValue = nonnegative(shift?.value);
+    const sourceCount = isNonNegativeSafeInteger(shift?.sourceCount) ? shift.sourceCount : null;
+    if (
+      shift === null || startTime === null || shiftValue === null || sourceCount === null
+      || typeof shift.hadRecentInput !== 'boolean' || !Array.isArray(shift.sources)
+    ) {
+      validation.invalid = true;
+      continue;
+    }
+    const sources: LayoutShiftSourceEvidence[] = [];
+    for (const item of shift.sources as unknown[]) {
+      const layoutSource = record(item);
+      const previousRect = normalizeLayoutShiftRect(layoutSource?.previousRect, validation);
+      const currentRect = normalizeLayoutShiftRect(layoutSource?.currentRect, validation);
+      if (previousRect !== null && currentRect !== null) sources.push(Object.freeze({ previousRect, currentRect }));
+    }
+    shifts.push(Object.freeze({
+      startTime,
+      value: shiftValue,
+      hadRecentInput: shift.hadRecentInput,
+      sourceCount,
+      sources: Object.freeze(sources),
+    }));
+  }
+  return Object.freeze(shifts);
+}
+
 function normalizeAttribution(
   name: keyof WebVitalsEvidence,
   value: unknown,
   validation: ValidationState,
-): Readonly<CLSAttributionEvidence | LCPAttributionEvidence | INPAttributionEvidence> | null {
-  if (name === 'FCP' || name === 'TTFB') return null;
+): Readonly<
+  CLSAttributionEvidence | FCPAttributionEvidence | LCPAttributionEvidence | INPAttributionEvidence | TTFBAttributionEvidence
+> | null {
   const source = record(value);
   if (source === null) return null;
-  const target: Record<string, string | number> = {};
+  const target: Record<string, unknown> = {};
   if (name === 'CLS') {
     copyOptionalWholeString(source, target, 'largestShiftTarget');
     copyOptionalNumber(source, target, 'largestShiftTime', validation);
     copyOptionalNumber(source, target, 'largestShiftValue', validation);
     copyOptionalWholeString(source, target, 'loadState');
+    if ('shifts' in source) target.shifts = normalizeLayoutShifts(source.shifts, validation);
   } else if (name === 'LCP') {
     copyOptionalWholeString(source, target, 'target');
     copyOptionalWholeString(source, target, 'url');
@@ -445,6 +574,19 @@ function normalizeAttribution(
     copyOptionalNumber(source, target, 'resourceLoadDelay', validation);
     copyOptionalNumber(source, target, 'resourceLoadDuration', validation);
     copyOptionalNumber(source, target, 'elementRenderDelay', validation);
+    copyOptionalWholeString(source, target, 'elementTag');
+    copyOptionalNumber(source, target, 'elementSize', validation);
+    copyOptionalNumber(source, target, 'renderTime', validation);
+    copyOptionalNumber(source, target, 'resourceTransferSize', validation);
+    copyOptionalWholeString(source, target, 'resourceDeliveryType');
+  } else if (name === 'FCP') {
+    copyOptionalNumber(source, target, 'timeToFirstByte', validation);
+    copyOptionalNumber(source, target, 'firstByteToFCP', validation);
+    copyOptionalWholeString(source, target, 'loadState');
+  } else if (name === 'TTFB') {
+    for (const key of ['waitingDuration', 'cacheDuration', 'dnsDuration', 'connectionDuration', 'requestDuration']) {
+      copyOptionalNumber(source, target, key, validation);
+    }
   } else {
     copyOptionalWholeString(source, target, 'interactionTarget');
     copyOptionalNumber(source, target, 'interactionTime', validation);
@@ -515,10 +657,10 @@ function normalizeWebVitals(value: unknown, validation: ValidationState): WebVit
   const vitalValidation = createValidationState();
   const normalized = Object.freeze({
     CLS: normalizeVital<CLSAttributionEvidence>('CLS', source.CLS, vitalValidation),
-    FCP: normalizeVital<never>('FCP', source.FCP, vitalValidation),
+    FCP: normalizeVital<FCPAttributionEvidence>('FCP', source.FCP, vitalValidation),
     INP: normalizeVital<INPAttributionEvidence>('INP', source.INP, vitalValidation),
     LCP: normalizeVital<LCPAttributionEvidence>('LCP', source.LCP, vitalValidation),
-    TTFB: normalizeVital<never>('TTFB', source.TTFB, vitalValidation),
+    TTFB: normalizeVital<TTFBAttributionEvidence>('TTFB', source.TTFB, vitalValidation),
   });
   if (vitalValidation.invalid) {
     validation.invalid = true;
@@ -579,6 +721,19 @@ const NAVIGATION_NUMBERS = Object.freeze([
   'decodedBodySize',
 ] as const);
 
+/** R12-U5: Navigation Timing の区間の時刻（新しい版の記録だけ。ない欄は写さない）。 */
+const NAVIGATION_PHASE_TIMESTAMPS = Object.freeze([
+  'fetchStart',
+  'redirectStart',
+  'redirectEnd',
+  'domainLookupStart',
+  'domainLookupEnd',
+  'connectStart',
+  'connectEnd',
+  'secureConnectionStart',
+  'requestStart',
+] as const);
+
 function normalizeNavigation(value: unknown, validation: ValidationState): NavigationTimingEvidence | null {
   if (!Array.isArray(value)) {
     validation.invalid = true;
@@ -611,7 +766,14 @@ function normalizeNavigation(value: unknown, validation: ValidationState): Navig
     encodedBodySize: numbers.encodedBodySize as number,
     decodedBodySize: numbers.decodedBodySize as number,
     serverTiming: normalizeServerTiming(item, 'NAVIGATION', url, validation),
+    ...navigationPhaseTimestamps(item, validation),
   });
+}
+
+function navigationPhaseTimestamps(item: Record<string, unknown>, validation: ValidationState): Record<string, number> {
+  const output: Record<string, unknown> = {};
+  for (const key of NAVIGATION_PHASE_TIMESTAMPS) copyOptionalNumber(item, output, key, validation);
+  return output as Record<string, number>;
 }
 
 const RESOURCE_NUMBERS = Object.freeze([
@@ -1178,6 +1340,16 @@ function browserSnapshot({ limits, stateProperty }: BrowserSnapshotInput): unkno
       transferSize: navigation.transferSize,
       encodedBodySize: navigation.encodedBodySize,
       decodedBodySize: navigation.decodedBodySize,
+      // R12-U5: 区間の時刻（ブラウザがもう持つ値。0 は報告しなかった区間）。
+      fetchStart: navigation.fetchStart,
+      redirectStart: navigation.redirectStart,
+      redirectEnd: navigation.redirectEnd,
+      domainLookupStart: navigation.domainLookupStart,
+      domainLookupEnd: navigation.domainLookupEnd,
+      connectStart: navigation.connectStart,
+      connectEnd: navigation.connectEnd,
+      secureConnectionStart: navigation.secureConnectionStart,
+      requestStart: navigation.requestStart,
       ...serverTimingOf(navigation),
     };
   });
@@ -1280,23 +1452,39 @@ export class PerformanceCollector {
   }
 
   /**
-   * EV-1（設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.1・2 章）: scroll の段の前に、ページの中の Web Vitals の状態から LCP だけを読む（読み込み
-   * 直しも測り直しもしない。1 回の読み取り）。スクロールで後から描かれた塊が LCP に数えられる前の値を、`collect` の `lcpBeforeScroll` に渡すため。init script が
-   * 入っていない・形が違う・読めないときは `undefined`。
+   * EV-1（設計書 `2026-11-16-beaksight-finding-evidence-design.md` 3.1・2 章）: scroll の段の前に、ページの中の Web Vitals の状態から LCP を読む（読み込み
+   * 直しも測り直しもしない。1 回の読み取り）。スクロールで後から描かれた塊が LCP に数えられる前の値を、`collect` の `beforeScroll` に渡すため。
+   * R12-U5: 同じ読み取りで、CLS とスクロールの位置も読む（スクロールの間の移動を数える前の値を残すため。判定には使わない）。init script が入っていない・
+   * 形が違う・読めない値は、欄ごとに省く（全部読めなければ `undefined`）。
    */
-  async readLcpBeforeScroll(page: Page): Promise<Readonly<WebVitalEvidence<LCPAttributionEvidence>> | undefined> {
+  async readBeforeScroll(page: Page): Promise<PerformanceBeforeScroll | undefined> {
     try {
       const raw = await page.evaluate((stateProperty: string): unknown => {
         const state: unknown = (globalThis as unknown as Record<string, unknown>)[stateProperty];
         const vitals: unknown = typeof state === 'object' && state !== null ? (state as Record<string, unknown>)['webVitals'] : undefined;
-        return typeof vitals === 'object' && vitals !== null ? (vitals as Record<string, unknown>)['LCP'] : undefined;
+        const vitalsRecord = typeof vitals === 'object' && vitals !== null ? vitals as Record<string, unknown> : undefined;
+        return { LCP: vitalsRecord?.['LCP'], CLS: vitalsRecord?.['CLS'], scrollX: globalThis.scrollX, scrollY: globalThis.scrollY };
       }, PAGE_PERFORMANCE_STATE_PROPERTY);
-      if (raw === undefined) {
-        return undefined;
-      }
-      const validation = createValidationState();
-      const vital = normalizeVital<LCPAttributionEvidence>('LCP', raw, validation);
-      return validation.invalid ? undefined : deepFreeze(vital);
+      const source = record(raw);
+      if (source === null) return undefined;
+      const vitalOf = <TAttribution>(name: 'LCP' | 'CLS'): Readonly<WebVitalEvidence<TAttribution>> | undefined => {
+        if (source[name] === undefined) return undefined;
+        const validation = createValidationState();
+        const vital = normalizeVital<TAttribution>(name, source[name], validation);
+        return validation.invalid ? undefined : deepFreeze(vital);
+      };
+      const lcp = vitalOf<LCPAttributionEvidence>('LCP');
+      const cls = vitalOf<CLSAttributionEvidence>('CLS');
+      const { scrollX, scrollY } = source;
+      const scrollPosition = typeof scrollX === 'number' && Number.isFinite(scrollX) && typeof scrollY === 'number' && Number.isFinite(scrollY)
+        ? Object.freeze({ x: scrollX, y: scrollY })
+        : undefined;
+      if (lcp === undefined && cls === undefined) return undefined;
+      return Object.freeze({
+        ...(lcp === undefined ? {} : { lcp }),
+        ...(cls === undefined ? {} : { cls }),
+        ...(scrollPosition === undefined ? {} : { scrollPosition }),
+      });
     } catch {
       return undefined;
     }
@@ -1391,7 +1579,10 @@ export class PerformanceCollector {
       // AUD-6c: 観測の時間（読めない値は `null`）と、呼び出し側が渡した、測る前の操作。
       observedForMs: nonnegative(rawRecord.observedAtMs),
       ...(options.operationsBeforeMeasurement === undefined ? {} : { operationsBeforeMeasurement: { ...options.operationsBeforeMeasurement } }),
-      ...(options.lcpBeforeScroll === undefined ? {} : { lcpBeforeScroll: options.lcpBeforeScroll }),
+      ...(options.beforeScroll?.lcp === undefined ? {} : { lcpBeforeScroll: options.beforeScroll.lcp }),
+      ...(options.beforeScroll?.cls === undefined ? {} : { clsBeforeScroll: options.beforeScroll.cls }),
+      ...(options.beforeScroll?.scrollPosition === undefined ? {} : { scrollPositionBeforeScroll: options.beforeScroll.scrollPosition }),
+      ...(options.measurementConditions === undefined ? {} : { measurementConditions: { ...options.measurementConditions } }),
     };
     if (pastDeadline(deadlineAtMs, clock)) return partial('DEADLINE_EXCEEDED', facts);
     if (validation.invalid) return partial('INVALID_BROWSER_DATA', facts);

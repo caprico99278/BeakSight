@@ -60,7 +60,9 @@ describe('AUD-6c: the observation scope of the performance values', () => {
         operations: { scrolled: true, notificationFramePressed: false },
         inp: 'NOT_OBSERVED',
         slowMetrics: ['LCP'],
-        breakdown: { waitUntilFirstDataRequestMs: 1500, firstDataRequest: { url: fixtureUrl('/api/slow'), communicationMs: 2400 } },
+        breakdown: expect.objectContaining({
+          waitUntilFirstDataRequestMs: 1500, firstDataRequest: { url: fixtureUrl('/api/slow'), communicationMs: 2400 }, firstDataRequestStatus: 'OBSERVED',
+        }),
       },
       {
         pageId: PAGE_1, viewport: 'mobile', stage: 'performance', observedForMs: 2500,
@@ -75,9 +77,41 @@ describe('AUD-6c: the observation scope of the performance values', () => {
 
   it('keeps the records of the earlier versions without the new facts', () => {
     const result = auditRun({ pages: [page(PAGE_1, '/', 'AUDITED', [performance(1, PAGE_1, 'desktop', 5000, {})])] });
-    expect(buildReportViewModel(result).summary.performanceObservations).toEqual([
-      expect.objectContaining({ observedForMs: null, operations: null, slowMetrics: ['LCP'] }),
-    ]);
+    const observations = buildReportViewModel(result).summary.performanceObservations;
+    expect(observations).toHaveLength(1);
+    const [observation] = observations;
+    expect(observation).toEqual(expect.objectContaining({ observedForMs: null, operations: null, slowMetrics: ['LCP'] }));
+    // R12-U5: 前の版の記録には区間の値がないので、区間は全部「取れていない」。
+    expect(observation?.breakdown?.phases.length).toBeGreaterThan(0);
+    expect(observation?.breakdown?.phases.every(({ status, durationMs }) => status === 'NOT_OBSERVED' && durationMs === null)).toBe(true);
+  });
+
+  it('R12-U5: separates the observed phases from the unobserved ones, and no data request from unobserved resources', () => {
+    const navigationTiming = {
+      url: fixtureUrl('/'), navigationType: 'navigate', startTime: 0, duration: 900, responseStart: 400, responseEnd: 450,
+      domContentLoadedEventStart: 0, domContentLoadedEventEnd: 0, loadEventStart: 0, loadEventEnd: 0, transferSize: 1, encodedBodySize: 1, decodedBodySize: 1,
+      serverTiming: [], fetchStart: 5, redirectStart: 0, redirectEnd: 0, domainLookupStart: 5, domainLookupEnd: 5, connectStart: 5, connectEnd: 20,
+      secureConnectionStart: 0, requestStart: 25,
+    };
+    const ttfb = { status: 'OBSERVED', value: 400, id: 't', navigationType: 'navigate', attribution: { waitingDuration: 5, requestDuration: 380 } };
+    const slow = (sequence: number, resourceCoverage: object | null) => performance(sequence, PAGE_1, 'desktop', 5000, {
+      navigationTiming, resources: [], resourceCoverage,
+      webVitals: { LCP: vital(5000), FCP: vital(500), CLS: vital(0), TTFB: ttfb, INP: vital(null) },
+    });
+    const result = auditRun({ pages: [page(PAGE_1, '/', 'AUDITED', [
+      slow(1, { bufferSize: 250, bufferFull: false, retainedEntryCount: 0, omittedEntryCount: 0 }),
+      slow(2, null),
+    ])] });
+    const [observed, unobserved] = buildReportViewModel(result).summary.performanceObservations;
+    const phase = (source: string, name: string) => observed?.breakdown?.phases.find((item) => item.source === source && item.name === name);
+    expect(phase('NAVIGATION', 'waiting')).toEqual({ source: 'NAVIGATION', name: 'waiting', status: 'OBSERVED', durationMs: 375 });
+    expect(phase('NAVIGATION', 'dns')).toEqual({ source: 'NAVIGATION', name: 'dns', status: 'OBSERVED', durationMs: 0 });
+    expect(phase('NAVIGATION', 'redirect')).toEqual({ source: 'NAVIGATION', name: 'redirect', status: 'NOT_OBSERVED', durationMs: null });
+    expect(phase('TTFB', 'requestDuration')).toEqual({ source: 'TTFB', name: 'requestDuration', status: 'OBSERVED', durationMs: 380 });
+    expect(phase('TTFB', 'dnsDuration')?.status).toBe('NOT_OBSERVED');
+    expect(phase('LCP', 'elementRenderDelay')?.status).toBe('NOT_OBSERVED');
+    expect(observed?.breakdown?.firstDataRequestStatus).toBe('NONE');
+    expect(unobserved?.breakdown?.firstDataRequestStatus).toBe('NOT_OBSERVED');
   });
 
   it('EV-1 M-4: judges by the LCP before the scroll only when it was observed', () => {

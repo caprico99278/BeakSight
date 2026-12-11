@@ -37,7 +37,7 @@ import {
   type LayoutScope,
   type OcclusionLayoutKind,
 } from './fixed-overlap-classes.js';
-import { findingClassKeyOf } from './finding-grouping-keys.js';
+import { findingClassKeyOf, layoutShiftKeyOf } from './finding-grouping-keys.js';
 import { OVERLAP_MIN_AREA_RATIO, overlapFindingPairsOf, type OverlapRuleId } from './overlap-pairs.js';
 import {
   LINE_CLAMP_VISIBLE_LINE_TOLERANCE,
@@ -636,12 +636,13 @@ const dynamicLayoutShift = layoutRule('DYNAMIC_LAYOUT_SHIFT', 'WARN',
     ) {
       return [];
     }
-    return [draft({
+    // R12-U5: 1 回だけの測りの印（`POOR_CLS` と同じ）と、同じ記録の `POOR_CLS` との結びの鍵（どちらも fingerprint に入れない）。
+    return [withLinkKeys(draft({
       message: `ユーザー入力のない layout shift で、要素 ${target} が動きました（最大の shift の値 ${formatDecimal(value)}、`
         + `しきい値 ${formatDecimal(MIN_DYNAMIC_LAYOUT_SHIFT_SCORE)}）。`,
       evidenceId: record.evidenceId,
       identityFields: [{ name: 'shiftTarget', value: target }],
-    })];
+    }), [findingClassKeyOf('SINGLE_MEASUREMENT'), layoutShiftKeyOf(record.evidenceId)])];
   }));
 
 /** レイアウトの page rule（T12c）の一覧。登録は `RULE_CATALOG`（`./rule-catalog.ts`）がまとめて行う。 */
