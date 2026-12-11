@@ -16,7 +16,7 @@ import { internalNavigableUrlsOf } from '../crawl/internal-navigable-links.js';
 import { canonicalizeAllowedOrigins, normalizeUrl } from '../core/normalize-url.js';
 import { dataFreePathOfUrl } from '../discovery/fingerprint.js';
 import { DUPLICATE_PAGE_TITLE_TEXT, listText, truncatedListText } from '../presentation/messages.js';
-import { findingClassKeyOf, sameTemplateKeyOf, sameTitleKeyOf } from './finding-grouping-keys.js';
+import { findingClassKeyOf, linkTargetKeyOf, sameTemplateKeyOf, sameTitleKeyOf } from './finding-grouping-keys.js';
 import type { FindingDraft, RulePlainMessageOwner } from './rule.js';
 import {
   compareRuleEvaluationFailures,
@@ -569,16 +569,16 @@ const BROKEN_INTERNAL_LINK = defineRule(
       if (statuses.length === 0) {
         return [];
       }
-      return [
-        createDraft(
-          rule,
-          pageContext(link.source.page),
-          `内部リンクの遷移先 ${link.targetUrl} の応答が HTTP のエラーでした（${formatStatuses(statuses)}）。`
-            + `リンク元: ${link.source.page.pageUrl}`,
-          link.evidenceRefs,
-          [{ name: 'targetUrl', value: link.targetUrl }],
-        ),
-      ];
+      const draft = createDraft(
+        rule,
+        pageContext(link.source.page),
+        `内部リンクの遷移先 ${link.targetUrl} の応答が HTTP のエラーでした（${formatStatuses(statuses)}）。`
+          + `リンク元: ${link.source.page.pageUrl}`,
+        link.evidenceRefs,
+        [{ name: 'targetUrl', value: link.targetUrl }],
+      );
+      // R12-U4: 行き先のページの応答の指摘（`HTTP_4XX`・`HTTP_5XX`）と同じ行き先の鍵（行き先のページは `targetUrl` の `pageUrl` のもの）。
+      return [{ ...draft, draft: { ...draft.draft, linkKeys: [linkTargetKeyOf(link.targetUrl)] } }];
     }),
 );
 

@@ -16,7 +16,7 @@ import type { FindingFingerprintIdentityField } from '../core/ids.js';
 import { compareCodeUnits, normalizeWhitespace } from '../core/text.js';
 import { normalizeUrl } from '../core/normalize-url.js';
 import { DUPLICATE_ELEMENT_ID_TEXT, listText } from '../presentation/messages.js';
-import { findingClassKeyOf } from './finding-grouping-keys.js';
+import { findingClassKeyOf, linkTargetKeyOf } from './finding-grouping-keys.js';
 import { classifiedHttpErrorsOf, errorDisplayOfRecords } from './http-error-classes.js';
 import type { AuditRule, FindingDraft, PageRuleInput, RulePlainMessageOwner } from './rule.js';
 import {
@@ -148,6 +148,8 @@ const detectMainFrameStatus = (
   return groups.toDetections((url, statuses) => ({
     message: `ページのナビゲーションの応答が HTTP ステータス ${listText(distinctSorted(statuses))} でした（URL: ${url}）。`,
     identityFields: [{ name: 'url', value: url }],
+    // R12-U4: このページへのリンクの指摘（`BROKEN_INTERNAL_LINK`）と同じ行き先の鍵（行き先はページの URL。応答の URL はリダイレクトの先のことがある）。
+    linkKeys: [linkTargetKeyOf(input.pageUrl)],
   }));
 };
 

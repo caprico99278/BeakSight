@@ -52,7 +52,7 @@ import {
   type HttpErrorFindingView,
   type HttpErrorsNotCountedView,
 } from './http-error-view.js';
-import { createLinkChecksCollector, type LinkChecksView } from './link-checks.js';
+import { createLinkChecksCollector, findingLinkRowsOf, type LinkChecksView } from './link-checks.js';
 import { performanceObservationsOfPage, type PerformanceObservationView } from './performance-observations.js';
 import { ruleVerificationBasisOf, type RuleVerificationBasis } from '../audit/rule-verification-basis.js';
 import { openedStateIndexOfScreenshotPath, pageArtifactRelativePath } from '../core/artifact-layout.js';
@@ -632,6 +632,11 @@ export interface FindingView {
    * HTML の本文は、易しい文で示す。
    */
   readonly imageRegion: FindingImageRegionView | null;
+  /**
+   * R12-U4: この指摘が指す、リンクごとの確かめの状態の行の番号（`linkChecks.links` の番号の順。`findingLinkRowsOf`）。リンクの行き先の結びの鍵のない指摘は空。
+   * ChatGPT 用バンドルの `findings.json` は、`links.json` の場所にして写す。HTML の本文には出さない。
+   */
+  readonly linkRows: readonly number[];
 }
 
 /** AUD-6a: 検証の根拠を確かめられなかった理由の閉じた一覧（参照する Evidence がどのページにもない、参照先のファイルが発表の前の確かめでなかった）。 */
@@ -2230,6 +2235,10 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
 
   // BN-c: BeakSight の遮断との関係は、Run の索引を 1 回だけ作り、サイト品質の Finding ごとに 1 回だけ判定する（SAFETY の Finding は区分の外）。
   const blockIndex = collected.blocks.finish();
+  // R12-U4: リンクごとの確かめの状態（1 回だけ作る）と、指摘が指すその行の番号。
+  const linkChecks = collected.linkChecks.result(facts.isOutsideReadScope);
+  const pageUrlById = new Map<PageId, string>(pageDrafts.map(({ view }) => [view.pageId, view.pageUrl]));
+  const linkRowsOf = findingLinkRowsOf(linkChecks, (pageId) => pageUrlById.get(pageId));
   const findings: readonly FindingView[] = sourceFindings.map((finding, index) => {
     const evidence = finding.evidenceRefs.map((evidenceId) => ({ evidenceId, location: locationById.get(evidenceId) ?? null }));
     const screenshots = (relations.screenshotIdsOfFinding[index] ?? []).flatMap((evidenceId) => {
@@ -2264,6 +2273,7 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
       beaksightBlockRelation,
       safetyBlockPhaseCounts: isSiteQualitySeverity(finding.severity) ? null : safetyBlockPhaseCountsOf(blockIndex, finding),
       imageRegion: imageRegionOf(index),
+      linkRows: linkRowsOf(finding),
     };
   });
   // BN-d: 本体の Finding と外した Finding（`AuditRunResult.findings` の順）。AUD-2d: 初めの表示だけの Finding は、本体から分けて別に置く（消さない）。
@@ -2283,8 +2293,7 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
   const viewportOrder = sortByDisplayOrder(VIEWPORT_PROFILES, VIEWPORT_PROFILE_CATALOG);
   // T44i: Rule の別の件数と、Rule ごとの要約（同じ分け方から、1 回だけ数える）。
   const ruleGroups = groupFindingsByRule(findings);
-  // DUP: 同じ作り・同じ内容のページの URL（ページの ID から引く）。
-  const pageUrlById = new Map<PageId, string>(pageDrafts.map(({ view }) => [view.pageId, view.pageUrl]));
+  // DUP: 同じ作り・同じ内容のページの URL（ページの ID から引く。上で作ったもの）。
   const pages: readonly PageView[] = pageDrafts.map(({ view, sameness, finalScreenshots, retryAttempts }) => {
     const pageFindings = findings.filter(({ finding }) => finding.pageId === view.pageId);
     const pageMainFindings = pageFindings.filter(isMainFinding);
@@ -2434,7 +2443,7 @@ function assembleReportViewModel(collected: CollectedPages, facts: ReportRunFact
     pages,
     artifactReferences,
     missingArtifactCount: facts.missingArtifactPaths === undefined ? null : missingPaths.size,
-    linkChecks: collected.linkChecks.result(facts.isOutsideReadScope),
+    linkChecks,
   };
   return deepFreeze(model);
 }

@@ -154,8 +154,10 @@ export type { ReadArtifactFile } from './artifact-references.js';
  * Q49（DEF-427 の続き）: 同じ中身の画像を 1 回だけ入れ、`manifest.json` に `sameContentFiles` を足し、`pages.json` の画面ごとに題（`title`）・指摘の
  * ファイルの場所（`findingFilePath`）・リンクで移れる画面（`linksTo`）を、`links.json` のリンクごとに行き先の画面（`targetPageId`）を足し、README.md の冒頭を
  * 問いごとに開くファイルの案内にし、各部の README に部の中身（ファイルの種類ごとの数とページの範囲）を足したので、2.5 にした。
+ * R12-U4: `links.json` のリンクごとにアンカーの文字（`anchorText`）と置き場所の全部（`occurrences`）を、指摘ごとに指す `links.json` の行（`links`）を足し、
+ * README.md の `links.json` の読み方を直したので、2.6 にした。
  */
-export const CHATGPT_BUNDLE_SCHEMA_VERSION = 'chatgpt-bundle/2.5';
+export const CHATGPT_BUNDLE_SCHEMA_VERSION = 'chatgpt-bundle/2.6';
 
 /**
  * ZIP の中で、このファイルが作るファイルの名前（`run.json` は、Run のディレクトリと同じ `RUN_ARTIFACT_FILE_NAMES.run`）。T44i: 読み方の案内（`readme`。
@@ -309,7 +311,7 @@ type FindingGroupIds = ReadonlyMap<FindingId, string>;
  * スクリーンショットのパス（AUD-1a: ZIP に入れたものだけ）と、入る候補群の ID（REC-4）。
  */
 const findingEntry = (
-  { finding, evidence, screenshots, verification, imageRegion }: FindingView,
+  { finding, evidence, screenshots, verification, imageRegion, linkRows }: FindingView,
   included: IncludedPaths,
   groupIds: FindingGroupIds,
 ): object => ({
@@ -325,6 +327,8 @@ const findingEntry = (
   // AUD-3d: 指摘の画像の参照と対象の領域の矩形（表示用モデルの値の写し）。画像のパスは、ZIP に入れたものだけ（入れなかった画像は `null`。欠けの一覧にある）。
   imageRegion: includedImageRegion(imageRegion, included),
   groupId: groupIds.get(finding.findingId) ?? null,
+  // R12-U4: この指摘が指す `links.json` の行（表示用モデルの値の写し。リンクの行き先のない指摘は空）。
+  links: linkRows.map((row) => ({ path: CHATGPT_BUNDLE_FILE_NAMES.links, pointer: `/links/${row}` })),
 });
 
 /** AUD-3d: 指摘の画像の参照の写し（画像のパスは ZIP に入れたものだけ。入れなかった画像は `null`）。 */

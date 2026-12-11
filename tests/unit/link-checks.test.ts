@@ -7,12 +7,16 @@ import { unzipSync } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { RUN_ARTIFACT_FILE_NAMES, pageArtifactRelativePath } from '../../src/core/artifact-layout.js';
 import type { LinkEvidence, NetworkRequestEvidence, NetworkResponseEvidence } from '../../src/core/evidence-types.js';
-import { createPageId } from '../../src/core/ids.js';
+import { createEvidenceId, createPageId } from '../../src/core/ids.js';
 import { CHATGPT_BUNDLE_GUIDE_TEXT, LINK_CHECK_NEXT_STEP_TEXT, samplingSummaryText } from '../../src/presentation/messages.js';
 import { createChatGptBundle } from '../../src/report/chatgpt-bundle.js';
 import { LINK_ACCESS_STATES, LINK_CHECK_STATUSES, LINK_UNVERIFIED_REASONS, createLinkChecksCollector } from '../../src/report/link-checks.js';
 import { buildReportViewModel } from '../../src/report/view-model.js';
+import { evaluateCrossPageRules } from '../../src/audit/cross-page-rules.js';
+import { RULE_CATALOG } from '../../src/audit/rule-catalog.js';
+import { RuleEngine } from '../../src/audit/rule-engine.js';
 import {
+  FIXTURE_ORIGIN,
   PAGE_1,
   PAGE_2,
   PAGE_3,
@@ -92,9 +96,16 @@ describe('AUD-6b: the check state of each link', () => {
     const { linkChecks } = buildReportViewModel(run());
     expect(linkChecks.counts).toEqual({ total: 5, navigated: 2, navigatedBroken: 1, staticCandidate: 2, unverified: 1, outsideReadScope: 0, representedBySample: 0 });
     const byHref = new Map(linkChecks.links.map((entry) => [entry.href, entry]));
+    const linkEvidenceId = createEvidenceId('link', 20);
     expect(byHref.get('/second.html')).toEqual({
       sourcePageId: PAGE_1,
       href: '/second.html',
+      // R12-U4: アンカーの文字と、同じ href の置き場所の全部（このページの 2 か所）。
+      anchorText: '/second.html',
+      occurrences: [
+        { sourcePageId: PAGE_1, evidenceId: linkEvidenceId, anchorText: '/second.html' },
+        { sourcePageId: PAGE_1, evidenceId: linkEvidenceId, anchorText: '/second.html' },
+      ],
       resolvedUrl: fixtureUrl('/second.html'),
       admission: 'INTERNAL_NAVIGABLE',
       // Q49: 行き先の画面（ページの URL が行き先の URL に当たるページ）。
@@ -189,5 +200,74 @@ describe('AUD-6b: the check state of each link', () => {
     const entries = unzipSync(await createChatGptBundle(model, result, async (path) => files.get(path) ?? null));
     expect(JSON.parse(new TextDecoder().decode(entries['links.json']))).toEqual(JSON.parse(JSON.stringify(model.linkChecks)));
     expect(new TextDecoder().decode(entries['README.md'])).toContain(CHATGPT_BUNDLE_GUIDE_TEXT.linkChecksNote);
+  });
+});
+
+// R12-U4: 404 の指摘から、リンク元・アンカーの文字・リダイレクトの列・最後の応答を持つ links.json の行へたどれる。サイトへの要求は増やさない（今ある記録だけ）。
+describe('R12-U4: the findings of a broken link lead to the rows of links.json', () => {
+  const anchored = (sourcePageId: typeof PAGE_1, anchorText: string): LinkEvidence => ({ ...internal('/gone.html'), sourcePageId, anchorText });
+  const goneUrl = fixtureUrl('/gone.html');
+  const pages = [
+    page(PAGE_1, '/', 'AUDITED', [
+      record('link', 40, PAGE_1, 'desktop', { links: [anchored(PAGE_1, 'お知らせ'), anchored(PAGE_1, '詳しく')], omittedLinkCount: 0 }),
+    ]),
+    page(PAGE_2, '/second.html', 'AUDITED', [
+      record('link', 41, PAGE_2, 'desktop', { links: [anchored(PAGE_2, '一覧へ')], omittedLinkCount: 0 }),
+    ]),
+    page(PAGE_3, '/gone.html', 'AUDITED', [
+      record('network', 42, PAGE_3, 'desktop', {
+        requests: [navigationRequest('REQ-1', '/gone.html', [], null)],
+        responses: [navigationResponse('REQ-1', '/gone.html', 404)],
+        failures: [], omittedRequestCount: 0, omittedResponseCount: 0, omittedFailureCount: 0,
+      }),
+    ], [], {
+      viewports: {
+        desktop: viewportResult(goneUrl, 'AUDITED', { httpStatus: 404 }),
+        mobile: viewportResult(goneUrl, 'AUDITED', { httpStatus: 404 }),
+      },
+    }),
+  ];
+  // 指摘は、本物の Rule（行き先のページの応答の HTTP_4XX と、ページをまたぐ BROKEN_INTERNAL_LINK）から作る。
+  const httpRule = RULE_CATALOG.filter(({ ruleId }) => ruleId === 'HTTP_4XX');
+  const target = pages[2]!;
+  const pageFindings = new RuleEngine({ targetId: 'link-target', firstFindingSequence: 1, catalog: httpRule })
+    .evaluate({ pageId: target.pageId, pageUrl: target.pageUrl, viewport: 'desktop', evidence: target.evidence });
+  const crossFindings = evaluateCrossPageRules({
+    targetId: 'link-target', firstFindingSequence: pageFindings.nextFindingSequence, allowedOrigins: [FIXTURE_ORIGIN], allowedQueryParameters: [], pages,
+  }).findings.filter(({ ruleId }) => ruleId === 'BROKEN_INTERNAL_LINK');
+  const result = auditRun({ pages, findings: [...pageFindings.findings, ...crossFindings] });
+
+  it('keeps every placement with its anchor text, and points each finding at its rows, the two rules joined by the same key', async () => {
+    const model = buildReportViewModel(result);
+    const rows = model.linkChecks.links;
+    expect(rows.map(({ sourcePageId, anchorText, occurrences }) => [sourcePageId, anchorText, occurrences.map((entry) => entry.anchorText)])).toEqual([
+      [PAGE_1, 'お知らせ', ['お知らせ', '詳しく']],
+      [PAGE_2, '一覧へ', ['一覧へ']],
+    ]);
+    expect(rows.every(({ status, targetPageId, navigation }) => status === 'NAVIGATED' && targetPageId === PAGE_3 && navigation[0]?.httpStatus === 404)).toBe(true);
+    expect(rows[0]?.navigation[0]?.redirectChain).toEqual([{ url: goneUrl, status: 404 }]);
+
+    const rowsOf = (ruleId: string) => model.findings.filter(({ finding }) => finding.ruleId === ruleId).map(({ finding, linkRows }) => [finding.pageId, linkRows]);
+    expect(rowsOf('HTTP_4XX')).toEqual([[PAGE_3, [0, 1]]]);
+    expect(rowsOf('BROKEN_INTERNAL_LINK')).toEqual(expect.arrayContaining([[PAGE_1, [0]], [PAGE_2, [1]]]));
+    expect(rowsOf('BROKEN_INTERNAL_LINK')).toHaveLength(2);
+    const linkTargets = model.findings.map(({ finding }) => JSON.stringify(finding.groupingKeys?.filter(({ name }) => name === 'linkTarget')));
+    expect(new Set(linkTargets).size).toBe(1);
+
+    // バンドルの指摘から、links.json の行へ JSON Pointer でたどれる。
+    const files = new Map<string, Uint8Array>([[RUN_ARTIFACT_FILE_NAMES.run, new TextEncoder().encode(JSON.stringify(result.run))]]);
+    const entries = unzipSync(await createChatGptBundle(model, result, async (path) => files.get(path) ?? null));
+    const json = (name: string): any => JSON.parse(new TextDecoder().decode(entries[name]));
+    const [notFound] = json(`pages/${PAGE_3}/findings.json`).main;
+    expect(notFound.links).toEqual([{ path: 'links.json', pointer: '/links/0' }, { path: 'links.json', pointer: '/links/1' }]);
+    const linksJson = json('links.json');
+    expect(notFound.links.map(({ pointer }: { pointer: string }) => linksJson.links[Number(pointer.split('/')[2])].sourcePageId)).toEqual([PAGE_1, PAGE_2]);
+  });
+
+  it('still builds the rows and the findings of a finding without the link key (an earlier writer)', () => {
+    const earlier = { ...result, findings: result.findings.map(({ groupingKeys: _keys, ...finding }) => ({ ...finding, schemaVersion: 'finding-schema/1.0' as const })) };
+    const model = buildReportViewModel(earlier);
+    expect(model.linkChecks.links).toHaveLength(2);
+    expect(model.findings.every(({ linkRows }) => linkRows.length === 0)).toBe(true);
   });
 });

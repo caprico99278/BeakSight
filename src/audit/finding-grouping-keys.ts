@@ -30,7 +30,17 @@ export const GROUPING_KEY_FIELD_NAMES = Object.freeze([
  * REV-AUD3 の I-2: 指摘と Evidence の項目を結ぶだけの鍵の名前（Rule の下書きの `linkKeys`。Finding の `groupingKeys` の後ろに残すが、fingerprint と候補群の鍵には
  * 入れない）。`focusItem` はフォーカスの確かめの項目の番号（`src/core/focus-check-items.ts` の `FOCUS_ITEM_LINK_KEY_NAME`）。
  */
-export const LINK_KEY_FIELD_NAMES = Object.freeze(['focusItem'] as const);
+export const LINK_KEY_FIELD_NAMES = Object.freeze(['focusItem', 'linkTarget'] as const);
+
+/**
+ * R12-U4: リンクの行き先の結びの鍵の名前。行き先のページの応答の指摘（`HTTP_4XX`）と、そのページへの内部リンクの指摘（`BROKEN_INTERNAL_LINK`）が同じ値を持ち、
+ * 表示用モデルが `links.json` の行へ結ぶ（`src/report/link-checks.ts` の `findingLinkRowsOf`）。
+ */
+export const LINK_TARGET_KEY_NAME = 'linkTarget';
+
+/** R12-U4: リンクの行き先の結びの鍵（値は行き先のページの URL の digest。URL は残さない）。 */
+export const linkTargetKeyOf = (targetUrl: string): { readonly name: typeof LINK_TARGET_KEY_NAME; readonly value: string } =>
+  ({ name: LINK_TARGET_KEY_NAME, value: createSha256Fingerprint(JSON.stringify([targetUrl])) });
 
 /** 結びだけの鍵の名前か。 */
 const isLinkKeyFieldName = (name: string): boolean => (LINK_KEY_FIELD_NAMES as readonly string[]).includes(name);
