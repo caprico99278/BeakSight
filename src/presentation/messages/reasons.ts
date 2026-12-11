@@ -364,8 +364,8 @@ export type UnavailableInformationCode = (typeof UNAVAILABLE_INFORMATION_CODES)[
 /** R12-U2: 符号ごとの、取れない情報と理由（技術向けの文。バンドルの README の表が使う）。 */
 export const UNAVAILABLE_INFORMATION_TEXT = deepFreeze({
   SUBMISSION_RESULT: {
-    information: 'フォームを送信した後の結果（送り先の応答と、登録されたか）',
-    reason: '公開サイトの監査では、フォームを送信しません（送信のボタンは押す対象から外します）。送信の確かめは、テスト環境の書き込みの点検で行います。',
+    information: '見るだけでない送信（申込み・登録など）の結果と、文字を入れたときの検索の結果',
+    reason: '公開サイトの監査では、見るだけでない送信はしません。見るだけと確かめたフォームも、欄を空のまま押します。送信の確かめは、テスト環境の書き込みの点検で行います。',
   },
   PUBLISHING_HISTORY: {
     information: 'ページの公開・公開の停止・移動・移行の履歴',

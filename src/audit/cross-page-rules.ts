@@ -640,10 +640,14 @@ const DUPLICATE_PAGE_TITLE = defineRule(
         const { templateKey } = indexed.page;
         const screenKey = templateKey !== null && others.every((other) => other.page.templateKey === templateKey) ? templateKey : null;
         const sameTemplate = screenKey !== null;
+        // 比べた中に canonical のない（または読めない）ページがあれば、文書の鍵は URL なので、canonical が違うとは書かない。
+        const comparedBy = [indexed, ...others].some((member) => member.canonicals.size === 0)
+          ? `URL の異なるほかの ${others.length} ページと同じです（canonical の link がないか読めないページを含むため、URL で比べました）`
+          : `canonical の異なるほかの ${others.length} ページと同じです`;
         const draft = createDraft(
           rule,
           pageContext(indexed.page),
-          `title「${title}」が、canonical の異なるほかの ${others.length} ページと同じです: `
+          `title「${title}」が、${comparedBy}: `
             + truncatedListText(others.map((other) => other.page.pageUrl), MAX_LISTED_URLS)
             + (sameTemplate ? `。${DUPLICATE_PAGE_TITLE_TEXT.sameTemplateNote}` : ''),
           [indexed, ...listedOthers].flatMap((member) => member.titles.get(title) ?? []),

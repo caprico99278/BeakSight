@@ -511,6 +511,21 @@ describe('evaluateCrossPageRules: titles', () => {
     );
   });
 
+  // R12-U8: canonical のないページを含む組は URL で比べたと書き、canonical が違うとは書かない。
+  it('says the canonicals differ only when every compared page has a canonical', () => {
+    const messageOf = (canonicals: readonly (string | null)[]) => findingsOf(
+      evaluate(canonicals.map((canonical, index) => page({ sequence: index + 1, path: `/p${index}`, title: '案内', canonical }))),
+      'DUPLICATE_PAGE_TITLE',
+    )[0]?.message;
+
+    expect(messageOf(['/p0', '/p1'])).toContain('canonical の異なるほかの 1 ページ');
+    for (const canonicals of [[null, null], ['/p0', null]]) {
+      const message = messageOf(canonicals);
+      expect(message).toContain('URL で比べました');
+      expect(message).not.toContain('canonical の異なる');
+    }
+  });
+
   it('does not report DUPLICATE_PAGE_TITLE for pages sharing a canonical, error pages, truncated or distinct titles', () => {
     const result = evaluate([
       page({ sequence: 1, path: '/list', title: '一覧', canonical: '/list' }),

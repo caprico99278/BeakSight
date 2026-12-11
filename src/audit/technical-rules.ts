@@ -597,7 +597,7 @@ const FORM_WITHOUT_ACTION = defineRule({
     }
     return groups.toDetections((formIndex, methods) => ({
       message: `action 属性が空の form があります（文書の中で ${Number(formIndex) + 1} 番目の form、`
-        + `method: ${listText(distinctSorted(methods))}）。送り先は今の文書の URL になります（HTML の決まり）。事実の記録で、form は送信していません。`,
+        + `method: ${listText(distinctSorted(methods))}）。送り先は今の文書の URL になります（HTML の決まり）。事実の記録で、送信の結果は確かめていません。`,
       identityFields: [{ name: 'formIndex', value: formIndex }],
     }));
   },

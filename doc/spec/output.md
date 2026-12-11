@@ -316,7 +316,7 @@ Run Status は、監査を最後まで行えたかを表します。サイトの
   - `INTERACTION_REPRODUCED`: 操作して確かめました（今は、ほとんどありません）。
 - `status` は、ふつうは `basis` と同じです。指摘が指す記録やファイルが成果物になかったときは `UNVERIFIED` になり、`reason` に起きたことがあります。`EVIDENCE_NOT_FOUND` は、指摘が指す記録が、どのページの記録にもなかったことです。`EVIDENCE_FILE_MISSING` は、指摘の画像などのファイルを、撮影・保存できなかったことです。指摘そのものは、`basis` の方法で見つけたものです。
 - `unavailableInformation`（2026-12-11 から）は、その指摘を確かめきるのに要るが、BeakSight では取れない情報の符号の一覧です。Rule ごとに決まっていて、次の Rule の指摘にだけあります（ほかの指摘にはこの項目がありません）。バンドルの `README.md` に、符号ごとの説明の表があります。HTML の報告と管理画面には出しません。
-  - `SUBMISSION_RESULT`（フォームを送信した後の結果）: `FORM_WITHOUT_ACTION`。公開サイトの監査では送信しません。送信の確かめは、テスト環境の書き込みの点検で行います。
+  - `SUBMISSION_RESULT`（見るだけでない送信の結果と、文字を入れたときの検索の結果）: `FORM_WITHOUT_ACTION`。公開サイトの監査では、見るだけでない送信はしません。見るだけと確かめたフォームも、欄を空のまま押します。送信の確かめは、テスト環境の書き込みの点検で行います。
   - `PUBLISHING_HISTORY`（ページの公開・公開の停止・移動・移行の履歴）: `HTTP_4XX`・`BROKEN_INTERNAL_LINK`・`DUPLICATE_PAGE_TITLE`。サイトの管理の画面は見ません。
   - `EDITOR_SOURCE`（編集の画面での入力の書式と、部品の生成元）: 見出しの規則（`A11Y_HEADING_ORDER`・`A11Y_EMPTY_HEADING`・`A11Y_PAGE_HAS_HEADING_ONE`）と `DUPLICATE_ELEMENT_ID`。公開された HTML だけを見ます。
   - `MEASUREMENT_VARIANCE`（計測を繰り返したときの値のばらつき）: 性能の規則（`POOR_LCP`・`POOR_FCP`・`POOR_CLS`・`POOR_TTFB`・`POOR_INP`）。サイトへの負荷を抑えるため、1 回だけ測ります。
