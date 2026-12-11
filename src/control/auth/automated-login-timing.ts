@@ -3,7 +3,9 @@
 // - ワーカー（`src/worker/automated-login.ts`）が、結果を待つ時間と `Retry-After` の期限を使う。ワーカーの許可の一覧はファイルの単位で、
 //   `src/control/job/` には届かないので、`src/control/auth/` に置く（`automated-login-results.ts` と同じ理由）。
 // - 上限の判定（`auto-login-limits.ts`）は、ここから import して、同じものを公開する（定義は 1 か所）。
+// - R12-U1: `Retry-After` の値の読み方そのものは `src/core/retry-after.ts`（読み込みの間隔の持ち主と共有）。ここは自動ログインの上限の当て方だけ。
 // - 純粋な関数と名前つきの定数だけ。SQL・秘密・Playwright を持たない。
+import { retryAfterDelayMsOf } from '../../core/retry-after.js';
 import { DAY_MS, SECOND_MS } from '../../core/time-units.js';
 import { formatCompactUtcTimestamp } from '../../core/utc-timestamp.js';
 
@@ -16,32 +18,10 @@ export const AUTO_LOGIN_RESULT_TIMEOUT_MS = 30 * SECOND_MS;
 /** 秒の単位に切り上げた時刻（ms）。期限を、相手が求めたより早くしない。 */
 export const ceilToWholeSecondMs = (timeMs: number): number => Math.ceil(timeMs / SECOND_MS) * SECOND_MS;
 
-/** 秒の数の形（RFC 9110 の delay-seconds。符号・小数点なし）。 */
-const DELAY_SECONDS_PATTERN = /^[0-9]+$/u;
-
-/** HTTP の日付の形（RFC 9110 の IMF-fixdate だけを受ける。古い形は読めない値として上限にする）。 */
-const IMF_FIXDATE_PATTERN = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT$/u;
-
-/** `Retry-After` の値から、待つ時間（ms）。読めない値、負の値（過去の日付）、上限を超える値は上限。 */
-const retryAfterDelayMsOf = (value: string | null, nowMs: number): number => {
-  if (typeof value !== 'string') {
-    return AUTO_LOGIN_MAX_RETRY_AFTER_MS;
-  }
-  const trimmed = value.trim();
-  if (DELAY_SECONDS_PATTERN.test(trimmed)) {
-    const delayMs = Number(trimmed) * SECOND_MS;
-    return Number.isSafeInteger(delayMs) && delayMs <= AUTO_LOGIN_MAX_RETRY_AFTER_MS ? delayMs : AUTO_LOGIN_MAX_RETRY_AFTER_MS;
-  }
-  if (IMF_FIXDATE_PATTERN.test(trimmed)) {
-    const dateMs = Date.parse(trimmed);
-    // ありえない日付（2 月 31 日など）は、`Date.parse` が繰り越すので、書き戻して同じ文字列かで確かめる。
-    if (Number.isNaN(dateMs) || new Date(dateMs).toUTCString() !== trimmed) {
-      return AUTO_LOGIN_MAX_RETRY_AFTER_MS;
-    }
-    const delayMs = dateMs - nowMs;
-    return delayMs >= 0 && delayMs <= AUTO_LOGIN_MAX_RETRY_AFTER_MS ? delayMs : AUTO_LOGIN_MAX_RETRY_AFTER_MS;
-  }
-  return AUTO_LOGIN_MAX_RETRY_AFTER_MS;
+/** `Retry-After` の値から、待つ時間（ms）。読み方は `src/core/retry-after.ts`。読めない値、負の値（過去の日付）、上限を超える値は上限。 */
+const retryAfterDelayMsOrMaxOf = (value: string | null, nowMs: number): number => {
+  const delayMs = retryAfterDelayMsOf(value, nowMs);
+  return delayMs !== null && delayMs >= 0 && delayMs <= AUTO_LOGIN_MAX_RETRY_AFTER_MS ? delayMs : AUTO_LOGIN_MAX_RETRY_AFTER_MS;
 };
 
 /**
@@ -54,7 +34,7 @@ export const retryAfterUntilDateOf = (value: string | null, now: Date): Date => 
   if (Number.isNaN(nowMs)) {
     throw new RangeError('now must be a valid Date');
   }
-  return new Date(ceilToWholeSecondMs(nowMs + retryAfterDelayMsOf(value, nowMs)));
+  return new Date(ceilToWholeSecondMs(nowMs + retryAfterDelayMsOrMaxOf(value, nowMs)));
 };
 
 /**

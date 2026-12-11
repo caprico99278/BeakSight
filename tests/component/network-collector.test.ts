@@ -261,6 +261,32 @@ describe('NetworkCollector', () => {
     expect(JSON.stringify(evidence)).not.toContain('response-secret');
   });
 
+  it('R12-U1: records the rate limit headers of a 429 response (Retry-After and the rate limit fields)', async () => {
+    const page = new FakePage();
+    const handle = NetworkCollector.attach(page as unknown as Page);
+    const request = fakeRequest({ url: 'https://fixture.test/api/items', resourceType: 'fetch' });
+    page.emit('request', request);
+    page.emit('response', fakeResponse(request, 429, {
+      'Retry-After': '120',
+      RateLimit: 'limit=10, remaining=0, reset=120',
+      'RateLimit-Reset': '120',
+      'X-RateLimit-Remaining': '0',
+      'X-Unrelated': 'not recorded',
+    }));
+
+    const snapshot = await handle.snapshot();
+
+    expect(snapshot.responses[0]?.headers).toEqual({
+      status: 'OBSERVED',
+      values: {
+        'Retry-After': '120',
+        RateLimit: 'limit=10, remaining=0, reset=120',
+        'RateLimit-Reset': '120',
+        'X-RateLimit-Remaining': '0',
+      },
+    });
+  });
+
   it('returns repeatable deeply immutable snapshots detached from internal state', async () => {
     const page = new FakePage();
     const handle = NetworkCollector.attach(page as unknown as Page);

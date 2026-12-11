@@ -9,6 +9,7 @@ import {
   MAX_SLEEPS_PER_NAVIGATION,
   NavigationPacerHaltedError,
   navigationPacerForLane,
+  noteSiteRateLimited,
   wrapNavigationPacer,
   type LaneNavigationPacer,
   type NavigationPacer,
@@ -915,5 +916,63 @@ describe('NavigationPacer lanes (PERF-03 S4)', () => {
     pacer.resume();
     await expect(time.settle(pacer.beforeNavigation(3))).resolves.toBe(INTERVAL_MS);
     expect(pacer.snapshot().navigationCount).toBe(2);
+  });
+});
+
+describe('NavigationPacer Retry-After (R12-U1)', () => {
+  /** 本番の上限（8 分。注入できない値）。 */
+  const PRODUCTION_MAX_HOLD_MS = 480_000;
+
+  it('switches to the run-wide interval and waits max(interval, Retry-After) before the next navigation', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    await time.settle(pacer.beforeNavigation());
+
+    noteSiteRateLimited(pacer, '120');
+    expect(pacer.usesRunWideInterval()).toBe(true);
+    await expect(time.settle(pacer.beforeNavigation())).resolves.toBe(120_000);
+
+    // 過ぎた後は、間隔だけ（Retry-After が間隔より短ければ間隔）。HTTP の日付の形も読む。
+    noteSiteRateLimited(pacer, new Date(time.nowMs + 2_000).toUTCString());
+    await expect(time.settle(pacer.beforeNavigation())).resolves.toBe(INTERVAL_MS);
+  });
+
+  it('waits at most the production limit from the start of the wait, even when a later 429 extends it', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    await time.settle(pacer.beforeNavigation());
+
+    pacer.holdForRetryAfter('3600');
+    time.advance(100_000);
+    pacer.holdForRetryAfter('3600');
+    const startedAtMs = time.nowMs;
+    await expect(time.settle(pacer.beforeNavigation())).resolves.toBe(PRODUCTION_MAX_HOLD_MS - 100_000);
+    expect(time.nowMs - startedAtMs + 100_000).toBe(PRODUCTION_MAX_HOLD_MS);
+  });
+
+  it.each([null, 'soon', '-5', 'Sat, 31 Feb 1970 12:00:00 GMT', 'Thu, 01 Jan 1970 00:00:00 GMT'])(
+    'ignores a Retry-After it cannot read or that has passed (%s)',
+    async (value) => {
+      const time = new FakeTime();
+      const pacer = pacerWith(time);
+      await time.settle(pacer.beforeNavigation());
+
+      pacer.holdForRetryAfter(value);
+      await expect(time.settle(pacer.beforeNavigation())).resolves.toBe(INTERVAL_MS);
+    },
+  );
+
+  it('stops the wait on halt (the waiting navigation is refused)', async () => {
+    const time = new FakeTime();
+    const pacer = pacerWith(time);
+    await time.settle(pacer.beforeNavigation());
+    pacer.holdForRetryAfter('300');
+    const waiting = pacer.beforeNavigation();
+    await flush();
+
+    const haltedAtMs = time.nowMs;
+    pacer.halt();
+    await expect(time.settle(waiting)).rejects.toBeInstanceOf(NavigationPacerHaltedError);
+    expect(time.nowMs).toBe(haltedAtMs);
   });
 });
