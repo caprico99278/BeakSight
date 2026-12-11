@@ -1583,6 +1583,8 @@ export class RunCoordinator {
       isOutsideAuditScope: (url: string): boolean => isOutsideRunAuditScope(url, crawlAllowedOrigins, runAuthentication),
       // DEF-138: セッションの切れの証拠の Origin の区別に、承認したサービスの Origin を渡す（スクリプトで送るログインの Run だけ）。
       ...(runAuthentication?.auditStage === undefined ? {} : { approvedServiceOrigins: runAuthentication.auditStage.approvedServiceOrigins }),
+      // R12-U7（ユーザーの判断 2026-12-11）: 公開の Run（ログインなし。書き込みの段はログインの Run だけ）だけ、見るだけの GET の form のボタンを押す。
+      pressReadOnlyForms: runAuthentication === null,
     });
   }
 

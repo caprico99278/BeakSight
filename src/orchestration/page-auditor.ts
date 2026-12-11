@@ -76,7 +76,7 @@ import { captureScreenshots, captureViewportScreenshot } from '../evidence/scree
 import { dismissNotificationFrames } from '../interaction/notification-overlay.js';
 import { discoverInteractionCandidates } from '../interaction/discover-candidates.js';
 import type { AbandonedInteractionSession, CoverSighting } from '../interaction/isolated-auditor.js';
-import type { InteractionCandidate } from '../safety/interaction-policy.js';
+import type { InteractionCandidate, ReadOnlyFormPress } from '../safety/interaction-policy.js';
 import {
   summarizePageSafety,
   type SafetyLedger,
@@ -239,6 +239,11 @@ export interface PageAuditorDependencies {
    */
   readonly isOutsideAuditScope?: ((url: string) => boolean) | undefined;
   /**
+   * R12-U7（ユーザーの判断 2026-12-11）: 公開の Run か（Run Coordinator が、ログインのない Run で真を渡す）。真なら、見るだけの GET の form のボタン（送り先が
+   * `config.site.allowedOrigins` の中）を、欄を空のまま押す（判定は `classifyInteractionCandidate`）。省略は偽（今までどおり form のボタンを押さない）。
+   */
+  readonly pressReadOnlyForms?: boolean | undefined;
+  /**
    * DEF-138: 承認したサービスの Origin（スクリプトで送るログインの Run の監査の段の口の値）。セッションの切れの証拠の Origin の区別だけに使う。省略は空。
    */
   readonly approvedServiceOrigins?: readonly string[] | undefined;
@@ -388,6 +393,8 @@ export class PageAuditor {
   readonly #sessionLossRules: SessionLossRules;
   /** SD-2: 読み込んだ画面の URL が点検の範囲の外か（`PageAuditorDependencies.isOutsideAuditScope`）。省略は `undefined`（判定しない）。 */
   readonly #isOutsideAuditScope: ((url: string) => boolean) | undefined;
+  /** R12-U7: 見るだけの GET の form のボタンを押す範囲（`PageAuditorDependencies.pressReadOnlyForms`）。押さないときは `null`。 */
+  readonly #readOnlyForms: ReadOnlyFormPress | null;
   /** P25: Desktop の Link の記録の知らせ（`PageAuditorDependencies.desktopLinksRecorded`）。 */
   readonly #desktopLinksRecorded: ((links: LinkDiscoveryEvidence) => void) | undefined;
   /** DEF-138: 承認したサービスの Origin（証拠の Origin の区別だけ）。 */
@@ -471,6 +478,7 @@ export class PageAuditor {
       throw new TypeError('PageAuditor isOutsideAuditScope must be a function when given');
     }
     this.#isOutsideAuditScope = dependencies.isOutsideAuditScope;
+    this.#readOnlyForms = dependencies.pressReadOnlyForms === true ? Object.freeze({ allowedOrigins: new Set(config.site.allowedOrigins) }) : null;
     this.#desktopLinksRecorded = dependencies.desktopLinksRecorded;
     const { approvedServiceOrigins } = dependencies;
     if (approvedServiceOrigins !== undefined
@@ -1434,6 +1442,7 @@ export class PageAuditor {
       windows: this.#windows,
       watch: this.#watch,
       isOutsideAuditScope: this.#isOutsideAuditScope,
+      readOnlyForms: this.#readOnlyForms,
     };
     const openedState: OpenedStateContext = {
       config: this.#config,
@@ -1461,6 +1470,7 @@ export class PageAuditor {
       desktopCandidates: this.#desktopInteractionCandidates,
       abandoned: this.#abandonedInteractions,
       coverSightings: this.#coverSightings,
+      readOnlyForms: this.#readOnlyForms,
       candidate,
       openedState,
     };

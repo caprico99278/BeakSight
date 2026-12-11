@@ -3165,6 +3165,18 @@
       "type": ["string", "null"],
       "pattern": "^sha256:[0-9a-f]{64}$"
     },
+    "interactionFormSubmission": {
+      "description": "Optional (R12-U7): how pressing a button inside a form would send it (the effective method and action, whether the form has a password or file field or a multipart encoding, and whether a button of the form hits the dangerous words). Only the buttons inside a form have it. Absent in the documents of the earlier writers (the version stays).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "action", "sensitiveField", "dangerousWords"],
+      "properties": {
+        "method": { "type": "string" },
+        "action": { "type": "string" },
+        "sensitiveField": { "type": "boolean" },
+        "dangerousWords": { "type": "boolean" }
+      }
+    },
     "interactionCandidate": {
       "type": "object",
       "additionalProperties": false,
@@ -3218,6 +3230,7 @@
         "toggleAction": { "type": "boolean" },
         "identityOccurrence": { "$ref": "#/$defs/interactionIdentityOccurrence" },
         "controlledContentDigest": { "$ref": "#/$defs/interactionControlledContentDigest" },
+        "formSubmission": { "$ref": "#/$defs/interactionFormSubmission" },
         "boundingBox": {
           "type": "object",
           "additionalProperties": false,

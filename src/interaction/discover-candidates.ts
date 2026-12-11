@@ -18,7 +18,7 @@ import {
   destructiveActionFactsFrom, isAiAction, isCommitAction, isDestructiveAction, isDestructiveIconAction, type DestructiveActionFacts,
 } from '../discovery/destructive-action.js';
 import { hasRenderOrderIdPart, maskRenderOrderIdParts } from '../discovery/entry-check-selectors.js';
-import type { InteractionIdentityOccurrence, UnpressableReason } from '../core/evidence-types.js';
+import type { InteractionFormSubmissionEvidence, InteractionIdentityOccurrence, UnpressableReason } from '../core/evidence-types.js';
 import { isHttpProtocol } from '../core/normalize-url.js';
 import { CLASS_ATTRIBUTE_NAME } from '../evidence/interaction-collector.js';
 import {
@@ -296,6 +296,7 @@ const interactionCandidateProbe = (
   const attributesOf = standardGetter<NamedNodeMap>(Element.prototype, 'attributes');
   const formMethodOf = standardGetter<string>(HTMLFormElement.prototype, 'method');
   const formActionOf = standardGetter<string>(HTMLFormElement.prototype, 'action');
+  const formElementsOf = standardGetter<HTMLFormControlsCollection>(HTMLFormElement.prototype, 'elements');
   const getAttributeOf = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
   const hasAttributeOf = (element: Element, name: string): boolean => Element.prototype.hasAttribute.call(element, name);
   const matchesOf = (element: Element, selectors: string): boolean => Element.prototype.matches.call(element, selectors);
@@ -459,6 +460,38 @@ const interactionCandidateProbe = (
     controlledTextIndexes.set(controlled, index);
     return index;
   };
+  // R12-U7: form の中のボタン（`button` と、`input` の submit・image・reset・button）を押したときの送り方の事実。form ごとの事実（欄とボタンの語）は 1 回の
+  // 読み取りで 1 回だけ読む。method と enctype は属性を書かれたまま読み（不明な値を GET にしない）、送り先はブラウザが解いた URL を読む。
+  type FormButtonFacts = { readonly submitter: boolean; readonly facts: DestructiveActionFacts };
+  const formFacts = new Map<HTMLFormElement, { readonly sensitiveField: boolean; readonly buttons: readonly FormButtonFacts[] }>();
+  const formButtonTypes = ['submit', 'image', 'reset', 'button'];
+  const isFormButton = (element: Element): element is HTMLButtonElement | HTMLInputElement => element instanceof HTMLButtonElement
+    || (element instanceof HTMLInputElement && formButtonTypes.includes(element.type));
+  const isSubmitter = (button: HTMLButtonElement | HTMLInputElement): boolean => button.type === 'submit' || button.type === 'image';
+  const formFactsOf = (form: HTMLFormElement): { readonly sensitiveField: boolean; readonly buttons: readonly FormButtonFacts[] } => {
+    const known = formFacts.get(form);
+    if (known !== undefined) return known;
+    const fields = Array.from(formElementsOf(form));
+    const facts = {
+      sensitiveField: fields.some((field) => field instanceof HTMLInputElement && (field.type === 'password' || field.type === 'file'))
+        || /multipart/iu.test(getAttributeOf(form, 'enctype') ?? ''),
+      buttons: fields.filter(isFormButton).map((button) => ({ submitter: isSubmitter(button), facts: R.destructiveActionFactsOf(button) })),
+    };
+    formFacts.set(form, facts);
+    return facts;
+  };
+  const formSubmissionOf = (control: HTMLButtonElement | HTMLInputElement | HTMLSelectElement | null, form: HTMLFormElement | null) => {
+    if (control === null || form === null || !isFormButton(control)) return null;
+    const submitter = isSubmitter(control);
+    const ownOr = (own: string, formValue: string | null): string | null => (submitter && hasAttributeOf(control, own) ? getAttributeOf(control, own) : formValue);
+    const facts = formFactsOf(form);
+    return {
+      method: (ownOr('formmethod', getAttributeOf(form, 'method')) ?? 'get').trim().toLowerCase(),
+      action: submitter && hasAttributeOf(control, 'formaction') ? control.formAction : formActionOf(form),
+      sensitiveField: facts.sensitiveField || (submitter && /multipart/iu.test(getAttributeOf(control, 'formenctype') ?? '')),
+      buttons: facts.buttons,
+    };
+  };
   // 候補の値を組み立てる。作業量かテキストのノードの上限に達したら null を返す（理由は incompleteStatus で分かる）。
   const collectCandidate = (element: Element, ordinal: number): RawInteractionCandidate | null => {
     const htmlElement = element instanceof HTMLElement ? element : null;
@@ -515,6 +548,7 @@ const interactionCandidateProbe = (
       formAssociated: form !== null,
       formMethod: form === null ? null : formMethodOf(form),
       formAction: form === null ? null : formActionOf(form),
+      formSubmission: formSubmissionOf(formControl, form),
       rawHref: getAttribute('href'),
       documentUrl: location.href,
       documentOrigin: location.origin,
@@ -868,6 +902,8 @@ interface RawInteractionCandidate {
   readonly formAssociated: boolean;
   readonly formMethod: string | null;
   readonly formAction: string | null;
+  /** R12-U7: form の中のボタンの送り方の事実（ほかの候補は null）。危険な語の判定は Node の側で行う。 */
+  readonly formSubmission: RawFormSubmission | null;
   readonly rawHref: string | null;
   readonly documentUrl: string;
   readonly documentOrigin: string;
@@ -881,6 +917,37 @@ interface RawInteractionCandidate {
   readonly toggleAction?: boolean;
   /** ページ座標（ビューポート座標にスクロール量を足したもの）。スクロールだけによる位置の変化を、変化とみなさない。 */
   readonly boundingBox: InteractionBoundingBox;
+}
+
+/** R12-U7: ページの中で読んだ、form の中のボタンの送り方の事実（`buttons` は form の中のボタンごとの、送信のボタンかと操作の前の判定の事実）。 */
+interface RawFormSubmission {
+  readonly method: string;
+  readonly action: string;
+  readonly sensitiveField: boolean;
+  readonly buttons: readonly { readonly submitter: boolean; readonly facts: DestructiveActionFacts }[];
+}
+
+/**
+ * R12-U7: ブラウザから受け取った送り方の事実（形が違えば拒否する）。form の危険な語は、form の中のボタンのどれかが確定・AI の語に当たるか、送信のボタンが削除の語に
+ * 当たるか。送信でないボタン（クリアなど）の削除の語は、そのボタンだけを押さない（候補の `destructiveAction`）で、form のほかのボタンは止めない。
+ */
+function formSubmissionField(value: unknown, name: string): InteractionFormSubmissionEvidence | undefined {
+  if (value === null || value === undefined) return undefined;
+  if (!isRecord(value) || !Array.isArray(value.buttons)) {
+    throw new Error(`Invalid browser interaction form submission: ${name}`);
+  }
+  const dangerousWords = value.buttons.some((button: unknown, index) => {
+    const label = `${name}.buttons[${String(index)}]`;
+    if (!isRecord(button)) throw new Error(`Invalid browser interaction form submission: ${label}`);
+    const facts = destructiveFactsField(button.facts, `${label}.facts`);
+    return isCommitAction(facts) || isAiAction(facts) || (booleanField(button.submitter, `${label}.submitter`) && isDestructiveAction(facts));
+  });
+  return Object.freeze({
+    method: stringField(value.method, `${name}.method`),
+    action: stringField(value.action, `${name}.action`),
+    sensitiveField: booleanField(value.sensitiveField, `${name}.sensitiveField`),
+    dangerousWords,
+  });
 }
 
 const BOUNDING_BOX_FIELDS = Object.freeze(['x', 'y', 'width', 'height', 'top', 'right', 'bottom', 'left'] as const);
@@ -1178,10 +1245,12 @@ function candidateFromRaw(candidate: unknown, label: string, controlledTexts: Co
     boundingBox: boundingBoxField(candidate.boundingBox, `${label}.boundingBox`),
   };
   const controlledContentDigest = controlledContentDigestOf(withoutId.ariaControls, controlledTexts.at(candidate.controlledText ?? null, `${label}.controlledText`));
+  const formSubmission = formSubmissionField(candidate.formSubmission, `${label}.formSubmission`);
   return freezeInteractionCandidate({
     ...withoutId,
     candidateId: `${INTERACTION_CANDIDATE_ID_PREFIX}${createSha256Fingerprint(identityFor(withoutId))}`,
     ...(controlledContentDigest === undefined ? {} : { controlledContentDigest }),
+    ...(formSubmission === undefined ? {} : { formSubmission }),
   });
 }
 
