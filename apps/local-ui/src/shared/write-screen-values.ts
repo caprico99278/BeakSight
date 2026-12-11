@@ -13,6 +13,7 @@ import { apiArrayElementPathPartsOf, isRecordIdLikePathSegment } from '../../../
 import { UPDATE_SCENARIO_KIND, type ScenarioKind } from '../../../../src/core/scenario-kind.js';
 import { LOCAL_UI_SCENARIO_TEXT, LOCAL_UI_WRITE_SCREENS_TEXT } from '../../../../src/presentation/messages.js';
 import type { ScenarioDraftRejectionReason } from '../../../../src/core/scenario-draft-rejection-reasons.js';
+import type { WriteScreenRowState } from '../../../../src/control/approval-view.js';
 
 /** ARR-5: 並びの行の欄の鍵の、画面の見出し（あれば優先する。なければ、カタログの代わりの語）。 */
 export interface ApiKeyPathHeadings {
@@ -60,45 +61,80 @@ const SCREEN_WORD_SKIPPED: ReadonlySet<string> = new Set(['new', 'edit']);
 export const writeScreenWordOf = (path: string): string =>
   [...path.split('/')].reverse().find((segment) => segment.length > 0 && !SCREEN_WORD_SKIPPED.has(segment) && !isRecordIdLikePathSegment(segment)) ?? '';
 
-/** WDEDUP: 行の画面（画面の単位）と送信の形（分からない行は null。まとめない）と、チェック済み（承認済み）か。 */
-export interface WriteScreenSendShape {
-  readonly screen: string;
-  readonly sendShape: string | null;
-  readonly checked: boolean;
+/** WDEDUP2: 画面ごとのまとめに使う、行のもと 1 つの値（一覧の行の値のうち、まとめが読む所だけ）。 */
+export interface WriteScreenMemberRow {
+  readonly rowKey: string;
+  readonly state: WriteScreenRowState;
+  readonly mayNotify: boolean;
+  readonly createNotSeen: boolean;
+  readonly updateState: WriteScreenUpdateState | null;
+  readonly updateOpenerUnnamedOnly: boolean;
+  readonly lastResult: WriteScreenLastResultView | null;
+  readonly notCheckableReason: string | null;
+  readonly notCheckableKind: WriteScreenNotCheckableKind | null;
 }
 
+/** WDEDUP2: 画面の行のチェックで保存する、行のもと 1 つ（行の鍵と、画面の行が「知らせを送ることがある」の 1 行を、この行のもとについて出しているか）。 */
+export interface WriteScreenCheckTarget {
+  readonly rowKey: string;
+  readonly mayNotifyShown: boolean;
+}
+
+/** WDEDUP2: 画面ごとの 1 行（`checkTargets` はチェックで保存する試せる行の全部。`partlyNotCheckable` は、同じ画面に試せない行もあるか）。 */
+export type WriteScreenScreenRow<R extends WriteScreenMemberRow> = R & {
+  readonly checkTargets: readonly WriteScreenCheckTarget[];
+  readonly partlyNotCheckable: boolean;
+};
+
+/** 試せる行の状態の、画面の行の状態（全部チェック済みのときだけチェック済み。一部だけなら、チェックなしに見せる）。 */
+const screenStateOf = (checkable: readonly WriteScreenMemberRow[]): WriteScreenRowState =>
+  checkable.every(({ state }) => state === 'CHECKED') ? 'CHECKED'
+    : checkable.some(({ state }) => state === 'RECHECK_NEEDED') ? 'RECHECK_NEEDED' : 'CHECKABLE';
+
+/** 同じ画面の行のもと（一覧の順）を、画面の 1 行にする。 */
+const screenRowOf = <R extends WriteScreenMemberRow>(members: readonly [R, ...R[]]): WriteScreenScreenRow<R> => {
+  const checkable = members.filter(({ state }) => state !== 'NOT_CHECKABLE');
+  const [first] = checkable;
+  if (first === undefined) {
+    return { ...members[0], checkTargets: [], partlyNotCheckable: false };
+  }
+  const update = checkable.find(({ updateState }) => updateState !== null);
+  return {
+    ...first,
+    state: screenStateOf(checkable),
+    notCheckableReason: null,
+    notCheckableKind: null,
+    mayNotify: checkable.some(({ mayNotify }) => mayNotify),
+    createNotSeen: checkable.some(({ createNotSeen }) => createNotSeen),
+    updateState: update?.updateState ?? null,
+    updateOpenerUnnamedOnly: update?.updateOpenerUnnamedOnly ?? false,
+    lastResult: checkable.find(({ lastResult }) => lastResult !== null)?.lastResult ?? null,
+    checkTargets: checkable.map(({ rowKey, mayNotify }) => ({ rowKey, mayNotifyShown: mayNotify })),
+    partlyNotCheckable: checkable.length < members.length,
+  };
+};
+
 /**
- * WDEDUP: 「登録・更新を試せる画面」の一覧で、同じ画面の中の、同じ送信の形の行を 1 行にまとめる（見せ方だけ。記録・承認・書き込みの元は変えない）。代表は、
- * まとめる行にチェック済みの行があれば、その中で一覧の順で最初の行、なければ一覧の順で最初の行（まとめた行の位置は、一覧の順で最初の行の位置）。`count` は
- * まとめた行の数（ひとりの行は 1）、`checkedCount` はそのうちチェック済みの行の数。画面をまたいではまとめない（違う画面の同じ送信は、別の確かめになりうる）。
+ * WDEDUP2: 「登録・更新を試せる画面」の一覧の行のもとを、画面ごとに 1 行にまとめる（見せ方とチェックの受け渡しだけ。記録・承認・書き込みの元は変えない）。
+ * 画面の単位は `screen`（画面をまたいではまとめない）。並びは、画面の行のもとが一覧に最初に出た順。
+ * - 試せる行があれば: 画面の行は試せる行の一覧の順で最初の行の値で、チェックは試せる行の全部（`checkTargets`）に行う。チェック済みは、試せる行の全部が
+ *   チェック済みのときだけ。印（知らせ・確かめられなかった登録・更新の 1 行・前の点検の結果）は、試せる行のどれかが持てば出す。試せない行は別の行にせず、
+ *   `partlyNotCheckable` にする。
+ * - 試せる行がなければ: 一覧の順で最初の行（その理由）。
  */
-export const writeScreenSameSendRowsOf = <T>(
-  items: readonly T[],
-  shapeOf: (item: T) => WriteScreenSendShape,
-): readonly { readonly item: T; readonly count: number; readonly checkedCount: number }[] => {
-  const groups = new Map<string, { item: T; count: number; checkedCount: number }>();
-  const rows: { item: T; count: number; checkedCount: number }[] = [];
-  for (const item of items) {
-    const { screen, sendShape, checked } = shapeOf(item);
-    const key = sendShape === null ? null : JSON.stringify([screen, sendShape]);
-    const group = key === null ? undefined : groups.get(key);
-    if (group !== undefined) {
-      group.count += 1;
-      if (checked) {
-        if (group.checkedCount === 0) {
-          group.item = item;
-        }
-        group.checkedCount += 1;
-      }
-      continue;
-    }
-    const row = { item, count: 1, checkedCount: checked ? 1 : 0 };
-    rows.push(row);
-    if (key !== null) {
-      groups.set(key, row);
+export const writeScreenScreenRowsOf = <R extends WriteScreenMemberRow>(
+  items: readonly { readonly screen: string; readonly row: R }[],
+): readonly WriteScreenScreenRow<R>[] => {
+  const screens = new Map<string, [R, ...R[]]>();
+  for (const { screen, row } of items) {
+    const members = screens.get(screen);
+    if (members === undefined) {
+      screens.set(screen, [row]);
+    } else {
+      members.push(row);
     }
   }
-  return rows;
+  return [...screens.values()].map(screenRowOf);
 };
 
 /**

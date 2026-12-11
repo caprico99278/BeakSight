@@ -26,7 +26,8 @@ import {
   writeScreenListRowUpdateNotSentTextOf,
   writeScreenNotCheckableKindOf,
   writeScreenRowResultLinesOf,
-  writeScreenSameSendRowsOf,
+  writeScreenScreenRowsOf,
+  type WriteScreenMemberRow,
 } from '../src/shared/write-screen-values';
 
 const text = LOCAL_UI_WRITE_SCREENS_TEXT;
@@ -256,37 +257,46 @@ describe('OP-H: the result lines of a row, in order and each ending with a full 
   });
 });
 
-// WDEDUP: 同じ画面の中の、同じ送信の形の行は 1 行にまとめ、数を添える（見せ方だけ。代表は一覧の順で最初の行）。画面をまたいではまとめない。
-describe('WDEDUP: rows of the same screen that send the same way are shown as one row', () => {
-  it('folds five rows of one shape into the first of them and keeps another shape and another screen apart', () => {
-    const rows = [
-      ...['a1', 'a2', 'a3', 'a4', 'a5'].map((key) => ({ key, screen: '/edit', sendShape: 'save', checked: false })),
-      { key: 'b', screen: '/edit', sendShape: 'publish', checked: false },
-      { key: 'c', screen: '/other', sendShape: 'save', checked: false },
-    ];
-    expect(writeScreenSameSendRowsOf(rows, (row) => row).map(({ item, count }) => [item.key, count]))
-      .toEqual([['a1', 5], ['b', 1], ['c', 1]]);
+// WDEDUP2: 行のもとは画面ごとに 1 行にまとめ、チェックはその画面の試せる行の全部に行う（見せ方とチェックの受け渡しだけ）。画面をまたいではまとめない。
+describe('WDEDUP2: the rows of one screen are shown as one row', () => {
+  const member = (rowKey: string, state: WriteScreenMemberRow['state'], extra: Partial<WriteScreenMemberRow> = {}): WriteScreenMemberRow => ({
+    rowKey, state, mayNotify: false, createNotSeen: false, updateState: null, updateOpenerUnnamedOnly: false, lastResult: null,
+    notCheckableReason: state === 'NOT_CHECKABLE' ? 'SCENARIO_INPUT_INVALID' : null, notCheckableKind: state === 'NOT_CHECKABLE' ? 'UNSUPPORTED' : null, ...extra,
+  });
+  const on = (screen: string, row: WriteScreenMemberRow) => ({ screen, row });
+  const keysOf = (rows: ReturnType<typeof writeScreenScreenRowsOf>) => rows.map(({ checkTargets }) => checkTargets.map(({ rowKey }) => rowKey));
+
+  it('shows one row a screen, checks every row of it that can be tried, and adds a line for the rest', () => {
+    const rows = writeScreenScreenRowsOf([
+      on('/a', member('a1', 'CHECKABLE')), on('/a', member('a2', 'CHECKABLE')), on('/a', member('a3', 'NOT_CHECKABLE')),
+      on('/b', member('b1', 'CHECKABLE')), on('/b', member('b2', 'CHECKABLE', { mayNotify: true })),
+      on('/b', member('b3', 'NOT_CHECKABLE')), on('/b', member('b4', 'NOT_CHECKABLE')),
+    ]);
+    expect(rows.map(({ state, partlyNotCheckable, notCheckableKind }) => [state, partlyNotCheckable, notCheckableKind]))
+      .toEqual([['CHECKABLE', true, null], ['CHECKABLE', true, null]]);
+    expect(keysOf(rows)).toEqual([['a1', 'a2'], ['b1', 'b2']]);
+    expect(rows[1]?.mayNotify).toBe(true);
+    expect(rows[1]?.checkTargets.map(({ mayNotifyShown }) => mayNotifyShown)).toEqual([false, true]);
+    expect(text.partlyNotCheckable).not.toMatch(/[A-Za-z]|\//u);
   });
 
-  it('does not fold rows whose way of sending is not known', () => {
-    const rows = [{ key: 'f1', screen: '/new', sendShape: null, checked: false }, { key: 'f2', screen: '/new', sendShape: null, checked: false }];
-    expect(writeScreenSameSendRowsOf(rows, (row) => row).map(({ count }) => count)).toEqual([1, 1]);
+  it('shows the screen as checked only when every row that can be tried is checked', () => {
+    const stateOf = (states: readonly WriteScreenMemberRow['state'][]) =>
+      writeScreenScreenRowsOf(states.map((state, index) => on('/a', member(`a${String(index)}`, state))))[0]?.state;
+    expect(stateOf(['CHECKED', 'CHECKED', 'NOT_CHECKABLE'])).toBe('CHECKED');
+    expect(stateOf(['CHECKED', 'CHECKABLE'])).toBe('CHECKABLE');
   });
 
-  it('shows a checked row in place of the first one, and counts the checked rows of the group', () => {
-    const row = (key: string, checked: boolean) => ({ key, screen: '/edit', sendShape: 'save', checked });
-    const one = writeScreenSameSendRowsOf([row('a1', false), row('a2', true), row('a3', false)], (item) => item);
-    expect(one.map(({ item, count, checkedCount }) => [item.key, count, checkedCount])).toEqual([['a2', 3, 1]]);
-    const two = writeScreenSameSendRowsOf([row('a1', false), row('a2', true), row('a3', true)], (item) => item);
-    expect(two.map(({ item, checkedCount }) => [item.key, checkedCount])).toEqual([['a2', 2]]);
+  it('shows a screen with no row that can be tried as its first row with its reason', () => {
+    const rows = writeScreenScreenRowsOf([
+      on('/a', member('a1', 'NOT_CHECKABLE', { notCheckableKind: 'SECRET_FIELD' })), on('/a', member('a2', 'NOT_CHECKABLE')),
+    ]);
+    expect(rows.map(({ rowKey, state, notCheckableKind, checkTargets }) => [rowKey, state, notCheckableKind, checkTargets.length]))
+      .toEqual([['a1', 'NOT_CHECKABLE', 'SECRET_FIELD', 0]]);
   });
 
-  it('says the count in plain words', () => {
-    expect(text.sameSendCount('5', null)).toContain('5');
-    expect(text.sameSendCount('5', '2')).toContain('うち 2 件をチェック済み');
-    for (const line of [text.sameSendCount('5', null), text.sameSendCount('5', '2')]) {
-      expect(line).not.toMatch(/[A-Za-z]|\//u);
-    }
+  it('does not fold rows of different screens', () => {
+    expect(keysOf(writeScreenScreenRowsOf([on('/a', member('a1', 'CHECKABLE')), on('/b', member('b1', 'CHECKABLE'))]))).toEqual([['a1'], ['b1']]);
   });
 });
 

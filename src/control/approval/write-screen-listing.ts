@@ -66,7 +66,7 @@ export interface WriteScreenBasis {
    * もの（チェックの保存の `draftUpdateForCreate` が既にある更新を選ぶ順と同じ）。
    */
   readonly existingUpdateScenarioIds: readonly string[];
-  /** WDEDUP: 送信の形（API の形の登録は probe の型の digest、フォームの形は null）。一覧の見せ方のまとめだけに使う。 */
+  /** WDEDUP: 送信の形（API の形の登録は probe の型の digest、フォームの形は null。行の鍵 `rowKey` のもと）。 */
   readonly sendShapeDigest: string | null;
   /** DEF-351: この画面の登録に結ぶ更新は、確かめる方法がないので試さないか（登録の手順がなければ偽。計画を立て直すので、要る行だけで呼ぶ）。 */
   readonly updateNotVerifiable: () => boolean;

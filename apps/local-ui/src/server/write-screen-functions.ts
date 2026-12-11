@@ -45,12 +45,12 @@ import { getProfile } from '../../../../src/control/store/profile-store.js';
 import { ACTIVE_PROFILE_STATUS } from '../../../../src/control/store/profile-records.js';
 import {
   writeScreenNotCheckableKindOf,
-  writeScreenSameSendRowsOf,
+  writeScreenScreenRowsOf,
   writeScreenWordOf,
+  type WriteScreenCheckTarget,
   type WriteScreenKindResultView,
   type WriteScreenLastResultView,
   type WriteScreenNotCheckableKind,
-  type WriteScreenSendShape,
   type WriteScreenUpdateState,
 } from '../shared/write-screen-values';
 import { localUiAuditJobs } from './audit-jobs';
@@ -113,14 +113,14 @@ export interface WriteScreenRowView {
    */
   readonly updateOpenerUnnamedOnly: boolean;
   readonly lastResult: WriteScreenLastResultView | null;
-  /** WDEDUP: この行にまとめた、同じ画面の同じ送信の形の行の数（ひとりの行は 1。見せ方だけ。チェックは代表の行の鍵 `rowKey` に行う）。 */
-  readonly sameSendCount: number;
-  /** WDEDUP: まとめた行のうち、チェック済み（`CHECKED`）の行の数（見せ方だけ）。 */
-  readonly sameSendCheckedCount: number;
+  /** WDEDUP2: 行のチェックで保存する、同じ画面の試せる行の全部（試せる行がない画面は空。まとめは `writeScreenScreenRowsOf`）。 */
+  readonly checkTargets: readonly WriteScreenCheckTarget[];
+  /** WDEDUP2: 試せる画面に、試せない送り方の行もあるか（画面の行に 1 文を添える）。 */
+  readonly partlyNotCheckable: boolean;
 }
 
-/** 一覧の行の、まとめる前の値（まとめた数は、一覧の値を返すときに添える）。 */
-type WriteScreenEntryRow = Omit<WriteScreenRowView, 'sameSendCount' | 'sameSendCheckedCount'>;
+/** 一覧の行の、画面ごとにまとめる前の値。 */
+type WriteScreenEntryRow = Omit<WriteScreenRowView, 'checkTargets' | 'partlyNotCheckable'>;
 
 /** 一覧の値（出さないサイトは null）。 */
 export interface WriteScreensView {
@@ -182,8 +182,8 @@ interface WriteScreenEntry {
   readonly updateScenarioId: string | null;
   /** DEF-356: 行が対象にする更新の承認の今の様子（更新がなければ `INVALID`）。 */
   readonly updateStanding: ApprovalStanding;
-  /** WDEDUP: 行の画面と送信の形（一覧の見せ方のまとめだけに使う。画面には返さない）。 */
-  readonly sendShape: Omit<WriteScreenSendShape, 'checked'>;
+  /** WDEDUP2: 行の画面（一覧の見せ方のまとめの単位。画面には返さない）。 */
+  readonly screen: string;
 }
 
 /** 一覧の行と手順、行の判定に使った承認の事実（読めなければ null。そのときは、どの承認済みの行も「もう一度チェックが要る」になる）。 */
@@ -237,22 +237,20 @@ const writeScreenListingOf = async (profileId: string): Promise<WriteScreenListi
     createScenarioId: facts.screen.scenarioId,
     updateScenarioId: facts.update?.scenarioId ?? null,
     updateStanding: facts.updateStanding,
-    sendShape: { screen: facts.screen.pagePath, sendShape: facts.screen.sendShapeDigest },
+    screen: facts.screen.pagePath,
   })));
   return { entries, external };
 };
 
 /**
- * 一覧の値を求める（書き込みを試せないサイト・操作さがしがないサイトは null）。WDEDUP: 同じ画面の同じ送信の形の行は、一覧の順で最初の行にまとめて数を添える
- * （見せ方だけ。まとめる前の行と手順 `writeScreenListingOf` は、まとめて実行の始めの片付けがそのまま使う）。`writeScreensFn` の中身（入力の確かめの後）。
+ * 一覧の値を求める（書き込みを試せないサイト・操作さがしがないサイトは null）。WDEDUP2: 行は画面ごとに 1 行（`writeScreenScreenRowsOf`。見せ方だけ。まとめる前の
+ * 行と手順 `writeScreenListingOf` は、まとめて実行の始めの片付けがそのまま使う）。`writeScreensFn` の中身（入力の確かめの後）。
  */
 export const writeScreensOf = createServerOnlyFn(async (profileId: string): Promise<WriteScreensView | null> => {
   const listing = await writeScreenListingOf(profileId);
   return listing === null ? null : {
     profileId,
-    // 代表は、チェック済みの行を優先する（隠れた側にチェック済みの行が残らないように。承認と書き込みの振る舞いは変えない）。
-    rows: writeScreenSameSendRowsOf(listing.entries, ({ row, sendShape }) => ({ ...sendShape, checked: row.state === 'CHECKED' }))
-      .map(({ item, count, checkedCount }) => ({ ...item.row, sameSendCount: count, sameSendCheckedCount: checkedCount })),
+    rows: writeScreenScreenRowsOf(listing.entries),
   };
 });
 

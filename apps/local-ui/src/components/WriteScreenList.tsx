@@ -55,27 +55,32 @@ function WriteScreenRow({ profileId, row, unnamedPosition, onSaved }: Readonly<{
           onChange={(event) => {
             const next = event.target.checked;
             setBusy(true);
-            void settleServerFunction<Extract<WriteScreenCheckResultView, { ok: true }>, { readonly reason: WriteScreenCheckRejection }>(
-              save({ data: { profileId, rowKey: row.rowKey, checked: next, mayNotifyShown: checkable && row.mayNotify } }),
-              isCheckRejection,
-            )
-              .then((outcome) => {
-                if (outcome.kind === 'REQUEST_FAILED') {
-                  setRejection('REQUEST_FAILED');
-                  return;
+            // WDEDUP2: 画面の行のチェックは、その画面の試せる行の全部を、一覧の順に 1 つずつ保存する（拒まれたら、そこで止める）。
+            const saveAll = async (): Promise<WriteScreenCheckRejection | 'REQUEST_FAILED' | null> => {
+              for (const target of row.checkTargets) {
+                const outcome = await settleServerFunction<Extract<WriteScreenCheckResultView, { ok: true }>, { readonly reason: WriteScreenCheckRejection }>(
+                  save({ data: { profileId, rowKey: target.rowKey, checked: next, mayNotifyShown: target.mayNotifyShown } }),
+                  isCheckRejection,
+                );
+                if (outcome.kind !== 'ACCEPTED') {
+                  return outcome.kind === 'REQUEST_FAILED' ? 'REQUEST_FAILED' : outcome.rejection.reason;
                 }
-                setRejection(outcome.kind === 'REJECTED' ? outcome.rejection.reason : null);
-                onSaved();
+              }
+              return null;
+            };
+            void saveAll()
+              .then((failure) => {
+                setRejection(failure);
+                if (failure !== 'REQUEST_FAILED') {
+                  onSaved();
+                }
               })
               .finally(() => setBusy(false));
           }}
         />
         <span>{name}</span>
       </label>
-      {/* WDEDUP: 同じ画面の同じ送信の形をまとめた行は、まとめた数を 1 行で添える（見せ方だけ）。 */}
-      {row.sameSendCount > 1 ? (
-        <p className="field-hint" data-testid="write-screen-same-send" data-count={row.sameSendCount}>{text.sameSendCount(formatInteger(row.sameSendCount), row.sameSendCheckedCount > 1 ? formatInteger(row.sameSendCheckedCount) : null)}</p>
-      ) : null}
+      {row.partlyNotCheckable ? <p className="field-hint" data-testid="write-screen-partly-not-checkable">{text.partlyNotCheckable}</p> : null}
       {busy ? <p className="field-hint">{text.saving}</p> : null}
       {row.state === 'CHECKED' || row.state === 'CHECKABLE' ? null : (
         <p className="field-hint" data-testid="write-screen-state">{text.states[row.state]}</p>

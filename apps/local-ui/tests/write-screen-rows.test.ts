@@ -196,6 +196,27 @@ describe('DEF-358 (B8): the rows of one button with two request shapes', () => {
   });
 });
 
+describe('WDEDUP2: the check of one screen row saves every row of the screen that can be tried', () => {
+  it('approves the creates of both ways of sending, and takes them all off', async () => {
+    const other = { ...MEMBER_CREATE, submissionProbe: saveOf('/admin/members/new', 'POST', 'member_requests?select=*').submissionProbe } as DiscoveryCandidate;
+    discover([MEMBER_CREATE, other]);
+    const checkAll = async (checked: boolean) => {
+      const [row, ...rest] = (await listScreens())?.rows ?? [];
+      expect(rest).toEqual([]);
+      expect(row?.checkTargets).toHaveLength(2);
+      for (const target of row?.checkTargets ?? []) {
+        expect(await saveCheck(target.rowKey, checked, target.mayNotifyShown)).toEqual({ ok: true });
+      }
+    };
+    const states = async () => [(await listScreens())?.rows.map(({ state }) => state), listScenarios(database, profileId).map(({ state }) => state)];
+    await checkAll(true);
+    expect(await states()).toEqual([['CHECKED'], ['APPROVED', 'APPROVED']]);
+    await checkAll(false);
+    expect((await states())[0]).toEqual(['CHECKABLE']);
+    expect(listScenarios(database, profileId).some(({ state }) => state === 'APPROVED')).toBe(false);
+  });
+});
+
 describe('DEF-351 (B1): the row and the start of an inspection with an update that cannot be verified', () => {
   const MEMBER_LIST_PATH = '/admin/members';
   /** 一覧のチェックの保存（画面が描いた行の値で）。 */

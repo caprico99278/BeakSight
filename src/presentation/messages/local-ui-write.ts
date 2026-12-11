@@ -761,12 +761,8 @@ export const LOCAL_UI_WRITE_SCREENS_TEXT = deepFreeze({
    * `formatInteger` の結果）。
    */
   unnamedScreen: (positionText: string): string => `登録の画面（${positionText}）`,
-  /**
-   * WDEDUP: 同じ画面の中で、同じ送り方になる操作をまとめた行の 1 行（`countText` は、まとめた操作の数の `formatInteger` の結果。2 以上のときだけ出す）。
-   * `checkedCountText` は、まとめた操作のうちチェック済みの数（2 以上のときだけ渡す。ほかは null）。
-   */
-  sameSendCount: (countText: string, checkedCountText: string | null): string =>
-    `この画面では、同じ送り方になる操作が ${countText} 件あるので、1 行にまとめています。${checkedCountText === null ? '' : `うち ${checkedCountText} 件をチェック済みです。`}`,
+  /** WDEDUP2: 試せる画面に、試せない送り方もあるときの 1 行（画面の行は画面ごとに 1 つで、チェックは試せる送り方の全部に行う）。 */
+  partlyNotCheckable: 'この画面の一部の送り方は試せません。',
   /**
    * OP-2 の修正の 1 回目（判断 1）: メールや電話への知らせを送ることがある画面の行の 1 行（副作用の確認の 4 つの約束のうち、通知の約束をやさしい形にした文）。
    * チェックを入れることが、この確認を兼ねる。
