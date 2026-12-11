@@ -1001,9 +1001,11 @@
             }
           ]
         },
-        "truncated": { "type": "boolean" }
+        "truncated": { "type": "boolean" },
+        "place": { "$ref": "#/$defs/pagePlace" }
       }
     },
+    "pagePlace": { "enum": ["HEADER", "NAV", "MAIN", "ASIDE", "FOOTER", "DIALOG", "NONE"] },
     "urlRejectionReason": { "enum": ["INVALID_URL", "UNSUPPORTED_SCHEME", "CREDENTIALS_NOT_ALLOWED", "URL_TOO_LONG"] },
     "linkDiscoveryEvidence": {
       "type": "object",
@@ -1185,7 +1187,8 @@
               "id": { "type": "string" },
               "count": { "type": "integer", "minimum": 2 },
               "truncated": { "type": "boolean" },
-              "referenceCount": { "type": "integer", "minimum": 0 }
+              "referenceCount": { "type": "integer", "minimum": 0 },
+              "places": { "type": "array", "items": { "$ref": "#/$defs/pagePlace" } }
             }
           }
         },
@@ -3059,6 +3062,16 @@
               },
               "countExclusion": { "enum": ["DISABLED_FOR_ASSISTIVE_TECH", null] },
               "computedContrastRatio": { "type": "number", "minimum": 1 },
+              "headingPlace": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["place", "previousPlace", "crossesLandmark"],
+                "properties": {
+                  "place": { "$ref": "#/$defs/pagePlace" },
+                  "previousPlace": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/pagePlace" }] },
+                  "crossesLandmark": { "type": "boolean" }
+                }
+              },
               "labelledBy": {
                 "type": "object",
                 "additionalProperties": false,

@@ -7,7 +7,7 @@ import {
   type ViewportAuditResult,
   type ViewportProfile,
 } from '../core/contracts.js';
-import type { NormalizedHttpUrlEvidence, SitemapEvidence } from '../core/evidence-types.js';
+import type { LinkEvidence, NormalizedHttpUrlEvidence, PagePlace, SitemapEvidence } from '../core/evidence-types.js';
 import type { FindingFingerprintIdentityField } from '../core/ids.js';
 import { deepFreeze } from '../core/immutable.js';
 import { compareCodeUnits, normalizeWhitespace } from '../core/text.js';
@@ -16,7 +16,7 @@ import { internalNavigableUrlsOf } from '../crawl/internal-navigable-links.js';
 import { canonicalizeAllowedOrigins, normalizeUrl } from '../core/normalize-url.js';
 import { dataFreePathOfUrl } from '../discovery/fingerprint.js';
 import { DUPLICATE_PAGE_TITLE_TEXT, listText, truncatedListText } from '../presentation/messages.js';
-import { findingClassKeyOf, linkTargetKeyOf, sameTemplateKeyOf, sameTitleKeyOf } from './finding-grouping-keys.js';
+import { findingClassKeyOf, linkTargetKeyOf, pagePlaceKeysOf, sameTemplateKeyOf, sameTitleKeyOf } from './finding-grouping-keys.js';
 import type { FindingDraft, RulePlainMessageOwner } from './rule.js';
 import {
   compareRuleEvaluationFailures,
@@ -68,7 +68,20 @@ export interface CrossPageDocumentFact {
 export interface CrossPageLinkFact {
   readonly evidenceId: EvidenceId;
   readonly urls: readonly NormalizedHttpUrlEvidence[];
+  /** R12-U6: 正規化した URL ごとの、リンクのページの中の置き場所（置き場所のある記録のリンクだけ。前の版の記録はない）。 */
+  readonly placesByUrl?: ReadonlyMap<string, readonly PagePlace[]>;
 }
+
+/** R12-U6: 正規化した URL ごとの、リンクの置き場所（置き場所のないリンクは入れない）。 */
+const linkPlacesByUrlOf = (links: readonly LinkEvidence[]): ReadonlyMap<string, readonly PagePlace[]> => {
+  const places = new Map<string, PagePlace[]>();
+  for (const link of links) {
+    if (link.place !== undefined && link.normalized.ok) {
+      pushToMapList(places, link.normalized.url, link.place);
+    }
+  }
+  return places;
+};
 
 /** MEM-3b: ビューポートのある network の Evidence（参照だけに使う）。 */
 export interface CrossPageNetworkFact {
@@ -112,7 +125,7 @@ export const crossPagePageFactsOf = (page: CrossPagePageResult): CrossPagePageFa
       });
     } else if (record.type === 'link') {
       // 巡回の候補と同じ取り出し（`INTERNAL_NAVIGABLE` で正規化が `ok` のもの。文書の順。CC-070 (b)）。
-      links.push({ evidenceId: record.evidenceId, urls: internalNavigableUrlsOf(record.payload.links) });
+      links.push({ evidenceId: record.evidenceId, urls: internalNavigableUrlsOf(record.payload.links), placesByUrl: linkPlacesByUrlOf(record.payload.links) });
     } else if (record.type === 'network' && record.viewport !== null) {
       networks.push({ evidenceId: record.evidenceId, viewport: record.viewport });
     }
@@ -223,6 +236,8 @@ export interface IndexedInternalLink {
   readonly target: IndexedPage | undefined;
   /** このリンクを含む、リンク元の link の Evidence の ID。 */
   readonly evidenceRefs: readonly EvidenceId[];
+  /** R12-U6: このリンクのページの中の置き場所（記録に置き場所のあるリンクだけ。重なりなし）。 */
+  readonly places: readonly PagePlace[];
 }
 
 export interface CrossPageIndex {
@@ -432,6 +447,7 @@ const buildIndex = (input: CrossPageRuleInput): { readonly index: CrossPageIndex
   const discoveredUrls = new Set<string>();
   const statusesByUrl = new Map<string, ViewportHttpStatus[]>();
   const linkRefs = new Map<string, Map<NormalizedHttpUrlEvidence, Set<EvidenceId>>>();
+  const linkPlaces = new Map<string, Map<NormalizedHttpUrlEvidence, Set<PagePlace>>>();
   for (const indexed of pages) {
     const { page } = indexed;
     discoveredUrls.add(page.pageUrl);
@@ -455,15 +471,22 @@ const buildIndex = (input: CrossPageRuleInput): { readonly index: CrossPageIndex
     }
 
     const targets = new Map<NormalizedHttpUrlEvidence, Set<EvidenceId>>();
+    const places = new Map<NormalizedHttpUrlEvidence, Set<PagePlace>>();
     for (const record of page.links) {
       for (const targetUrl of record.urls) {
         discoveredUrls.add(targetUrl);
         const refs = targets.get(targetUrl) ?? new Set<EvidenceId>();
         refs.add(record.evidenceId);
         targets.set(targetUrl, refs);
+        const placesOfUrl = places.get(targetUrl) ?? new Set<PagePlace>();
+        for (const place of record.placesByUrl?.get(targetUrl) ?? []) {
+          placesOfUrl.add(place);
+        }
+        places.set(targetUrl, placesOfUrl);
       }
     }
     linkRefs.set(page.pageUrl, targets);
+    linkPlaces.set(page.pageUrl, places);
   }
 
   const internalLinks: IndexedInternalLink[] = [];
@@ -475,6 +498,7 @@ const buildIndex = (input: CrossPageRuleInput): { readonly index: CrossPageIndex
         targetUrl,
         target: pagesByUrl.get(targetUrl),
         evidenceRefs: distinctSorted(targets.get(targetUrl) ?? []),
+        places: [...(linkPlaces.get(source.page.pageUrl)?.get(targetUrl) ?? [])],
       });
     }
   }
@@ -578,7 +602,8 @@ const BROKEN_INTERNAL_LINK = defineRule(
         [{ name: 'targetUrl', value: link.targetUrl }],
       );
       // R12-U4: 行き先のページの応答の指摘（`HTTP_4XX`・`HTTP_5XX`）と同じ行き先の鍵（行き先のページは `targetUrl` の `pageUrl` のもの）。
-      return [{ ...draft, draft: { ...draft.draft, linkKeys: [linkTargetKeyOf(link.targetUrl)] } }];
+      // R12-U6: リンクのページの中の置き場所の鍵（前の版の記録は置き場所がないので、鍵なし）。
+      return [{ ...draft, draft: { ...draft.draft, linkKeys: [linkTargetKeyOf(link.targetUrl), ...pagePlaceKeysOf(link.places)] } }];
     }),
 );
 

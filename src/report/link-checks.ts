@@ -22,7 +22,7 @@ import {
   type RunSummary,
   type ViewportProfile,
 } from '../core/contracts.js';
-import type { LinkAdmissionEvidence, NavigationOutcomeKind, NetworkEvidence, NetworkRequestEvidence } from '../core/evidence-types.js';
+import type { LinkAdmissionEvidence, NavigationOutcomeKind, NetworkEvidence, NetworkRequestEvidence, PagePlace } from '../core/evidence-types.js';
 import { isHttpErrorOrNonStandardStatus } from '../core/http-status.js';
 import { isMainFrameNavigation } from '../audit/rule-helpers.js';
 import { LINK_TARGET_KEY_NAME, linkTargetKeyOf } from '../audit/finding-grouping-keys.js';
@@ -85,11 +85,15 @@ export interface LinkUnverifiedView {
   readonly nextStep: string;
 }
 
-/** R12-U4: リンクの置き場所の 1 つ（リンク元のページ・その link の Evidence・アンカーの文字。文字は Evidence の記録のまま）。 */
+/**
+ * R12-U4: リンクの置き場所の 1 つ（リンク元のページ・その link の Evidence・アンカーの文字。文字は Evidence の記録のまま）。R12-U6: ページの中の置き場所
+ * （ヘッダー・本文・フッターなど。link の Evidence の `place` の写し。前の版の記録にはない）。
+ */
 export interface LinkOccurrenceView {
   readonly sourcePageId: PageId;
   readonly evidenceId: EvidenceId;
   readonly anchorText: string;
+  readonly place?: PagePlace;
 }
 
 /** リンク 1 つの確かめの状態。 */
@@ -234,7 +238,9 @@ export function createLinkChecksCollector(run: Pick<RunSummary, 'retries' | 'cra
         }
         for (const link of record.payload.links) {
           const key = JSON.stringify([page.pageId, link.rawHref]);
-          const occurrence: LinkOccurrenceView = { sourcePageId: page.pageId, evidenceId: record.evidenceId, anchorText: link.anchorText };
+          const occurrence: LinkOccurrenceView = {
+            sourcePageId: page.pageId, evidenceId: record.evidenceId, anchorText: link.anchorText, ...(link.place === undefined ? {} : { place: link.place }),
+          };
           const known = draftByKey.get(key);
           if (known !== undefined) {
             known.base.occurrences.push(occurrence);

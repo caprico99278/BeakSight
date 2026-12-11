@@ -524,6 +524,13 @@ export type LinkAdmissionEvidence =
   | { readonly kind: 'REJECTED_INVALID'; readonly rawUrl: string; readonly reason: UrlRejectionReason };
 
 /**
+ * R12-U6: 要素のページの中の置き場所の閉じた一覧（ヘッダー・メニュー・本文・補足・フッター・小窓・どれでもない）。要素と祖先の landmark（要素の名前と ARIA の
+ * role）の、要素に最も近いものから決める（決め方はページの中の部品 `pagePlaceOf` の 1 か所。`src/browser/in-page-readers.ts`）。
+ */
+export const PAGE_PLACES = Object.freeze(['HEADER', 'NAV', 'MAIN', 'ASIDE', 'FOOTER', 'DIALOG', 'NONE'] as const);
+export type PagePlace = (typeof PAGE_PLACES)[number];
+
+/**
  * 1つのアンカーの Evidence。文字（`anchorText`・`ariaLabel`・`title`）は切り詰めない（LZ-3b。前は 1,024 まで）。
  * URL の文字列（`rawHref`、`normalized` と `admission` の値）も切り詰めない（URL-LEN）。
  */
@@ -542,6 +549,8 @@ export interface LinkEvidence {
   readonly admission: LinkAdmissionEvidence;
   /** 古い版の記録を読むためだけに残す: 文字を上限で切り詰めたか（LZ-3b の後の記録では常に false）。 */
   readonly truncated: boolean;
+  /** R12-U6: リンクのページの中の置き場所。前の版の記録にはない。 */
+  readonly place?: PagePlace;
 }
 
 /** 1ページの `discoverLinks()` の結果（link の Evidence の payload）。 */
@@ -685,6 +694,8 @@ export interface DuplicateIdEvidence {
    * `aria-controls` などの id の並びの属性・`list`・`form`・`headers`・ページの中のリンク `#id`）。この項目より前の記録にはない。
    */
   readonly referenceCount?: number;
+  /** R12-U6: その id を持つ要素ごとのページの中の置き場所（文書の順。数は `count`）。前の版の記録にはない。 */
+  readonly places?: readonly PagePlace[];
 }
 
 /**
@@ -2054,6 +2065,21 @@ export interface AccessibilityNodeEvidence {
    * 持つときの、参照先の事実。持たない要素・読めなかった要素・ほかの Rule の要素と、この項目より前の記録にはない。
    */
   readonly labelledBy?: AccessibilityLabelledByEvidence;
+  /**
+   * R12-U6: 見出しの順（axe の `heading-order`）の違反の要素の、ページの中の置き場所と、文書の順で 1 つ前の見出しの置き場所。要素が見つからなかったとき・
+   * ほかの Rule の要素・前の版の記録にはない。
+   */
+  readonly headingPlace?: AccessibilityHeadingPlaceEvidence;
+}
+
+/**
+ * R12-U6: 見出しの置き場所。`previousPlace` は、文書の順で 1 つ前の、支援技術に出る見出し（`h1`〜`h6` と role が `heading` の要素）の置き場所（前の見出しが
+ * なければ `null`）。`crossesLandmark` は、2 つの置き場所が違うとき真（前の見出しがなければ偽）。axe のページ全体の順の判定は変えない。
+ */
+export interface AccessibilityHeadingPlaceEvidence {
+  readonly place: PagePlace;
+  readonly previousPlace: PagePlace | null;
+  readonly crossesLandmark: boolean;
 }
 
 /** RVP-5: `aria-labelledby` の参照先の見え方の閉じた一覧（見える・見えない・参照先がない）。 */

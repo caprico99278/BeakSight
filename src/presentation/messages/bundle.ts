@@ -271,6 +271,17 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
   /** BS-2: 主要な行動の候補の位置の読み方（引数は `key-actions.json` の名前）。事実と、確かめていないことを分ける。 */
   keyActionsNote: (name: string): string =>
     `${name} は、押せる要素（リンク・ボタン）のうち、決まった行き先の型（電話 \`tel\`・メール \`mailto\`）、メッセージのサービスのホスト、汎用の語（予約・問い合わせ・購入など）に当たったもの（主要な行動の候補）の位置の事実です。\`pages\` はページとビューポートごとの行で、候補ごとに種類（\`kind\`: \`PHONE\`・\`EMAIL\`・\`MESSAGE\`・\`BOOKING\`・\`CONTACT\`・\`PURCHASE\`・\`OTHER\`）、名前（\`name\`。電話番号とメールアドレスに見える文字は伏せてあります）、文書の中の位置（\`top\`・\`height\`。px）、最初の画面に入るか（\`inFirstView\`）、画面に止まって動かない表示の中か（\`fixed\`）、見えるか（\`visible\`）、ページの高さ（\`pageHeight\`）に対する位置の割合（\`positionRatio\`。固定の表示は \`null\`）、ページに共通の部分（メニューなど。データを除いた path の違う 2 つ以上のページに、同じ要素として出る候補）か（\`sharedFrame\`）があります。文書がスクロールせず内側の入れ物がスクロールする画面は、ページの高さがその入れ物の高さ（\`pageHeightBasis\` が \`INNER_SCROLL_CONTAINER\`）で、入れ物の中の候補（\`inScrollContainer\`）だけ、入れ物の中の位置と割合です。高さが分からない行（\`pageHeightBasis\` が \`UNKNOWN\`）は、割合を出していません。\`summary\` は、種類ごとの候補を持つページの数（\`pagesWithKind\`。本文の候補 \`pagesWithKindInBody\` と、共通の部分の候補 \`pagesWithKindInSharedFrame\` に分けた数も）、固定の表示の候補のあるページの数、最初の画面に候補がないページの数、ページの高さの分布です。\`scope\` は、探した範囲（要素の種類・行き先の型・ホスト・語の一覧）です。\`actions\` が空の行は、この範囲で見つからなかったという意味で、候補が「ない」とは限りません（画像の中の文字・名前のないアイコン・ほかの言い回しは拾えません）。固定の表示の覆いの指摘の \`verification.keyActions\` は、覆う側（\`overlayKinds\`）と覆われる側（\`coveredKinds\`）の候補の種類と、押せないかを確かめた証拠の有無（\`pressCheck\`。\`NOT_CHECKED\` は、画面の上で重なっているだけで、操作の支障は確かめていない）です。どれが大事かは、利用者の目的で決めてください。`,
+  /** R12-U6: 要素のページの中の置き場所の読み方。 */
+  pagePlaceNote:
+    'ページの中の置き場所: リンク・重複する id・見出しの順の要素に、ページの中の置き場所を付けています。値は `HEADER`（ヘッダー）・`NAV`（メニュー）・`MAIN`（本文）・'
+    + '`ASIDE`（補足の欄）・`FOOTER`（フッター）・`DIALOG`（小窓）・`NONE`（どれにも入らない）で、要素と祖先の landmark（`header`・`nav`・`main`・`aside`・`footer`・'
+    + '`dialog` の要素と、`banner`・`navigation`・`main`・`complementary`・`contentinfo`・`dialog`・`alertdialog` の role）のうち、要素に最も近いものから決めます'
+    + '（`article`・`section` などの中の `header`・`footer` は、ヘッダー・フッターにしません）。リンクは `links.json` の `occurrences` の `place`、重複する id は '
+    + '`page.json` の DOM の記録の `duplicateIds` の `places`（同じ id の要素ごとに文書の順）、見出しの順（axe の `heading-order`）は accessibility の記録の要素の '
+    + '`headingPlace`（`place` は今の見出し、`previousPlace` は文書の順で 1 つ前の見出し、置き場所が違えば `crossesLandmark` が `true`）です。axe の判定はページ全体の'
+    + '見出しの順で、置き場所では変えていません。リンク切れ（`BROKEN_INTERNAL_LINK`）と重複する id（`DUPLICATE_ELEMENT_ID`）の指摘は、`groupingKeys` の `pagePlace` に'
+    + '置き場所を持ち、`finding-groups.json` の群は `pagePlaces` にまとめます。`HEADER`・`NAV`・`FOOTER` だけの群が多くのページ（`pageCount`）に出ていれば、共通の部品'
+    + '（ヘッダー・メニュー・フッター）を 1 か所直せば消える候補です。前の版の記録には置き場所がありません。',
   /** AUD-6c: 性能の値の観測の範囲の読み方。 */
   performanceObservationsNote:
     '`summary.json` の `performanceObservations` は、性能の記録ごとの観測の範囲です。`stage` は測った段、`observedForMs` はページの読み込みの始まりから測った時までの時間（ms）、`operations` は測る前に BeakSight がページにした操作（縦に動かした `scrolled`、通知の枠の閉じるボタンを押した `notificationFramePressed`）です。`inp` が `NOT_OBSERVED` のときは、操作がなかったので INP を観測していません（良いという意味ではありません）。`slowMetrics` は、境界を超えた指標（LCP・FCP・TTFB）です。遅い記録の `breakdown` は時間の内訳で、`waitUntilFirstDataRequestMs` は最初のデータの要求（fetch・XHR）が始まるまでの待ち、`firstDataRequest.communicationMs` はその要求の通信の時間（Resource Timing）です。',

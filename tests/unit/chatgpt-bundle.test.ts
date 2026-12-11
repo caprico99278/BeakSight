@@ -336,9 +336,10 @@ describe('createChatGptBundle', () => {
     // Q49: 同じ中身の画像の一覧（manifest の sameContentFiles）、pages.json の題・指摘のファイルの場所・移れる画面、links.json の行き先の画面を足したので、2.5 にした。
     // R12-U4: links.json のアンカーの文字と置き場所の全部、指摘の links（links.json の行）を足したので、2.6 にした。
     // R12-U2: 指摘の verification.unavailableInformation と、README の符号の表を足したので、2.7 にした。
-    expect(CHATGPT_BUNDLE_SCHEMA_VERSION).toBe('chatgpt-bundle/2.7');
+    // R12-U5・R12-U6: 性能の内訳と、要素のページの中の置き場所を足したので、2.8 にした。
+    expect(CHATGPT_BUNDLE_SCHEMA_VERSION).toBe('chatgpt-bundle/2.8');
     expect(manifest).toEqual({
-      bundleSchemaVersion: 'chatgpt-bundle/2.7',
+      bundleSchemaVersion: 'chatgpt-bundle/2.8',
       runId: result.run.runId,
       runStatus: result.run.runStatus,
       toolVersion: result.run.toolVersion,

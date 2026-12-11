@@ -129,6 +129,8 @@ const ENUM_MAPPINGS: readonly EnumMapping[] = Object.freeze([
   mapping('page', '/$defs/consoleEvidence/properties/consoleMessages/items/properties/type/enum', 'CONSOLE_MESSAGE_TYPES'),
   // page.schema.json: Link
   mapping('page', '/$defs/urlRejectionReason/enum', 'URL_REJECTION_REASONS'),
+  // R12-U6: 要素のページの中の置き場所（リンク・重複する id・見出しの順の要素）。
+  mapping('page', '/$defs/pagePlace/enum', 'PAGE_PLACES'),
   // page.schema.json: DOM
   mapping('page', '/$defs/domEvidence/properties/visibleText/properties/source/enum', 'VISIBLE_TEXT_SOURCES'),
   mapping(

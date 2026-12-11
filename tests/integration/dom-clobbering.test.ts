@@ -113,7 +113,10 @@ describe.each(DEFAULT_CHROMIUM_LAUNCHERS)('DEF-069: DOM clobbering of form prope
         CLOBBERING_FIELD_NAMES.map((name) => ({ kind: 'form', text: `Field ${name} Send ${name}`, ariaHidden: false, truncated: false })),
       );
       // fixture には、その id を参照する要素（label[for]・aria の id の参照・href の #id）がない。
-      expect(evidence.duplicateIds).toEqual([{ id: DUPLICATED_FORM_ID, count: DUPLICATED_ID_COUNT, truncated: false, referenceCount: 0 }]);
+      // R12-U6: fixture の 2 つの要素は、どの landmark の中にもない。
+      expect(evidence.duplicateIds).toEqual([
+        { id: DUPLICATED_FORM_ID, count: DUPLICATED_ID_COUNT, truncated: false, referenceCount: 0, places: ['NONE', 'NONE'] },
+      ]);
     });
   });
 

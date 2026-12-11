@@ -9,7 +9,8 @@
 //   操作さがしの押す部品（`src/interaction/submission-probe.ts`）と同じく、isolated world の読み取りの部品（`src/browser/discovery/isolated-read.ts`）だけで読む。
 import type { Page } from 'playwright';
 import {
-  composeInPage, DISCOVERY_CANDIDATE_ELEMENT_CRITERIA, FRONT_WINDOW_MIN_VIEWPORT_RATIO, type PressableButtonFacts, type PressableButtonFactsCriteria, type StandardReaders,
+  composeInPage, DISCOVERY_CANDIDATE_ELEMENT_CRITERIA, FRONT_WINDOW_MIN_VIEWPORT_RATIO, SCOPED_LANDMARK_NAMES, SECTIONING_SCOPE_SELECTOR,
+  type PressableButtonFacts, type PressableButtonFactsCriteria, type StandardReaders,
 } from '../browser/in-page-readers.js';
 import { deadlineWithinTimeoutAtMs } from '../core/deadline.js';
 import { DISCOVERY_SETTLE_POLICY, waitForDiscoverySettled, type DiscoverySettlePolicy, type QuietSource } from '../browser/discovery/settle.js';
@@ -107,13 +108,7 @@ const OPENED_REGION_SELECTOR = [
  */
 const EXCLUDED_LANDMARK_NAMES = Object.freeze(['header', 'nav', 'footer'] as const);
 const EXCLUDED_LANDMARK_ROLES = Object.freeze(['banner', 'navigation', 'contentinfo'] as const);
-/** 区分の中では landmark にならない要素の名前（ARIA の決まり）。 */
-export const SCOPED_LANDMARK_NAMES = Object.freeze(['header', 'footer'] as const);
-/** `header`・`footer` を landmark にしない、区分の要素と role（ARIA の決まり）。 */
-export const SECTIONING_SCOPE_SELECTOR = [
-  'article', 'aside', 'main', 'nav', 'section',
-  '[role="article"]', '[role="complementary"]', '[role="main"]', '[role="navigation"]', '[role="region"]',
-].join(', ');
+// 区分の中では landmark にならない要素の名前と、その区分の selector は、ページの中の部品と共有する（`src/browser/in-page-readers.ts`。R12-U6 で移した）。
 /** NO-2: 見えていても、利用者から隠された要素（自分か祖先）。枠の候補にしない。 */
 const CONCEALED_SELECTOR = '[inert], [aria-hidden="true"]';
 /** 識別に使う、祖先の目印（要素の名前と role）。操作さがしの共通の枠の目印（`submission-probe.ts` の `LAYOUT_LANDMARK_INPUT`）と同じ形（`name[role]`）で読む。 */

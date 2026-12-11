@@ -271,3 +271,32 @@ describe('R12-U4: the findings of a broken link lead to the rows of links.json',
     expect(model.findings.every(({ linkRows }) => linkRows.length === 0)).toBe(true);
   });
 });
+
+// R12-U6: リンクのページの中の置き場所を links.json の置き場所に写し、リンク切れの指摘と候補群に置き場所を足す（指摘の数と群は変えない）。
+describe('R12-U6: the places of the links in the page', () => {
+  const placed = (sourcePageId: typeof PAGE_1, place: NonNullable<LinkEvidence['place']>): LinkEvidence => ({ ...internal('/gone.html'), sourcePageId, place });
+  const goneUrl = fixtureUrl('/gone.html');
+  const pages = [
+    page(PAGE_1, '/', 'AUDITED', [record('link', 40, PAGE_1, 'desktop', { links: [placed(PAGE_1, 'HEADER'), placed(PAGE_1, 'MAIN')], omittedLinkCount: 0 })]),
+    page(PAGE_2, '/second.html', 'AUDITED', [record('link', 41, PAGE_2, 'desktop', { links: [placed(PAGE_2, 'HEADER')], omittedLinkCount: 0 })]),
+    page(PAGE_3, '/gone.html', 'AUDITED', [], [], {
+      viewports: { desktop: viewportResult(goneUrl, 'AUDITED', { httpStatus: 404 }), mobile: viewportResult(goneUrl, 'AUDITED', { httpStatus: 404 }) },
+    }),
+  ];
+  const findings = evaluateCrossPageRules({
+    targetId: 'link-place', firstFindingSequence: 1, allowedOrigins: [FIXTURE_ORIGIN], allowedQueryParameters: [], pages,
+  }).findings.filter(({ ruleId }) => ruleId === 'BROKEN_INTERNAL_LINK');
+
+  it('copies the place of each placement, and keeps the places on the findings and their group', async () => {
+    const model = buildReportViewModel(auditRun({ pages, findings }));
+    expect(model.linkChecks.links.map(({ occurrences }) => occurrences.map(({ place }) => place))).toEqual([['HEADER', 'MAIN'], ['HEADER']]);
+    const placesOf = (pageId: string) => model.findings.find(({ finding }) => finding.pageId === pageId)?.finding.groupingKeys
+      ?.filter(({ name }) => name === 'pagePlace').map(({ value }) => value);
+    expect(findings).toHaveLength(2);
+    expect(placesOf(PAGE_1)).toEqual(['HEADER', 'MAIN']);
+    expect(placesOf(PAGE_2)).toEqual(['HEADER']);
+    // 群の分け方は変えない（この Rule は群の鍵がなく、指摘ごとの群）。群は、指摘の置き場所をまとめて持つ。
+    expect(model.findingGroups.filter(({ ruleId }) => ruleId === 'BROKEN_INTERNAL_LINK').map(({ pagePlaces }) => pagePlaces))
+      .toEqual(expect.arrayContaining([['HEADER', 'MAIN'], ['HEADER']]));
+  });
+});

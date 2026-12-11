@@ -925,6 +925,14 @@ describe('DUPLICATE_ELEMENT_ID', () => {
     expect(of('used')?.message).not.toContain(DUPLICATE_ELEMENT_ID_TEXT.unreferencedNote);
     expect(hasLoweredFindingClass(of('used')?.groupingKeys ?? [])).toBe(false);
   });
+
+  it('R12-U6: keeps the places of the elements as the place keys, without changing the findings', () => {
+    const duplicates = findingsOf(evaluate([domRecord({
+      duplicateIds: [{ id: 'menu', count: 3, truncated: false, referenceCount: 1, places: ['FOOTER', 'HEADER', 'HEADER'] }],
+    })]), 'DUPLICATE_ELEMENT_ID');
+    expect(duplicates).toHaveLength(1);
+    expect(duplicates[0]?.groupingKeys?.filter(({ name }) => name === 'pagePlace').map(({ value }) => value)).toEqual(['HEADER', 'FOOTER']);
+  });
 });
 
 describe('INVALID_CANONICAL_URL', () => {

@@ -1,9 +1,9 @@
 import type { Page } from 'playwright';
 import type { PageId } from '../core/contracts.js';
-import type { LinkDiscoveryEvidence, LinkEvidence, NormalizedHttpUrlEvidence } from '../core/evidence-types.js';
+import type { LinkDiscoveryEvidence, LinkEvidence, NormalizedHttpUrlEvidence, PagePlace } from '../core/evidence-types.js';
 import { readInParts } from '../core/read-in-parts.js';
 import { normalizeWhitespace } from '../core/text.js';
-import { composeInPage, type StandardReaders } from './in-page-readers.js';
+import { composeInPage, PAGE_PLACE_CRITERIA, pagePlaceOfRead, type PagePlaceCriteria, type StandardReaders } from './in-page-readers.js';
 import { classifyUrl, type AdmissionPolicy, type UrlAdmission } from '../core/admission-policy.js';
 import { normalizeUrl, redactUrlCredentials, type NormalizedUrlResult } from '../core/normalize-url.js';
 
@@ -32,6 +32,8 @@ interface ExtractedAnchor {
   readonly imageAlts?: readonly string[];
   readonly rawHref: string;
   readonly baseUrl: string;
+  /** R12-U6: ページの中の置き場所（部品 `pagePlaceOf`）。 */
+  readonly place: PagePlace;
 }
 
 interface ExtractedAnchors {
@@ -83,6 +85,7 @@ const toLinkEvidence = (anchor: ExtractedAnchor, sourcePageId: PageId, policy: L
     normalized,
     admission,
     truncated: false,
+    place: pagePlaceOfRead(anchor.place),
   };
 };
 
@@ -91,13 +94,15 @@ interface AnchorExtractionInput {
   readonly selector: string;
   readonly offset: number;
   readonly partSize: number;
+  /** R12-U6: 置き場所の基準（`PAGE_PLACE_CRITERIA`）。 */
+  readonly placeCriteria: PagePlaceCriteria;
 }
 
 /**
  * ページの中で、標準のメソッドで link を集める（DEF-074。集め方と順は `discoverLinks` の説明のとおり）。部品（`R`）を `composeInPage` で
  * 組み込んで `page.evaluate` に渡すため、この関数の外にあるものを参照しない。
  */
-function extractAnchorsReader(R: StandardReaders, { selector, offset, partSize }: AnchorExtractionInput): ExtractedAnchors {
+function extractAnchorsReader(R: StandardReaders, { selector, offset, partSize, placeCriteria }: AnchorExtractionInput): ExtractedAnchors {
   // DOM clobbering（DEF-073・DEF-074）: 名前つきの img・form など（`<img name="baseURI">`、`<img name="querySelectorAll">`）は、`document` の
   // 同じ名前のプロパティとメソッドを、form の中の名前つきの入力の欄は form のそれを隠すので、`document` と要素（form になりうる）は、
   // 標準の prototype の getter とメソッドで読む（getter は部品の `standardProperty`・`optionalStandardGetter`。`src/browser/in-page-readers.ts`。CC-068）。
@@ -119,6 +124,7 @@ function extractAnchorsReader(R: StandardReaders, { selector, offset, partSize }
         imageAlts: Array.from(anchor.querySelectorAll('img[alt]'), (image) => image.getAttribute('alt') ?? '').filter((alt) => alt.trim() !== ''),
         rawHref: anchor.getAttribute('href') ?? '',
         baseUrl,
+        place: R.pagePlaceOf(anchor, placeCriteria),
       };
     }),
   };
@@ -146,7 +152,7 @@ export const discoverLinks = async (
   // CSS のセレクタの集め方（open な shadow root を貫く）と同じにする: 文書の中の一致を文書の順に並べ、その後に、文書の中のすべての要素の
   // open な shadow root を、要素の文書の順に、同じ集め方で（入れ子を含めて）たどる。
   const parts = await readInParts(0, async (offset: number) => {
-    const extracted = await page.evaluate(extractAnchorsInPage, { selector: 'a[href]', offset, partSize: LINK_COLLECTION_PART_SIZE });
+    const extracted = await page.evaluate(extractAnchorsInPage, { selector: 'a[href]', offset, partSize: LINK_COLLECTION_PART_SIZE, placeCriteria: PAGE_PLACE_CRITERIA });
     const next = offset + extracted.anchors.length;
     return { part: extracted.anchors, next: extracted.anchors.length === 0 || next >= extracted.totalCount ? null : next };
   });
