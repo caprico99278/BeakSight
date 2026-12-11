@@ -476,8 +476,8 @@ describe('collectDomEvidence facts for Task 12 rules (V5)', () => {
 
       // RVP-5: その id を参照する要素の数（0 と 1 以上を区別する）。
       expect(evidence.duplicateIds).toEqual([
-        { id: 'dup', count: 3, truncated: false, referenceCount: 3 },
-        { id: 'twice', count: 2, truncated: false, referenceCount: 0 },
+        { id: 'dup', count: 3, truncated: false, referenceCount: 3, places: ['NONE', 'NONE', 'NONE'] },
+        { id: 'twice', count: 2, truncated: false, referenceCount: 0, places: ['NONE', 'NONE'] },
       ]);
       expect(evidence.truncation.omittedDuplicateIdCount).toBe(0);
       expect(Object.isFrozen(evidence.duplicateIds)).toBe(true);

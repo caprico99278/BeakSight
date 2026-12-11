@@ -16,7 +16,7 @@ import type { FindingFingerprintIdentityField } from '../core/ids.js';
 import { compareCodeUnits, normalizeWhitespace } from '../core/text.js';
 import { normalizeUrl } from '../core/normalize-url.js';
 import { DUPLICATE_ELEMENT_ID_TEXT, listText } from '../presentation/messages.js';
-import { findingClassKeyOf, linkTargetKeyOf } from './finding-grouping-keys.js';
+import { findingClassKeyOf, linkTargetKeyOf, pagePlaceKeysOf } from './finding-grouping-keys.js';
 import { classifiedHttpErrorsOf, errorDisplayOfRecords } from './http-error-classes.js';
 import type { AuditRule, FindingDraft, PageRuleInput, RulePlainMessageOwner } from './rule.js';
 import {
@@ -532,11 +532,13 @@ const DUPLICATE_ELEMENT_ID = defineRule({
     return groups.toDetections((id, duplicates) => {
       // RVP-5: その id を参照する要素が、どの記録でも 0 なら、文にその事実を書き、確信度を下げる区分の鍵を付ける（前の版の記録は今どおり）。
       const unreferenced = duplicates.every(({ referenceCount }) => referenceCount === 0);
+      // R12-U6: 要素の置き場所の鍵（前の版の記録は置き場所がないので、鍵なし）。
+      const linkKeys = [...(unreferenced ? [findingClassKeyOf('UNREFERENCED_ID')] : []), ...pagePlaceKeysOf(duplicates.flatMap(({ places = [] }) => places))];
       return {
         message: `同じ id「${id}」を持つ要素が ${Math.max(...duplicates.map(({ count }) => count))} 個あります。`
           + (unreferenced ? DUPLICATE_ELEMENT_ID_TEXT.unreferencedNote : ''),
         identityFields: [{ name: 'elementId', value: id }],
-        ...(unreferenced ? { linkKeys: [findingClassKeyOf('UNREFERENCED_ID')] } : {}),
+        ...(linkKeys.length > 0 ? { linkKeys } : {}),
       };
     });
   },

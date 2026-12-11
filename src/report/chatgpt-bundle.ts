@@ -161,8 +161,10 @@ export type { ReadArtifactFile } from './artifact-references.js';
  * README.md の `links.json` の読み方を直したので、2.6 にした。
  * R12-U2: 指摘の `verification.unavailableInformation`（BeakSight では取れない情報の符号の一覧。Rule ごとの表の Rule の指摘だけ）と、README.md に符号ごとの
  * 説明の表を足したので、2.7 にした。
+ * R12-U5・R12-U6: page.json の性能の内訳・レイアウトの移動の欄と、要素のページの中の置き場所（`links.json` の `occurrences` の `place`、指摘の `pagePlace` の鍵、
+ * `finding-groups.json` の `pagePlaces`）と、README.md にその読み方を足したので、2.8 にした。
  */
-export const CHATGPT_BUNDLE_SCHEMA_VERSION = 'chatgpt-bundle/2.7';
+export const CHATGPT_BUNDLE_SCHEMA_VERSION = 'chatgpt-bundle/2.8';
 
 /**
  * ZIP の中で、このファイルが作るファイルの名前（`run.json` は、Run のディレクトリと同じ `RUN_ARTIFACT_FILE_NAMES.run`）。T44i: 読み方の案内（`readme`。
@@ -742,6 +744,9 @@ function guideMarkdown(model: ReportViewModel, partCount: number, partContent: r
     '',
     // AUD-6b: リンクごとの確かめの状態の読み方（値は links.json にある）。
     text.linkChecksNote,
+    '',
+    // R12-U6: 要素のページの中の置き場所の読み方（値は links.json・page.json・findings.json・finding-groups.json にある）。
+    text.pagePlaceNote,
     '',
     // AUD-6c: 性能の値の観測の範囲の読み方（値は summary.json にある）。
     text.performanceObservationsNote,

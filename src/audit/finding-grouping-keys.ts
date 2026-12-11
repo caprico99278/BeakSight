@@ -5,7 +5,7 @@
 // - 許可した欄でも、属性の値を書いた selector（`[name="…"]` の形）と、秘密に見える文字（`isSecretLikeText`）を含む値は残さない。
 // Rule が使う欄の名前は、すべて `GROUPING_KEY_FIELD_NAMES` か `NON_GROUPING_IDENTITY_FIELD_NAMES` のどちらかに分ける（`tests/unit/finding-grouping-keys.test.ts`
 // が src/audit の名前を調べ、どちらにもない名前が出たら失敗する）。
-import type { AccessibilityTargetSelector } from '../core/evidence-types.js';
+import { PAGE_PLACES, type AccessibilityTargetSelector, type PagePlace } from '../core/evidence-types.js';
 import { createSha256Fingerprint, type FindingFingerprintIdentityField } from '../core/ids.js';
 import { isSecretLikeText } from '../core/secret-like-text.js';
 import { isRenderOrderId } from '../discovery/entry-check-selectors.js';
@@ -30,7 +30,7 @@ export const GROUPING_KEY_FIELD_NAMES = Object.freeze([
  * REV-AUD3 の I-2: 指摘と Evidence の項目を結ぶだけの鍵の名前（Rule の下書きの `linkKeys`。Finding の `groupingKeys` の後ろに残すが、fingerprint と候補群の鍵には
  * 入れない）。`focusItem` はフォーカスの確かめの項目の番号（`src/core/focus-check-items.ts` の `FOCUS_ITEM_LINK_KEY_NAME`）。
  */
-export const LINK_KEY_FIELD_NAMES = Object.freeze(['focusItem', 'linkTarget', 'layoutShift'] as const);
+export const LINK_KEY_FIELD_NAMES = Object.freeze(['focusItem', 'linkTarget', 'layoutShift', 'pagePlace'] as const);
 
 /**
  * R12-U4: リンクの行き先の結びの鍵の名前。行き先のページの応答の指摘（`HTTP_4XX`）と、そのページへの内部リンクの指摘（`BROKEN_INTERNAL_LINK`）が同じ値を持ち、
@@ -50,6 +50,18 @@ const LAYOUT_SHIFT_KEY_NAME = 'layoutShift';
 /** R12-U5: レイアウトの移動の結びの鍵（値は性能の記録の Evidence の ID）。 */
 export const layoutShiftKeyOf = (performanceEvidenceId: string): { readonly name: typeof LAYOUT_SHIFT_KEY_NAME; readonly value: string } =>
   ({ name: LAYOUT_SHIFT_KEY_NAME, value: performanceEvidenceId });
+
+/**
+ * R12-U6: ページの中の置き場所の鍵の名前。リンク切れ（`BROKEN_INTERNAL_LINK`）と重複する id（`DUPLICATE_ELEMENT_ID`）の指摘が、要素の置き場所ごとに 1 つ持つ
+ * （同じ置き場所のヘッダー・メニュー・フッターの指摘が多くのページに出れば、共通の部品の候補）。結びだけの鍵なので、fingerprint と候補群の鍵には入れない。
+ */
+export const PAGE_PLACE_KEY_NAME = 'pagePlace';
+
+/** R12-U6: 置き場所の鍵（重なりを除き、`PAGE_PLACES` の順）。 */
+export const pagePlaceKeysOf = (places: Iterable<PagePlace>): { readonly name: typeof PAGE_PLACE_KEY_NAME; readonly value: PagePlace }[] => {
+  const present = new Set(places);
+  return PAGE_PLACES.filter((place) => present.has(place)).map((value) => ({ name: PAGE_PLACE_KEY_NAME, value }));
+};
 
 /** 結びだけの鍵の名前か。 */
 const isLinkKeyFieldName = (name: string): boolean => (LINK_KEY_FIELD_NAMES as readonly string[]).includes(name);
