@@ -722,6 +722,9 @@ function guideMarkdown(model: ReportViewModel, partCount: number, partContent: r
     // COV-4 の区切り 3: 操作で開いた状態の監査の読み方（値は summary.json・page.json にある）。
     text.openedStatesNote,
     '',
+    // R12-U3: Mobile で確かめ直さなかった操作の候補の読み方（値は page.json にある）。
+    text.mobileInteractionNote,
+    '',
     // 設計者の判断 2026-11-11: 同じ口のくり返しをまとめた記録の読み方（値は summary.json・page.json にある）。
     text.repeatedReadsNote,
     '',

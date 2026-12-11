@@ -572,25 +572,30 @@ const INVALID_CANONICAL_URL = defineRule({
 // FORM
 // ---------------------------------------------------------------------------------------------------------------
 
-/** action 属性がないか空の form。form は送信しない。form の位置（文書の中の順番）で区別する。 */
+/**
+ * action 属性が空の値（空白だけを含む）の form。form は送信しない。form の位置（文書の中の順番）で区別する。
+ * R12-U3: 属性のない form は HTML の決まりで正しい書き方（送り先は今の文書の URL）なので作らない。前の版の記録は、属性なしも `''` で書いているので、
+ * 空の値として扱う（前と同じ）。
+ */
 const FORM_WITHOUT_ACTION = defineRule({
   ruleId: 'FORM_WITHOUT_ACTION',
   category: 'FORM',
   severity: 'INFO',
   // AUD-6（S-09）: 事実の記録の文（送れるかは確かめていないので、送れないとは書かない）。
-  plainMessage: '入力の欄のまとまりに、送り先の指定がありません（事実の記録です。送るとどうなるかは確かめていません）。',
+  plainMessage: '入力の欄のまとまりの送り先の指定が、空になっています。送り先は今の画面になります（HTML の決まり）。'
+    + '事実の記録です。送るとどうなるかは確かめていません。',
   detect: (input) => {
     const groups = new DetectionGroups<string>();
     for (const record of evidenceOfType(input, 'dom')) {
       record.payload.forms.forEach((form, formIndex) => {
-        if (isBlank(form.action)) {
+        if (form.action !== null && isBlank(form.action)) {
           groups.add(String(formIndex), record.evidenceId, form.method);
         }
       });
     }
     return groups.toDetections((formIndex, methods) => ({
-      message: `action 属性がないか空の form があります（文書の中で ${Number(formIndex) + 1} 番目の form、`
-        + `method: ${listText(distinctSorted(methods))}）。事実の記録で、form は送信していません。`,
+      message: `action 属性が空の form があります（文書の中で ${Number(formIndex) + 1} 番目の form、`
+        + `method: ${listText(distinctSorted(methods))}）。送り先は今の文書の URL になります（HTML の決まり）。事実の記録で、form は送信していません。`,
       identityFields: [{ name: 'formIndex', value: formIndex }],
     }));
   },

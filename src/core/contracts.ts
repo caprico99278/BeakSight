@@ -622,6 +622,11 @@ export interface ViewportAuditResult {
   readonly notificationHandling?: ViewportNotificationHandlingRecord;
   /** AUD-2d: 落ち着いた後の確かめ直しの表（収集をしなかったビューポートと、前の Run の記録にはない）。 */
   readonly recheck?: ViewportRecheckRecord;
+  /**
+   * R12-U3: Mobile で見つけた操作の候補のうち、Desktop の同じページに同じ候補があったので、Mobile で確かめ直さなかった数（L5 の N5。
+   * `mobileOnlyInteractionCandidates`）。Mobile で候補を見つけたビューポートだけが持つ（Desktop と、前の Run の記録にはない）。
+   */
+  readonly interactionCandidatesSameAsDesktop?: number;
 }
 
 export interface PageAuditResult {

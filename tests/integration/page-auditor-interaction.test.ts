@@ -212,6 +212,9 @@ describe('PageAuditor Interaction stage on a page with an aria-expanded toggle',
     expect(safetyOf(outcome, 'desktop', 'PASSIVE')).toHaveLength(1);
     // session は、設定の Desktop のビューポートで作る（L5 の N5: Mobile は Desktop と同じ候補を押し直さない）。
     expect(factory.interactionViewports).toEqual(Array.from({ length: desktopInteractionCount }, () => config.viewports.primaryDesktop));
+    // R12-U3: Mobile で確かめ直さなかった候補の数は、Mobile のビューポートの記録にある。
+    expect(result.viewports.mobile.interactionCandidatesSameAsDesktop).toBe(1);
+    expect(result.viewports.desktop).not.toHaveProperty('interactionCandidatesSameAsDesktop');
 
     expect(result.viewports.desktop).toMatchObject({ status: 'AUDITED', incompleteReasons: [] });
     expect(result.status).toBe('AUDITED');

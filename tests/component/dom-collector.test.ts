@@ -188,7 +188,7 @@ describe('collectDomEvidence', () => {
     expect(evidence.forms).toEqual([
       {
         method: 'get',
-        action: '',
+        action: null,
         fields: [{
           type: 'text',
           name: 'inside',
@@ -210,7 +210,7 @@ describe('collectDomEvidence', () => {
       },
       {
         method: 'get',
-        action: '',
+        action: null,
         fields: [],
         submitControls: [{ type: 'submit', name: 'borrowed', value: '', text: 'Borrowed', truncated: false }],
         omittedFieldCount: 0,
@@ -677,6 +677,18 @@ describe('collectDomEvidence collection in parts and truncation records (V9, COV
       expect(evidence.images[0]).toMatchObject({ src: url, resolvedUrl: url, truncated: false });
       expect(evidence.forms[0]).toMatchObject({ action: url, truncated: false });
       expect(evidence.truncation.documentFields).toEqual({ title: false, metaDescription: false, canonicalUrl: false, lang: false });
+    } finally {
+      await page.close();
+    }
+  });
+
+  // R12-U3: action の属性のない form（`null`）と、空の値の form（`''`）を分けて記録する。
+  it('records a missing action attribute as null and an empty one as an empty string', async () => {
+    const page = await browser.newPage();
+    try {
+      await page.setContent('<form><input name="q"></form><form action=" "><input name="r"></form>');
+      const evidence = await collectDomEvidence(page, createPageId(40));
+      expect(evidence.forms.map(({ action }) => action)).toEqual([null, '']);
     } finally {
       await page.close();
     }

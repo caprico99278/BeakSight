@@ -818,6 +818,8 @@ export class PageAuditor {
     const pendingRecheck: { value: PendingRecheck | null } = { value: null };
     // COV-4 の区切り 3: このビューポートで監査した開いた状態（操作の段が書き、Rule の評価の段で読む）。
     const openedStates: PendingOpenedState[] = [];
+    // R12-U3: Mobile で、Desktop と同じなので確かめ直さなかった操作の候補の数（操作の段が書く）。
+    const interactionCandidatesSameAsDesktop: { value: number | null } = { value: null };
     const record = <TType extends EvidenceType>(
       type: TType,
       payload: EvidencePayloadByType[TType],
@@ -1024,6 +1026,7 @@ export class PageAuditor {
             currentCapture: () => captures.last,
             recheck: pendingRecheck,
             openedStates,
+            interactionCandidatesSameAsDesktop,
             stateId,
             stages: runner,
           });
@@ -1211,6 +1214,7 @@ export class PageAuditor {
         ...(settlingRecord === null ? {} : { settling: settlingRecord }),
         ...(notificationHandling === null ? {} : { notificationHandling: withStressHiddenCount(notificationHandling, notification.stress) }),
         ...(recheck === null ? {} : { recheck }),
+        ...(interactionCandidatesSameAsDesktop.value === null ? {} : { interactionCandidatesSameAsDesktop: interactionCandidatesSameAsDesktop.value }),
       },
       evidence,
       findings,

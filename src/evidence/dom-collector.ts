@@ -656,6 +656,10 @@ function collectDomEvidenceReader(
     };
   };
   const formElements = [...formsOf(document)];
+  const actionOf = (form: HTMLFormElement): string | null => {
+    const action = getAttributeOf(form, 'action');
+    return action === null ? null : normalizeWhitespace(action);
+  };
   const forms = formElements.slice(cursor.forms, cursor.forms + partSize).map((form): RawFormDom => {
     const fields = [...formElementsOf(form)].filter(isField).map(fieldEvidence);
     const submitControls = submitControlCandidates
@@ -672,8 +676,8 @@ function collectDomEvidenceReader(
       });
     return {
       method: normalizeWhitespace(formMethodOf(form)).toLowerCase(),
-      // URL-LEN: action は切り詰めない。
-      action: normalizeWhitespace(getAttributeOf(form, 'action')),
+      // URL-LEN: action は切り詰めない。R12-U3: 属性がなければ `null`（空の値の `''` と分ける）。
+      action: actionOf(form),
       fields,
       submitControls,
       omittedFieldCount: 0,

@@ -127,6 +127,11 @@
             }
           }
         },
+        "interactionCandidatesSameAsDesktop": {
+          "description": "Optional (R12-U3): only on the mobile viewport that discovered interaction candidates. The number of mobile candidates that were not checked again because the desktop viewport of the same page had the same candidate (candidateId, ordinal and visible).",
+          "type": "integer",
+          "minimum": 0
+        },
         "recheck": {
           "description": "Optional (AUD-2d): the recheck after the page settled (no reload). The marks of the findings (by fingerprint) and of the headings: PERSISTENT, INITIAL_ONLY or LATE.",
           "type": "object",
@@ -1143,7 +1148,10 @@
             ],
             "properties": {
               "method": { "type": "string" },
-              "action": { "type": "string" },
+              "action": {
+                "description": "The value of the action attribute (whitespace collapsed). null when the form has no action attribute (R12-U3). Earlier writers wrote '' for both a missing and an empty attribute.",
+                "type": ["string", "null"]
+              },
               "fields": { "type": "array", "items": { "$ref": "#/$defs/formFieldEvidence" } },
               "submitControls": {
                 "type": "array",

@@ -660,7 +660,11 @@ export interface SubmitControlEvidence {
 
 export interface FormDomEvidence {
   readonly method: string;
-  readonly action: string;
+  /**
+   * R12-U3: action の属性の値（空白をまとめた値）。属性がなければ `null`（HTML の決まりで、送り先は今の文書の URL）。
+   * 前の版の記録は、属性がないときも `''` を書いている（属性なしと空の値を分けていない）。
+   */
+  readonly action: string | null;
   readonly fields: readonly FormFieldEvidence[];
   readonly submitControls: readonly SubmitControlEvidence[];
   /** 古い版の記録を読むためだけに残す（この 2 つの件数は、COV-6 の後の記録では常に 0）。 */

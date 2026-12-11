@@ -203,6 +203,8 @@ export interface CollectionState {
   readonly recheck: { value: PendingRecheck | null };
   /** COV-4 の区切り 3: このビューポートで監査した開いた状態（Rule の評価の段で、開いた状態ごとに評価する）。 */
   readonly openedStates: PendingOpenedState[];
+  /** R12-U3: Mobile で、Desktop と同じなので確かめ直さなかった操作の候補の数（Interaction の段が書く。候補を見つけなければ `null`）。 */
+  readonly interactionCandidatesSameAsDesktop: { value: number | null };
   /** AUD-2a: この読み込みの状態 ID。 */
   readonly stateId: EvidenceStateId;
 }

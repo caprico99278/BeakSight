@@ -138,6 +138,8 @@ export async function auditInteractions(context: InteractionStageContext, state:
     : mobileOnlyInteractionCandidates(context.desktopCandidates.value, discovery.value.candidates);
   if (state.profile === 'desktop') {
     context.desktopCandidates.value = discovery.value.candidates;
+  } else {
+    state.interactionCandidatesSameAsDesktop.value = discovery.value.candidates.length - candidates.length;
   }
 
   // DEF-327（設計書 `2026-11-30-beaksight-perf-09-pacing-bound-lanes-design.md` 2.2）: 前の作業が確かめている最中の候補は後に回す（`deferred`。回した順）。記録

@@ -249,6 +249,10 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
   /** COV-4 の区切り 3: 操作で開いた状態の監査の読み方。 */
   openedStatesNote:
     '見るだけの点検で、押して開いた状態（タブ・折りたたみ・窓など）も、読み込み直さずに点検しました。開いた状態の記録と指摘は、段（`capture.phase`）が `opened-state`、状態の ID（`capture.stateId`）の終わりが `:state-<番号>` で、画像は `…/<viewport>/state-<番号>/viewport.png` です。同じ作りの開いた状態は、点検全体で 1 回だけ点検しました。`summary.json` の `openedStates` は、点検した数（`audited`）、同じ作りを前に点検したので点検しなかった数（`sameStructureSeen`）、途中までの数（`partial`）と、開く前の画面と同じ指摘だったので除いた数（`duplicateFindingsDropped`）です。',
+  /** R12-U3: Mobile で確かめ直さなかった操作の候補の読み方。 */
+  mobileInteractionNote:
+    '操作の候補のうち、Desktop の同じページに同じ候補（識別・同じ識別の中の順番・見えるかが同じ）があったものは、Mobile で確かめ直していません。'
+    + 'その数は、page.json の `viewports.mobile.interactionCandidatesSameAsDesktop` にあります（Mobile で候補を見つけたページだけ）。',
   /** 設計者の判断 2026-11-11: 同じ口のくり返しをまとめた記録の読み方。 */
   repeatedReadsNote:
     '同じ宛先（method・Origin・path）へ、成功した読み取りがくり返されたときは、`page.json` の network の記録に 1 件ずつ並べず、`repeatedReads` にまとめました。最初の 1 件は、今までどおり 1 件の記録として残り（`firstRequestId`）、まとめた記録には、件数（`count`）、最初と最後の時刻、転送量の合計、最初の 1 件といちばん遅かった 1 件の URL と時間の内訳、query の値の違いの数があります。HTTP の誤り（4xx・5xx）・読み込みの失敗・止めた要求は、まとめずに 1 件ずつ残しています。`summary.json` の `repeatedReads` は、まとめた記録の数（`groupCount`）、その中の要求の数（`requestCount`）と、1 件ずつ並べなかった要求の数（`unlistedRequestCount`）です。',
