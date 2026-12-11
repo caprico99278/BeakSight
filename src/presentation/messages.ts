@@ -46,7 +46,10 @@ export {
   AI_ACTION_SKIPPED_TEXT,
   INTERACTION_REASON_DESCRIPTIONS,
   describeInteractionReason,
+  UNAVAILABLE_INFORMATION_CODES,
+  UNAVAILABLE_INFORMATION_TEXT,
 } from './messages/reasons.js';
+export type { UnavailableInformationCode } from './messages/reasons.js';
 export {
   EVIDENCE_SUFFICIENCY_TEXT,
   evidenceSufficiencyEntries,

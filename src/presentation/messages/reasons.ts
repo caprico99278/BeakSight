@@ -352,3 +352,31 @@ export const INTERACTION_REASON_DESCRIPTIONS = deepFreeze({
 
 /** Interaction の理由のコードの、日本語の説明。 */
 export const describeInteractionReason = (code: InteractionReasonCode): string => INTERACTION_REASON_DESCRIPTIONS[code];
+
+/**
+ * R12-U2: BeakSight では取れない情報の符号の閉じた一覧。指摘を確かめきるのに要るが、公開された画面を読むだけの監査の範囲の外にある情報で、外部のレビューが
+ * 取りこぼしと区別できるように、指摘に付ける。Rule ごとの対応は `src/audit/rule-verification-basis.ts` の表（1 か所）。ChatGPT 用バンドルの指摘と README に
+ * だけ出す（HTML の報告と管理画面には出さない）。
+ */
+export const UNAVAILABLE_INFORMATION_CODES = Object.freeze(['SUBMISSION_RESULT', 'PUBLISHING_HISTORY', 'EDITOR_SOURCE', 'MEASUREMENT_VARIANCE'] as const);
+export type UnavailableInformationCode = (typeof UNAVAILABLE_INFORMATION_CODES)[number];
+
+/** R12-U2: 符号ごとの、取れない情報と理由（技術向けの文。バンドルの README の表が使う）。 */
+export const UNAVAILABLE_INFORMATION_TEXT = deepFreeze({
+  SUBMISSION_RESULT: {
+    information: 'フォームを送信した後の結果（送り先の応答と、登録されたか）',
+    reason: '公開サイトの監査では、フォームを送信しません（送信のボタンは押す対象から外します）。送信の確かめは、テスト環境の書き込みの点検で行います。',
+  },
+  PUBLISHING_HISTORY: {
+    information: 'ページの公開・公開の停止・移動・移行の履歴',
+    reason: '公開サイトの監査では、サイトの管理の画面を見ません。',
+  },
+  EDITOR_SOURCE: {
+    information: '編集の画面での入力の書式と、部品の生成元（テンプレートなど）',
+    reason: '公開サイトの監査では、サイトの管理の画面を見ず、公開された HTML だけを見ます。',
+  },
+  MEASUREMENT_VARIANCE: {
+    information: '計測を繰り返したときの値のばらつき',
+    reason: 'サイトへの負荷を抑えるため、性能は 1 回だけ測ります（指摘の文の「1 回の測り」と同じ事実です）。',
+  },
+} as const satisfies Record<UnavailableInformationCode, { readonly information: string; readonly reason: string }>);

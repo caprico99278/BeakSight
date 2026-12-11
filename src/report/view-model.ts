@@ -54,7 +54,7 @@ import {
 } from './http-error-view.js';
 import { createLinkChecksCollector, findingLinkRowsOf, type LinkChecksView } from './link-checks.js';
 import { performanceObservationsOfPage, type PerformanceObservationView } from './performance-observations.js';
-import { ruleVerificationBasisOf, type RuleVerificationBasis } from '../audit/rule-verification-basis.js';
+import { ruleUnavailableInformationOf, ruleVerificationBasisOf, type RuleVerificationBasis } from '../audit/rule-verification-basis.js';
 import { openedStateIndexOfScreenshotPath, pageArtifactRelativePath } from '../core/artifact-layout.js';
 import { DEFAULT_AUDIT_SEND_POLICY, hasAuditSendWebSocketCaution } from '../core/audit-send-policy.js';
 import { BEAKSIGHT_BLOCK_RELATIONS, type BeakSightBlockRelation } from '../core/beaksight-block-relation.js';
@@ -137,6 +137,7 @@ import {
   samenessSummaryText,
   samplingSummaryText,
   templateSummaryText,
+  type UnavailableInformationCode,
 } from '../presentation/messages.js';
 import {
   artifactReferenceDraftsOfPage,
@@ -683,6 +684,11 @@ export interface FindingVerificationView {
   readonly keyActions?: FixedOverlapKeyActionView;
   /** AUD-6b: 検証できなかった指摘（`UNVERIFIED`）の、次に要る手順（やさしい文）。ほかの指摘は持たない。 */
   readonly nextStep?: string;
+  /**
+   * R12-U2: この指摘を確かめきるのに要るが、BeakSight では取れない情報の符号（Rule ごとの表 `ruleUnavailableInformationOf`）。表にない Rule の指摘は持たない。
+   * ChatGPT 用バンドルにだけ写す（HTML の本文には出さない）。
+   */
+  readonly unavailableInformation?: readonly UnavailableInformationCode[];
 }
 
 /**
@@ -1470,13 +1476,15 @@ function findingVerificationOf(
   keyActions: FixedOverlapKeyActionView | null = null,
 ): FindingVerificationView {
   const basis = ruleVerificationBasisOf(ruleId);
-  // AUD-3c・AUD-4b・AUD-7・AUD-3・BS-2: 区分は、ある指摘にだけ付ける（ほかの指摘の形を変えない）。
+  const unavailableInformation = ruleUnavailableInformationOf(ruleId);
+  // AUD-3c・AUD-4b・AUD-7・AUD-3・BS-2・R12-U2: 区分は、ある指摘にだけ付ける（ほかの指摘の形を変えない）。
   const overlapField = {
     ...(overlap === null ? {} : { overlap }),
     ...(labelInName === null ? {} : { labelInName }),
     ...(httpError === null ? {} : { httpError }),
     ...(focusCheck === null ? {} : { focusCheck }),
     ...(keyActions === null ? {} : { keyActions }),
+    ...(unavailableInformation.length === 0 ? {} : { unavailableInformation }),
   };
   // AUD-6b: 検証できなかった指摘には、次に要る手順（やさしい文）を付ける。
   const unverified = (reason: FindingUnverifiedReason): FindingVerificationView =>

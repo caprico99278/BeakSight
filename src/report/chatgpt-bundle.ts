@@ -47,6 +47,7 @@
  *   読む前に `RangeError` を投げる。
  */
 import { distinctSorted } from '../audit/rule-helpers.js';
+import { RULE_UNAVAILABLE_INFORMATION_TABLE } from '../audit/rule-verification-basis.js';
 import {
   PAGES_ARTIFACT_DIRECTORY,
   PAGE_ARTIFACT_FILE_NAMES,
@@ -91,6 +92,8 @@ import {
   KEY_ACTION_TEXT,
   PAGE_COVERAGE_ITEMS,
   RUN_SUMMARY_TEXT,
+  UNAVAILABLE_INFORMATION_CODES,
+  UNAVAILABLE_INFORMATION_TEXT,
   cliCountText,
   cliFieldText,
   countWithDetailsText,
@@ -156,8 +159,10 @@ export type { ReadArtifactFile } from './artifact-references.js';
  * 問いごとに開くファイルの案内にし、各部の README に部の中身（ファイルの種類ごとの数とページの範囲）を足したので、2.5 にした。
  * R12-U4: `links.json` のリンクごとにアンカーの文字（`anchorText`）と置き場所の全部（`occurrences`）を、指摘ごとに指す `links.json` の行（`links`）を足し、
  * README.md の `links.json` の読み方を直したので、2.6 にした。
+ * R12-U2: 指摘の `verification.unavailableInformation`（BeakSight では取れない情報の符号の一覧。Rule ごとの表の Rule の指摘だけ）と、README.md に符号ごとの
+ * 説明の表を足したので、2.7 にした。
  */
-export const CHATGPT_BUNDLE_SCHEMA_VERSION = 'chatgpt-bundle/2.6';
+export const CHATGPT_BUNDLE_SCHEMA_VERSION = 'chatgpt-bundle/2.7';
 
 /**
  * ZIP の中で、このファイルが作るファイルの名前（`run.json` は、Run のディレクトリと同じ `RUN_ARTIFACT_FILE_NAMES.run`）。T44i: 読み方の案内（`readme`。
@@ -446,6 +451,19 @@ const markdownTable = (
 ];
 
 
+/** R12-U2: BeakSight では取れない情報の符号の表（符号の一覧の順。Rule は Rule ごとの表の順）。 */
+const unavailableInformationTable = (): readonly string[] =>
+  markdownTable(
+    CHATGPT_BUNDLE_GUIDE_TEXT.unavailableInformationColumns,
+    ['left', 'left', 'left', 'left'],
+    UNAVAILABLE_INFORMATION_CODES.map((code) => [
+      markdownCode(code),
+      UNAVAILABLE_INFORMATION_TEXT[code].information,
+      UNAVAILABLE_INFORMATION_TEXT[code].reason,
+      [...RULE_UNAVAILABLE_INFORMATION_TABLE].filter(([, codes]) => codes.includes(code)).map(([ruleId]) => markdownCode(ruleId)).join('・'),
+    ]),
+  );
+
 const categoryLabel = (category: FindingCategory): string => FINDING_CATEGORY_CATALOG[category].label;
 
 /** Rule ごとの要約の、件数のある severity の名前（表示の順。数え直さず、要約の件数を読むだけ）。 */
@@ -693,6 +711,11 @@ function guideMarkdown(model: ReportViewModel, partCount: number, partContent: r
     `## ${text.verificationHeading}`,
     '',
     text.verificationNote,
+    '',
+    // R12-U2: BeakSight では取れない情報の符号ごとの説明と、その符号を持つ Rule（値は指摘のファイルの `verification.unavailableInformation` にある）。
+    text.unavailableInformationNote,
+    '',
+    ...unavailableInformationTable(),
     '',
     text.webVitalsCoverageNote,
     '',

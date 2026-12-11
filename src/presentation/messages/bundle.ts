@@ -194,6 +194,11 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
   /** AUD-6a: 指摘ごとの検証の状態の読み方。 */
   verificationNote:
     '指摘ごとの `verification` は、その指摘を何で確かめたかです。`basis` は Rule ごとに決まった根拠で、`STATIC_CANDIDATE`（文書の構造から見た候補）、`RENDERED`（描いた画面で確かめた）、`NAVIGATION_OBSERVED`（読み込み・移動の結果で確かめた）、`INTERACTION_REPRODUCED`（操作で再現した）のどれかです。`status` は、ふつうは `basis` と同じです。指摘が指す記録やファイルが成果物になかったときは、`status` が `UNVERIFIED` になり、`reason` に起きたことがあります（`EVIDENCE_NOT_FOUND`: 指摘が指す記録が、どのページの記録にもなかった。`EVIDENCE_FILE_MISSING`: 指摘の画像などのファイルを、撮影・保存できなかった）。指摘そのものは、`basis` の方法で見つけたものです。',
+  /** R12-U2: BeakSight では取れない情報の符号の読み方（表の前に置く）。 */
+  unavailableInformationNote:
+    '指摘の `verification.unavailableInformation` は、その指摘を確かめきるのに要るが、BeakSight では取れない情報の符号の一覧です。Rule ごとに決まっていて、次の表の Rule の指摘にだけあります（ほかの指摘にはこの項目がありません）。この情報が証拠にないのは、取りこぼしではなく、監査の範囲の外だからです。',
+  /** R12-U2: 符号の表の見出し。 */
+  unavailableInformationColumns: ['符号', '取れない情報', '理由', 'Rule'],
   /** AUD-9c: 候補群の節。 */
   findingGroupsHeading: '同じ作りの所の候補群',
   /** AUD-9c: 候補群の読み方（引数は `finding-groups.json` の名前）。 */
