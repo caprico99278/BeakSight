@@ -415,16 +415,28 @@ export interface SubmissionProbeRecord extends SubmissionProbeObservationCounts,
 export const SUBMISSION_PROBE_COVER_ROLES = Object.freeze(['TOP_LAYER_DIALOG', 'ARIA_MODAL', 'DIALOG', 'ARIA_BUSY', 'PROGRESSBAR', 'NONE'] as const);
 export type SubmissionProbeCoverRole = (typeof SUBMISSION_PROBE_COVER_ROLES)[number];
 
+/** DEF-445: 覆った要素か祖先の position の閉じた一覧。 */
+export const SUBMISSION_PROBE_COVER_POSITIONS = Object.freeze(['FIXED', 'STICKY', 'OTHER'] as const);
+export type SubmissionProbeCoverPosition = (typeof SUBMISSION_PROBE_COVER_POSITIONS)[number];
+
+/** DEF-445: 最前面の要素が対象の祖先か body（か html）かの閉じた一覧。 */
+export const SUBMISSION_PROBE_COVER_FRONTS = Object.freeze(['TARGET_ANCESTOR', 'BODY', 'OTHER'] as const);
+export type SubmissionProbeCoverFront = (typeof SUBMISSION_PROBE_COVER_FRONTS)[number];
+
+/** DEF-445: この文書の最初の押下の前の hit-test の閉じた一覧（その時に押す対象でなかったら `UNKNOWN`）。 */
+export const SUBMISSION_PROBE_COVER_BEFORE_FIRST_PRESS = Object.freeze(['REACHABLE', 'COVERED', 'UNKNOWN'] as const);
+export type SubmissionProbeCoverBeforeFirstPress = (typeof SUBMISSION_PROBE_COVER_BEFORE_FIRST_PRESS)[number];
+
 /**
  * DEF-445: 覆いの種類（値・文字・名前は持たない）。`position` は覆った要素か祖先の fixed・sticky、`fullScreen` はその要素が画面を覆いきるか、`role` は役割、
  * `front` は最前面の要素が対象の祖先か body（か html）か、`beforeFirstPress` はこの文書の最初の押下の前の hit-test（その時に押す対象でなかったら `UNKNOWN`）。
  */
 export interface SubmissionProbeCover {
-  readonly position: 'FIXED' | 'STICKY' | 'OTHER';
+  readonly position: SubmissionProbeCoverPosition;
   readonly fullScreen: boolean;
   readonly role: SubmissionProbeCoverRole;
-  readonly front: 'TARGET_ANCESTOR' | 'BODY' | 'OTHER';
-  readonly beforeFirstPress: 'REACHABLE' | 'COVERED' | 'UNKNOWN';
+  readonly front: SubmissionProbeCoverFront;
+  readonly beforeFirstPress: SubmissionProbeCoverBeforeFirstPress;
 }
 
 /** DEF-445: 覆いの種類を付けた写し（純粋）。 */

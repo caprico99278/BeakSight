@@ -174,8 +174,12 @@ import {
   withSubmissionProbeChainEnd,
   withSubmissionProbeCover,
   withSubmissionProbeStage,
+  SUBMISSION_PROBE_COVER_FRONTS,
+  SUBMISSION_PROBE_COVER_POSITIONS,
   SUBMISSION_PROBE_COVER_ROLES,
   type SubmissionProbeCover,
+  type SubmissionProbeCoverFront,
+  type SubmissionProbeCoverPosition,
   type SubmissionProbeCoverRole,
   type SubmissionProbePressStep,
   submissionProbeWordsKeyOf,
@@ -989,11 +993,11 @@ async function readHitRect(page: Page, targetId: number): Promise<Readonly<Recor
 
 /** DEF-398: 覆った要素の事実（測りの記録だけ。判定には使わない）。`position` は覆った要素か祖先の fixed・sticky、`fullScreen` はその要素が画面を覆いきるか。 */
 export interface CoverFacts {
-  readonly position: 'FIXED' | 'STICKY' | 'OTHER';
+  readonly position: SubmissionProbeCoverPosition;
   readonly fullScreen: boolean;
   /** DEF-445: 覆った物の役割と、最前面が対象の祖先か body か（`SubmissionProbeCover` の同じ名前の項目）。 */
   readonly role: SubmissionProbeCoverRole;
-  readonly front: SubmissionProbeCover['front'];
+  readonly front: SubmissionProbeCoverFront;
   /** DEF-408: 覆った要素の印と、覆いに当たったときの位置（読めなければ、ない）。 */
   readonly mark?: CoverMark;
 }
@@ -1152,11 +1156,11 @@ export async function coverFactsOf(page: Page, targetId: number): Promise<CoverF
   const read = await readElementsInIsolatedWorld(page, readCoverFactsInPage, { points: points.map(([x, y]) => [x, y] as const) } satisfies SubmitterHitPointsInput,
     openReadDeadline(), { argumentElements: [targetId] });
   const value: unknown = read.status === 'READ' ? read.value : null;
-  if (!Array.isArray(value) || !['FIXED', 'STICKY', 'OTHER'].includes(value[0] as string) || typeof value[1] !== 'boolean'
-    || !SUBMISSION_PROBE_COVER_ROLES.includes(value[3] as SubmissionProbeCoverRole) || !['TARGET_ANCESTOR', 'BODY', 'OTHER'].includes(value[4] as string)) return null;
+  if (!Array.isArray(value) || !SUBMISSION_PROBE_COVER_POSITIONS.includes(value[0] as SubmissionProbeCoverPosition) || typeof value[1] !== 'boolean'
+    || !SUBMISSION_PROBE_COVER_ROLES.includes(value[3] as SubmissionProbeCoverRole) || !SUBMISSION_PROBE_COVER_FRONTS.includes(value[4] as SubmissionProbeCoverFront)) return null;
   const mark = coverMarkOf(value[2]);
   return Object.freeze({
-    position: value[0] as CoverFacts['position'], fullScreen: value[1], role: value[3] as SubmissionProbeCoverRole, front: value[4] as CoverFacts['front'],
+    position: value[0] as SubmissionProbeCoverPosition, fullScreen: value[1], role: value[3] as SubmissionProbeCoverRole, front: value[4] as SubmissionProbeCoverFront,
     ...(mark === undefined ? {} : { mark }),
   });
 }

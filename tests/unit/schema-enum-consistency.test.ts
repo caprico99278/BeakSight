@@ -661,6 +661,11 @@ const CONTROL_ENUM_MAPPINGS: readonly ControlEnumMapping[] = Object.freeze([
   controlMapping('candidate', '/$defs/submissionProbe/properties/opener/properties/openerWords/items/enum', 'DISCOVERY_OPENER_WORDS'),
   // COV-2c（SREV-COV の I-1）: 押下の鎖を閉じた理由。
   controlMapping('candidate', '/$defs/submissionProbe/properties/chainEnd/enum', 'SUBMISSION_PROBE_CHAIN_ENDS'),
+  // DEF-445: 覆われた対象の覆いの種類。
+  controlMapping('candidate', '/$defs/submissionProbe/properties/cover/properties/position/enum', 'SUBMISSION_PROBE_COVER_POSITIONS'),
+  controlMapping('candidate', '/$defs/submissionProbe/properties/cover/properties/role/enum', 'SUBMISSION_PROBE_COVER_ROLES'),
+  controlMapping('candidate', '/$defs/submissionProbe/properties/cover/properties/front/enum', 'SUBMISSION_PROBE_COVER_FRONTS'),
+  controlMapping('candidate', '/$defs/submissionProbe/properties/cover/properties/beforeFirstPress/enum', 'SUBMISSION_PROBE_COVER_BEFORE_FIRST_PRESS'),
   controlMapping('candidate', '/$defs/apiRequestShape/properties/filters/items/properties/operator/enum', 'SUBMISSION_PROBE_FILTER_OPERATORS'),
   controlMapping('candidate', '/$defs/apiRequestShape/properties/prefer/items/enum', 'API_PREFER_SHAPES'),
   controlMapping('candidate', '/$defs/apiRequestBody/properties/kind/enum', 'API_REQUEST_BODY_KINDS'),
