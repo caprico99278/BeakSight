@@ -7,12 +7,16 @@
  *   - `STATIC_CANDIDATE`（静的な候補）: 外部のリンク・http 以外の scheme・受け入れない href（開いて確かめない）。
  *   - `UNVERIFIED`（未検証）: サイトの中のリンクで、行き先を読んでいない。理由は今ある事実（行き先のページの記録・巡回の上限の印）から決め、次に要る手順を
  *     やさしい文で付ける。
- * - 今ある事実だけで作る（新しく移らない。リンクをたどる網羅は COV-4）。単位は、リンク元のページと href の組（同じ組は 1 つ。最初のもの）。
+ * - 今ある事実だけで作る（新しく移らない。リンクをたどる網羅は COV-4）。単位は、リンク元のページと href の組（同じ組は 1 つ）。R12-U4: 同じ組の置き場所
+ *   （ビューポートごとの link の Evidence・同じページの別の位置）は捨てず、`occurrences` に全部持つ。
+ * - R12-U4: 指摘から行の番号へは、指摘の行き先の結びの鍵（`linkTargetKeyOf`）で結ぶ（`findingLinkRowsOf`）。
  * - 内部リンクの行き先の照らし方は、ページをまたぐ Rule と同じ（行き先の URL と、ページの `pageUrl` が等しい）。
  */
 import {
   VIEWPORT_PROFILES,
   type CrawlLimitState,
+  type EvidenceId,
+  type Finding,
   type PageAuditResult,
   type PageId,
   type RunSummary,
@@ -21,6 +25,7 @@ import {
 import type { LinkAdmissionEvidence, NavigationOutcomeKind, NetworkEvidence, NetworkRequestEvidence } from '../core/evidence-types.js';
 import { isHttpErrorOrNonStandardStatus } from '../core/http-status.js';
 import { isMainFrameNavigation } from '../audit/rule-helpers.js';
+import { LINK_TARGET_KEY_NAME, linkTargetKeyOf } from '../audit/finding-grouping-keys.js';
 import { LINK_CHECK_NEXT_STEP_TEXT } from '../presentation/messages.js';
 import { earlierAttemptEvidenceIds } from './artifact-writer.js';
 
@@ -80,10 +85,21 @@ export interface LinkUnverifiedView {
   readonly nextStep: string;
 }
 
+/** R12-U4: リンクの置き場所の 1 つ（リンク元のページ・その link の Evidence・アンカーの文字。文字は Evidence の記録のまま）。 */
+export interface LinkOccurrenceView {
+  readonly sourcePageId: PageId;
+  readonly evidenceId: EvidenceId;
+  readonly anchorText: string;
+}
+
 /** リンク 1 つの確かめの状態。 */
 export interface LinkCheckView {
   readonly sourcePageId: PageId;
   readonly href: string;
+  /** R12-U4: 最初の置き場所のアンカーの文字（`occurrences[0].anchorText`）。 */
+  readonly anchorText: string;
+  /** R12-U4: このリンク元のページの、この href の置き場所の全部（ページの Evidence の順・リンクの順）。 */
+  readonly occurrences: readonly LinkOccurrenceView[];
   /** 正規化した URL（正規化できない href は `null`）。 */
   readonly resolvedUrl: string | null;
   /**
@@ -186,7 +202,7 @@ interface LinkTargetFacts {
 
 /** 行き先を照らす前のリンク（内部のリンクは、行き先の URL を持つ）。 */
 interface LinkDraft {
-  readonly base: Pick<LinkCheckView, 'sourcePageId' | 'href' | 'resolvedUrl' | 'admission'>;
+  readonly base: Pick<LinkCheckView, 'sourcePageId' | 'href' | 'anchorText' | 'resolvedUrl' | 'admission'> & { readonly occurrences: LinkOccurrenceView[] };
   readonly targetUrl: string | null;
 }
 
@@ -204,7 +220,7 @@ export function createLinkChecksCollector(run: Pick<RunSummary, 'retries' | 'cra
   readonly result: (isOutsideReadScope?: (url: string) => boolean) => LinkChecksView;
 } {
   const targets = new Map<string, LinkTargetFacts>();
-  const seen = new Set<string>();
+  const draftByKey = new Map<string, LinkDraft>();
   const drafts: LinkDraft[] = [];
   return {
     addPage: (page) => {
@@ -218,19 +234,25 @@ export function createLinkChecksCollector(run: Pick<RunSummary, 'retries' | 'cra
         }
         for (const link of record.payload.links) {
           const key = JSON.stringify([page.pageId, link.rawHref]);
-          if (seen.has(key)) {
+          const occurrence: LinkOccurrenceView = { sourcePageId: page.pageId, evidenceId: record.evidenceId, anchorText: link.anchorText };
+          const known = draftByKey.get(key);
+          if (known !== undefined) {
+            known.base.occurrences.push(occurrence);
             continue;
           }
-          seen.add(key);
-          drafts.push({
+          const draft: LinkDraft = {
             base: {
               sourcePageId: page.pageId,
               href: link.rawHref,
+              anchorText: link.anchorText,
+              occurrences: [occurrence],
               resolvedUrl: link.normalized.ok ? link.normalized.url : null,
               admission: link.admission.kind,
             },
             targetUrl: link.admission.kind === 'INTERNAL_NAVIGABLE' ? link.admission.url : null,
-          });
+          };
+          draftByKey.set(key, draft);
+          drafts.push(draft);
         }
       }
     },
@@ -296,5 +318,32 @@ function linkChecksOf(
       representedBySample: represented,
     },
     links,
+  };
+}
+
+/**
+ * R12-U4: 指摘が指す `links.json` の行の番号を引くもの（1 回だけ作る）。指摘の行き先の結びの鍵（`linkTargetKeyOf`）と、行き先のページの URL の鍵が同じで、
+ * 指摘のページがリンク元か行き先の行（番号の順。重なりなし）。鍵のない指摘は空。
+ */
+export function findingLinkRowsOf(
+  checks: LinkChecksView,
+  pageUrlOf: (pageId: PageId) => string | undefined,
+): (finding: Pick<Finding, 'pageId' | 'groupingKeys'>) => readonly number[] {
+  const rowsByKey = new Map<string, number[]>();
+  checks.links.forEach(({ targetPageId }, row) => {
+    const url = targetPageId === null ? undefined : pageUrlOf(targetPageId);
+    if (url !== undefined) {
+      const value = linkTargetKeyOf(url).value;
+      const rows = rowsByKey.get(value) ?? [];
+      rows.push(row);
+      rowsByKey.set(value, rows);
+    }
+  });
+  return ({ pageId, groupingKeys = [] }) => {
+    const rows = groupingKeys
+      .filter(({ name }) => name === LINK_TARGET_KEY_NAME)
+      .flatMap(({ value }) => rowsByKey.get(value) ?? [])
+      .filter((row) => checks.links[row]?.sourcePageId === pageId || checks.links[row]?.targetPageId === pageId);
+    return [...new Set(rows)].sort((left, right) => left - right);
   };
 }

@@ -334,9 +334,10 @@ describe('createChatGptBundle', () => {
     // RVP-1: summary.json の focusChecks に前面の窓の背後の数と Tab の確かめのない指摘の数を足したので、2.3 にした。
     // FRET: summary.json の focusChecks に窓を開くボタンの確かめの数（押す物なしの画面の数を含む）を足したので、2.4 にした。
     // Q49: 同じ中身の画像の一覧（manifest の sameContentFiles）、pages.json の題・指摘のファイルの場所・移れる画面、links.json の行き先の画面を足したので、2.5 にした。
-    expect(CHATGPT_BUNDLE_SCHEMA_VERSION).toBe('chatgpt-bundle/2.5');
+    // R12-U4: links.json のアンカーの文字と置き場所の全部、指摘の links（links.json の行）を足したので、2.6 にした。
+    expect(CHATGPT_BUNDLE_SCHEMA_VERSION).toBe('chatgpt-bundle/2.6');
     expect(manifest).toEqual({
-      bundleSchemaVersion: 'chatgpt-bundle/2.5',
+      bundleSchemaVersion: 'chatgpt-bundle/2.6',
       runId: result.run.runId,
       runStatus: result.run.runStatus,
       toolVersion: result.run.toolVersion,
@@ -514,6 +515,7 @@ describe('createChatGptBundle', () => {
       verification: view.verification,
       imageRegion: view.imageRegion,
       groupId: groupOf.get(view.finding.findingId) ?? null,
+      links: [],
     });
 
     expect(jsonOf(entries, 'pages/PAGE-000001/findings.json')).toEqual(JSON.parse(JSON.stringify({
