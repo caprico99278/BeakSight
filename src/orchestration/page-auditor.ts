@@ -423,6 +423,8 @@ export class PageAuditor {
   readonly #windows: ObservationWindows;
   /** DBG-1: 測りの記録（切なら何もしない口）。 */
   readonly #debugTiming: DebugTimingLog;
+  /** R12-U5: 各ビューポートを新しい Context で読むか（段の持ち主のタブで読むときは、Context を共有するのでキャッシュが空と言えない）。 */
+  readonly #freshContextPerViewport: boolean;
 
   /** 注入した期限（`dependencies.deadlines`）が不正なら、`RangeError` か `TypeError` を投げる。 */
   constructor(dependencies: PageAuditorDependencies) {
@@ -462,6 +464,7 @@ export class PageAuditor {
     if (tabContextOwner !== undefined && (!isRecord(tabContextOwner) || typeof tabContextOwner.openTab !== 'function')) {
       throw new TypeError('PageAuditor tabContextOwner must have an openTab function when given');
     }
+    this.#freshContextPerViewport = tabContextOwner === undefined;
     const { sessionLostPathPrefix } = dependencies;
     if (sessionLostPathPrefix !== undefined && sessionLostPathPrefix !== null && typeof sessionLostPathPrefix !== 'string') {
       throw new TypeError('PageAuditor sessionLostPathPrefix must be a string or null when given');
@@ -983,11 +986,12 @@ export class PageAuditor {
           }
           // L1・L9: scroll の段の期限（`resourceSettlingTimeoutMs` × 4）は撤廃した。期限を渡さず、段の見張りの口を渡す（部品は新しい位置・高さ・作りを
           // 読んだときだけ進みの印を付け、口の abort で、それまでの記録を返す）。見張りが段を終えたら、その記録を残し、理由は見張りの 1 つだけにする。
-          // EV-1: scroll の段の前に、LCP だけを読んでおく（スクロールで後から描かれた塊を LCP に数えない。測り直しも読み込み直しもしない）。
-          let lcpBeforeScroll: Awaited<ReturnType<AuditView['readLcpBeforeScroll']>>;
+          // EV-1: scroll の段の前に、LCP を読んでおく（スクロールで後から描かれた塊を LCP に数えない。測り直しも読み込み直しもしない）。
+          // R12-U5: 同じ読み取りで、CLS とスクロールの位置も読む（記録に残すだけ。判定には使わない）。
+          let beforeScroll: Awaited<ReturnType<AuditView['readBeforeScroll']>>;
           const scroll = dismissalNavigationBlocked ? STAGE_NOT_COMPLETED : await attempt('scroll', async (signals) => {
             if (performanceInstalled) {
-              lcpBeforeScroll = await signalsOf(signals).track(activePage.readLcpBeforeScroll());
+              beforeScroll = await signalsOf(signals).track(activePage.readBeforeScroll());
             }
             return activePage.controlledScroll({
               stepViewportFraction: CONTROLLED_SCROLL_PACING.stepViewportFraction,
@@ -1020,7 +1024,8 @@ export class PageAuditor {
             deferredStressSweep,
             notification,
             scrolled: scroll.ok,
-            lcpBeforeScroll,
+            beforeScroll,
+            freshContext: this.#freshContextPerViewport,
             record,
             attempt,
             currentCapture: () => captures.last,

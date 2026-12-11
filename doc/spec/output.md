@@ -326,6 +326,15 @@ Run Status は、監査を最後まで行えたかを表します。サイトの
 - 性能の指標（LCP・FCP・CLS・TTFB・INP）ごとに、測れた数（`observed`）、測れなかった数（`notObserved`）、ブラウザが対応していない数（`unsupported`）、集められなかった数（`notCollected`）があります。数える単位は、ページと画面の幅ごとの性能の記録です。
 - 測れなかったことは、良いという意味ではありません。とくに INP は、ボタンなどを押したときの指標なので、見て回るだけの点検では、ほとんど測れません。性能の指摘がないことは、測れた指標が境目を超えなかったことだけを意味します。
 
+性能の内訳とレイアウトの移動（2026-12-11 から。R12-U5）:
+
+- 性能は、ページと画面の幅ごとに、新しい Context（空のキャッシュ）の初回の読み込みで 1 回だけ測ります。性能の記録の `measurementConditions` にその条件があります。測り直しも、読み込み直しもしません。
+- ページの中でもう取れている内訳を、記録に写します。TTFB・FCP の内訳（`webVitals.TTFB`・`webVitals.FCP` の `attribution`）、Navigation Timing の区間の時刻（`navigationTiming` の `redirectStart` など。0 は報告しなかった区間）、LCP の要素のタグ・描画の大きさ・描画の時刻・資源の転送量と届き方（`webVitals.LCP` の `attribution`）です。サイトへの要求は増やしません。
+- 遅い記録の内訳（`summary.json` の `performanceObservations` の `breakdown`）には、区間ごとの時間（`phases`）と、取れたかどうか（`OBSERVED`・`NOT_OBSERVED`）があります。取れなかった区間は 0 にしません。最初のデータの要求の有無は `firstDataRequestStatus` で分けます（`NONE` はなかった、`NOT_OBSERVED` は資源を観測できなかった）。
+- CLS の記録（`webVitals.CLS` の `attribution.shifts`）に、値を作った移動ごとの時刻・値・直前の入力の印・source の数と、動く前と後の矩形を写します。移動の直前の画像は撮れないので、代わりに座標を残します。BeakSight が縦に動かす前の CLS（`clsBeforeScroll`）と、そのときのスクロールの位置（`scrollPositionBeforeScroll`）も残します。判定は今までどおりです。
+- 同じ記録の CLS から作った指摘（`POOR_CLS` と `DYNAMIC_LAYOUT_SHIFT`）は、`groupingKeys` の `layoutShift` が同じ値です。`DYNAMIC_LAYOUT_SHIFT` も、1 回だけの測りの印（`findingClass` の `SINGLE_MEASUREMENT`）を持ちます。
+- 前の版の記録には、これらの欄はありません（そのまま読めます。内訳の区間は `NOT_OBSERVED` になります）。
+
 色の差を測れなかった所（`summary.json` の `contrastUnmeasured`。2026-11-09 から）:
 
 - 文字の色と後ろの色の差を、axe（色の差などを調べる道具）が測れなかった所の数（`nodeCount`）と、理由ごとの数（`byReason`）です。理由は `messageKey` に入っています。例えば、`bgImage` は後ろが画像、`bgGradient` は後ろが色の移り変わり（グラデーション）、`bgOverlap` は別のものが重なっている、`fgAlpha` は文字の色が透けている、です。理由が分からないものは `null` です。

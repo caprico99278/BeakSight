@@ -56,7 +56,7 @@ export interface PageAuditCollectors {
   /** SWR: 1 回だけ読み込み、幅ごとに大きさだけを変えて回す幅の走査。 */
   readonly collectResizedStressLayout: typeof collectResizedStressLayout;
   readonly collectAccessibilityEvidence: typeof collectAccessibilityEvidence;
-  readonly performance: Pick<PerformanceCollector, 'installBeforeNavigation' | 'collect' | 'readLcpBeforeScroll'>;
+  readonly performance: Pick<PerformanceCollector, 'installBeforeNavigation' | 'collect' | 'readBeforeScroll'>;
   readonly captureScreenshots: typeof captureScreenshots;
   /** AUD-3d: 1 枚の viewport の画像を撮る部品（幅の走査の幅と、落ち着いた後の確かめ直しの段）。 */
   readonly captureViewportScreenshot: typeof captureViewportScreenshot;
@@ -101,8 +101,8 @@ export interface AuditView {
   readonly collectLayoutEvidence: PageBound<typeof collectLayoutEvidence>;
   readonly collectAccessibilityEvidence: PageBound<typeof collectAccessibilityEvidence>;
   readonly collectPerformance: PageBound<PerformanceCollector['collect']>;
-  /** EV-1: scroll の段の前の LCP（`PerformanceCollector.readLcpBeforeScroll`）。 */
-  readonly readLcpBeforeScroll: PageBound<PerformanceCollector['readLcpBeforeScroll']>;
+  /** EV-1・R12-U5: scroll の段の前の LCP・CLS・スクロールの位置（`PerformanceCollector.readBeforeScroll`）。 */
+  readonly readBeforeScroll: PageBound<PerformanceCollector['readBeforeScroll']>;
   readonly captureScreenshots: PageBound<typeof captureScreenshots>;
   readonly captureViewportScreenshot: PageBound<typeof captureViewportScreenshot>;
   readonly collectFocusChecks: PageBound<typeof collectFocusChecks>;

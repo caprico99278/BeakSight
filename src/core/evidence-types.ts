@@ -1589,11 +1589,37 @@ export type WebVitalNavigationType = (typeof WEB_VITAL_NAVIGATION_TYPES)[number]
 export const INP_INTERACTION_TYPES = Object.freeze(['pointer', 'keyboard'] as const);
 export type InpInteractionType = (typeof INP_INTERACTION_TYPES)[number];
 
+/** R12-U5: layout shift の 1 つの source の矩形（ページの中の `DOMRectReadOnly`。CSS px）。 */
+export interface LayoutShiftRectEvidence {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** R12-U5: layout shift の 1 つの source の、動く前と後の矩形。 */
+export interface LayoutShiftSourceEvidence {
+  readonly previousRect: Readonly<LayoutShiftRectEvidence>;
+  readonly currentRect: Readonly<LayoutShiftRectEvidence>;
+}
+
+/** R12-U5: CLS の値を作った 1 つの layout shift（web-vitals の `entries` の写し。ページの中でもう持っている値だけ）。 */
+export interface LayoutShiftEvidence {
+  readonly startTime: number;
+  readonly value: number;
+  readonly hadRecentInput: boolean;
+  /** ブラウザが報告した source の数（`sources` と同じ数）。 */
+  readonly sourceCount: number;
+  readonly sources: readonly Readonly<LayoutShiftSourceEvidence>[];
+}
+
 export interface CLSAttributionEvidence {
   readonly largestShiftTarget?: string;
   readonly largestShiftTime?: number;
   readonly largestShiftValue?: number;
   readonly loadState?: string;
+  /** R12-U5: CLS の値を作った layout shift の一覧（前の版の記録にはない）。 */
+  readonly shifts?: readonly Readonly<LayoutShiftEvidence>[];
 }
 
 export interface LCPAttributionEvidence {
@@ -1603,6 +1629,32 @@ export interface LCPAttributionEvidence {
   readonly resourceLoadDelay?: number;
   readonly resourceLoadDuration?: number;
   readonly elementRenderDelay?: number;
+  /** R12-U5: LCP の要素のタグの名前（小文字。要素がもう文書にないときはない）。前の版の記録にはない。 */
+  readonly elementTag?: string;
+  /** R12-U5: LCP の要素の描画の大きさ（CSS px の面積）。 */
+  readonly elementSize?: number;
+  /** R12-U5: LCP の要素の描画の時刻（ms。別 Origin の画像で時刻が伏せられたときはない）。 */
+  readonly renderTime?: number;
+  /** R12-U5: LCP の資源の転送量（bytes。Resource Timing の `transferSize`）。 */
+  readonly resourceTransferSize?: number;
+  /** R12-U5: LCP の資源の届き方（Resource Timing の `deliveryType`。空の文字は通信で取ったもの）。 */
+  readonly resourceDeliveryType?: string;
+}
+
+/** R12-U5: FCP の内訳（web-vitals の attribution）。前の版の記録にはない。 */
+export interface FCPAttributionEvidence {
+  readonly timeToFirstByte?: number;
+  readonly firstByteToFCP?: number;
+  readonly loadState?: string;
+}
+
+/** R12-U5: TTFB の内訳（web-vitals の attribution）。前の版の記録にはない。 */
+export interface TTFBAttributionEvidence {
+  readonly waitingDuration?: number;
+  readonly cacheDuration?: number;
+  readonly dnsDuration?: number;
+  readonly connectionDuration?: number;
+  readonly requestDuration?: number;
 }
 
 export interface INPAttributionEvidence {
@@ -1633,10 +1685,10 @@ export type WebVitalEvidence<TAttribution> = Readonly<{
 
 export interface WebVitalsEvidence {
   readonly CLS: WebVitalEvidence<CLSAttributionEvidence>;
-  readonly FCP: WebVitalEvidence<never>;
+  readonly FCP: WebVitalEvidence<FCPAttributionEvidence>;
   readonly INP: WebVitalEvidence<INPAttributionEvidence>;
   readonly LCP: WebVitalEvidence<LCPAttributionEvidence>;
-  readonly TTFB: WebVitalEvidence<never>;
+  readonly TTFB: WebVitalEvidence<TTFBAttributionEvidence>;
 }
 
 /** Server-Timing を読んだ Timing の種類の閉じた一覧。 */
@@ -1666,6 +1718,19 @@ export interface NavigationTimingEvidence {
   readonly encodedBodySize: number;
   readonly decodedBodySize: number;
   readonly serverTiming: readonly Readonly<ServerTimingEvidence>[];
+  /**
+   * R12-U5: Navigation Timing の区間の時刻（ms。文書の読み込みの始まりから。0 はブラウザがその区間を報告しなかったこと）。前の版の記録にはない。
+   * 区間の長さと、取れたかどうかは `src/audit/performance-observation.ts` の `performancePhasesOf` が決める。
+   */
+  readonly fetchStart?: number;
+  readonly redirectStart?: number;
+  readonly redirectEnd?: number;
+  readonly domainLookupStart?: number;
+  readonly domainLookupEnd?: number;
+  readonly connectStart?: number;
+  readonly connectEnd?: number;
+  readonly secureConnectionStart?: number;
+  readonly requestStart?: number;
 }
 
 export const RESOURCE_CATEGORIES = Object.freeze(['script', 'stylesheet', 'image', 'fetch-xhr'] as const);
@@ -1807,6 +1872,20 @@ export interface PerformanceEvidenceFacts {
    * 前の版の記録と、scroll の段の前に読まなかった読み取りにはない。
    */
   readonly lcpBeforeScroll?: Readonly<WebVitalEvidence<LCPAttributionEvidence>>;
+  /** R12-U5: scroll の段の前に読んだ CLS（`lcpBeforeScroll` と同じ時に読む。判定には使わない）。前の版の記録にはない。 */
+  readonly clsBeforeScroll?: Readonly<WebVitalEvidence<CLSAttributionEvidence>>;
+  /** R12-U5: `lcpBeforeScroll`・`clsBeforeScroll` を読んだときのスクロールの位置（CSS px）。前の版の記録にはない。 */
+  readonly scrollPositionBeforeScroll?: Readonly<{ readonly x: number; readonly y: number }>;
+  /** R12-U5: 測った条件（Page Auditor が渡す）。前の版の記録にはない。 */
+  readonly measurementConditions?: Readonly<PerformanceMeasurementConditions>;
+}
+
+/**
+ * R12-U5: 性能の値を測った条件。BeakSight は、ページとビューポートごとに新しい Context（空のキャッシュ）で 1 回だけ読み込んで測る（測り直さない）。
+ */
+export interface PerformanceMeasurementConditions {
+  readonly cacheState: 'EMPTY_CACHE_FIRST_LOAD';
+  readonly measurementCount: 1;
 }
 
 /** AUD-6c: 性能の値を測る前に、BeakSight がページにした操作。 */

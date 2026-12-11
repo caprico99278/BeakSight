@@ -274,4 +274,21 @@ export const CHATGPT_BUNDLE_GUIDE_TEXT = deepFreeze({
   /** AUD-6c: 性能の値の観測の範囲の読み方。 */
   performanceObservationsNote:
     '`summary.json` の `performanceObservations` は、性能の記録ごとの観測の範囲です。`stage` は測った段、`observedForMs` はページの読み込みの始まりから測った時までの時間（ms）、`operations` は測る前に BeakSight がページにした操作（縦に動かした `scrolled`、通知の枠の閉じるボタンを押した `notificationFramePressed`）です。`inp` が `NOT_OBSERVED` のときは、操作がなかったので INP を観測していません（良いという意味ではありません）。`slowMetrics` は、境界を超えた指標（LCP・FCP・TTFB）です。遅い記録の `breakdown` は時間の内訳で、`waitUntilFirstDataRequestMs` は最初のデータの要求（fetch・XHR）が始まるまでの待ち、`firstDataRequest.communicationMs` はその要求の通信の時間（Resource Timing）です。',
+  /** R12-U5: 性能の内訳・network の timing・レイアウトの移動・測った条件の読み方。 */
+  performanceBreakdownNote:
+    '性能の内訳: 遅い記録の `breakdown` の `phases` は区間ごとの時間で、`source` が `NAVIGATION`（Navigation Timing の `redirect`・`dns`・`connect`・`waiting`・`download`）、'
+    + '`TTFB`（web-vitals の `waitingDuration`・`cacheDuration`・`dnsDuration`・`connectionDuration`・`requestDuration`）、`FCP`（`timeToFirstByte`・`firstByteToFCP`）、'
+    + '`LCP`（`timeToFirstByte`・`resourceLoadDelay`・`resourceLoadDuration`・`elementRenderDelay`）です。`status` が `NOT_OBSERVED` の区間は、ブラウザが報告しなかったか、'
+    + '前の版の記録にない区間で、0 ms や速いという意味ではありません（リダイレクトがなかったときも `NOT_OBSERVED` です）。`firstDataRequestStatus` は、最初のデータの要求が'
+    + 'あった（`OBSERVED`）、資源を観測できてデータの要求がなかった（`NONE`）、資源を観測できなかった（`NOT_OBSERVED`）を分けます。値の元は `page.json` の performance の記録'
+    + '（`webVitals` の各指標の `attribution`、`navigationTiming` の区間の時刻。0 は報告しなかった区間）です。LCP の `attribution` には、要素のタグ（`elementTag`）・'
+    + '描画の大きさ（`elementSize`）・描画の時刻（`renderTime`）・資源の転送量（`resourceTransferSize`）と届き方（`resourceDeliveryType`。空の文字は通信で取ったもの）も'
+    + 'あります。network の記録の要求ごとの `timing` は、`startTime` が要求の始まり（1970 年からの ms）、ほかの欄が `startTime` からの ms です（DNS は `domainLookupStart`〜'
+    + '`domainLookupEnd`、接続は `connectStart`〜`connectEnd`、TLS は `secureConnectionStart`〜`connectEnd`、応答待ちは `requestStart`〜`responseStart`、受信は `responseStart`〜'
+    + '`responseEnd`）。-1 は観測しなかった欄です。性能の記録とは別の記録なので、同じ URL で照らし合わせます。レイアウトの移動: CLS の `attribution.shifts` は、CLS の値を作った移動ごとの時刻・値・直前の入力の印（`hadRecentInput`）・'
+    + 'source の数（`sourceCount`）と、source ごとの動く前と後の矩形（`previousRect`・`currentRect`）です。移動の直前の画像は撮れないので、代わりに新旧の座標を残しています。'
+    + 'BeakSight が縦に動かす前に読んだ CLS は `clsBeforeScroll`、そのときのスクロールの位置は `scrollPositionBeforeScroll` です（BeakSight のスクロールは入力ではないので、'
+    + 'スクロールの間の移動も CLS に数えられます。判定は今までどおり `webVitals.CLS` で行います）。同じ記録の CLS から作った指摘（`POOR_CLS` と `DYNAMIC_LAYOUT_SHIFT`）は、'
+    + '`groupingKeys` の `layoutShift` が同じ値です。測った条件: 性能は、ページとビューポートごとに、新しい Context（空のキャッシュ）の初回の読み込みで 1 回だけ測ります'
+    + '（`measurementConditions`。測り直していません）。',
 } as const);

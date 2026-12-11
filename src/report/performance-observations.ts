@@ -51,7 +51,7 @@ export function performanceObservationsOfPage(run: Pick<RunSummary, 'retries'>, 
       operations: payload.operationsBeforeMeasurement === undefined ? null : { ...payload.operationsBeforeMeasurement },
       inp: payload.webVitals?.INP.status ?? null,
       slowMetrics,
-      breakdown: slowMetrics.length === 0 ? null : performanceBreakdownOf(payload.resources),
+      breakdown: slowMetrics.length === 0 ? null : performanceBreakdownOf(payload),
     });
   }
   return observations;

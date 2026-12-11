@@ -190,8 +190,10 @@ export interface CollectionState {
   readonly notification: ViewportNotification;
   /** AUD-6c: 収集の前に、scroll の段でページを縦に動かして確かめたか（性能の記録の、測る前の操作）。 */
   readonly scrolled: boolean;
-  /** EV-1: scroll の段の前に読んだ LCP（読まなかった・読めなかったときは `undefined`）。 */
-  readonly lcpBeforeScroll?: Awaited<ReturnType<AuditView['readLcpBeforeScroll']>>;
+  /** EV-1・R12-U5: scroll の段の前に読んだ LCP・CLS・スクロールの位置（読まなかった・読めなかったときは `undefined`）。 */
+  readonly beforeScroll?: Awaited<ReturnType<AuditView['readBeforeScroll']>>;
+  /** R12-U5: このビューポートを、新しい Context（空のキャッシュ）で読み込んだか（性能の記録の、測った条件）。 */
+  readonly freshContext: boolean;
   /** Evidence を包んで残す。AUD-2a: `capture` を省略すると、直前に終えた段の集めた状態と時刻を付ける。 */
   readonly record: RecordEvidence;
   /** 段階を実行する（`AttemptStage`）。 */

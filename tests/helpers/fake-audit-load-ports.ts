@@ -168,7 +168,7 @@ export function createFakeAuditLoadPorts(script: FakeAuditScript = {}): FakeAudi
       collectLayoutEvidence: async () => sample({ status: 'COMPLETE' }),
       collectAccessibilityEvidence: async () => sample({ status: 'COMPLETE', violations: [] }),
       collectPerformance: async () => sample({ status: 'COMPLETE' }),
-      readLcpBeforeScroll: async () => undefined,
+      readBeforeScroll: async () => undefined,
       captureScreenshots: async () => [],
       captureViewportScreenshot: async () => sample({ captureType: 'VIEWPORT' }),
       collectFocusChecks: async ({ stressWidth }) => sample({ items: [], ...(stressWidth === null ? {} : { stressWidth }) }),

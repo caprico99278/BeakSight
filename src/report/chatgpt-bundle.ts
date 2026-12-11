@@ -746,6 +746,9 @@ function guideMarkdown(model: ReportViewModel, partCount: number, partContent: r
     // AUD-6c: 性能の値の観測の範囲の読み方（値は summary.json にある）。
     text.performanceObservationsNote,
     '',
+    // R12-U5: 性能の内訳・network の timing・レイアウトの移動・測った条件の読み方（値は summary.json・page.json にある）。
+    text.performanceBreakdownNote,
+    '',
     // COV-4 の区切り 3: 操作で開いた状態の監査の読み方（値は summary.json・page.json にある）。
     text.openedStatesNote,
     '',
