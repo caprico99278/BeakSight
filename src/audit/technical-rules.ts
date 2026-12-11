@@ -584,8 +584,8 @@ const FORM_WITHOUT_ACTION = defineRule({
   category: 'FORM',
   severity: 'INFO',
   // AUD-6（S-09）: 事実の記録の文（送れるかは確かめていないので、送れないとは書かない）。
-  plainMessage: '入力の欄のまとまりの送り先の指定が、空になっています。送り先は今の画面になります（HTML の決まり）。'
-    + '事実の記録です。送るとどうなるかは確かめていません。',
+  plainMessage: '入力の欄のまとまりの送り先の指定が空のため、送り先は今の画面になります。'
+    + '事実の記録で、送るとどうなるかは確かめていません。',
   detect: (input) => {
     const groups = new DetectionGroups<string>();
     for (const record of evidenceOfType(input, 'dom')) {
