@@ -1,4 +1,5 @@
 import { isNonNegativeSafeInteger, isRecord } from '../core/guards.js';
+import { retryAfterDelayMsOf } from '../core/retry-after.js';
 import { LOAD_PEAK_WINDOW_MS } from './load-meter.js';
 
 /**
@@ -10,6 +11,12 @@ import { LOAD_PEAK_WINDOW_MS } from './load-meter.js';
  * 以下になる（待っている途中で時計が戻った場合も。L2-fix-round-2）。
  */
 export const MAX_SLEEPS_PER_NAVIGATION = 3;
+
+/**
+ * R12-U1: サイトが 429 の `Retry-After` で示した待ちの上限（ms。1 回の待ちの始まりから数える）。サイトの不調の確かめ直しの最後の待ち
+ * （`SITE_UNAVAILABLE_RECHECK_DELAYS_MS` の最後。`src/orchestration/site-availability.ts` がこの値を使う）と同じ 8 分。設定の項目にしない。
+ */
+export const RETRY_AFTER_MAX_HOLD_MS = 480_000;
 
 /**
  * これまでの読み込みの記録（サイトへの負荷の制御の設計書 4.1、4.5）。`run.json` の負荷の記録と、再開のための保存に使う。
@@ -134,6 +141,12 @@ export interface LaneNavigationPacer extends NavigationPacer {
   useRunWideInterval(): void;
   /** DEF-340: 今、種類のある読み込みも Run 全体の決まりで待つか（段の終わりに次の段へ持ち越す。`recordRunStageCarry`）。 */
   usesRunWideInterval(): boolean;
+  /**
+   * R12-U1: サイトが 429 を返し、`Retry-After`（ヘッダの値。なければ `null`）で待ちを示した。読めた長さ（今の時刻から）が過ぎるまで、どの読み込みも始めない
+   * （許可・予約・レーンの待ちの初めに待つ。間隔の待ちとは別に、その後に数える）。1 回の待ちは、その始まりから `RETRY_AFTER_MAX_HOLD_MS` まで（待つ間の
+   * 429 で延びても超えない）。読めない値・過去の日付は無視する。`halt()` は待ちを打ち切る。呼ぶのは 429 の見張り（`noteSiteRateLimited`）だけ。
+   */
+  holdForRetryAfter(retryAfter: string | null): void;
 }
 
 /** `halt()` の後に許可を求めた（PERF-03 S4）。 */
@@ -232,6 +245,10 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
   // `halt()` の間か。`haltCount` は、処理中の呼び出しが待つ間に `halt()` があったかを見分ける。
   let halted = false;
   let haltCount = 0;
+  // R12-U1: `Retry-After` の待ちの終わりの時刻と、その待ちの始まり（まだなければ `null`）。待つ間の呼び出しの起こし手（`halt()` が待ちを打ち切る）。
+  let holdUntilMs: number | null = null;
+  let holdStartedAtMs = 0;
+  const holdWakers = new Set<() => void>();
   // 番を待つ呼び出し（呼ばれた順）。
   const waiting: {
     readonly lane: number;
@@ -265,11 +282,33 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
     return Math.min(Math.max(...origins) + minIntervalMs, capAtMs);
   };
 
+  /**
+   * R12-U1: `Retry-After` の待ちの終わりまで待ち、待ち終えた時刻を返す（`fromMs` は今の時刻）。待つ間に延びたら待ち直す（`MAX_SLEEPS_PER_NAVIGATION` 回まで）。
+   * `halt()` で打ち切る（呼ぶ側が `throwIfHaltedSince` で断る）。
+   */
+  const sleepUntilHoldEnds = async (fromMs: number): Promise<number> => {
+    let nowMs = fromMs;
+    for (let sleepCount = 0; sleepCount < MAX_SLEEPS_PER_NAVIGATION && !halted; sleepCount += 1) {
+      const remainingMs = holdUntilMs === null ? 0 : holdUntilMs - nowMs;
+      if (remainingMs <= 0) {
+        break;
+      }
+      await new Promise<void>((resolve, reject) => {
+        holdWakers.add(resolve);
+        sleep(remainingMs).then(resolve, reject).finally(() => holdWakers.delete(resolve)).catch(() => undefined);
+      });
+      nowMs = currentTimeMs();
+    }
+    return nowMs;
+  };
+
   /** 目標の時刻まで待ち、呼ばれた時刻と待ち終えた時刻を返す（すべての待ちが共有する。記録は変えない）。起点は待ち直しのたびに読む。 */
   const sleepUntilDue = async (originsOf: () => NavigationOrigins): Promise<{ readonly calledAtMs: number; readonly endedAtMs: number }> => {
     const calledAtMs = currentTimeMs();
-    let endedAtMs = calledAtMs;
-    if (minIntervalMs > 0) {
+    // R12-U1: `Retry-After` の待ちの中なら、先にその終わりまで待つ（間隔の待ちは、その後に今の記録で数える）。
+    let endedAtMs = holdUntilMs !== null && calledAtMs < holdUntilMs ? await sleepUntilHoldEnds(calledAtMs) : calledAtMs;
+    // 止めた後は、間隔を待たない（呼ぶ側が `throwIfHaltedSince` で断る）。
+    if (minIntervalMs > 0 && !halted) {
       for (let sleepCount = 0; sleepCount < MAX_SLEEPS_PER_NAVIGATION; sleepCount += 1) {
         const targetStartAtMs = targetStartAtMsOf(calledAtMs, originsOf());
         if (targetStartAtMs === null || endedAtMs >= targetStartAtMs) {
@@ -432,10 +471,28 @@ export function createNavigationPacer(options: NavigationPacerOptions): LaneNavi
     usesRunWideInterval(): boolean {
       return runWideInterval;
     },
+    holdForRetryAfter(retryAfter: string | null): void {
+      if (retryAfter === null) {
+        return;
+      }
+      const nowMs = currentTimeMs();
+      const delayMs = retryAfterDelayMsOf(retryAfter, nowMs);
+      if (delayMs === null || delayMs <= 0) {
+        return;
+      }
+      // 待ちの中でなければ、新しい待ちを始める。待ちの中なら、その始まりからの上限までだけ延ばす（縮めない）。
+      if (holdUntilMs === null || nowMs >= holdUntilMs) {
+        holdStartedAtMs = nowMs;
+      }
+      holdUntilMs = Math.max(holdUntilMs ?? nowMs, Math.min(nowMs + delayMs, holdStartedAtMs + RETRY_AFTER_MAX_HOLD_MS));
+    },
     halt(): void {
       halted = true;
       haltCount += 1;
       holder = null;
+      for (const wake of holdWakers) {
+        wake();
+      }
       for (const call of waiting.splice(0)) {
         call.reject(new NavigationPacerHaltedError());
       }
@@ -643,6 +700,21 @@ export const noteSiteUnavailable = (pacer: NavigationPacer): void => {
   }
 };
 
+/**
+ * R12-U1: サイト（許可した Origin）の要求が 429 を受けた（BeakSight が自分で読み込む画面も、サイトの JS が送る背景の通信も。見張りは
+ * `BrowserContextFactory` の 1 か所）。この後は、種類のある読み込みも Run 全体の決まりで待ち（`noteSiteUnavailable` と同じ）、`Retry-After`（ヘッダの値。
+ * なければ `null`）が読めればその長さを待つ（`holdForRetryAfter`）。渡されるのは factory が持つ部分の型なので、口を持つかを見て呼ぶ（持たなければ何もしない）。
+ */
+export const noteSiteRateLimited = (pacer: object, retryAfter: string | null): void => {
+  const candidate = pacer as Partial<Pick<LaneNavigationPacer, 'useRunWideInterval' | 'holdForRetryAfter'>>;
+  if (typeof candidate.useRunWideInterval === 'function') {
+    candidate.useRunWideInterval();
+  }
+  if (typeof candidate.holdForRetryAfter === 'function') {
+    candidate.holdForRetryAfter(retryAfter);
+  }
+};
+
 /** 1 つの Context の Guard に渡す、許可の結びと決着の口（`navigationPermitHooksOf`）。 */
 export interface NavigationPermitHooks {
   /** Guard の `onMainFrameRequestContinued`（この Context が main frame の文書の要求を送った）。 */
@@ -705,6 +777,7 @@ export function wrapNavigationPacer(pacer: NavigationPacer, overrides: Partial<L
     resume: (): void => pacer.resume(),
     useRunWideInterval: (): void => pacer.useRunWideInterval(),
     usesRunWideInterval: (): boolean => pacer.usesRunWideInterval(),
+    holdForRetryAfter: (retryAfter: string | null): void => pacer.holdForRetryAfter(retryAfter),
     // PERF-AUTH T6: レーンの口の上書き（`withTokenRefreshGate` の `halt`・`resume`）。
     ...overrides,
   });

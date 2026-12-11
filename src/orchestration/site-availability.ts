@@ -21,6 +21,7 @@
 import type { MainFrameLoadObservation } from '../browser/main-frame-load.js';
 import type { IncompleteReason, IncompleteReasonCode, ViewportProfile } from '../core/contracts.js';
 import { SITE_UNAVAILABLE_HTTP_STATUSES } from '../core/http-status.js';
+import { RETRY_AFTER_MAX_HOLD_MS } from '../crawl/navigation-pacer.js';
 import { isNetworkLayerFailure } from '../safety/network-layer-failure.js';
 import { chromiumNetErrorCode, navigationFailureDetail } from './page-navigation.js';
 
@@ -95,7 +96,8 @@ const unavailability = (kind: SiteUnavailabilityKind, detail: string): SiteUnava
  * DEF-136: 読み取りの監査（Run Coordinator）と、発見と READ の確かめのジョブ（最初の待ちだけを使う）が共有するので、判定の owner のここに置いた
  * （Run Coordinator は公開し直す）。
  */
-export const SITE_UNAVAILABLE_RECHECK_DELAYS_MS: readonly number[] = Object.freeze([60_000, 120_000, 240_000, 480_000]);
+// R12-U1: 最後の待ち（8 分）は、429 の `Retry-After` の待ちの上限（`RETRY_AFTER_MAX_HOLD_MS`。読み込みの間隔の持ち主が持つ）と同じ値。
+export const SITE_UNAVAILABLE_RECHECK_DELAYS_MS: readonly number[] = Object.freeze([60_000, 120_000, 240_000, RETRY_AFTER_MAX_HOLD_MS]);
 
 /**
  * 確かめ直しで通った後の減速の倍率（設計書 3.6.2）。通るたびに、Run で 1 つの pacer の最小の間隔を、この倍率で上げる（何回目の確かめ直しで

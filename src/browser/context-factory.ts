@@ -13,7 +13,7 @@ import { deepFreeze } from '../core/immutable.js';
 import { AUTHENTICATED_STATE_READ_TIMEOUT_MS } from '../core/limits.js';
 import { PRODUCTION_OBSERVATION_WINDOWS, observationWindowsOrProduction, type ObservationWindows } from '../core/observation-windows.js';
 import type { LoadMeter } from '../crawl/load-meter.js';
-import { navigationPermitHooksOf, type NavigationPacer, type NavigationPermitHooks } from '../crawl/navigation-pacer.js';
+import { navigationPermitHooksOf, noteSiteRateLimited, type NavigationPacer, type NavigationPermitHooks } from '../crawl/navigation-pacer.js';
 import type { ServiceRequestBudget } from '../crawl/service-request-budget.js';
 import {
   ALLOW_ALL_EGRESS_UPSTREAMS,
@@ -83,7 +83,8 @@ import { isLoginCredentialGuard } from '../safety/login-credential-guard.js';
 import { PREFLIGHT_METHOD } from '../safety/write-submission-sender.js';
 import { SafetyLedger } from '../safety/safety-ledger.js';
 import { SubmissionObservation, observationPressesAfterFreeze, valueCarriesObservedMarker } from '../safety/submission-observation.js';
-import { SUCCESS_HTTP_STATUS_RANGE, isHttpStatusInRange } from '../core/http-status.js';
+import { SUCCESS_HTTP_STATUS_RANGE, TOO_MANY_REQUESTS_HTTP_STATUS, isHttpStatusInRange } from '../core/http-status.js';
+import { RETRY_AFTER_HEADER } from '../safety/http-headers.js';
 import {
   issuedSessionValuesOf,
   refreshBodyShapeOf,
@@ -1458,6 +1459,8 @@ export class BrowserContextFactory {
   readonly #allowedOrigins: ReadonlySet<string>;
   /** RB-4b: 中継の CONNECT の受け入れ（監査するサイトの Origin つき。`egressTunnelAdmissionOf`）。 */
   readonly #egressTunnelAdmission: EgressTunnelAdmission;
+  /** R12-U1: 429 を見張るサイトの Origin（許可 Origin と承認した Origin。中継が待たずに通す Origin と同じ。埋め込みの別のサイトは入らない）。 */
+  readonly #siteOrigins: ReadonlySet<string>;
   readonly #ledgerFactory: SafetyLedgerFactory;
   readonly #contextLedgers = new WeakMap<BrowserContext, SafetyLedger>();
   /** Q54b（C-13）: Ledger の Context（`#contextLedgers` の逆。`safetyLedgerSettled` が読む）。 */
@@ -1758,15 +1761,17 @@ export class BrowserContextFactory {
     this.#auditSend = auditSend === undefined ? null : guardAuditSendCopyOf(auditSend);
     this.#writeStageAuditSend = writeStageAuditSend === undefined ? null : guardAuditSendCopyOf(writeStageAuditSend);
     this.#writeJobPassiveAuditSend = writeJobPassiveAuditSend === undefined ? null : guardAuditSendCopyOf(writeJobPassiveAuditSend);
-    // RB-4b: 中継が待たずに通すかを分ける、監査するサイトの Origin。
-    this.#egressTunnelAdmission = egressTunnelAdmissionOf([
+    // RB-4b: 中継が待たずに通すかを分ける、監査するサイトの Origin。R12-U1: 429 の見張りも同じ Origin を見る。
+    const siteOrigins = [
       ...this.#allowedOrigins,
       ...(this.#authentication?.auditStage?.approvedServiceOrigins ?? []),
       ...(this.#authentication?.approvedTestOrigins ?? []),
       ...(this.#auditSend?.approvedServiceOrigins ?? []),
       ...(this.#writeStageAuditSend?.approvedServiceOrigins ?? []),
       ...(this.#writeJobPassiveAuditSend?.approvedServiceOrigins ?? []),
-    ]);
+    ];
+    this.#egressTunnelAdmission = egressTunnelAdmissionOf(siteOrigins);
+    this.#siteOrigins = canonicalPassiveAllowedOrigins(new Set(siteOrigins));
     this.#automatedLoginPassThrough = auditSendOptionsOf(config, []).auditSend !== undefined;
     this.#initialAuthenticatedState = initialState === null
       ? null
@@ -2418,6 +2423,8 @@ export class BrowserContextFactory {
     this.#observeRequestEnds(context);
     // T35c: 承認したサービスの Origin からの 401 の応答を数えさせる（監査の段の口があるときだけ。最初の要求より前から）。
     this.#observeServiceUnauthorizedResponses(context, ledger);
+    // R12-U1: サイトの Origin からの 429 を、読み込みの間隔の持ち主に知らせる（最初の要求より前から）。
+    this.#observeSiteRateLimits(context);
     // DEF-233 fix round 1: サイトの token の更新の応答の値を覚える（次の画面へ渡す鍵の値の確かめ。最初の要求より前から）。
     this.#observeTokenRefreshResponses(context);
     // 成功して終わった要求の応答の事実も、同じく最初の要求より前から、Run 全体のキャッシュに渡し始める（設計書 4.6、4.10.3）。
@@ -3455,6 +3462,28 @@ export class BrowserContextFactory {
         }
       } catch {
         // 閉じた Context の応答などは、数えない。
+      }
+    });
+  }
+
+  /**
+   * R12-U1: `context` の応答の事象（応答のヘッダを受けた時点）で、サイトの Origin（`#siteOrigins`）からの 429 を、読み込みの間隔の持ち主に知らせる
+   * （`noteSiteRateLimited`。`Retry-After` の値を渡す）。BeakSight が自分で読み込む画面も、サイトの JS が送る背景の通信も、この 1 か所で見る。埋め込みの
+   * 別のサイト（許可していない Origin）の 429 は見ない。pacer がなければ何もしない。例外は外に出さない。
+   */
+  #observeSiteRateLimits(context: BrowserContext): void {
+    const pacer = this.#navigationPacer;
+    if (pacer === null) {
+      return;
+    }
+    const origins = this.#siteOrigins;
+    context.on('response', (response: Response): void => {
+      try {
+        if (response.status() === TOO_MANY_REQUESTS_HTTP_STATUS && hasAllowedOrigin(response.url(), origins)) {
+          noteSiteRateLimited(pacer, response.headers()[RETRY_AFTER_HEADER] ?? null);
+        }
+      } catch {
+        // 閉じた Context の応答などは、見ない。
       }
     });
   }
