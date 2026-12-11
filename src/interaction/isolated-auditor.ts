@@ -63,6 +63,7 @@ import {
   interactionRejectionLedgerRecord,
   type InteractionCandidate,
   type InteractionRejectionReason,
+  type ReadOnlyFormPress,
 } from '../safety/interaction-policy.js';
 import {
   changedInteractionAttributeNames,
@@ -197,6 +198,11 @@ export interface InteractionAuditInput {
    * 候補の順）。渡すと、読み込んだ後の発見で照らし、押せる最初の 1 つを確かめる（なければ `candidate`）。省略は `candidate` だけを確かめる。
    */
   readonly rollCall?: InteractionRollCallInput | undefined;
+  /**
+   * R12-U7（ユーザーの判断 2026-12-11）: 公開の Run の、見るだけの GET の form のボタンを押す範囲（判定は `classifyInteractionCandidate`）。省略と `null` は、
+   * 今までどおり form のボタンを押さない。
+   */
+  readonly readOnlyForms?: ReadOnlyFormPress | null | undefined;
 }
 
 /** DEF-373: 点呼の入力。 */
@@ -1292,8 +1298,8 @@ const PASSIVE_DECIDED_REJECTION_REASONS: ReadonlySet<InteractionRejectionReason>
  * 見えない・送信のボタン・削除の操作で拒むなら、読み込み直さずに結果を返す（形は読み込み直した後の `REJECTED_UNSAFE` と同じ。`after` は null）。
  * session を開かないので、lifecycle は理由のない `CLOSED`、Safety の snapshot は、この候補の除外の事実だけを持つ。ほかの候補は null（今までどおり読み込み直す）。
  */
-export function passiveRejectedInteractionResult(candidate: InteractionCandidate): InteractionAuditResult | null {
-  const admission = classifyInteractionCandidate(candidate);
+export function passiveRejectedInteractionResult(candidate: InteractionCandidate, forms: ReadOnlyFormPress | null = null): InteractionAuditResult | null {
+  const admission = classifyInteractionCandidate(candidate, 'PUBLIC', forms);
   if (admission.action !== 'REJECT' || !PASSIVE_DECIDED_REJECTION_REASONS.has(admission.reason)) {
     return null;
   }
@@ -1337,13 +1343,13 @@ interface RollCallLook {
 }
 
 /** DEF-373: 見つけた候補の中で `candidate` を照らす（対応と判定は、押す候補と同じ部品）。 */
-function rollCallLookOf(found: readonly InteractionCandidate[], candidate: InteractionCandidate): RollCallLook {
+function rollCallLookOf(found: readonly InteractionCandidate[], candidate: InteractionCandidate, forms: ReadOnlyFormPress | null): RollCallLook {
   const match = matchInteractionCandidate(found, candidate);
   if (match.status !== 'FOUND') {
     const reason = match.status === 'MISSING' ? 'CANDIDATE_IDENTITY_NOT_REDISCOVERED' : 'CANDIDATE_IDENTITY_AMBIGUOUS';
     return { reason, result: () => unloadedResultOf(candidate, notVerifiable(reason, emptyEvidence(candidate, match.status)), new SafetyLedger()) };
   }
-  const admission = classifyInteractionCandidate(match.candidate);
+  const admission = classifyInteractionCandidate(match.candidate, 'PUBLIC', forms);
   return admission.action !== 'REJECT' ? { reason: null, result: () => null } : {
     reason: admission.reason,
     result: () => {
@@ -1364,7 +1370,11 @@ class InteractionRollCall {
   #looks: readonly RollCallLook[] | null = null;
   #observations: readonly InteractionRollCallObservation[] = Object.freeze([]);
 
-  constructor(candidate: InteractionCandidate, input: InteractionRollCallInput | undefined) {
+  /** R12-U7: 見るだけの GET の form のボタンを押す範囲（候補の判定に渡す）。 */
+  readonly forms: ReadOnlyFormPress | null;
+
+  constructor(candidate: InteractionCandidate, input: InteractionRollCallInput | undefined, forms: ReadOnlyFormPress | null) {
+    this.forms = forms;
     this.#candidates = input?.candidates.map((given, position) => (position === input.position ? candidate : given)) ?? [candidate];
     this.#admit = input?.admit ?? ((): boolean => false);
     this.#checked = input?.position ?? 0;
@@ -1384,7 +1394,7 @@ class InteractionRollCall {
   }
 
   choose(found: readonly InteractionCandidate[]): InteractionCandidate {
-    const looks = this.#candidates.map((candidate) => rollCallLookOf(found, candidate));
+    const looks = this.#candidates.map((candidate) => rollCallLookOf(found, candidate, this.forms));
     const given = this.#checked;
     const chosen = looks.findIndex(({ reason }, position) => reason === null && (position === given || this.#admit(position)));
     this.#looks = looks;
@@ -1401,7 +1411,7 @@ class InteractionRollCall {
       if (position === this.#checked) {
         return [];
       }
-      const look = rollCallLookOf(found, candidate);
+      const look = rollCallLookOf(found, candidate, this.forms);
       const decided = look.reason === looks[position]?.reason && (decideMissing || matchInteractionCandidate(found, candidate).status === 'FOUND');
       return [Object.freeze({ position, result: decided ? look.result() : null })];
     }));
@@ -1524,7 +1534,7 @@ async function prepareTarget(
     return skipped;
   }
   const prepared = match.candidate;
-  if (classifyInteractionCandidate(prepared).action === 'REJECT') {
+  if (classifyInteractionCandidate(prepared, 'PUBLIC', roll.forms).action === 'REJECT') {
     return skipped;
   }
 
@@ -1785,6 +1795,7 @@ async function replayPressTrail(
   loadedControls: Set<string>,
   trailFacts: readonly TrailPressFacts[] | undefined,
   notePhase: NoteAuditPressPhase | undefined,
+  forms: ReadOnlyFormPress | null,
 ): Promise<TrailReplay> {
   let exact = true;
   let difference: string | null = null;
@@ -1811,7 +1822,7 @@ async function replayPressTrail(
       return lost('CANDIDATE_MISSING');
     }
     exact &&= found.ordinal === step.ordinal;
-    if (classifyInteractionCandidate(found).action === 'REJECT') {
+    if (classifyInteractionCandidate(found, 'PUBLIC', forms).action === 'REJECT') {
       return lost('CANDIDATE_REJECTED');
     }
     // M-2: 2 つ目からの押下は、記録と同じく、開いた小窓の中の候補だけ。
@@ -1843,7 +1854,7 @@ async function replayPressTrail(
         const hoverPosition = hit?.kind === 'REACHABLE' ? hit.position : undefined;
         await reference.handle.hover({ timeout: Math.max(1, deadlineAtMs - SYSTEM_CLOCK.now()), ...(hoverPosition === undefined ? {} : { position: hoverPosition }) });
         before = await inspectInteractionCandidateHandle(reference, found.ordinal, undefined, deadlineAtMs);
-        if (before.status === 'CONNECTED' && classifyInteractionCandidate(before.candidate).action === 'REJECT') {
+        if (before.status === 'CONNECTED' && classifyInteractionCandidate(before.candidate, 'PUBLIC', forms).action === 'REJECT') {
           return lost('CANDIDATE_REJECTED');
         }
         hit = await reachTargetIn(session, reference, deadlineAtMs);
@@ -2016,7 +2027,7 @@ async function executeInteraction(
     if (movedOutsideAuditScope(session, input)) {
       return notVerifiable('INITIAL_LOAD_AFTER_LOAD', emptyEvidence(given), OUTSIDE_AUDIT_SCOPE_DETAIL);
     }
-    const replayed = await replayPressTrail(session, input.pressTrail ?? [], effectiveDeadlineAtMs, input.settlePacing ?? PAGE_SETTLING_PACING, input.progress, loadedControls, trailFacts, notePhase);
+    const replayed = await replayPressTrail(session, input.pressTrail ?? [], effectiveDeadlineAtMs, input.settlePacing ?? PAGE_SETTLING_PACING, input.progress, loadedControls, trailFacts, notePhase, roll.forms);
     if (hasFreezeEvent(session.ledger.snapshot())) {
       return outcome('BLOCKED_BY_SAFETY', 'SAFETY_FREEZE_BLOCKED', null, emptyEvidence(given));
     }
@@ -2126,7 +2137,7 @@ async function executeInteraction(
     if (resolvedCandidate.candidateId !== before.candidateId) {
       return notVerifiable('TARGET_CHANGED_DURING_EXACT_NODE_RESOLUTION', emptyEvidence(before));
     }
-    const exactAdmission = classifyInteractionCandidate(resolvedCandidate);
+    const exactAdmission = classifyInteractionCandidate(resolvedCandidate, 'PUBLIC', roll.forms);
     if (exactAdmission.action === 'REJECT') {
       return rejectedOutcome(session.ledger, resolvedCandidate, exactAdmission.reason);
     }
@@ -2351,7 +2362,7 @@ export async function auditInteraction(input: InteractionAuditInput): Promise<In
   };
   let classifiedWork: ClassifiedWorkOutcome;
   const loadedControls = new Set<string>();
-  const roll = new InteractionRollCall(candidate, input.rollCall);
+  const roll = new InteractionRollCall(candidate, input.rollCall, input.readOnlyForms ?? null);
   const elements: PressedElements = { before: null, pressedElementId: null, shown: null, changedClasses: [] };
   try {
     classifiedWork = await executeInteraction(session, input, roll, navigationDeadlineAtMs, loadedControls, elements);

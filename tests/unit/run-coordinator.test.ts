@@ -7396,6 +7396,16 @@ describe('RunCoordinator: the tab owner of the authenticated parallel page works
     return { open, log, attached };
   };
 
+  // R12-U7（ユーザーの判断 2026-12-11）: 見るだけの GET の form のボタンを押すのは、公開の Run だけ（ログインの Run は今のまま押さない）。
+  it('lets only a public Run press the buttons of read-only GET forms', async () => {
+    const site: FakeSite = { [START_PATH]: {} };
+    const publicRun = createHarness({ site });
+    await publicRun.coordinator.run();
+    const authenticatedRun = createHarness({ site, authentication: AUTHENTICATION });
+    await authenticatedRun.coordinator.run();
+    expect([publicRun, authenticatedRun].map(({ world }) => world.createdAuditors[0]?.pressReadOnlyForms)).toEqual([true, false]);
+  });
+
   it('opens the owner with the refresh gate at the start of the stage, gives it to every lane, and closes it at the end', async () => {
     const owner = fakeOwner();
     const bDone = gate();

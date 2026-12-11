@@ -17,7 +17,7 @@ import { NAVIGATED_SAME_SITE_CHANGED_FIELD } from '../../evidence/interaction-co
 import type { PressChangeNote } from '../../interaction/discover-candidates.js';
 import type { InteractionPressStep, OpenedPressFacts, SettlePacing } from '../../interaction/isolated-auditor.js';
 import type { CoverFacts } from '../../interaction/submission-probe.js';
-import type { InteractionCandidate } from '../../safety/interaction-policy.js';
+import type { InteractionCandidate, ReadOnlyFormPress } from '../../safety/interaction-policy.js';
 import type { ResolvedPassiveSessionDeadlines } from '../passive-session-open.js';
 import type { SiteUnavailabilityStage } from '../site-availability.js';
 import type {
@@ -48,6 +48,8 @@ export interface InteractionCandidateContext {
   readonly watch: AuditWatch;
   /** SD-2: 読み込んだ画面の URL が点検の範囲の外か（省略は判定しない）。 */
   readonly isOutsideAuditScope: ((url: string) => boolean) | undefined;
+  /** R12-U7: 見るだけの GET の form のボタンを押す範囲（公開の Run だけ。`null` は押さない）。 */
+  readonly readOnlyForms: ReadOnlyFormPress | null;
 }
 
 /** Interaction の各候補の読み込みの段階の名前（不調を検知した段階。`SITE_UNAVAILABILITY_STAGES` の1つ）。 */
@@ -188,6 +190,7 @@ export async function auditInteractionCandidate(
     ...(nested === undefined ? {} : nested),
     // REV-SD の I-1: 隔離した page が範囲の外へ移っていたら押さない。
     ...(context.isOutsideAuditScope === undefined ? {} : { isOutsideAuditScope: context.isOutsideAuditScope }),
+    readOnlyForms: context.readOnlyForms,
   }, deadlines, () => context.clock.now() + INTERACTION_CLEANUP_ALLOWANCE_MS);
   const watch: { end: ProgressWatchEnd | null } = { end: null };
   const outcome = await watchedInteraction(context.watch, openEnded, audit, (end) => { watch.end = end; });

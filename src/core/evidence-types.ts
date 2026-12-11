@@ -2226,7 +2226,27 @@ export interface InteractionCandidateEvidence {
    * 記録にはない。
    */
   readonly controlledContentDigest?: string | null;
+  /**
+   * R12-U7（ユーザーの判断 2026-12-11）: form の中のボタン（`button` と、`input` の submit・image・reset・button）を押したときの送り方の事実。公開の Run の、
+   * 見るだけの GET の form を押してよいかの判定（`classifyInteractionCandidate`）が使う。form の中のボタンだけが持つ（前の版の記録にはない）。
+   */
+  readonly formSubmission?: InteractionFormSubmissionEvidence;
   readonly boundingBox: InteractionBoundingBoxEvidence;
+}
+
+/** R12-U7: form の中のボタンを押したときの送り方の事実（ページの中で読んだ値）。 */
+export interface InteractionFormSubmissionEvidence {
+  /** 実効の method（送信のボタンの `formmethod`、なければ form の `method` の属性。書かれたままを小文字にし、属性がなければ `get`）。 */
+  readonly method: string;
+  /** 実効の送り先（送信のボタンの `formaction`、なければ form の `action`。属性なし・空は今の文書。ブラウザが解いた絶対の URL）。 */
+  readonly action: string;
+  /** form に password・file の欄があるか、form か送信のボタンの enctype が multipart か。 */
+  readonly sensitiveField: boolean;
+  /**
+   * form の中のボタンのどれかが確定・AI の語（`isCommitAction`・`isAiAction`）に当たるか、送信のボタンが削除の語（`isDestructiveAction`）に当たるか。送信でない
+   * ボタン（クリアなど）の削除の語は、そのボタンの `destructiveAction` で、そのボタンだけを押さない。
+   */
+  readonly dangerousWords: boolean;
 }
 
 /** DEF-335（設計書 `2026-11-30-beaksight-def-335-stable-button-identity-design.md` 2 章）: 同じ候補の ID の中の順番（1 から。文書の順）と、その数（2 以上）。 */

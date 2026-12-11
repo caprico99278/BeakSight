@@ -21,7 +21,7 @@ import {
   interactionResultDecided, passiveRejectedInteractionResult, type CoverSighting, type InteractionPressStep, type UnpressableCandidate,
 } from '../interaction/isolated-auditor.js';
 import { sameInteractionStateFacts, type TrailPressFacts } from '../interaction/trail-replay.js';
-import type { InteractionCandidate } from '../safety/interaction-policy.js';
+import type { InteractionCandidate, ReadOnlyFormPress } from '../safety/interaction-policy.js';
 import { candidateShapeOf } from './audit-page-structure.js';
 
 /** 開いた状態の指摘のうち、開く前の画面になかったもの（開いた状態の順）と、除いた数。 */
@@ -185,12 +185,14 @@ export const coverSightingsToRead = (candidates: readonly InteractionCandidate[]
  * `parent` は、押す前の同じ要素の、さらに親での結果（同じ理由で決まらないなら、くり返し）。DEF-331 と同じく、Passive の記録だけで決まる候補と、別の画面の VERIFIED の
  * 使い回し（この画面で一度も開いていない）は `null`。
  */
-export function openedCandidateVerdictOf({ candidate, candidates, checks, parent, noteUnknown }: {
+export function openedCandidateVerdictOf({ candidate, candidates, checks, parent, noteUnknown, readOnlyForms = null }: {
   readonly candidate: InteractionCandidate;
   readonly candidates: readonly InteractionCandidate[];
   readonly checks: readonly InteractionEvidence[];
   readonly parent: OpenedCandidateVerdict | null;
   readonly noteUnknown?: NoteWhy | undefined;
+  /** R12-U7: 見るだけの GET の form のボタンを押す範囲（Passive の記録で決める判定に渡す。省略は押さない）。 */
+  readonly readOnlyForms?: ReadOnlyFormPress | null | undefined;
 }): OpenedCandidateVerdict | null {
   const sameIdentity = (other: InteractionCandidateIdentity): boolean => sameInteractionIdentity(other, candidate);
   const [own, ...others] = candidates.filter(sameIdentity);
@@ -205,7 +207,7 @@ export function openedCandidateVerdictOf({ candidate, candidates, checks, parent
   if (check === undefined || otherChecks.length > 0) {
     return unknown(check === undefined ? 'NO_RESULT' : 'RESULTS_NOT_UNIQUE');
   }
-  if (passiveRejectedInteractionResult(own) !== null) {
+  if (passiveRejectedInteractionResult(own, readOnlyForms) !== null) {
     return unknown('PASSIVE_RECORD');
   }
   if (check.reusedFrom !== undefined && check.status === 'VERIFIED') {
@@ -226,6 +228,8 @@ export interface NestedCheckInput {
   readonly mainChecks: readonly InteractionEvidence[];
   /** DEF-335 の I-1: 開いた状態の読み込みで、押す前からあった、開く中身の分からない候補の `aria-controls`。 */
   readonly loadedControls?: ReadonlySet<string> | undefined;
+  /** R12-U7: 見るだけの GET の form のボタンを押す範囲（Passive の記録で決める判定に渡す。省略は押さない）。 */
+  readonly readOnlyForms?: ReadOnlyFormPress | null | undefined;
 }
 
 /**
@@ -237,7 +241,7 @@ export interface NestedCheckInput {
  *   画面が自分で確かめたものか、使い回しで、VERIFIED でないか 2 段目より深いもの（使い回しで VERIFIED の候補は、この画面で一度も開いていないので、1 段目では押す）。
  * DEF-389: `note` は、満たさなかった最初の条件を受け取る。
  */
-export function nestedCheckRepeatsMainScreen({ candidate, trail, mainCandidates, mainChecks, loadedControls }: NestedCheckInput, note?: NoteWhy): boolean {
+export function nestedCheckRepeatsMainScreen({ candidate, trail, mainCandidates, mainChecks, loadedControls, readOnlyForms = null }: NestedCheckInput, note?: NoteWhy): boolean {
   const { candidateId, identityOccurrence } = candidate;
   const mains = mainCandidates.filter((main) => main.candidateId === candidateId);
   const checks = mainChecks.filter((check) => check.candidateId === candidateId);
@@ -252,7 +256,7 @@ export function nestedCheckRepeatsMainScreen({ candidate, trail, mainCandidates,
         // 押した並びの同じ ID の候補は、数が同じで順番が違うときだけ、別の候補と言える。
         : trail.some((step) => step.candidateId === candidateId
           && (step.identityOccurrence?.count !== identityOccurrence?.count || sameIdentityOccurrence(step.identityOccurrence, identityOccurrence))) ? 'IN_TRAIL'
-          : mains.some((main) => passiveRejectedInteractionResult(main) !== null) ? 'MAIN_PASSIVE_RECORD'
+          : mains.some((main) => passiveRejectedInteractionResult(main, readOnlyForms) !== null) ? 'MAIN_PASSIVE_RECORD'
             : !mains.every((main) => sameInteractionStateFacts(main, candidate)) ? 'MAIN_IDENTITY_MISMATCH:FACTS'
               : !checks.every(decided) ? 'MAIN_UNDECIDED'
                 : !checks.every((check) => check.reusedFrom === undefined || check.status !== 'VERIFIED' || trail.length >= 2) ? 'MAIN_REUSED_VERIFIED'

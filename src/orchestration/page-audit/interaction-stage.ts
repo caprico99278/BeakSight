@@ -22,7 +22,7 @@ import {
   type OpenedPressFacts,
 } from '../../interaction/isolated-auditor.js';
 import type { CoverFacts } from '../../interaction/submission-probe.js';
-import type { InteractionCandidate } from '../../safety/interaction-policy.js';
+import type { InteractionCandidate, ReadOnlyFormPress } from '../../safety/interaction-policy.js';
 import type { SafetyLedgerSnapshot } from '../../safety/safety-ledger.js';
 import type { OpenedPressKey } from '../crawl-frontier.js';
 import { mobileOnlyInteractionCandidates } from '../interaction-viewport-difference.js';
@@ -96,6 +96,8 @@ export interface InteractionStageContext {
   readonly abandoned: Set<AbandonedInteractionSession>;
   /** DEF-408: ページ・ビューポートごとの、固定の物に覆われて押さなかった候補と、覆った物の印（確かめた順）。 */
   readonly coverSightings: WeakMap<CollectionState, CoverSighting[]>;
+  /** R12-U7: 見るだけの GET の form のボタンを押す範囲（公開の Run だけ。`null` は押さない）。Passive の記録で決める判定も同じ値で行う。 */
+  readonly readOnlyForms: ReadOnlyFormPress | null;
   /** 候補 1 つの段の口。 */
   readonly candidate: InteractionCandidateContext;
   /** 開いた状態の段の口。 */
@@ -243,7 +245,7 @@ export async function auditInteractions(context: InteractionStageContext, state:
     };
     const keyOf = (candidate: InteractionCandidate): string => interactionReuseKeyOf(state.profile, candidate, trail);
     /** 点呼に入れる候補か（Passive の記録・使い回しで決まる候補と、前の作業が確かめている候補は、自分の番で扱う）。 */
-    const callable = (candidate: InteractionCandidate): boolean => passiveRejectedInteractionResult(candidate) === null
+    const callable = (candidate: InteractionCandidate): boolean => passiveRejectedInteractionResult(candidate, context.readOnlyForms) === null
       && context.memory.decidedInteraction(keyOf(candidate)) === null && !reusedElsewhere(candidate)
       && (!interactionIdentityShared(candidate, trail) || context.memory.startInteractionCheck(keyOf(candidate), true));
     for (;;) {
@@ -331,7 +333,7 @@ export async function auditInteractions(context: InteractionStageContext, state:
       record.type === 'interaction' && record.payload.pressTrail !== undefined && JSON.stringify(record.payload.pressTrail) === text ? [record.payload] : []));
   };
   const verdictsOf = (trail: readonly InteractionPressStep[], mainChecks: readonly EvidencePayloadByType['interaction'][]): OpenedVerdictOf => (trail.length === 0
-    ? (before, noteUnknown) => openedCandidateVerdictOf({ candidate: before, candidates, checks: mainChecks, parent: null, noteUnknown })
+    ? (before, noteUnknown) => openedCandidateVerdictOf({ candidate: before, candidates, checks: mainChecks, parent: null, noteUnknown, readOnlyForms: context.readOnlyForms })
     : expanded.get(JSON.stringify(trail)) ?? ((_before, noteUnknown) => {
       noteUnknown?.('PARENT_NOT_EXPANDED');
       return null;
@@ -370,7 +372,7 @@ export async function auditInteractions(context: InteractionStageContext, state:
       candidates: opened.candidates, unchanged: opened.unchanged, verdictOf: parentVerdictOf, afterAffected: opened.trail.some((_step, index) => affectedTrails.has(JSON.stringify(opened.trail.slice(0, index + 1)))),
     });
     const repeatsMain = new Set(split.press.filter((candidate) => nestedCheckRepeatsMainScreen(
-      { candidate, trail: opened.trail, mainCandidates: candidates, mainChecks, loadedControls: opened.loadedControls },
+      { candidate, trail: opened.trail, mainCandidates: candidates, mainChecks, loadedControls: opened.loadedControls, readOnlyForms: context.readOnlyForms },
       traced ? (why) => { mainWhys.set(candidate, why); } : undefined,
     )));
     // DEF-390 の 1: 置かれた所が変わったので押す物（groupOnce）と、直前に押した要素そのもの（案 乙）は省かない。
@@ -382,7 +384,7 @@ export async function auditInteractions(context: InteractionStageContext, state:
     };
   };
   const nestedToPress = (opened: ExpandableState): readonly InteractionCandidate[] =>
-    planOf(opened, false).press.filter((candidate) => passiveRejectedInteractionResult(candidate) === null);
+    planOf(opened, false).press.filter((candidate) => passiveRejectedInteractionResult(candidate, context.readOnlyForms) === null);
   // DEF-390: 押した並び（開いた状態が持つ並びそのもの）ごとの、押し直しの最初の結果（最初の押下の候補がなければ、その記録）。
   const trailEnds = new Map<readonly InteractionPressStep[], 'REPLAYED' | { readonly evidenceId: EvidenceId; readonly reasonDetail: string | null }>();
   let leftOut = 0;
@@ -466,6 +468,7 @@ export async function auditInteractions(context: InteractionStageContext, state:
           checks: checksAt(opened.trail),
           parent: earlier === undefined ? null : parentVerdictOf(earlier),
           noteUnknown,
+          readOnlyForms: context.readOnlyForms,
         });
       });
       // DEF-331・DEF-390: 主の画面で確かめた候補の繰り返しと、同じ鍵の確かめがこのページで決まった候補は確かめない（組の予約を取らず、記録も作らず、上限の数にも
@@ -562,7 +565,7 @@ export async function auditInteractions(context: InteractionStageContext, state:
 function reserveInteractionChecks(context: InteractionStageContext, state: CollectionState, candidates: readonly InteractionCandidate[], trail: readonly InteractionPressStep[]): void {
   context.memory.reserveInteractionChecks(candidates
     // DEF-335 の I-1: 別の画面で使い回さない候補は、ほかの作業を待たせない。
-    .filter((candidate) => passiveRejectedInteractionResult(candidate) === null && interactionIdentityShared(candidate, trail))
+    .filter((candidate) => passiveRejectedInteractionResult(candidate, context.readOnlyForms) === null && interactionIdentityShared(candidate, trail))
     .map((candidate) => interactionReuseKeyOf(state.profile, candidate, trail)));
 }
 
@@ -582,7 +585,7 @@ async function auditOneInteraction(
   const { candidate, index, trail } = target;
   // DEF-314（ユーザーの判断 2026-11-26）: Passive の記録だけで押さないと決まる候補（見えない・送信のボタン・削除の操作。判定は読み込み直した後と同じ
   // `classifyInteractionCandidate`）は、読み込み直さずに記録する（隔離した Context も、間隔の待ちと許可もない）。主の画面・開いた状態の中・Mobile の候補で共通。
-  const decided = passiveRejectedInteractionResult(candidate);
+  const decided = passiveRejectedInteractionResult(candidate, context.readOnlyForms);
   if (decided !== null) {
     const { safety: snapshot, ...interaction } = decided;
     state.record('interaction', { ...interaction, ...(trail.length === 0 ? {} : { pressTrail: trail }) });
