@@ -351,6 +351,19 @@ UI GateやArchitecture Gatesのような、構造を守るための自動検査�
 - **Evidenceを先に集め、Findingは後で作る**: CollectorはFindingを作らない。Reporterは判定しない。意味や見た目の良し悪しをFindingにしない。
 - **Playwrightの起動失敗**: サンドボックス内でChromiumの起動が `spawn EPERM` で失敗することがある。これは製品の不具合ではなく環境の制約なので、同じコマンドを実行し直せる環境で再実行し、除外した失敗として記録する。テスト結果のPASSやFAILに数えてはいけない。
 
+### 8.3 繰り返した誤りと、止める仕組み
+
+ユーザーや設計者が同じ誤りを直したら、この表に行を足し、できるだけ仕組みで止める。仕組みで止められない行は、文の決まりとして残す。誤りが起きえなくなった行は消す。
+
+| 決まり | 止める仕組み |
+| --- | --- |
+| 取り込む前に、ブラウザを使わない速い検査の全部を通す（関係するテストだけで取り込まない） | `npm run check:commit`（`tools/dev/check-commit.mjs`）を `.githooks/pre-commit` と `.githooks/pre-merge-commit` が流す。落ちるとコミットとマージのコミットが止まる |
+| 実装者の worktree は依存がそろった状態で作る（tsc が見つからない落ちを「環境のせい」と流さない） | `node tools/dev/new-agent-worktree.mjs <id>` が作成と lock どおりの `npm ci` を行う。`check:commit` は node_modules がないと 1 文で止まる |
+| 記録の形に項目を足したら、既存の完全な一致に新しい欄の値を書き足す（`expect.objectContaining` でゆるめない） | `tests/architecture/assertion-looseness.test.ts` と上限の表 `tests/assertion-looseness.json`（ファイルごとの数が増えると落ちる） |
+| 件数の確かめを外さない（分割代入で最初の 1 件だけを見る形にしない） | 仕組みなし（設計者が差分で見る） |
+| フックやテストから起こす子のプロセスに、Git の場所と index の変数を渡さない | `tools/dev/check-commit.mjs` が `git rev-parse --local-env-vars` の変数を外す |
+| Git の場所の変数（`GIT_DIR` など）を付けて、Git を自分で呼ぶテストを本体で流さない（本物のリポジトリに書き込む） | 仕組みなし（2026-12-13 に本体の `core.bare` と枝を壊した。再現は worktree の中で、外す変数つきの check:commit だけで行う） |
+
 ## 9. 参照ファイル
 
 | ファイル | 読むタイミング |

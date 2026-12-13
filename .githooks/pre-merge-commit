@@ -1,0 +1,4 @@
+#!/bin/sh
+# マージのコミット（衝突なしで merge が作るコミット）の前に、pre-commit と同じ検査を流す。
+# 衝突を直した後のコミットでは、Git は pre-commit を流す。
+exec "$(dirname "$0")/pre-commit"
