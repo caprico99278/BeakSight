@@ -13,6 +13,8 @@
  * - 省略（設計書 `doc/design/2026-11-08-beaksight-root-launcher-design.md` 9 章）: 組み立ての前後の入力の digest（`build-inputs.ts`）が同じときだけ、版の ID と一緒に
  *   `builds/build-inputs.json` に記録する。起動のときの組み立て（`onlyIfChanged`）は、今の入力・記録・今の版・版の中身・仕上げがすべて合うときだけ作らない。
  * - 同時の組み立て: 一時の名前は組み立てごとに違う。作る側も、版を置く前に印を置く（ほかの組み立ての片付けに、今の版にする前の版を消させない）。
+ *   印のファイルは版と process ごとに 1 つなので、同じ process の中で同じ版を同時に組み立てるときは、持っている組み立ての数を数え、最後の 1 つが終わったときだけ消す
+ *   （先に終わった方が消すと、まだ今の版にしていない方の版を、その片付けが消す）。
  */
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -58,6 +60,28 @@ const attempt = async (operation: () => void | Promise<void>): Promise<boolean> 
   } catch {
     return false;
   }
+};
+
+/** この process の組み立てが置いている使用中の印（印のファイルのパス → 持っている組み立ての数）。 */
+const heldBuildUses = new Map<string, number>();
+
+/** 版に、この process の使用中の印を置き、持つ数を 1 つ増やす。印のファイルのパスを返す。 */
+const holdBuild = (buildsDirectory: string, buildId: string): string => {
+  markBuildInUse(buildsDirectory, buildId);
+  const path = buildUsePathOf(buildsDirectory, buildId, process.pid);
+  heldBuildUses.set(path, (heldBuildUses.get(path) ?? 0) + 1);
+  return path;
+};
+
+/** 持つ数を 1 つ減らし、0 になったら印を消す（消せなくても失敗にしない）。 */
+const releaseBuild = async (path: string): Promise<void> => {
+  const remaining = (heldBuildUses.get(path) ?? 1) - 1;
+  if (remaining > 0) {
+    heldBuildUses.set(path, remaining);
+    return;
+  }
+  heldBuildUses.delete(path);
+  await attempt(() => unlinkSync(path));
 };
 
 /** 消す・作る前の確かめ: 絶対パスの、`builds` という名前の、リンクでないフォルダだけ（なければ作る）。 */
@@ -265,6 +289,7 @@ export const publishBuild = async (publication: BuildPublication): Promise<strin
   }
   const staging = mkdtempSync(join(buildsDirectory, `.staging-${process.pid}-`));
   let buildId: string;
+  let heldUse: string | null = null;
   try {
     const digest = publication.swapDigest();
     await publication.produce(join(staging, BUILD_OUTPUT_DIRECTORY_NAME));
@@ -273,7 +298,7 @@ export const publishBuild = async (publication: BuildPublication): Promise<strin
     copyFileSync(publication.packageJsonPath, join(staging, PACKAGE_JSON));
     buildId = buildIdOf(staging);
     writeFileSync(join(staging, BUILD_INFO_FILE_NAME), `${JSON.stringify({ buildId })}\n`);
-    markBuildInUse(buildsDirectory, buildId);
+    heldUse = holdBuild(buildsDirectory, buildId);
     await placeVersion(buildsDirectory, staging, buildId);
     await writeCurrent(buildsDirectory, buildId, publication.swappable);
     await publication.finish?.(join(buildsDirectory, buildId));
@@ -283,8 +308,10 @@ export const publishBuild = async (publication: BuildPublication): Promise<strin
     }
   } finally {
     await attempt(() => rmSync(staging, { recursive: true, force: true }));
+    if (heldUse !== null) {
+      await releaseBuild(heldUse);
+    }
   }
-  await attempt(() => unlinkSync(buildUsePathOf(buildsDirectory, buildId, process.pid)));
   await attempt(() => removeUnusedVersions(buildsDirectory));
   return buildId;
 };
