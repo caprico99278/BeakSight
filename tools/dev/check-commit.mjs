@@ -32,6 +32,16 @@ const uiUnitTestFiles = () => readdirSync(join(ROOT, UI_TEST_DIRECTORY), { recur
   .filter((path) => !READS_BUILT_OUTPUT.test(readFileSync(join(ROOT, path), 'utf8')))
   .sort();
 
+/**
+ * Git がフックに渡す、リポジトリの場所と index を決める変数（`git rev-parse --local-env-vars` の一覧）。フックの中から流れると、子の検査がこれを受け継ぎ、
+ * Git を自分で呼ぶテスト（一時のリポジトリを作るもの）が、コミット中のリポジトリと index を見てしまう。子の process には渡さない。
+ */
+const GIT_LOCAL_ENV_VARS = [
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT', 'GIT_OBJECT_DIRECTORY', 'GIT_DIR', 'GIT_WORK_TREE',
+  'GIT_IMPLICIT_WORK_TREE', 'GIT_GRAFT_FILE', 'GIT_INDEX_FILE', 'GIT_NO_REPLACE_OBJECTS', 'GIT_REPLACE_REF_BASE', 'GIT_PREFIX', 'GIT_SHALLOW_FILE', 'GIT_COMMON_DIR',
+];
+const CHILD_ENV = Object.fromEntries(Object.entries(process.env).filter(([name]) => !GIT_LOCAL_ENV_VARS.includes(name.toUpperCase())));
+
 const npmRun = (script) => ({ command: `npm run --silent ${script}`, args: [], shell: true });
 
 const STEPS = [
@@ -58,7 +68,7 @@ const results = [];
 for (const step of STEPS) {
   console.log(`\n[${LABEL}] ${step.name}`);
   const started = Date.now();
-  const child = spawnSync(step.run.command, step.run.args, { cwd: ROOT, stdio: 'inherit', shell: step.run.shell });
+  const child = spawnSync(step.run.command, step.run.args, { cwd: ROOT, env: CHILD_ENV, stdio: 'inherit', shell: step.run.shell });
   results.push({ step, passed: child.status === 0, seconds: Math.round((Date.now() - started) / 1000) });
   if (child.signal !== null) {
     console.error(`[${LABEL}] 中断したので、残りの検査は流していません。`);
