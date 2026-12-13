@@ -26,6 +26,7 @@
     "test:ui": "vitest run --config apps/local-ui/vitest.config.ts",
     "verify:ui": "npm run build:ui && npm run typecheck:ui && npm run test:ui",
     "verify:all": "npm run verify",
+    "check:commit": "node tools/dev/check-commit.mjs",
     "ui:dev": "vite dev apps/local-ui",
     "setup:local": "npm run build && node dist/control/setup-local.js",
     "ui": "node tools/build/build.mjs product --if-changed && node tools/build/build.mjs ui --if-changed && node apps/local-ui/launcher/serve.ts"

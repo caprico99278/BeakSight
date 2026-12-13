@@ -23,6 +23,7 @@ BeakSight を開発する人のための、npm のスクリプト、ローカル
 | `npm run test:ui` | 管理画面とそのサーバのテスト（`apps/local-ui/tests/`）を実行します（`build:ui` と `build` の後。どちらも、今の版を使います）。 |
 | `npm run verify:ui` | `build:ui`、`typecheck:ui`、`test:ui` を順に実行します。 |
 | `npm run verify:all` | `verify` と同じです（全部を確かめます）。 |
+| `npm run check:commit` | ブラウザを使わない速い検査の全部（`typecheck`、`typecheck:ui`、`test:fast`、画面のテストのうちブラウザもビルドも使わないもの）を順に流します。コミットのフックも流します（「[コミットの前の検査](#コミットの前の検査)」）。 |
 | `npm run ui` | 監査の本体（`build`。画面から動かす監査のワーカー）と管理画面（`build:ui`）を、今のソースからビルド済みでなければビルドしてから、管理画面を起動します（「[起動のときのビルドの省略](#起動のときのビルドの省略)」「[管理画面（ローカル）](local-ui.md)」）。`npm run ui -- --port 4400` で port を指定できます。 |
 | `npm run ui:dev` | 管理画面の開発のサーバを起動します。 |
 | `npm run setup:local` | ビルドしてから、管理データ（`local-data/beaksight-control.sqlite`）を準備します。何回実行してもよいです（「[管理データの準備](local-setup.md)」）。 |
@@ -139,6 +140,28 @@ node tests/run-suite.mjs related src/core/deadline.ts   # 変えたファイル�
 | `BEAKSIGHT_TEST_TIER` | `full` のとき、同じ場面を何回もくり返して確かめるテストを、全部の組の回数（`tests/helpers/test-rounds.ts` の `full`）で流します。`test:full` は、起動の部品がどの回にもこの値を渡します。ほかの値と省略は、ふだんの組の回数（`regular`）です。 |
 
 環境変数は、npm の scripts の中では書きません（Git Bash と PowerShell で書き方が違うため）。起動の部品 `tests/run-suite.mjs` が、子のプロセスに渡します。環境変数の名前と値は、`tests/helpers/test-run-environment.ts` にだけ書いています（ほかのファイルに書き写さないことは、Architecture Gate が確かめます）。
+
+## コミットの前の検査
+
+`npm run check:commit`（`tools/dev/check-commit.mjs`）は、ブラウザを使わない速い検査の全部を順に流します（2026-12-13 の測りで約 90 秒）。
+
+- 流すもの: `typecheck`、`typecheck:ui`、`test:fast`（`tests/unit`・`tests/component`・`tests/architecture`）、画面のテスト（`apps/local-ui/tests/`）のうち、遅い組（`tests/suites.ts` の `SLOW_TEST_FILES`。画面のサーバや Chromium を起こす）に入らず、ビルドした画面（`helpers/local-server.ts` の `BUILT_*`）も読まないもの。
+- 流さないもの: ブラウザを使う結合、`test:full`、`verify`。
+- 調べるのは作業ツリーの中身です（stage した中身だけではありません）。
+- 始めに `node_modules` がそろっているか（`node_modules/typescript/bin/tsc` と `node_modules/.package-lock.json`）を確かめ、なければ「npm ci を流してください」の 1 文で止めます。
+- どれかが落ちても残りを流し、終わりに、落ちた検査と直す場所を出して止めます。`tests/architecture` の落ちは、リポジトリ全体の決まりへの違反です。変えたファイルに関係するテストだけを流しても見つかりません。
+
+Git のフック（`git config core.hooksPath .githooks` で有効にします）は、コミットのたびに、伏せる語の検査の後にこの検査を流します。`.githooks/pre-commit` が流し、マージのコミット（衝突なしの `git merge`）では `.githooks/pre-merge-commit` が同じものを呼びます。衝突を直した後のコミットでは、Git が pre-commit を流します。
+
+### 実装者の worktree を作る
+
+実装者の worktree は、本体の作業ツリーで、取り込む先のブランチにいるときに、次の 1 つの命令で作ります。
+
+```bash
+node tools/dev/new-agent-worktree.mjs <id>
+```
+
+`.claude/worktrees/<id>` に、今のブランチから `agent/<id>` のブランチを作り、その中で lock どおりの `npm ci` を流します（依存は足しません）。終わりに `node_modules` がそろったことを確かめます。もう worktree があるときは作らず、`node_modules` が欠けていれば `npm ci` だけを流します。
 
 ## Git に載せない語の検査
 
